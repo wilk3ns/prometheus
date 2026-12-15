@@ -1,0 +1,150 @@
+---
+// One How-it-works demo canvas: the DOM the mockup's buildStepDemoCanvas() builds at runtime (vault mockup/app.js @ 48798e0), rendered
+// at build time instead so it ships without JS and without layout shift. Classes, order and text are the mockup's; its animations are CSS.
+// The only change: the Co-Pilot rail's top group gets the class `demo-copilot-top` (the mockup set three inline styles, banned by the
+// CSP `style-src 'self'`; landing.css carries the same three declarations).
+// Founder decision 2026-12-14: canvas 04 is the counselor-guidance view in the same frame, classes and motion: the university's own
+// application form on the left (what the student types, field by field), the counselor's rail on the right saying what goes in the
+// highlighted field; its heading (`rail`, the mockup hard-coded "Co-Pilot") and texts come from mockup/founder-copy.ts.
+import { uniLogo } from './assets';
+import Beacon from './Beacon.astro';
+import type { StepDemoCopy } from './copy';
+
+interface Props {
+  readonly index: 0 | 1 | 2 | 3;
+  readonly copy: StepDemoCopy;
+  /** The demo 04 rail's heading (founder-copy.ts DEMO_RAIL_TITLE). */
+  readonly rail: string;
+}
+const { index, copy: d, rail } = Astro.props;
+const b = d.browser;
+---
+
+<div class="step-demo-canvas" aria-hidden="true">
+  <div class="demo-stage-bar">
+    <span>{`PROMETHEUS · 0${String(index + 1)}`}</span>
+    <span class="demo-stage-tag">{d.stageTags[index] ?? ''}</span>
+  </div>
+  <div class="demo-stage-body">
+    {
+      index === 0 && (
+        <div class="demo-voice">
+          <div class="demo-voice-top">
+            <span class="demo-live-dot" />
+            <span>{d.voiceStatus}</span>
+          </div>
+          <div class="demo-orb-stage">
+            <span class="demo-orb-ring" />
+            <span class="demo-orb-ring demo-orb-ring-2" />
+            <div class="demo-orb-core">
+              {[0, 1, 2, 3, 4].map(() => (
+                <span class="demo-eq-bar" />
+              ))}
+            </div>
+          </div>
+          <p class="demo-voice-quote">{d.voiceQuote}</p>
+          <div class="demo-chips-row">
+            {d.voiceChips.map((chip, i) => (
+              <span class={i === 0 ? 'demo-chip demo-chip-em' : 'demo-chip'}>{chip}</span>
+            ))}
+          </div>
+        </div>
+      )
+    }
+    {
+      index === 1 && (
+        <>
+          <div class="demo-radar-summary">
+            <span>{d.radarLeft}</span>
+            <strong>{d.radarRight}</strong>
+          </div>
+          <div class="demo-radar">
+            {d.radar.map((item) => (
+              <div class={item.ok ? 'demo-radar-row' : 'demo-radar-row is-filtered'}>
+                <div class="demo-radar-left">
+                  <img
+                    src={uniLogo(item.logo)}
+                    alt=""
+                    class={item.seal ? 'demo-uni-mark is-seal' : 'demo-uni-mark'}
+                  />
+                  <div>
+                    <div class="demo-uni-name">{item.name}</div>
+                    <div class="demo-uni-rule">{item.rule}</div>
+                  </div>
+                </div>
+                <span class={item.ok ? 'demo-status demo-status-ok' : 'demo-status demo-status-no'}>{item.status}</span>
+              </div>
+            ))}
+          </div>
+        </>
+      )
+    }
+    {
+      index === 2 && (
+        <div class="demo-scanner">
+          <div class="demo-doc-sheet">
+            <div class="demo-doc-head">
+              <span class="demo-doc-ext">PDF · A4</span>
+              <span class="demo-doc-qr" />
+            </div>
+            <span class="demo-doc-line" />
+            <span class="demo-doc-line med" />
+            <span class="demo-doc-line" />
+            <span class="demo-doc-line short" />
+            <span class="demo-doc-line med" />
+            <span class="demo-doc-stamp">SCAN</span>
+            <span class="demo-scan-beam" />
+          </div>
+          <div class="demo-scan-list">
+            {d.scan.map((entry) => (
+              <div class={entry.warn ? 'demo-scan-item is-warn' : 'demo-scan-item'}>
+                <span class={entry.warn ? 'demo-scan-dot-warn' : 'demo-scan-dot-ok'}>{entry.warn ? '!' : '✓'}</span>
+                <span>{entry.text}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )
+    }
+    {
+      index === 3 && (
+        <div class="demo-browser">
+          <div class="demo-browser-bar">
+            <span class="demo-dots">
+              <span />
+              <span />
+              <span />
+            </span>
+            <span class="demo-url">{b.url}</span>
+          </div>
+          <div class="demo-browser-split">
+            <div class="demo-portal-form">
+              {[
+                [b.f1Lbl, b.f1Val],
+                [b.f2Lbl, b.f2Val],
+                [b.f3Lbl, b.f3Val],
+              ].map(([label, value]) => (
+                <div class="demo-field">
+                  <span class="demo-field-lbl">{label}</span>
+                  <span class="demo-field-val">{value}</span>
+                </div>
+              ))}
+              <span class="demo-submit-btn">{b.submit}</span>
+            </div>
+            <div class="demo-copilot-rail">
+              <div class="demo-copilot-top">
+                <div class="demo-copilot-head">
+                  <Beacon size={18} />
+                  <span>{rail}</span>
+                </div>
+                <span class="demo-copilot-badge">{b.ready}</span>
+                <p class="demo-copilot-note">{b.note}</p>
+              </div>
+              <span class="demo-copilot-lock">{b.lock}</span>
+            </div>
+          </div>
+        </div>
+      )
+    }
+  </div>
+</div>

@@ -1290,15 +1290,18 @@ describe('[T6-M-B2] fb + tel over real persistence', () => {
         token: s.accessToken,
         body: { analytics_opt_out: true },
       });
+      // the funnel steps (account registered, order paid) are server events too and may land at any time: this test is about the counselor's
       const count = SQL(
-        `SELECT count(*) FROM tel.user_behavior_event WHERE applicant_id = '${s.applicantId}'`,
+        `SELECT count(*) FROM tel.user_behavior_event WHERE applicant_id = '${s.applicantId}' AND event_name LIKE 'counselor\\_%'`,
       );
       primary.queue = [said('Your documents go into the vault.')];
       await counselor(s, 'And where else?');
       await new Promise((resolve) => setTimeout(resolve, 200));
       await drain.drainOnce();
       expect(
-        SQL(`SELECT count(*) FROM tel.user_behavior_event WHERE applicant_id = '${s.applicantId}'`),
+        SQL(
+          `SELECT count(*) FROM tel.user_behavior_event WHERE applicant_id = '${s.applicantId}' AND event_name LIKE 'counselor\\_%'`,
+        ),
       ).toBe(count);
     });
 
@@ -1314,8 +1317,11 @@ describe('[T6-M-B2] fb + tel over real persistence', () => {
         ).status,
       ).toBe(204);
       await drain.drainOnce();
+      // the two events the browser posted; the server's own `account_registered` of the sign-up may or may not be drained yet and is erased with the rest
       expect(
-        SQL(`SELECT count(*) FROM tel.user_behavior_event WHERE applicant_id = '${s.applicantId}'`),
+        SQL(
+          `SELECT count(*) FROM tel.user_behavior_event WHERE applicant_id = '${s.applicantId}' AND authority = 'CLIENT'`,
+        ),
       ).toBe('2');
       SQL(
         `INSERT INTO fb.ai_feedback_event (id, applicant_id, respondent_role, subject_type, target_id, surface_code, sentiment, comment_redacted)
@@ -1393,14 +1399,18 @@ describe('[T6-M-B2] fb + tel over real persistence', () => {
       await new Promise((resolve) => setTimeout(resolve, 200));
       await drain.drainOnce();
       expect(
-        SQL(`SELECT count(*) FROM tel.user_behavior_event WHERE applicant_id = '${s.applicantId}'`),
+        SQL(
+          `SELECT count(*) FROM tel.user_behavior_event WHERE applicant_id = '${s.applicantId}' AND event_name = 'counselor_turn'`,
+        ),
       ).toBe('0');
       primary.queue = [said('Your documents go into the vault.')];
       expect((await turn({})).body['claim_validator_result']).toBe('PASSED');
       await new Promise((resolve) => setTimeout(resolve, 200));
       await drain.drainOnce();
       expect(
-        SQL(`SELECT count(*) FROM tel.user_behavior_event WHERE applicant_id = '${s.applicantId}'`),
+        SQL(
+          `SELECT count(*) FROM tel.user_behavior_event WHERE applicant_id = '${s.applicantId}' AND event_name = 'counselor_turn'`,
+        ),
       ).toBe('1');
     });
 

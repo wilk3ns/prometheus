@@ -22,6 +22,7 @@ import type {
   StoredChallenge,
 } from '../app/ports.js';
 import type { CapabilityRow } from '../domain/capabilities.js';
+import { ADMIN_SESSION_IDLE_SECONDS } from '../domain/step-up.js';
 import { DB_DISAGREEMENT_CODES, type DbDisagreementCode } from '../domain/security-event.js';
 
 const isRole = (value: string): value is AdminRole => (ADMIN_ROLES as readonly string[]).includes(value);
@@ -78,9 +79,8 @@ export class KyselyAdminStore implements AdminStore {
         SELECT s.id, s.admin_user_id, u.role,
                ARRAY(SELECT p.capability FROM ops.role_permission p WHERE u.role = ANY (p.roles) ORDER BY 1) AS capabilities
           FROM ops.admin_session s JOIN ops.admin_user u ON u.id = s.admin_user_id
-         WHERE s.session_jti_hash = ${jtiSha256} AND s.revoked_at IS NULL AND s.expires_at > now() AND u.status = 'ACTIVE'`.execute(
-        this.db,
-      )
+         WHERE s.session_jti_hash = ${jtiSha256} AND s.revoked_at IS NULL AND s.expires_at > now() AND u.status = 'ACTIVE'
+           AND s.last_seen_at > now() - make_interval(secs => ${ADMIN_SESSION_IDLE_SECONDS})`.execute(this.db)
     ).rows[0];
     if (row === undefined || !isRole(row.role)) return undefined;
     await sql`

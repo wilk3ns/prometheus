@@ -3,10 +3,11 @@ import type { OpsApiConfig } from '@prometheus/config';
 import { connectAsOpsApi, type Database } from '@prometheus/db';
 import { SimpleWebAuthnVerifier } from '@prometheus/infra-adapters/webauthn';
 import { StripeReadPayments } from '@prometheus/infra-adapters/stripe';
-import { ValkeyRateLimiter } from '@prometheus/infra-adapters/valkey';
+import { ValkeyRateLimiter, ValkeyStream } from '@prometheus/infra-adapters/valkey';
 import {
   SecretNotFoundError,
   type PaymentReadPort,
+  type ServerEventPort,
   type SecretsPort,
   type VaultBlobStorePort,
 } from '@prometheus/infra-ports';
@@ -14,12 +15,13 @@ import { createUuidV7Generator, systemClock, type IdGen } from '@prometheus/kern
 import { buildOpsApp, type BuiltOpsApp } from '../http/ops-app.js';
 import { KyselyApplicationOps, KyselyStage6Store } from '../modules/apps/index.js';
 import { FieldDigester } from '../modules/compliance/index.js';
-import { KyselyProfileCorrection } from '../modules/identity/index.js';
+import { KyselyProfileCorrection, canonicalEmail, emailCanonicalHmac } from '../modules/identity/index.js';
 import { KyselyDocumentAdmin, VaultDocumentLinks } from '../modules/vault/index.js';
 import {
   KyselyDisputeUnlock,
   KyselyManualRefund,
   KyselyOrderOps,
+  KyselyPricingAdmin,
   KyselyPromoMint,
   KyselyRefundApprover,
   KyselySettlementAdmin,
@@ -36,6 +38,7 @@ import {
   Es256OpsSessionTokens,
   KyselyAdminStore,
   KyselyCrawlerAdminReader,
+  KyselyDirectoryReader,
   KyselyEconomicsReader,
   KyselyApplicant360Reader,
   KyselyLookingGlassFullReader,
@@ -56,9 +59,11 @@ import {
   type ResolutionPorts,
   type SecurityEvent,
   type SecurityEventSink,
+  type DirectorySearchKeys,
 } from '../modules/admin/index.js';
 import { KyselyCommentModeration, KyselyFeedbackLoop } from '../modules/fb/index.js';
-import { KyselyBreakerClear } from '../modules/econ/index.js';
+import { KyselyBreakerClear, KyselyChannelSpend } from '../modules/econ/index.js';
+import { KyselyAnalyticsOptOut, KyselyExperimentAdmin, ServerEventEmitter } from '../modules/tel/index.js';
 import { TicketIncidentSink, type IncidentSinkPort } from '../modules/ops/index.js';
 import { HmacRecipientHasher, KyselyHumanMessages, KyselyThreadTakeover } from '../modules/msg/index.js';
 import { readRecipientHmacKey } from './msg-secrets.js';
@@ -74,6 +79,24 @@ export function auditIpHmac(key: string): (ip: string | undefined) => string {
     createHmac('sha256', key)
       .update(ip ?? 'unknown')
       .digest('hex');
+}
+
+/**
+ * The keys of the applicant directory search. The e-mail lookup is `email_canonical_hmac` exactly as the identity module writes it (its canonical form, its pepper), so an operator finds a student by the
+ * whole address and never by a fragment; the audit digest is an HMAC under the audit key with its own domain prefix, so it is not the address digest of the audit row's `ip_hmac`.
+ */
+export function directorySearchKeys(secrets: {
+  readonly emailPepper: string;
+  readonly auditKey: string;
+}): DirectorySearchKeys {
+  return {
+    canonicalEmail,
+    emailHmac: (canonical) => emailCanonicalHmac(secrets.emailPepper, canonical),
+    queryDigest: (kind, normalised) =>
+      createHmac('sha256', secrets.auditKey)
+        .update(`directory-query\x1f${kind}\x1f${normalised}`, 'utf8')
+        .digest('hex'),
+  };
 }
 
 /** A refused login is routine noise (P3: the spike ticket is the page); a database disagreement is P1; a probe of a hard lock is P2. */
@@ -99,6 +122,15 @@ export function logSecurityEvents(log: (event: Record<string, unknown>) => void)
           : {}),
         ...(event.kind === 'STEP_UP_DB_TS_DISAGREE' ? { code: event.code } : {}),
       });
+    },
+  };
+}
+
+/** The fire-and-forget `ServerEventPort` over the emitter (the emitter swallows and logs its own failures). */
+export function serverEventPort(emitter: ServerEventEmitter): ServerEventPort {
+  return {
+    emit: (applicantId, name, props = {}) => {
+      void emitter.emit(applicantId, name, props);
     },
   };
 }
@@ -219,6 +251,7 @@ export async function openOpsApi(config: OpsApiConfig, secrets: SecretsPort): Pr
     maxConnections: 5,
   });
   const rateLimit = new ValkeyRateLimiter(config.valkeyUrl);
+  const telemetryStream = new ValkeyStream(config.valkeyUrl);
   const clock = systemClock;
   const ids = createUuidV7Generator(clock);
   const store = new KyselyAdminStore(db);
@@ -245,10 +278,22 @@ export async function openOpsApi(config: OpsApiConfig, secrets: SecretsPort): Pr
     breakers: new KyselyBreakerClear(),
     curatorInbox: new KyselyCuratorInbox(),
     crawler: new KyselyCrawlerAdminReader(db),
+    directory: new KyselyDirectoryReader(),
     economics: new KyselyEconomicsReader(),
+    growth: { experiments: new KyselyExperimentAdmin(), channelSpend: new KyselyChannelSpend() },
+    pricing: new KyselyPricingAdmin(() => clock.now()),
     tickets: new KyselyTicketStore(),
     studio: new KyselyStudioReader(),
     intelligence: composeIntelligence(),
+    serverEvents: serverEventPort(
+      new ServerEventEmitter({
+        stream: telemetryStream,
+        optOut: new KyselyAnalyticsOptOut(db),
+        ids,
+        clock,
+        log: logLine,
+      }),
+    ),
     ...composeResolutionOps({
       db,
       ids,
@@ -269,6 +314,10 @@ export async function openOpsApi(config: OpsApiConfig, secrets: SecretsPort): Pr
     rpId: config.rpId,
     origin: config.origin,
     ipHmac: auditIpHmac(await secrets.getSecret('ops_audit_ip_hmac_key')),
+    directorySearch: directorySearchKeys({
+      emailPepper: await secrets.getSecret('identity_email_pepper'),
+      auditKey: await secrets.getSecret('ops_audit_ip_hmac_key'),
+    }),
     clientIpHeader: config.clientIpHeader,
   });
   return {
@@ -278,6 +327,7 @@ export async function openOpsApi(config: OpsApiConfig, secrets: SecretsPort): Pr
       purge.stop();
       rejectionWatch.stop();
       await rateLimit.close();
+      await telemetryStream.close();
       await db.destroy();
     },
   };

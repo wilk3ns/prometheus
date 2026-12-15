@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { FUNNEL_STEPS } from '@prometheus/contracts';
 import { adminSql } from '@prometheus/db/testing';
 import { auditCountOf, auditText, openRouteHarness, type RouteHarness } from './support/admin-route-it.js';
 import { fileClock, retireStateSince } from './support/it-isolation.js';
@@ -48,6 +49,9 @@ describe('[T6-M-C3][M7][M8] Looking Glass and Attention Observatory', () => {
   const stepRows = (rows: Array<Record<string, unknown>>, key: string): Array<Record<string, unknown>> =>
     rows.filter((c) => c['step_key'] === key);
 
+  /** Distinct actors seeded on each of the nine funnel steps (a falling funnel, every step at or above the k = 5 floor). */
+  const FUNNEL_ACTORS = [40, 32, 26, 20, 14, 10, 8, 6, 5];
+  const funnelEventIds: string[] = [];
   let seeded: {
     big: Array<{ id: string; applicant: string }>;
     small: Array<{ id: string; applicant: string }>;
@@ -71,15 +75,23 @@ describe('[T6-M-C3][M7][M8] Looking Glass and Attention Observatory', () => {
         { length: n },
         () => `(gen_random_uuid(), now(), gen_random_uuid(), '${step}', 'SERVER_AUTHORITATIVE')`,
       ).join(',');
+    // T7 M-0.1: the nine ruled step names (COMM-ARCH-T7-RULINGS section 2), each with enough distinct actors to be exposed at k >= 5; the events carry known ids so afterAll removes exactly these
+    const funnel = FUNNEL_STEPS.flatMap((step, i) =>
+      Array.from({ length: FUNNEL_ACTORS[i] ?? 5 }, () => ({ id: randomUUID(), name: step.eventName })),
+    );
+    funnelEventIds.push(...funnel.map((e) => e.id));
+    const funnelRows = funnel
+      .map((e) => `('${e.id}', now(), gen_random_uuid(), '${e.name}', 'SERVER_AUTHORITATIVE')`)
+      .join(',');
     q(
-      `INSERT INTO tel.user_behavior_event (event_id, occurred_at, session_id, event_name, authority) VALUES ${rows(STEP_BIG, 6)}, ${rows(STEP_SMALL, 3)};
+      `INSERT INTO tel.user_behavior_event (event_id, occurred_at, session_id, event_name, authority) VALUES ${rows(STEP_BIG, 6)}, ${rows(STEP_SMALL, 3)}, ${funnelRows};
        REFRESH MATERIALIZED VIEW tel.mv_funnel_step_daily`,
     );
   });
   afterAll(async () => {
     q(`DELETE FROM fb.ai_feedback_event WHERE surface_code LIKE 'it.p4b.${tag}.%'`);
     q(
-      `DELETE FROM tel.user_behavior_event WHERE event_name LIKE 'itp4b_%'; REFRESH MATERIALIZED VIEW tel.mv_funnel_step_daily`,
+      `DELETE FROM tel.user_behavior_event WHERE event_name LIKE 'itp4b_%'${funnelEventIds.length === 0 ? '' : ` OR event_id IN (${funnelEventIds.map((id) => `'${id}'`).join(',')})`}; REFRESH MATERIALIZED VIEW tel.mv_funnel_step_daily`,
     );
     restoreRolePermissions(h.admin('SUPER_ADMIN').id);
     retireStateSince(clock);
@@ -449,15 +461,35 @@ describe('[T6-M-C3][M7][M8] Looking Glass and Attention Observatory', () => {
         }
         expect((await h.get('WIKI_EDITOR', `${base}/observatory/${route}`)).status).toBe(403);
       }
-      expect((await h.get('SUPER_ADMIN', `${base}/observatory/waterfall`)).body).toMatchObject({
-        unmapped_steps: [1, 2, 3, 4, 5, 6, 7, 8, 9],
-        cells: [],
-      });
-      expect((await h.get('FINANCE_ANALYST', `${base}/observatory/killers`)).body).toMatchObject({
-        partial: false,
-        killers: [],
-        disclosure: 'K5',
-      });
+      // T7 M-0.1: the nine steps are mapped (COMM-ARCH-T7-RULINGS section 2), so the waterfall and the killers now derive from the funnel cells. Counts are lower bounds: other files of the run may
+      // add actors to the same real event names, never remove one.
+      for (const role of ['SUPER_ADMIN', 'FINANCE_ANALYST'] as const) {
+        const waterfall = (await h.get(role, `${base}/observatory/waterfall`)).body;
+        expect(waterfall['unmapped_steps'], role).toEqual([]);
+        const today = (waterfall['cells'] as Array<Record<string, unknown>>).filter(
+          (c) => c['step'] !== undefined && c['suppressed'] === false,
+        );
+        for (const [i, step] of FUNNEL_STEPS.entries()) {
+          const cell = today.find(
+            (c) =>
+              c['step_key'] === step.eventName && (c['distinct_actors'] as number) >= (FUNNEL_ACTORS[i] ?? 0),
+          );
+          expect(cell, `${role} ${step.eventName}`).toBeDefined();
+          if (i > 0) expect(cell?.['retention_from_prev_pct'], `${role} ${step.eventName}`).not.toBeNull();
+        }
+      }
+      const killers = (await h.get('FINANCE_ANALYST', `${base}/observatory/killers`)).body;
+      expect(killers).toMatchObject({ disclosure: 'K5' });
+      const ranked = killers['killers'] as Array<Record<string, number>>;
+      expect(ranked.length).toBeGreaterThan(0);
+      expect(ranked.length).toBeLessThanOrEqual(6);
+      for (const k of ranked) {
+        expect(k['to_step']).toBe((k['from_step'] ?? 0) + 1);
+        expect(k['dropped_actors']).toBeGreaterThan(0);
+      }
+      expect(ranked.map((k) => k['dropped_actors'])).toEqual(
+        [...ranked.map((k) => k['dropped_actors'] ?? 0)].sort((a, b) => b - a),
+      );
       expect((await h.get('STUDENT_SUPPORT', `${base}/observatory/dual-buyer`)).status).toBe(403);
       for (const role of [
         'SUPER_ADMIN',

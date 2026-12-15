@@ -78,6 +78,11 @@ export interface AdminRouteDef {
   readonly capability?: string;
   readonly kind: RouteKind;
   readonly stepUp?: StepUpBinding;
+  /**
+   * A READ whose selector is PERSONAL (a name, an e-mail) travels in a POST BODY, never in a URL: request URIs reach access logs and proxies (R7 H-2). Only a READ may say so, and only on a POST;
+   * the route is read-only, audited like any read and `no-store`.
+   */
+  readonly readBody?: true;
   /** Required on a READ. */
   readonly readAudit?: 'NEVER' | 'FULL_ONLY' | 'ALWAYS';
   /** Keys set-equal to the capability's ceiling when present (the disclosure of a role is fixed in code: the founder decides who may call, the code what each role sees). */
@@ -391,6 +396,82 @@ export const ADMIN_ROUTES = [
   },
   // ---- M3 Student 360 and manual resolution (ENG-T6 section 6 M3; architect RBAC-MATRIX 2b/2c): masked by default, break-glass 300 s, Art. 9 locked to S and O --------
   {
+    // ENG-T7 M-0.2b: the student directory (masked identities; the audit row names the query KIND and the row count, never the query text)
+    id: 'APPLICANTS_LIST',
+    method: 'GET',
+    path: '/api/v1/admin/applicants',
+    access: 'SESSION',
+    capability: 'APPLICANT_360_READ',
+    kind: 'READ',
+    readAudit: 'ALWAYS',
+  },
+  {
+    // R7 H-2: the search by NAME PREFIX or E-MAIL is a POST body (a URL is logged); the GET list above takes no search term
+    id: 'APPLICANTS_SEARCH',
+    method: 'POST',
+    path: '/api/v1/admin/applicants/search',
+    access: 'SESSION',
+    capability: 'APPLICANT_360_READ',
+    kind: 'READ',
+    readBody: true,
+    readAudit: 'ALWAYS',
+  },
+  {
+    id: 'PROMOS_LIST',
+    method: 'GET',
+    path: '/api/v1/admin/promos',
+    access: 'SESSION',
+    capability: 'REFUND_LEDGER_READ',
+    kind: 'READ',
+    readAudit: 'NEVER',
+  },
+  {
+    id: 'SETTLEMENT_OBLIGATIONS_LIST',
+    method: 'GET',
+    path: '/api/v1/admin/settlement-obligations',
+    access: 'SESSION',
+    capability: 'REFUND_LEDGER_READ',
+    kind: 'READ',
+    readAudit: 'NEVER',
+  },
+  {
+    // ENG-T7 M-R C-12: the order read/search the back-office shows BEFORE an order action (refund, sibling hold, PII redact); the audit row names the query KIND and the row count, never the order or the person
+    id: 'ORDERS_LIST',
+    method: 'GET',
+    path: '/api/v1/admin/orders',
+    access: 'SESSION',
+    capability: 'REFUND_LEDGER_READ',
+    kind: 'READ',
+    readAudit: 'ALWAYS',
+  },
+  {
+    id: 'FLAGS_LIST',
+    method: 'GET',
+    path: '/api/v1/admin/flags',
+    access: 'SESSION',
+    capability: 'TELEMETRY_READ',
+    kind: 'READ',
+    readAudit: 'NEVER',
+  },
+  {
+    id: 'WIKI_NODES_LIST',
+    method: 'GET',
+    path: '/api/v1/admin/wiki/nodes',
+    access: 'SESSION',
+    capability: 'WIKI_STUDIO_READ',
+    kind: 'READ',
+    readAudit: 'NEVER',
+  },
+  {
+    id: 'WIKI_NODE_GET',
+    method: 'GET',
+    path: '/api/v1/admin/wiki/nodes/:layer/:nodeKey',
+    access: 'SESSION',
+    capability: 'WIKI_STUDIO_READ',
+    kind: 'READ',
+    readAudit: 'NEVER',
+  },
+  {
     id: 'APPLICANT_360',
     method: 'GET',
     path: '/api/v1/admin/applicants/:applicantId/360',
@@ -584,6 +665,127 @@ export const ADMIN_ROUTES = [
     kind: 'READ',
     readAudit: 'FULL_ONLY',
     disclosure: OBS_CORE_DISCLOSURE,
+  },
+  // ---- T7 M-0.2: the safe-slot experiments (M8 zone 5), the CB-03 channel spend (M6) and the re-resolve of a stuck application (M3) ------------------------
+  {
+    id: 'OBS_EXPERIMENTS_LIST',
+    method: 'GET',
+    path: '/api/v1/admin/observatory/experiments',
+    access: 'SESSION',
+    capability: 'OBS_CORE_READ',
+    kind: 'READ',
+    readAudit: 'NEVER',
+  },
+  {
+    id: 'OBS_EXPERIMENT_CREATE',
+    method: 'POST',
+    path: '/api/v1/admin/observatory/experiments',
+    access: 'SESSION',
+    capability: 'EXPERIMENT_WORK',
+    kind: 'MUTATION',
+  },
+  {
+    id: 'OBS_EXPERIMENT_PATCH',
+    method: 'PATCH',
+    path: '/api/v1/admin/observatory/experiments/:experimentId',
+    access: 'SESSION',
+    capability: 'EXPERIMENT_WORK',
+    kind: 'MUTATION',
+  },
+  {
+    id: 'CHANNEL_SPEND_LIST',
+    method: 'GET',
+    path: '/api/v1/admin/economics/channel-spend',
+    access: 'SESSION',
+    capability: 'REFUND_LEDGER_READ',
+    kind: 'READ',
+    readAudit: 'NEVER',
+  },
+  {
+    id: 'CHANNEL_SPEND_SET',
+    method: 'POST',
+    path: '/api/v1/admin/economics/channel-spend',
+    access: 'SESSION',
+    capability: 'CHANNEL_SPEND_WORK',
+    kind: 'MUTATION',
+  },
+  // ---- M6 price lists (ENG-T7 M-P, ADR-S-T7-23) -----------------------------------------------------------------------------------------------------
+  {
+    id: 'PRICING_CATALOGS',
+    method: 'GET',
+    path: '/api/v1/admin/pricing/catalogs',
+    access: 'SESSION',
+    capability: 'PRICE_CATALOG_READ',
+    kind: 'READ',
+    readAudit: 'NEVER',
+  },
+  {
+    id: 'PRICING_HISTORY',
+    method: 'GET',
+    path: '/api/v1/admin/pricing/history',
+    access: 'SESSION',
+    capability: 'PRICE_CATALOG_READ',
+    kind: 'READ',
+    readAudit: 'NEVER',
+  },
+  {
+    // a GET with the candidate list in the query: nothing is stored, the form calls it as the admin types
+    id: 'PRICING_VALIDATE',
+    method: 'GET',
+    path: '/api/v1/admin/pricing/validate',
+    access: 'SESSION',
+    capability: 'PRICE_CATALOG_WORK',
+    kind: 'READ',
+    readAudit: 'NEVER',
+  },
+  {
+    id: 'PRICE_SET_PROPOSE',
+    method: 'POST',
+    path: '/api/v1/admin/pricing/proposals',
+    access: 'SESSION',
+    capability: 'PRICE_CATALOG_WORK',
+    kind: 'MUTATION',
+  },
+  {
+    id: 'PRICE_SET_WITHDRAW',
+    method: 'POST',
+    path: '/api/v1/admin/pricing/proposals/:id/withdraw',
+    access: 'SESSION',
+    capability: 'PRICE_CATALOG_WORK',
+    kind: 'MUTATION',
+  },
+  {
+    // not a step-up (a rejection moves no price); the database lets only a holder of PRICE_SET_APPROVE reject
+    id: 'PRICE_SET_REJECT',
+    method: 'POST',
+    path: '/api/v1/admin/pricing/proposals/:id/reject',
+    access: 'SESSION',
+    capability: 'PRICE_CATALOG_WORK',
+    kind: 'MUTATION',
+  },
+  {
+    id: 'PRICE_SET_APPROVE',
+    method: 'POST',
+    path: '/api/v1/admin/pricing/proposals/:id/approve',
+    access: 'SESSION',
+    kind: 'MUTATION',
+    stepUp: { action: 'PRICE_SET_APPROVE', targets: [{ field: 'id', param: 'id' }] },
+  },
+  {
+    id: 'PRICE_SET_CANCEL',
+    method: 'POST',
+    path: '/api/v1/admin/pricing/sets/:id/cancel',
+    access: 'SESSION',
+    kind: 'MUTATION',
+    stepUp: { action: 'PRICE_SET_CANCEL', targets: [{ field: 'id', param: 'id' }] },
+  },
+  {
+    id: 'APPLICATION_RE_RESOLVE',
+    method: 'POST',
+    path: '/api/v1/admin/applications/:applicationId/re-resolve',
+    access: 'SESSION',
+    capability: 'APPLICATION_OPS_WORK',
+    kind: 'MUTATION',
   },
   // ---- Wiki Studio (ENG-T6 section 6 M4, C1 5.2): a request to the curator, which re-verifies the signed payload itself ---------------------------------
   {
@@ -796,7 +998,10 @@ export function tableViolations(table: readonly AdminRouteDef[]): string[] {
     if (CEREMONY_IDS.includes(def.id) && def.kind !== 'CEREMONY')
       problems.push(`${key}: ${def.id} is a ceremony row`);
     if (def.kind === 'MUTATION' && def.method === 'GET') problems.push(`${key}: a mutation is never a GET`);
-    if (def.kind === 'READ' && def.method !== 'GET') problems.push(`${key}: a read is a GET`);
+    if (def.kind === 'READ' && def.method !== 'GET' && !(def.readBody === true && def.method === 'POST'))
+      problems.push(`${key}: a read is a GET`);
+    if (def.readBody === true && (def.kind !== 'READ' || def.method !== 'POST'))
+      problems.push(`${key}: only a READ on a POST may carry its selector in a body`);
     if (def.stepUp !== undefined && def.kind !== 'MUTATION')
       problems.push(`${key}: a step-up route is a mutation`);
     if (def.kind === 'READ' && def.readAudit === undefined)

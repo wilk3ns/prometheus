@@ -42,7 +42,7 @@ describe('[T4-G6][U-2][I12][I13][R-9] the erasure is atomic with its payment pre
   let h: Harness;
   let cat: Catalog;
   beforeAll(async () => {
-    h = await openHarness({ PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE', FOUNDING_BETA_ENABLED: 'false' });
+    h = await openHarness({ PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE', CAMPAIGNS_ENABLED: 'false' });
     cat = await seedCatalog(randomUUID().slice(0, 6));
   });
   afterAll(async () => {
@@ -237,10 +237,11 @@ describe('[T4-G6][U-2][I12][I13][R-9] the erasure is atomic with its payment pre
       expect((await del(s)).status).toBe(409);
       expect((await row()).first_deletion_requested_at).toEqual(first);
       // day 20: a P0 per UTC day, not per sweep
-      adminSql(
-        `UPDATE identity.applicant SET first_deletion_requested_at = now() - interval '21 days' WHERE id = '${s.applicantId}'`,
-      );
+      // the instant is stamped from the SAME clock the audit reads (the application's): `now() - 21 days` on the database clock made 20.99999 days of a 21-day-old request whenever the two clocks differed by a few ms
       const day = new Date();
+      adminSql(
+        `UPDATE identity.applicant SET first_deletion_requested_at = '${new Date(day.getTime() - 21 * 24 * 3_600_000).toISOString()}'::timestamptz WHERE id = '${s.applicantId}'`,
+      );
       await h.runtime.commerce.audit.run(day);
       await h.runtime.commerce.audit.run(day);
       const esc = events

@@ -6,6 +6,7 @@ import {
   TxRetriesExhaustedError,
   type Database,
 } from '@prometheus/db';
+import { FOUNDING_BETA_SEED } from './fixtures/campaign-seed.js';
 import { apiErrorOf } from '../src/http/problem.js';
 import { CommerceRunner } from '../src/modules/commerce/infra/commerce-runner.js';
 import {
@@ -23,10 +24,11 @@ const ctx: PricingContext = {
   nowUtc: new Date('2026-12-01T00:00:00Z'),
   catalog: 'OPTION_C_VAT_INCLUSIVE',
   azVatRegime: 'POST_STS_INCLUSIVE',
-  foundingBetaEnabled: false,
+  campaignsEnabled: false,
   vatTin: {},
 };
 const state = (): PricingState => ({
+  priceSetId: '00000000-0000-7000-8000-0000000000aa',
   entries: new Map([
     [
       'p|2027-FALL',
@@ -50,7 +52,7 @@ const state = (): PricingState => ({
   prices: { T1: 4900n, T2: 7200n, T3: 9500n },
   promo: undefined,
   promoUnknown: false,
-  paidBetaOrdersCount: 0,
+  campaign: { active: FOUNDING_BETA_SEED, seatsTaken: 0 },
   credits: [],
   eligibility: { profileVersion: 3, matched: new Set(['p|2027-FALL']) },
 });
@@ -77,9 +79,26 @@ describe('[T5-G3][B10][M-11 superseded by ENG-T5 section 3.2] swap delta pricing
   it('a delta of 50 cents or more is charged in full, with no promo, no Beta and no cart floor', () => {
     const r = priceSwapDelta({ item, facts: facts(50n), listPriceCents: 7200n, state: state(), ctx });
     expect(r.ok && r.cart.priced.totals.gross).toBe(50n);
-    expect(r.ok && r.cart.priced.foundingBetaApplied).toBe(false);
+    expect(r.ok && r.cart.priced.campaign).toBeNull();
     expect(r.ok && r.cart.priced.promoCode).toBe(null);
     expect(r.ok && r.cart.swap?.deltaCents).toBe(50n);
+  });
+
+  it('[ADR-S-T7-23b] a swap delta is never a campaign order: with a campaign in force, seats free and the switch on, the delta is priced exactly as without one', () => {
+    const on = { ...ctx, campaignsEnabled: true };
+    const without = priceSwapDelta({ item, facts: facts(900n), listPriceCents: 7200n, state: state(), ctx });
+    const withCampaign = priceSwapDelta({
+      item,
+      facts: facts(900n),
+      listPriceCents: 7200n,
+      state: state(),
+      ctx: on,
+    });
+    expect(withCampaign).toEqual(without);
+    expect(withCampaign.ok && withCampaign.cart.priced.campaign).toBeNull();
+    expect(withCampaign.ok && withCampaign.cart.appliedCampaign).toBeNull();
+    expect(withCampaign.ok && withCampaign.cart.priced.tier1Kind).toBe('NONE');
+    expect(withCampaign.ok && withCampaign.cart.priced.totals.gross).toBe(900n);
   });
 
   it('H10: 30 cents of swap credit on a delta of 60 is backed off to 10, leaving a chargeable 50 cents', () => {

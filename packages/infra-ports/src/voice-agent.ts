@@ -66,7 +66,12 @@ export class VoiceVendorError extends Error {
   override readonly name = 'VoiceVendorError';
 }
 
+/** Which ElevenLabs residency the workspace lives in (ADR-S-T7-24): the browser picks its fixed LiveKit / API hosts from it. */
+export type VoiceRegionName = 'GLOBAL' | 'EU';
+
 export interface VoiceAgentPort {
+  /** The residency of the workspace this adapter talks to, derived from its base URL. */
+  readonly voiceRegion: VoiceRegionName;
   /** `econ.ai_usage_ledger.provider` / `family` for VOICE rows. */
   readonly ledgerProvider: string;
   readonly ledgerFamily: 'replay' | 'elevenlabs';

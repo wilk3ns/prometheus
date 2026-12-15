@@ -3,6 +3,7 @@ import { sql } from 'kysely';
 import { studentHandoverStarted } from '../../domain/handover.js';
 import type { KyselyStage6Store } from '../kysely-stage6-store.js';
 import { syncReadinessIn } from '../checklist-store.js';
+import { reResolveIn, type ReResolveOutcome } from './re-resolve.js';
 import {
   cancelTimersIn,
   lockApplicationForPackIn,
@@ -43,6 +44,11 @@ export class KyselyApplicationOps {
     return { kind: 'DONE', fromStatus: 'OPS_REVIEW_REQ', toStatus: 'CANCELLED_INELIGIBLE' };
   }
 
+  /** Ops re-resolve of a stuck or parked application (`reResolveIn`: the same statement the `ops:re-resolve` CLI runs). */
+  reResolve(tx: TxScope, applicationId: string): Promise<ReResolveOutcome> {
+    return reResolveIn(tx, applicationId);
+  }
+
   /**
    * The Stage 6 submission recorded by an operator. The platform never submits for a student who did not ask for it: the student must have started the guided hand-over (the
    * submission pack was generated, so `swap_locked_at` is set). Every other gate and the WORM attestation are the student route's own (`markSubmittedIn`).
@@ -50,7 +56,7 @@ export class KyselyApplicationOps {
   async markSubmitted(
     tx: TxScope,
     input: { readonly applicationId: string; readonly externalApplicationRef: string | undefined },
-  ): Promise<AdminApplicationAction<{ readonly remindersScheduled: boolean }>> {
+  ): Promise<AdminApplicationAction<{ readonly remindersScheduled: boolean; readonly applicantId: string }>> {
     const trx = toKysely(tx);
     const lock = await lockApplicationForPackIn(trx, input.applicationId);
     if (lock === undefined) return { kind: 'NOT_FOUND' };
@@ -71,6 +77,7 @@ export class KyselyApplicationOps {
           fromStatus: lock.status,
           toStatus: 'SUBMITTED',
           remindersScheduled: out.remindersScheduled,
+          applicantId: lock.applicantId,
         };
       case 'NOT_FOUND':
         return { kind: 'NOT_FOUND' };

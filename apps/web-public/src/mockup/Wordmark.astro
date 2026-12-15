@@ -1,0 +1,31 @@
+---
+// The prometheus. wordmark exactly as the mockup inlines it (vault mockup/index.html @ 48798e0): Warm Charcoal letters, Ember dot.
+import { WORDMARK_PATH } from './wordmark';
+
+interface Props {
+  readonly class?: string;
+  readonly width?: number;
+  readonly height?: number;
+  /** an accessible name when the wordmark stands alone (the drawer); decorative otherwise */
+  readonly label?: string;
+}
+const { class: className, width, height, label } = Astro.props;
+---
+
+<svg
+  class={className}
+  xmlns="http://www.w3.org/2000/svg"
+  viewBox="0 0 263 56"
+  width={width}
+  height={height}
+  fill="none"
+  role={label === undefined ? undefined : 'img'}
+  aria-label={label}
+  aria-hidden={label === undefined ? 'true' : undefined}
+>
+  <path
+    d={WORDMARK_PATH}
+    fill="#161412"
+  ></path>
+  <circle cx="252.93" cy="37.9" r="4.1" fill="#D44B0D"></circle>
+</svg>

@@ -1,7 +1,8 @@
 import { runTx, type Database } from '@prometheus/db';
 import type { PaymentFacts, StripeWebhookEvent } from '@prometheus/infra-ports';
 import { sql } from 'kysely';
-import { OPEN_ORDER_STATUSES } from '../../domain/rules.js';
+import { FAILED_CONFIRM_CAP, FAILED_CONFIRM_WINDOW_MS, OPEN_ORDER_STATUSES } from '../../domain/rules.js';
+import { requestClose } from '../../settlement/close-requests.js';
 import type { WebhookResult, WebhookStore } from '../../settlement/ports.js';
 import type { Trx } from '../commerce-runner.js';
 import { lockOrder } from '../locks.js';
@@ -148,7 +149,7 @@ export class KyselyWebhookStore implements WebhookStore {
           cardBinCountry: event.cardBinCountry ?? null,
           declineCode: event.declineCode ?? null,
         });
-        return 'RECORDED';
+        return pi === undefined ? 'RECORDED' : this.failedConfirmCap(trx, pi, kicks);
       case 'refund.created':
       case 'refund.updated':
       case 'refund.failed':
@@ -160,6 +161,32 @@ export class KyselyWebhookStore implements WebhookStore {
       default:
         return 'IGNORED';
     }
+  }
+
+  /**
+   * ADR-S-T7-21 / M-21: the failed confirmations of one PaymentIntent in the last 24 h (this event included: it is recorded before the dispatch). At the cap the order is closed
+   * (`ATTEMPTS_EXHAUSTED`); T-CLOSE cancels the PaymentIntent at the vendor, so no further confirmation can succeed. Below it a decline stays a decline: the same order is retried.
+   */
+  private async failedConfirmCap(trx: Trx, paymentIntentId: string, kicks: string[]): Promise<string> {
+    const { rows } = await sql<{ n: string }>`
+      SELECT count(*)::text AS n FROM commerce.stripe_event
+       WHERE event_type = 'payment_intent.payment_failed'
+         AND (payload_allowlisted ->> 'payment_intent') = ${paymentIntentId}
+         AND received_at > now() - make_interval(secs => ${FAILED_CONFIRM_WINDOW_MS / 1000})`.execute(trx);
+    if (Number(rows[0]?.n ?? '0') < FAILED_CONFIRM_CAP) return 'RECORDED';
+    const order = await trx
+      .selectFrom('commerce.order')
+      .select('id')
+      .where('provider_payment_intent_id', '=', paymentIntentId)
+      .executeTakeFirst();
+    if (order === undefined) return 'RECORDED';
+    const locked = await lockOrder(trx, order.id);
+    if (locked === undefined || !OPEN_ORDER_STATUSES.some((s) => s === locked.status)) return 'RECORDED';
+    const obligationId = await requestClose(trx, this.writer, order.id, 'ATTEMPTS_EXHAUSTED');
+    if (obligationId === undefined) return 'RECORDED';
+    kicks.push(obligationId);
+    this.log({ event: 'PAYMENT_ATTEMPTS_EXHAUSTED', severity: 'P2', orderId: order.id });
+    return 'CLOSE_ENQUEUED';
   }
 
   private async refundEvent(trx: Trx, event: StripeWebhookEvent, kicks: string[]): Promise<string> {

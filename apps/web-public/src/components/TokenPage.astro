@@ -1,0 +1,22 @@
+---
+// The shell of the two mailbox-link views, on the ported landing chrome (layouts/Base.astro, T7 M-A3R). `noindex`: they only make sense
+// with a token, and the token is in the fragment, which never reaches this static page. The island hydrates on load (client:load) under
+// `script-src 'self'` plus the pinned Astro hashes (P-2).
+import type { UiLocale } from '@prometheus/ui-tokens/primitives';
+import { UI } from '../content/ui';
+import { MuteView } from '../islands/MuteView';
+import { UnsubscribeView } from '../islands/UnsubscribeView';
+import Base from '../layouts/Base.astro';
+
+interface Props {
+  readonly locale: UiLocale;
+  readonly view: 'unsubscribe' | 'mute';
+}
+
+const { locale, view } = Astro.props;
+const title = view === 'unsubscribe' ? UI[locale].unsubscribe.title : UI[locale].mute.title;
+---
+
+<Base locale={locale} page={view} title={`${title} · Prometheus`} noindex>
+  {view === 'unsubscribe' ? <UnsubscribeView client:load locale={locale} /> : <MuteView client:load locale={locale} />}
+</Base>

@@ -1,0 +1,17 @@
+{
+  "key": "40fb7513bd38225ee4048b3c64859c3ba30778186e88cc3ff8c95b749321f70e",
+  "material": {
+    "route": "RTE-essay.review",
+    "promptHash": "c78b164834c87c0e899878d846d52fe74edccb030f31357738d760b48f25008b",
+    "tier": "gg.flash",
+    "excludeFamily": null,
+    "inputHash": "5fc7522cdcebf26c7c319ec441a32b900d0d5b979e7ac7ddf5f1cfe9299eb0a0"
+  },
+  "note": "journey essay.review: Environmental Engineering (2027-FALL)",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"comments\":[{\"start\":0,\"end\":24,\"quote\":\"I am applying to study c\",\"category\":\"SPECIFICITY\",\"comment\":\"Which network did you build first, and what did it connect?\"}],\"overall\":[\"A concrete opening.\"]}",
+    "inputTokens": 900,
+    "outputTokens": 420
+  }
+}

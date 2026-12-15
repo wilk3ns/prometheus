@@ -118,7 +118,10 @@ export class BreakGlassService {
  * writes an audit row that says whether it was masked (a boolean: the row never holds the data).
  */
 export class Applicant360Service {
-  constructor(private readonly view: Applicant360ReadPort) {}
+  constructor(
+    private readonly view: Applicant360ReadPort,
+    private readonly now: () => Date,
+  ) {}
 
   async read(
     tx: AdminReadTx,
@@ -133,7 +136,13 @@ export class Applicant360Service {
       result: {
         applicant_id: applicantId,
         masked: !unmasked,
-        ...(unmasked && grant !== undefined ? { grant_expires_at: grant.expiresAt.toISOString() } : {}),
+        ...(unmasked && grant !== undefined
+          ? {
+              grant_expires_at: grant.expiresAt.toISOString(),
+              // R7 M-14: how long the live grant has left, by the server's clock (never negative)
+              grant_remaining_ms: Math.max(0, grant.expiresAt.getTime() - this.now().getTime()),
+            }
+          : {}),
         identity: presentIdentity(facts.identity, unmasked),
         profile: {
           status: facts.profile.status,
@@ -142,6 +151,9 @@ export class Applicant360Service {
           preferred_language: facts.profile.preferredLanguage,
           preferred_channel: facts.profile.preferredChannel,
           profile_version: facts.profile.profileVersion,
+          minor_notice_ack_at: facts.profile.minorNoticeAckAt?.toISOString() ?? null,
+          minor_notice_copy_sha256: facts.profile.minorNoticeCopySha256,
+          telegram_linked: facts.profile.telegramLinked,
           created_at: facts.profile.createdAt.toISOString(),
         },
         applications: facts.applications.map((a) => ({
@@ -167,6 +179,7 @@ export class Applicant360Service {
           mime: d.mime,
           size_bytes: d.sizeBytes,
           created_at: d.createdAt.toISOString(),
+          art9: d.art9,
         })),
         thread:
           facts.thread === null

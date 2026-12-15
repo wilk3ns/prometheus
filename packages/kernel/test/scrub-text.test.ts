@@ -273,18 +273,19 @@ describe('[T6-M-C3][N-7] scrubText scales linearly', () => {
    * trials, each a best-of-`RUNS` pair. A collector pause or a noisy neighbour can spoil one trial of a linear scan (8.3x was seen once on a shared CI runner); it cannot
    * spoil all three, while a quadratic scan costs 16x in EVERY trial, so the control below is still flagged and the bound stays 8x.
    */
-  const growth = (work: (size: number) => unknown): number =>
-    Math.min(
-      ...Array.from(
-        { length: TRIALS },
-        () =>
-          best(() => work(BASE * GROWTH)) /
-          Math.max(
-            best(() => work(BASE)),
-            FLOOR_MS,
-          ),
-      ),
+  const trials = (work: (size: number) => unknown): number[] =>
+    Array.from(
+      { length: TRIALS },
+      () =>
+        best(() => work(BASE * GROWTH)) /
+        Math.max(
+          best(() => work(BASE)),
+          FLOOR_MS,
+        ),
     );
+  const growth = (work: (size: number) => unknown): number => Math.min(...trials(work));
+  /** The control's twin: noise can only HIDE a quadratic cost in one trial (7.4x was seen once for a 16x scan), so the control asks whether ANY trial exposes it. */
+  const worstGrowth = (work: (size: number) => unknown): number => Math.max(...trials(work));
 
   const SHAPES: ReadonlyArray<[string, (size: number) => string]> = [
     ['letter + combining marks', (n) => `a${'́'.repeat(n)}`],
@@ -310,6 +311,6 @@ describe('[T6-M-C3][N-7] scrubText scales linearly', () => {
           hits += text.charCodeAt(j) === 97 ? 1 : 0;
       return hits;
     };
-    expect(growth((n) => quadratic('a'.repeat(n)))).toBeGreaterThan(MAX_RATIO);
+    expect(worstGrowth((n) => quadratic('a'.repeat(n)))).toBeGreaterThan(MAX_RATIO);
   });
 });

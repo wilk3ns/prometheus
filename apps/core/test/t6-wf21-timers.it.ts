@@ -30,7 +30,7 @@ describe('[T6-M-A3b][WF-21] timer suite', () => {
   let startedAt = '';
   beforeAll(async () => {
     startedAt = fileClock();
-    h = await openHarness({ PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE', FOUNDING_BETA_ENABLED: 'false' });
+    h = await openHarness({ PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE', CAMPAIGNS_ENABLED: 'false' });
     cat = await seedCatalog(randomUUID().slice(0, 6));
     c = commerceIt(() => h);
   });

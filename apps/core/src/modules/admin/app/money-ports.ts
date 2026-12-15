@@ -16,7 +16,8 @@ export type ManualRefundOpened =
   | { readonly kind: 'ORDER_NOT_FOUND' }
   | {
       readonly kind: 'NOT_REFUNDABLE';
-      readonly reason: 'ORDER_NOT_PAID' | 'NO_PAYMENT_INTENT' | 'AMOUNT_EXCEEDS_REFUNDABLE';
+      readonly reason:
+        'ORDER_NOT_PAID' | 'NO_PAYMENT_INTENT' | 'AMOUNT_EXCEEDS_REFUNDABLE' | 'ORDER_MANUAL_CAP_EXCEEDED';
     };
 
 export interface ManualRefundPort {
@@ -28,10 +29,17 @@ export interface ManualRefundPort {
       readonly orderId: string;
       readonly amountCents: bigint;
       readonly reasonCode: ManualRefundReasonCode;
+      /** The staff member opening the request: recorded as its creator (approver <> creator for a queued approval). */
+      readonly createdByAdminId: string;
     },
   ): Promise<ManualRefundOpened>;
   /** `ops.admin_user.refund_cap_eur_cents` of the caller (`null` = no cap granted: zero). */
   refundCap(tx: TxScope, adminId: string): Promise<bigint | null>;
+  /**
+   * What `adminId` already self-approved on the order (its OPS_MANUAL requests approved by the creator itself): the self-approval cap is a total. Read inside the
+   * transaction `open` took the order lock in, so a concurrent request of the same order is serialised behind it.
+   */
+  selfApprovedTotal(tx: TxScope, orderId: string, adminId: string): Promise<bigint>;
   /**
    * `commerce.api_self_approve_manual_refund` inside a SAVEPOINT, then arms the released legs. A refusal of the database (the role, the cap, the step-up) rolls the
    * savepoint back and answers `REFUSED`: the request then queues.

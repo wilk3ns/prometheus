@@ -8,6 +8,7 @@ export {
   type IngestContext,
   type TelemetryServiceDeps,
 } from './app/telemetry-service.js';
+export { ServerEventEmitter, type ServerEventEmitterDeps } from './app/server-event-emitter.js';
 export {
   TelemetryDrain,
   DRAIN_BATCH,
@@ -23,6 +24,7 @@ export type {
   TelemetryMaintenance,
   TelemetrySink,
 } from './app/ports.js';
+export { KyselyExperimentAdmin } from './infra/kysely-experiment-admin.js';
 export { KyselyTelemetrySink } from './infra/kysely-telemetry-sink.js';
 export { KyselyTelemetryMaintenance, KyselyAnalyticsOptOut } from './infra/kysely-telemetry-maintenance.js';
 export {

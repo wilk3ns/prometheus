@@ -5,7 +5,7 @@
  */
 export { AuthService, type AuthServiceDeps, type RequestContext } from './app/auth-service.js';
 export { ProfileService, type ProfileServiceDeps } from './app/profile-service.js';
-export { IdentityCrypto, type IdentityPeppers, sha256Hex } from './app/crypto.js';
+export { IdentityCrypto, emailCanonicalHmac, type IdentityPeppers, sha256Hex } from './app/crypto.js';
 export type {
   AccountCleanupHook,
   AccountEraser,
@@ -29,6 +29,7 @@ export {
   ALL_MARKETING_KINDS,
   type MarketingKind,
 } from './infra/consent-withdrawal.js';
+export { appendHealthUploadConsentIn } from './infra/upload-consent.js';
 export { markActiveApplicantIn } from './infra/applicant-status.js';
 export { Es256AccessTokens, ACCESS_TOKEN_TTL_SECONDS } from './infra/jwt-es256.js';
 export { identityRoutes, REFRESH_COOKIE, type SignedInHook } from './http/routes.js';

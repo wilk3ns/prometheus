@@ -32,10 +32,11 @@ function appWith(turn: TurnResult, feedback?: CounselorFeedbackPort) {
   });
   const spec = counselorRoutes({
     service: { answerTurn: () => Promise.resolve(turn) } as unknown as CounselorService,
+    history: { readHistory: () => Promise.resolve([]), takeoverActive: () => Promise.resolve(false) },
     facts: { language: () => Promise.resolve('en' as const) },
     scrub: (t) => t,
     ...(feedback === undefined ? {} : { feedback }),
-  })[0];
+  }).find((r) => r.method === 'POST');
   if (spec === undefined) throw new Error('no route');
   app.post(spec.path, (c) => spec.handler(c));
   return app;

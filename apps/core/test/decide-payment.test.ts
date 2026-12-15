@@ -6,7 +6,6 @@ import {
   type DecideInput,
   type DecideOrder,
 } from '../src/modules/commerce/domain/decide-payment.js';
-import { BETA_SEAT_CAP } from '../src/modules/commerce/domain/obligations.js';
 
 const SHA = 'a'.repeat(64);
 const order = (o: Partial<DecideOrder> = {}): DecideOrder => ({
@@ -16,7 +15,6 @@ const order = (o: Partial<DecideOrder> = {}): DecideOrder => ({
   applicantId: 'app-1',
   grossCents: 16_700n,
   pricedSha256: SHA,
-  foundingBetaApplied: false,
   ...o,
 });
 const facts = (f: Partial<DecideFacts> = {}): DecideFacts => ({
@@ -36,8 +34,9 @@ const input = (i: Partial<DecideInput> = {}): DecideInput => ({
   order: order(),
   fullRefundExists: false,
   checkoutIpCountry: 'AZ',
-  settledBetaSeats: 0,
   lateFundingPossible: true,
+  lateHoldsPossible: true,
+  lateSeatPossible: true,
   ...i,
 });
 
@@ -135,13 +134,9 @@ describe('[T4-G5][T4-G6] decidePayment (pure, rules 0..13)', () => {
     });
   });
 
-  it('10b: the Founding Beta cap FAILS exactly at the cap, not one seat before', () => {
-    const beta = order({ foundingBetaApplied: true });
-    expect(decidePayment(input({ order: beta, settledBetaSeats: BETA_SEAT_CAP - 1 })).kind).toBe('PAY');
-    expect(decidePayment(input({ order: beta, settledBetaSeats: BETA_SEAT_CAP }))).toMatchObject({
-      kind: 'FAIL',
-      reason: 'BETA_CAP_EXCEEDED',
-    });
+  it('[ADR-S-T7-23b] there is no cap rule inside the window: an order that holds its seat pays however full its campaign is (rule 10b is gone)', () => {
+    // the decision has no seat count to compare: a PENDING_PAYMENT order with lateSeatPossible=false (it is never asked) still pays
+    expect(decidePayment(input({ lateSeatPossible: false }))).toMatchObject({ kind: 'PAY', late: false });
   });
 
   it('11/12: a CANCELLED order pays late iff its credits can be re-reserved, else FAILS unfunded', () => {
@@ -151,6 +146,24 @@ describe('[T4-G5][T4-G6] decidePayment (pure, rules 0..13)', () => {
       kind: 'FAIL',
       reason: 'LATE_UNFUNDED',
     });
+    // [R1b M-27] the programmes were bought elsewhere while the order was closed: the late payment is refunded, never a second PAID order
+    expect(decidePayment(input({ order: cancelled, lateHoldsPossible: false }))).toMatchObject({
+      kind: 'FAIL',
+      reason: 'HELD_ELSEWHERE',
+    });
+    // control: a live (on-time) order is never judged on holds
+    expect(decidePayment(input({ lateHoldsPossible: false })).kind).toBe('PAY');
+    // [ADR-S-T7-23b] the campaign seat its expiry released was taken meanwhile: the late payment is refunded in full (the stored reason keeps its pre-campaign name)
+    expect(decidePayment(input({ order: cancelled, lateSeatPossible: false }))).toMatchObject({
+      kind: 'FAIL',
+      reason: 'BETA_CAP_EXCEEDED',
+    });
+    // control: a seat still free pays late; a live order is never judged on seats
+    expect(decidePayment(input({ order: cancelled, lateSeatPossible: true }))).toMatchObject({
+      kind: 'PAY',
+      late: true,
+    });
+    expect(decidePayment(input({ lateSeatPossible: false })).kind).toBe('PAY');
   });
 
   it('13: the happy path pays on time with ACCEPTED evidence', () => {

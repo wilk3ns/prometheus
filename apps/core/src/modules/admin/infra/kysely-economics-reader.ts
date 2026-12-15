@@ -2,10 +2,12 @@ import { sql } from 'kysely';
 import { toKysely, type TxScope } from '@prometheus/db';
 import type {
   AiTelemetry,
+  AuditLogFilter,
   AuditLogRow,
   BreakerFlagRow,
   BreakerRow,
   EconomicsReadPort,
+  FeatureFlagRow,
   PayoutRow,
 } from '../app/ops-ports.js';
 
@@ -48,6 +50,27 @@ export class KyselyEconomicsReader implements EconomicsReadPort {
       })),
       flags: flags.map((f) => ({ flagKey: f.flag_key, enabled: f.enabled, source: f.source })),
     };
+  }
+
+  async flags(tx: TxScope): Promise<readonly FeatureFlagRow[]> {
+    const rows = (
+      await sql<{
+        flag_key: string;
+        enabled: boolean;
+        source: string;
+        reason: string | null;
+        updated_at: Date;
+      }>`SELECT flag_key, enabled, source, reason, updated_at FROM ops.system_feature_flag ORDER BY flag_key`.execute(
+        toKysely(tx),
+      )
+    ).rows;
+    return rows.map((r) => ({
+      flagKey: r.flag_key,
+      enabled: r.enabled,
+      source: r.source,
+      reason: r.reason,
+      updatedAt: r.updated_at.toISOString(),
+    }));
   }
 
   async aiTelemetry(tx: TxScope, windowDays: number): Promise<AiTelemetry> {
@@ -110,7 +133,13 @@ export class KyselyEconomicsReader implements EconomicsReadPort {
     limit: number,
     beforeId: number | undefined,
     actions: 'ALL' | readonly string[],
+    filter: AuditLogFilter = {},
   ): Promise<readonly AuditLogRow[]> {
+    const action = filter.action ?? null;
+    const targetType = filter.targetType ?? null;
+    const adminUserId = filter.adminUserId ?? null;
+    const from = filter.from ?? null;
+    const to = filter.to ?? null;
     const { rows } = await sql<{
       id: string;
       event_uuid: string;
@@ -127,7 +156,12 @@ export class KyselyEconomicsReader implements EconomicsReadPort {
          FROM ops.admin_audit_log
         WHERE ${beforeId === undefined ? sql`true` : sql`id < ${beforeId}`}
           AND ${actions === 'ALL' ? sql`true` : sql`action = ANY (${[...actions]}::text[])`}
-        ORDER BY id DESC LIMIT ${limit}`.execute(toKysely(tx));
+          AND (${action}::text IS NULL OR action = ${action}::text)
+          AND (${targetType}::text IS NULL OR target_type = ${targetType}::text)
+          AND (${adminUserId}::uuid IS NULL OR admin_user_id = ${adminUserId}::uuid)
+          AND (${from}::timestamptz IS NULL OR created_at >= ${from}::timestamptz)
+          AND (${to}::timestamptz IS NULL OR created_at < ${to}::timestamptz)
+        ORDER BY ops.admin_audit_log.id DESC LIMIT ${limit}`.execute(toKysely(tx));
     return rows.map((r) => ({
       id: Number(r.id),
       eventUuid: r.event_uuid,

@@ -57,6 +57,13 @@ const TITLES: Readonly<Record<ErrorCode, string>> = {
   STALE_SNAPSHOT: 'The record changed since it was read',
   REFUND_AWAITING_APPROVAL: 'The refund is still awaiting approval',
   BREAK_GLASS_REQUIRED: 'A break-glass grant is required',
+  PAYMENT_IN_PROGRESS: 'A payment of this order is in progress',
+  PROGRAM_ALREADY_PURCHASED: 'A programme of the order is already purchased',
+  PROGRAM_IN_OPEN_ORDER: 'A programme of the order is already in an open order',
+  PAYMENT_ATTEMPTS_EXHAUSTED: 'Too many failed payment attempts; try again later',
+  SUBMISSION_CONFIRMATION_REQUIRED:
+    'Confirm that you submitted the application on the official portal yourself',
+  ART9_CONSENT_REQUIRED: 'Explicit consent is required to upload a health document',
 };
 
 export function problemBody(error: ApiError, traceId: string): ProblemDetails {
@@ -74,6 +81,17 @@ export function problemBody(error: ApiError, traceId: string): ProblemDetails {
       : {
           new_totals: { ...error.extras.priceChange.newTotals },
           new_priced_sha256: error.extras.priceChange.newPricedSha256,
+        }),
+    ...(error.extras.purchaseConflicts === undefined
+      ? {}
+      : {
+          program_ids: [...new Set(error.extras.purchaseConflicts.map((c) => c.programId))],
+          conflicts: error.extras.purchaseConflicts.map((c) => ({
+            program_id: c.programId,
+            admission_season: c.admissionSeason,
+            state: c.state,
+            order_id: c.orderId,
+          })),
         }),
     trace_id: traceId,
   };

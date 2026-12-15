@@ -1,6 +1,7 @@
 import type {
   Attestation,
   AzVatRegime,
+  CampaignLabelKey,
   CartItem,
   CloseReason,
   CreditType,
@@ -13,6 +14,7 @@ import type {
 } from '@prometheus/contracts';
 import type { TxScope } from '@prometheus/db';
 import type { PricedCart, PricingFailure, PricingOutcome } from '../domain/cart-pricing.js';
+import type { HoldConflict, ProgramHold } from '../domain/purchase-holds.js';
 import type { RefundState } from '../domain/refund-state.js';
 
 export type { PricedCart, PricingFailure, PricingOutcome };
@@ -68,7 +70,8 @@ export type OpenOrderScope =
 export interface CommerceConfig {
   readonly catalog: PricingCatalog;
   readonly azVatRegime: AzVatRegime;
-  readonly foundingBetaEnabled: boolean;
+  /** `CAMPAIGNS_ENABLED`: the operator's campaign kill switch. */
+  readonly campaignsEnabled: boolean;
   readonly vatTin: Readonly<Partial<Record<'AZ' | 'KZ' | 'GE' | 'UZ' | 'UA', string>>>;
   readonly seasonCode: string;
   /** `https://pay.prometheusedu.eu` (share links: `${origin}/p/#${token}`). */
@@ -84,6 +87,14 @@ export interface QuoteRow {
   readonly expiresAt: Date;
 }
 
+/** What an order remembers of its campaign: which one, and the percent it was priced at. */
+export interface OrderCampaignRef {
+  readonly id: string;
+  readonly code: string;
+  readonly labelKey: CampaignLabelKey;
+  readonly pct: number;
+}
+
 export interface OrderView {
   readonly id: string;
   readonly orderRef: string;
@@ -92,7 +103,8 @@ export interface OrderView {
   readonly paidByRole: 'STUDENT' | 'PARENT' | null;
   readonly seasonCode: string;
   readonly catalogUsed: PricingCatalog;
-  readonly foundingBetaApplied: boolean;
+  /** The campaign the order was priced under, with its terms frozen at create (null: none). */
+  readonly campaign: OrderCampaignRef | null;
   readonly promoCode: string | null;
   readonly inputs: QuoteInputs;
   readonly pricedSha256: string;
@@ -173,10 +185,19 @@ export type NewOrderOutcome =
       readonly obligationId: string | null;
     }
   | { readonly kind: 'QUOTE_EXPIRED' }
+  /** ENG-T7 M-Q: a programme of the quote is already held by a paid order, or by an open order the new one does not replace (re-checked in the order's transaction after the buyer lock). */
+  | { readonly kind: 'PROGRAM_HELD'; readonly conflicts: readonly HoldConflict[] }
   /** The buyer is mid-deletion (U-2): no new order. */
   | { readonly kind: 'APPLICANT_GONE' }
   | { readonly kind: 'PRICE_CHANGED'; readonly cart: PricedCart }
   | { readonly kind: 'PRICING_FAILED'; readonly failure: PricingFailure };
+
+export interface ProgramFacts {
+  readonly programName: string;
+  readonly universityName: string;
+  /** The programme's official page (`wiki.program.official_program_url`). */
+  readonly sourceUrl: string;
+}
 
 export interface PayLinkView {
   readonly linkId: string;
@@ -209,6 +230,23 @@ export interface CreditHeadView {
   readonly expiresAt: Date;
 }
 
+/** A referral reward as the student's ledger shows it: ONE earned reward (the root of its credit chain), never the referee. */
+export interface ReferralRewardView {
+  readonly id: string;
+  readonly amountCents: bigint;
+  /** The status of the newest head of the chain (`PENDING_VEST` until the 72 h vest, then `AVAILABLE` ... `CONSUMED`; `CLAWED_BACK` after a refund). */
+  readonly status: string;
+  readonly seasonCode: string;
+  readonly earnedAt: Date;
+  readonly expiresAt: Date;
+}
+
+export interface ReferralLedgerView {
+  /** The student's own `PRM-XXXXXXXX` code, minted on their first paid order; `null` before it. */
+  readonly code: string | null;
+  readonly rewards: readonly ReferralRewardView[];
+}
+
 /** Orders, quotes, links and the checkout units of work (every multi-row write is one `commerceTx` under L0). */
 export interface OrderStore {
   readBuyer(applicantId: string): Promise<Buyer | undefined>;
@@ -222,12 +260,19 @@ export interface OrderStore {
   attachIntent(orderId: string, intentId: string, pricedSha256: string): Promise<boolean>;
   /** Enqueues (and returns the id of) the order's single `CLOSE_ORDER` obligation; `undefined` when not open. */
   requestClose(orderId: string, reason: CloseReason): Promise<string | undefined>;
+  /**
+   * The attempt number of the order's next PaymentIntent create: how many intents of this order were already
+   * written off through a `CANCEL_INTENT` obligation (a durable row). It feeds the create's idempotency key, so a restart re-derives the SAME key.
+   */
+  intentAttemptNo(orderId: string): Promise<number>;
   /** Enqueues `CANCEL_INTENT` for a PaymentIntent that must never be paid (an orphan of a failed attach). */
   enqueueCancelIntent(orderId: string, intentId: string): Promise<string>;
   findOrder(orderId: string): Promise<OrderView | undefined>;
   findOrderByIntent(intentId: string): Promise<OrderView | undefined>;
   openOrderIds(applicantId: string, scope?: OpenOrderScope): Promise<string[]>;
   findLink(tokenSha256: string): Promise<PayLinkView | undefined>;
+  /** Public Wiki names of programmes (PII-free): what the payer's lines show beside the ids. */
+  programFacts(programIds: readonly string[]): Promise<ReadonlyMap<string, ProgramFacts>>;
   /** The same link by its id (a read; the telemetry engine asks whether a nonce's link is still the live one). */
   findLinkById(linkId: string): Promise<PayLinkView | undefined>;
   /** T-REGEN: revokes the active link, inserts a fresh one and moves the order window (<= 3 revocations, <= 48 h). */
@@ -241,6 +286,8 @@ export interface OrderStore {
     payerEmail: string | null,
   ): Promise<PayCheckoutOutcome>;
   credits(applicantId: string): Promise<CreditHeadView[]>;
+  /** The student's referral code and the rewards it earned (newest first, bounded). */
+  referralLedger(applicantId: string): Promise<ReferralLedgerView>;
 }
 
 export type SwapOutcome =
@@ -382,4 +429,29 @@ export interface InviteMailPort {
     readonly language: Locale;
     readonly idempotencyKey: string;
   }): Promise<void>;
+}
+
+/** The newest parent link of an order, as a read (the token hash never leaves the store). */
+export interface OrderLinkRow {
+  readonly orderId: string;
+  readonly status: PayLinkView['status'];
+  readonly createdAt: Date;
+  readonly expiresAt: Date;
+}
+
+/** One `payment_intent.payment_failed` the vendor reported for a PaymentIntent of the applicant's orders. */
+export interface FailedConfirm {
+  readonly orderId: string;
+  readonly receivedAt: Date;
+}
+
+/** The student's read side (ENG-T7 M-Q): plain reads outside the L0 unit of work, always scoped by the applicant. */
+export interface OrderReadPort {
+  /** Every programme an open or paid order of the applicant keeps (`commerce.order_hold`). */
+  holds(applicantId: string): Promise<ProgramHold[]>;
+  /** All open orders (newest first) and the `settledLimit` most recent settled ones. */
+  listOrders(applicantId: string, settledLimit: number): Promise<OrderView[]>;
+  latestLinks(orderIds: readonly string[]): Promise<ReadonlyMap<string, OrderLinkRow>>;
+  /** Failed confirmations of the applicant's orders since `since` (oldest first). */
+  failedConfirms(applicantId: string, since: Date): Promise<FailedConfirm[]>;
 }

@@ -17,7 +17,15 @@
         "elevenlabs/**",
         "valkey/**",
         "sandbox/**",
-        "telegram/**"
+        "telegram/**",
+        "index.html",
+        "vite.config.ts",
+        "astro.config.mjs",
+        "csp/**",
+        "public/**",
+        "$TURBO_ROOT$/tsconfig.base.json",
+        "$TURBO_ROOT$/tsconfig.web.json",
+        "$TURBO_ROOT$/scripts/vite/**"
       ],
       "outputs": ["dist/**"]
     },
@@ -38,7 +46,16 @@
         "elevenlabs/**",
         "valkey/**",
         "sandbox/**",
-        "telegram/**"
+        "telegram/**",
+        "vite.config.ts",
+        "astro.config.mjs",
+        "specs/**",
+        "support/**",
+        "fitness/**",
+        "playwright.config.ts",
+        "$TURBO_ROOT$/tsconfig.base.json",
+        "$TURBO_ROOT$/tsconfig.web.json",
+        "$TURBO_ROOT$/scripts/**/*.d.mts"
       ]
     },
     "lint": {
@@ -56,7 +73,17 @@
         "elevenlabs/**",
         "valkey/**",
         "sandbox/**",
-        "telegram/**"
+        "telegram/**",
+        "vite.config.ts",
+        "astro.config.mjs",
+        "csp/**",
+        "specs/**",
+        "support/**",
+        "fitness/**",
+        "playwright.config.ts",
+        "$TURBO_ROOT$/eslint.config.js",
+        "$TURBO_ROOT$/eslint.web-rules.js",
+        "$TURBO_ROOT$/eslint.telegram-rules.js"
       ],
       "dependsOn": ["build"]
     }

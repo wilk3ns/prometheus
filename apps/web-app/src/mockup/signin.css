@@ -1,0 +1,1555 @@
+/* PORT (T7 M-B1, founder directive 2026-12-14/15): the founder's sign-in design, the landing mockup's preview & sign-in modal, for the
+   app.'s sign-in, magic-link and Profile Gate screens. Assembled from vault mockup/styles.css @ 48798e0, rule for rule and value for value
+   (only prettier-formatted), inside ONE `@scope (.pm-page)` so none of it reaches the portal (both sheets define .modal-head and
+   .modal-title): lines 6-54 (the landing's custom properties; `:root` becomes `:scope`, the only selector change), 78-113 (the base rules
+   the modal relies on: img/svg, button, a, headings, ul, :focus-visible), 211-266 (the shared .btn / .btn-dark / .btn-ember / .btn-full
+   / .btn-arrow rules the modal's CTAs are built from), 3312-3326 (.icon-close) and 3383-4445 (the modal block minus
+   its first two rules, .modal-backdrop and .modal-backdrop[hidden]: the page replaces the backdrop, and backdrop-filter is banned).
+   Plus the PORT ADAPTATIONS block at the end. tests/e2e-web/fitness/mockup-port.test.ts proves the assembly against the vault and pins
+   the off-token colours; stylelint exempts this directory from the raw-colour rules. */
+
+@scope (.pm-page) {
+  :scope {
+    /* Strict Prometheus Brand Book v2.0 Tokens (from brand/tokens.css) */
+    --bg-paper: #ffffff; /* Alabaster */
+    --bg-hero: #faf8f5; /* Parchment */
+    --ink-primary: #161412; /* Warm Charcoal */
+    --ink-muted: #57514a; /* Warm Stone */
+    --ember: #c94408; /* Accessible Ember CTA */
+    --ember-hover: #b03905; /* Hover Ember CTA */
+    --ember-bright: #f26522; /* Ember Vivid */
+    --torchlight: #ff8a3d; /* Dark-mode Torchlight accent */
+    --ember-tint: #fdf2eb; /* Subtle Ember Wash */
+    --blush: #f2eee8; /* Stone 100 tonal band (replaces Roleo pink) */
+    --cream-card: #f2eee8; /* Stone 100 flat cards */
+    --obsidian: #0b1120; /* Obsidian 950 */
+    --obsidian-900: #131929; /* Obsidian 900 */
+    --obsidian-800: #232b3e; /* Obsidian 800 hairline */
+    --bone: #f7f4ef; /* Dark-mode Warm Bone */
+    --dark-muted: #a9a49c; /* Dark-mode Warm Muted */
+    --espresso: #131929; /* Obsidian 900 (replaces Roleo maroon) */
+    --stone: #e5dfd6; /* Warm Hairline / Stone */
+    --divider: #e5dfd6; /* 1px Structural Hairline */
+    --divider-footer: #e5dfd6;
+    --mint-bg: #ecfdf5; /* Semantic Emerald 50 */
+    --mint-ink: #047857; /* Semantic Emerald 600 */
+    --photo-fallback: #e5dfd6;
+
+    /* Shadows — ONLY for floating UI bubbles/cards & modal */
+    --shadow-float: 0 18px 40px -16px rgba(11, 17, 32, 0.14), 0 4px 12px -4px rgba(11, 17, 32, 0.06);
+    --shadow-modal: 0 28px 64px -18px rgba(11, 17, 32, 0.36), 0 8px 20px -6px rgba(11, 17, 32, 0.14);
+
+    /* Layout */
+    --container-max: 1184px;
+    --footer-max: 1240px;
+    --gutter: 32px;
+    --band-pad: 96px;
+
+    /* Radii */
+    --radius-card: 12px;
+    --radius-bubble: 22px;
+    --radius-pill: 9999px;
+
+    /* Typography */
+    --font-sans:
+      'Plus Jakarta Sans', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    --font-cyrillic: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    --font-mono: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace;
+
+    /* Motion */
+    --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  img,
+  svg {
+    display: block;
+    max-width: 100%;
+  }
+
+  button,
+  input {
+    font: inherit;
+    color: inherit;
+  }
+
+  button {
+    background: none;
+    border: 0;
+    padding: 0;
+    cursor: pointer;
+  }
+
+  a {
+    color: inherit;
+    text-decoration: none;
+  }
+
+  h1,
+  h2,
+  h3,
+  p,
+  ul,
+  blockquote {
+    margin: 0;
+  }
+
+  ul {
+    padding: 0;
+    list-style: none;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--ember);
+    outline-offset: 3px;
+    border-radius: 6px;
+  }
+
+  /* Shared Buttons */
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 16px 32px;
+    border-radius: var(--radius-pill);
+    font-size: 16px;
+    font-weight: 700;
+    line-height: 1;
+    letter-spacing: -0.01em;
+    white-space: nowrap;
+    transition:
+      background-color 0.2s var(--ease),
+      transform 0.2s var(--ease);
+  }
+
+  .btn-sm {
+    padding: 11px 20px;
+    font-size: 14px;
+  }
+
+  .btn-full {
+    width: 100%;
+  }
+
+  .btn-ember {
+    background: var(--ember);
+    color: #ffffff;
+  }
+
+  .btn-ember:hover {
+    background: var(--ember-hover);
+    transform: translateY(-1px);
+  }
+
+  .btn-dark {
+    background: var(--ink-primary);
+    color: #ffffff;
+    padding: 16px 32px;
+    font-size: 16px;
+  }
+
+  .btn-dark:hover {
+    background: #2c2420;
+    transform: translateY(-1px);
+  }
+
+  .btn-arrow {
+    font-size: 1.05em;
+    line-height: 1;
+    transition: transform 0.2s var(--ease);
+  }
+
+  .btn:hover .btn-arrow {
+    transform: translate(2px, -2px);
+  }
+
+  .icon-close {
+    width: 36px;
+    height: 36px;
+    border-radius: 50%;
+    background: var(--bg-hero);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--ink-primary);
+    transition: background-color 0.2s var(--ease);
+  }
+
+  .icon-close:hover {
+    background: var(--blush);
+  }
+
+  .modal-card {
+    width: 100%;
+    max-width: 500px;
+    background: var(--bg-paper);
+    border-radius: 20px;
+    padding: 26px;
+    box-shadow: var(--shadow-modal);
+  }
+
+  .modal-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    margin-bottom: 22px;
+  }
+
+  .modal-title {
+    font-size: 22px;
+    font-weight: 800;
+    letter-spacing: -0.03em;
+    line-height: 1.15;
+    color: var(--ink-primary);
+    margin-bottom: 6px;
+  }
+
+  /* Flagship Preview & Sign-In Modal (.pm-*) */
+  .pm-card {
+    --ink-subtle: #7a736b;
+    max-width: 516px;
+    max-height: calc(100dvh - 32px);
+    overflow-y: auto;
+    padding: 26px 28px 28px;
+    background: var(--bg-paper);
+    border: 1px solid var(--divider);
+    border-radius: 20px;
+    box-shadow: var(--shadow-modal);
+    animation: pmCardEnter 220ms var(--ease) both;
+  }
+
+  .pm-card:focus {
+    outline: none;
+  }
+
+  @keyframes pmCardEnter {
+    from {
+      opacity: 0;
+      transform: translateY(10px) scale(0.985);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+  }
+
+  .pm-head {
+    margin-bottom: 18px;
+    gap: 12px;
+  }
+
+  .pm-head-left {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    min-height: 36px;
+  }
+
+  .pm-brand-mark {
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .pm-brand-mark[hidden] {
+    display: none;
+  }
+
+  .pm-wordmark-svg {
+    width: 126px;
+    height: auto;
+  }
+
+  .pm-mode-tabs {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 3px;
+    border-radius: var(--radius-pill);
+    background: var(--bg-hero);
+    border: 1px solid var(--divider);
+  }
+
+  .pm-mode-tabs[hidden] {
+    display: none;
+  }
+
+  .pm-mode-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 13px;
+    border-radius: var(--radius-pill);
+    font-size: 12.5px;
+    font-weight: 700;
+    line-height: 1;
+    color: var(--ink-muted);
+    background: transparent;
+    white-space: nowrap;
+    transition:
+      background-color 180ms var(--ease),
+      color 180ms var(--ease),
+      box-shadow 180ms var(--ease);
+  }
+
+  .pm-mode-tab:hover:not(.is-active) {
+    color: var(--ink-primary);
+  }
+
+  .pm-mode-tab.is-active {
+    background: var(--ink-primary);
+    color: #ffffff;
+    box-shadow: 0 1px 3px rgba(22, 20, 18, 0.16);
+  }
+
+  .pm-close {
+    flex-shrink: 0;
+    border: 1px solid transparent;
+    transition:
+      background-color 160ms var(--ease),
+      border-color 160ms var(--ease),
+      color 160ms var(--ease);
+  }
+
+  .pm-close:hover {
+    background: var(--cream-card);
+    border-color: var(--divider);
+  }
+
+  /* Segmented 4-Step Progress Rail + Mono Counter */
+  .pm-progress {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 20px;
+  }
+
+  .pm-progress[hidden] {
+    display: none;
+  }
+
+  .pm-progress-segments {
+    flex: 1;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .pm-seg {
+    height: 3px;
+    border-radius: 3px;
+    background: var(--divider);
+    transition: background-color 220ms var(--ease);
+  }
+
+  .pm-seg.is-done {
+    background: var(--ink-primary);
+  }
+
+  .pm-seg.is-current {
+    background: var(--ember);
+  }
+
+  .pm-seg.is-complete {
+    background: var(--mint-ink);
+  }
+
+  .pm-step-counter {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.06em;
+    color: var(--ink-subtle);
+    white-space: nowrap;
+  }
+
+  .pm-step-counter.is-complete {
+    color: var(--mint-ink);
+  }
+
+  /* Body & Step Header Chrome */
+  .pm-body {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .pm-mode-pill {
+    display: inline-flex;
+    align-items: center;
+    align-self: flex-start;
+    gap: 7px;
+    padding: 5px 11px;
+    margin-bottom: 14px;
+    border-radius: var(--radius-pill);
+    background: var(--bg-hero);
+    border: 1px solid var(--divider);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.03em;
+    color: var(--ink-muted);
+  }
+
+  .pm-mode-pill[hidden] {
+    display: none;
+  }
+
+  .pm-mode-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--mint-ink);
+    box-shadow: 0 0 0 3px rgba(4, 120, 87, 0.14);
+    flex-shrink: 0;
+  }
+
+  .pm-selected-crumb {
+    display: inline-flex;
+    align-items: center;
+    align-self: flex-start;
+    gap: 6px;
+    padding: 4px 10px;
+    margin-bottom: 12px;
+    border-radius: var(--radius-pill);
+    background: var(--cream-card);
+    border: 1px solid var(--divider);
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--ink-primary);
+  }
+
+  .pm-selected-crumb[hidden] {
+    display: none;
+  }
+
+  .pm-login-emblem {
+    width: 44px;
+    height: 44px;
+    border-radius: 12px;
+    background: var(--obsidian);
+    border: 1px solid var(--obsidian-800);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    margin-bottom: 14px;
+    box-shadow: 0 8px 20px -8px rgba(11, 17, 32, 0.36);
+  }
+
+  .pm-login-emblem[hidden] {
+    display: none;
+  }
+
+  .pm-heading-block {
+    margin-bottom: 18px;
+  }
+
+  .pm-title {
+    font-size: 23px;
+    font-weight: 800;
+    letter-spacing: -0.03em;
+    line-height: 1.16;
+    color: var(--ink-primary);
+    margin-bottom: 6px;
+  }
+
+  .pm-subtitle {
+    font-size: 14px;
+    line-height: 1.5;
+    color: var(--ink-muted);
+  }
+
+  /* Steps 1 & 2 — Tactile Academic Choice Cards */
+  .pm-options-wrap[hidden] {
+    display: none;
+  }
+
+  .pm-options {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .pm-option {
+    width: 100%;
+    text-align: left;
+    padding: 15px 16px;
+    border-radius: var(--radius-card);
+    background: var(--bg-hero);
+    border: 1px solid var(--divider);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    transition:
+      background-color 180ms var(--ease),
+      border-color 180ms var(--ease),
+      transform 180ms var(--ease),
+      box-shadow 180ms var(--ease);
+  }
+
+  .pm-option:hover {
+    background: var(--bg-paper);
+    border-color: rgba(22, 20, 18, 0.28);
+    box-shadow: 0 6px 18px -10px rgba(22, 20, 18, 0.16);
+    transform: translateY(-1px);
+  }
+
+  .pm-option:active {
+    transform: translateY(0);
+  }
+
+  .pm-option-left {
+    display: flex;
+    align-items: center;
+    gap: 13px;
+    min-width: 0;
+  }
+
+  .pm-option-icon {
+    width: 38px;
+    height: 38px;
+    border-radius: 10px;
+    background: var(--bg-paper);
+    border: 1px solid var(--divider);
+    color: var(--ink-primary);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    transition:
+      background-color 180ms var(--ease),
+      border-color 180ms var(--ease),
+      color 180ms var(--ease);
+  }
+
+  .pm-option:hover .pm-option-icon {
+    background: var(--ember-tint);
+    border-color: rgba(201, 68, 8, 0.26);
+    color: var(--ember);
+  }
+
+  .pm-option-copy {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .pm-option-main {
+    font-size: 15px;
+    font-weight: 700;
+    line-height: 1.3;
+    color: var(--ink-primary);
+  }
+
+  .pm-option-sub {
+    font-size: 12.5px;
+    font-weight: 500;
+    line-height: 1.42;
+    color: var(--ink-muted);
+    margin-top: 2px;
+  }
+
+  .pm-option-arrow {
+    font-size: 16px;
+    font-weight: 700;
+    color: var(--ink-subtle);
+    flex-shrink: 0;
+    transition:
+      transform 180ms var(--ease),
+      color 180ms var(--ease);
+  }
+
+  .pm-option:hover .pm-option-arrow {
+    color: var(--ember);
+    transform: translateX(3px);
+  }
+
+  /* Step 3 — Flat Hairline-Divided Verified Shortlist (Single-Layer Parchment) */
+  .pm-results[hidden] {
+    display: none;
+  }
+
+  .pm-match-list {
+    background: var(--bg-hero);
+    border: 1px solid var(--divider);
+    border-radius: 14px;
+    padding: 4px 16px;
+    margin-bottom: 18px;
+  }
+
+  .pm-match-row {
+    padding-block: 13px;
+    border-bottom: 1px solid var(--divider);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .pm-match-row:last-child {
+    border-bottom: 0;
+  }
+
+  .pm-match-left {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+  }
+
+  .pm-uni-badge {
+    width: 38px;
+    height: 38px;
+    border-radius: 10px;
+    background: var(--bg-paper);
+    border: 1px solid var(--divider);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 5px;
+    flex-shrink: 0;
+  }
+
+  .pm-uni-logo {
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: contain;
+    filter: grayscale(100%) contrast(1.22);
+    mix-blend-mode: multiply;
+    opacity: 0.9;
+  }
+
+  .pm-match-copy {
+    min-width: 0;
+  }
+
+  .pm-match-uni {
+    font-size: 14.5px;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+    line-height: 1.25;
+    color: var(--ink-primary);
+  }
+
+  .pm-match-meta {
+    font-size: 12.5px;
+    line-height: 1.4;
+    color: var(--ink-muted);
+    margin-top: 2px;
+  }
+
+  .pm-match-fee {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    background: var(--mint-bg);
+    color: var(--mint-ink);
+    border: 1px solid rgba(4, 120, 87, 0.16);
+    padding: 4px 9px;
+    border-radius: var(--radius-pill);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .pm-actions {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .pm-step3-cta {
+    min-height: 50px;
+    padding: 14px 24px;
+    font-size: 15px;
+  }
+
+  .pm-btn-arrow {
+    display: inline-block;
+    transition: transform 180ms var(--ease);
+  }
+
+  .pm-step3-cta:hover .pm-btn-arrow {
+    transform: translateX(3px);
+  }
+
+  /* Utility & Navigation Text Links */
+  .pm-utility-row {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    margin-top: 14px;
+  }
+
+  .pm-utility-row[hidden] {
+    display: none;
+  }
+
+  .pm-utility-split {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding-top: 2px;
+  }
+
+  .pm-text-btn {
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--ink-muted);
+    padding: 6px 4px;
+    border-radius: 6px;
+    transition: color 160ms var(--ease);
+  }
+
+  .pm-text-btn:hover {
+    color: var(--ink-primary);
+  }
+
+  /* Step 4 — Flagship Google & Apple Sign-In */
+  .pm-auth {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  .pm-auth[hidden] {
+    display: none;
+  }
+
+  .pm-context-card {
+    padding: 13px 15px;
+    border-radius: var(--radius-card);
+    background: var(--bg-hero);
+    border: 1px solid var(--divider);
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+
+  .pm-context-card[hidden] {
+    display: none;
+  }
+
+  .pm-context-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .pm-verified-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12.5px;
+    font-weight: 700;
+    color: var(--mint-ink);
+  }
+
+  .pm-context-mode {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--ink-subtle);
+    background: var(--bg-paper);
+    border: 1px solid var(--divider);
+    padding: 3px 8px;
+    border-radius: var(--radius-pill);
+  }
+
+  .pm-context-unis {
+    font-size: 12.5px;
+    font-weight: 500;
+    line-height: 1.4;
+    color: var(--ink-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .pm-oauth-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .pm-oauth-btn {
+    position: relative;
+    width: 100%;
+    min-height: 52px;
+    padding: 13px 20px;
+    border-radius: var(--radius-card);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 11px;
+    font-size: 15px;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    line-height: 1.2;
+    transition:
+      background-color 180ms var(--ease),
+      border-color 180ms var(--ease),
+      transform 160ms var(--ease),
+      box-shadow 180ms var(--ease),
+      opacity 160ms var(--ease);
+  }
+
+  .pm-oauth-btn:disabled {
+    cursor: wait;
+    transform: none;
+  }
+
+  .pm-oauth-btn:disabled:not(.is-loading) {
+    opacity: 0.52;
+  }
+
+  .pm-oauth-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    flex-shrink: 0;
+  }
+
+  .pm-oauth-icon-apple svg {
+    transform: translateY(-1px);
+  }
+
+  .pm-oauth-spinner {
+    display: none;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    border: 2px solid currentColor;
+    border-right-color: transparent;
+    flex-shrink: 0;
+    animation: pmSpin 650ms linear infinite;
+  }
+
+  .pm-oauth-btn.is-loading .pm-oauth-icon {
+    display: none;
+  }
+
+  .pm-oauth-btn.is-loading .pm-oauth-spinner {
+    display: inline-block;
+  }
+
+  @keyframes pmSpin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  .pm-oauth-google {
+    background: var(--bg-paper);
+    color: var(--ink-primary);
+    border: 1.5px solid #d9d2c7;
+    box-shadow: 0 1px 2px rgba(22, 20, 18, 0.06);
+  }
+
+  .pm-oauth-google:hover:not(:disabled) {
+    background: var(--bg-hero);
+    border-color: rgba(22, 20, 18, 0.34);
+    box-shadow: 0 6px 16px -10px rgba(22, 20, 18, 0.2);
+    transform: translateY(-1px);
+  }
+
+  .pm-oauth-google:active:not(:disabled) {
+    transform: translateY(0);
+    background: var(--cream-card);
+  }
+
+  .pm-oauth-apple {
+    background: var(--ink-primary);
+    color: #ffffff;
+    border: 1.5px solid var(--ink-primary);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.09),
+      0 2px 6px rgba(22, 20, 18, 0.14);
+  }
+
+  .pm-oauth-apple:hover:not(:disabled) {
+    background: #282421;
+    border-color: #282421;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.12),
+      0 8px 18px -10px rgba(22, 20, 18, 0.42);
+    transform: translateY(-1px);
+  }
+
+  .pm-oauth-apple:active:not(:disabled) {
+    transform: translateY(0);
+    background: #161412;
+  }
+
+  .pm-privacy {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1.45;
+    color: var(--ink-subtle);
+    text-align: center;
+  }
+
+  .pm-privacy svg {
+    flex-shrink: 0;
+    opacity: 0.85;
+  }
+
+  .pm-auth-foot {
+    padding-top: 12px;
+    border-top: 1px solid var(--divider);
+    display: flex;
+    justify-content: center;
+  }
+
+  /* Step 5 — Post-Sign-In Authenticated Launch State */
+  .pm-ready {
+    display: flex;
+    flex-direction: column;
+    gap: 13px;
+  }
+
+  .pm-ready[hidden] {
+    display: none;
+  }
+
+  .pm-account-card {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 14px;
+    border-radius: var(--radius-card);
+    background: var(--bg-hero);
+    border: 1px solid var(--divider);
+  }
+
+  .pm-account-left {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    min-width: 0;
+  }
+
+  .pm-avatar {
+    width: 36px;
+    height: 36px;
+    border-radius: 50%;
+    background: var(--obsidian);
+    color: var(--bone);
+    font-size: 12.5px;
+    font-weight: 800;
+    letter-spacing: 0.02em;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .pm-account-info {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    gap: 2px;
+  }
+
+  .pm-account-name-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 8px;
+  }
+
+  .pm-account-name {
+    font-size: 14px;
+    font-weight: 800;
+    line-height: 1.2;
+    color: var(--ink-primary);
+  }
+
+  .pm-account-verified {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px;
+    border-radius: var(--radius-pill);
+    background: var(--mint-bg);
+    color: var(--mint-ink);
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1.3;
+    white-space: nowrap;
+  }
+
+  .pm-verified-dot {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--mint-ink);
+    flex-shrink: 0;
+  }
+
+  .pm-account-email {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--ink-subtle);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .pm-switch-btn {
+    font-size: 12.5px;
+    font-weight: 700;
+    color: var(--ink-muted);
+    padding: 6px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--divider);
+    background: var(--bg-paper);
+    white-space: nowrap;
+    flex-shrink: 0;
+    transition:
+      color 160ms var(--ease),
+      border-color 160ms var(--ease),
+      background-color 160ms var(--ease);
+  }
+
+  .pm-switch-btn:hover {
+    color: var(--ink-primary);
+    border-color: rgba(22, 20, 18, 0.28);
+  }
+
+  /* Saved Shortlist Emerald Confirmation Strip */
+  .pm-saved-strip {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 11px 14px;
+    border-radius: var(--radius-card);
+    background: var(--mint-bg);
+    border: 1px solid rgba(4, 120, 87, 0.18);
+    color: var(--mint-ink);
+  }
+
+  .pm-saved-icon {
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: rgba(4, 120, 87, 0.12);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    margin-top: 1px;
+  }
+
+  .pm-saved-copy {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    gap: 2px;
+  }
+
+  .pm-saved-title {
+    font-size: 13px;
+    font-weight: 800;
+    line-height: 1.3;
+  }
+
+  .pm-saved-unis {
+    font-size: 12px;
+    font-weight: 500;
+    color: rgba(4, 120, 87, 0.85);
+    line-height: 1.35;
+  }
+
+  .pm-saved-unis:empty {
+    display: none;
+  }
+
+  /* Obsidian Live Readiness Console */
+  .pm-ready-console {
+    position: relative;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 15px 16px;
+    border-radius: 14px;
+    background: var(--obsidian);
+    border: 1px solid var(--obsidian-800);
+    color: var(--bone);
+  }
+
+  .pm-ready-console::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: 10%;
+    right: 10%;
+    height: 1px;
+    background: linear-gradient(90deg, transparent, rgba(255, 138, 61, 0.55), transparent);
+    pointer-events: none;
+  }
+
+  .pm-console-orb {
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    background: radial-gradient(circle at 36% 30%, #ff8a3d 0%, #f26522 50%, #c94408 100%);
+    box-shadow:
+      0 0 22px rgba(242, 101, 34, 0.44),
+      inset 0 1px 1px rgba(255, 242, 226, 0.45);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 2.5px;
+    flex-shrink: 0;
+  }
+
+  .pm-console-orb[hidden] {
+    display: none;
+  }
+
+  .pm-eq-bar {
+    width: 2.5px;
+    height: 10px;
+    border-radius: 3px;
+    background: #fff2e2;
+    animation: pmEqPulse 1.05s ease-in-out infinite;
+  }
+
+  .pm-eq-bar:nth-child(2) {
+    animation-delay: 0.14s;
+    height: 16px;
+  }
+  .pm-eq-bar:nth-child(3) {
+    animation-delay: 0.28s;
+    height: 13px;
+  }
+  .pm-eq-bar:nth-child(4) {
+    animation-delay: 0.42s;
+    height: 8px;
+  }
+
+  @keyframes pmEqPulse {
+    0%,
+    100% {
+      transform: scaleY(0.5);
+      opacity: 0.78;
+    }
+    50% {
+      transform: scaleY(1.12);
+      opacity: 1;
+    }
+  }
+
+  .pm-console-chat-icon {
+    width: 40px;
+    height: 40px;
+    border-radius: 11px;
+    background: var(--obsidian-900);
+    border: 1px solid var(--obsidian-800);
+    color: var(--torchlight);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .pm-console-chat-icon[hidden] {
+    display: none;
+  }
+
+  .pm-console-copy {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .pm-console-kicker {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    color: var(--torchlight);
+    text-transform: uppercase;
+  }
+
+  .pm-live-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #34d399;
+    box-shadow: 0 0 8px rgba(52, 211, 153, 0.7);
+    flex-shrink: 0;
+  }
+
+  .pm-console-sub {
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 1.4;
+    color: rgba(247, 244, 239, 0.86);
+  }
+
+  /* Primary Accessible Ember CTA — ONLY rendered post-sign-in */
+  .pm-launch-cta {
+    min-height: 54px;
+    padding: 15px 26px;
+    font-size: 15.5px;
+    margin-top: 2px;
+    box-shadow: 0 12px 28px -10px rgba(201, 68, 8, 0.5);
+  }
+
+  .pm-launch-cta:hover:not(:disabled) {
+    box-shadow: 0 16px 34px -10px rgba(201, 68, 8, 0.62);
+  }
+
+  .pm-launch-cta:disabled {
+    opacity: 0.82;
+    cursor: wait;
+    transform: none;
+  }
+
+  .pm-live-banner {
+    padding: 12px 14px;
+    border-radius: var(--radius-card);
+    background: var(--bg-hero);
+    border: 1px solid rgba(4, 120, 87, 0.28);
+    color: var(--mint-ink);
+    font-size: 13px;
+    font-weight: 700;
+    line-height: 1.48;
+    text-align: center;
+  }
+
+  .pm-live-banner[hidden] {
+    display: none;
+  }
+
+  .pm-ready-foot {
+    margin-top: 0;
+  }
+
+  @media (max-width: 480px) {
+    .modal-backdrop {
+      padding: 12px;
+    }
+
+    .pm-card {
+      padding: 20px 18px 22px;
+      border-radius: 18px;
+    }
+
+    .pm-mode-tab {
+      padding: 7px 10px;
+      font-size: 12px;
+    }
+
+    .pm-title {
+      font-size: 20px;
+    }
+
+    .pm-option {
+      padding: 13px 14px;
+      gap: 10px;
+    }
+
+    .pm-match-list {
+      padding: 2px 13px;
+    }
+
+    .pm-match-row {
+      align-items: flex-start;
+    }
+
+    .pm-account-card {
+      padding: 11px 12px;
+    }
+
+    .pm-ready-console {
+      padding: 13px 14px;
+      gap: 12px;
+    }
+  }
+}
+
+/* ==========================================================================
+   PORT ADAPTATIONS (T7 M-B1) — each rule exists only because of an allowed change, named in its comment
+   ========================================================================== */
+@scope (.pm-page) {
+  /* a page, not a modal over the landing: the backdrop's geometry (mockup .modal-backdrop) on the portal's own Obsidian ground,
+     scrolling inside itself (the portal sheet locks body scroll); no backdrop-filter (banned, ENG-T7 1.1) */
+  :scope {
+    position: fixed;
+    inset: 0;
+    z-index: 80;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    overflow-y: auto;
+    background: var(--color-obsidian-950);
+  }
+
+  /* the portal sheet's .modal-title adds margin-top: 4px; on the landing the h-reset kept it 0 */
+  .modal-title {
+    margin-top: 0;
+  }
+
+  /* i18n: the mode-tab pill carries the language choice; the head holds brand, tabs and close in one row down to 320 px */
+  .pm-head .pm-mode-tab {
+    padding: 7px 11px;
+  }
+
+  /* the brand mark is a link home (the mockup's mark is a bare div) */
+  a.pm-brand-mark:focus-visible {
+    border-radius: 6px;
+  }
+
+  /* ---- studio-designed in the card's own language (screens the mockup does not draw: e-mail code, Profile Gate) ---- */
+
+  /* "or" between the providers and the e-mail form: the card's hairline, the privacy note's type */
+  .pm-or {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--ink-subtle);
+  }
+
+  .pm-or::before,
+  .pm-or::after {
+    content: '';
+    flex: 1;
+    height: 1px;
+    background: var(--divider);
+  }
+
+  .pm-email-form,
+  .pm-field {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .pm-email-form > .pm-step3-cta {
+    margin-top: 6px;
+  }
+
+  /* label: the context card's mono-free 12.5 px / 700 muted line */
+  .pm-field-label {
+    font-size: 12.5px;
+    font-weight: 700;
+    line-height: 1.3;
+    color: var(--ink-muted);
+  }
+
+  /* input: the Google button's frame (52 px, card radius, 1.5 px hairline) on Parchment, Alabaster when focused */
+  .pm-input {
+    width: 100%;
+    min-height: 52px;
+    padding: 13px 16px;
+    border-radius: var(--radius-card);
+    border: 1.5px solid var(--divider);
+    background: var(--bg-hero);
+    color: var(--ink-primary);
+    font-size: 15px;
+    font-weight: 600;
+    line-height: 1.3;
+    transition:
+      border-color 160ms var(--ease),
+      background-color 160ms var(--ease);
+  }
+
+  .pm-input::placeholder {
+    color: var(--ink-subtle);
+    font-weight: 500;
+  }
+
+  .pm-input:hover {
+    border-color: rgba(22, 20, 18, 0.28);
+  }
+
+  .pm-input:focus {
+    background: var(--bg-paper);
+    border-color: var(--ink-primary);
+  }
+
+  .pm-input[aria-invalid='true'] {
+    border-color: var(--color-crimson-600);
+  }
+
+  .pm-input-code {
+    font-family: var(--font-mono);
+    font-size: 20px;
+    font-weight: 700;
+    letter-spacing: 0.32em;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .pm-select {
+    appearance: auto;
+    cursor: pointer;
+  }
+
+  .pm-field-error {
+    font-size: 12.5px;
+    font-weight: 600;
+    line-height: 1.4;
+    color: var(--color-crimson-600);
+  }
+
+  /* a failure the card cannot fix by itself: the saved-strip's geometry in Crimson */
+  .pm-error {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 11px 14px;
+    border-radius: var(--radius-card);
+    background: var(--color-crimson-50);
+    color: var(--color-crimson-600);
+    font-size: 13px;
+    line-height: 1.45;
+  }
+
+  .pm-error strong {
+    font-weight: 800;
+  }
+
+  /* the <18 notice (COPY-U1, verbatim): the saved-strip's geometry in Amber */
+  .pm-notice {
+    padding: 11px 14px;
+    border-radius: var(--radius-card);
+    background: var(--color-amber-50);
+    color: var(--color-amber-700);
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.48;
+  }
+
+  .pm-vendor-host:empty {
+    display: none;
+  }
+
+  .pm-consents {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  /* the ConsentCheckbox label on the card's text scale (the option-card 14-15 px body, Warm Charcoal) */
+  .pm-consents label {
+    font-size: 14px;
+    line-height: 1.5;
+    color: var(--ink-primary);
+  }
+
+  /* brand, language tabs and close: the tabs sit with the close at the right, as the mockup's mode tabs sit with the brand */
+  .pm-head-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .pm-optional {
+    margin-top: 6px;
+  }
+
+  .pm-consent-links {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 4px 14px;
+    font-size: 12.5px;
+    font-weight: 700;
+  }
+
+  .pm-consent-links a {
+    color: var(--ink-primary);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  /* the Profile Gate has three steps, the mockup's rail four */
+  .pm-progress-segments[data-steps='3'] {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .pm-title:focus {
+    outline: none;
+  }
+
+  .pm-text-btn:disabled {
+    cursor: default;
+    opacity: 0.6;
+  }
+
+  .btn:disabled {
+    cursor: wait;
+    opacity: 0.82;
+    transform: none;
+  }
+
+  /* long az/ru CTA labels wrap inside the card instead of overflowing it (the landing's .btn never wraps) */
+  .pm-step3-cta,
+  .pm-launch-cta {
+    white-space: normal;
+    text-align: center;
+    line-height: 1.25;
+  }
+
+  /* LOCAL STACK ONLY: the mock-oidc stand-in (adapters/local) */
+  .pm-local-oidc {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 13px 15px;
+    border-radius: var(--radius-card);
+    background: var(--bg-hero);
+    border: 1px dashed var(--divider);
+  }
+
+  .pm-local-nonce {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    word-break: break-all;
+    color: var(--ink-muted);
+  }
+
+  .pm-local-token {
+    min-height: 0;
+    font-family: var(--font-mono);
+    font-size: 11px;
+  }
+
+  @media (max-width: 480px) {
+    .pm-head {
+      gap: 8px;
+    }
+
+    .pm-head .pm-mode-tab {
+      padding: 7px 9px;
+    }
+
+    .pm-wordmark-svg {
+      width: 104px;
+    }
+  }
+}

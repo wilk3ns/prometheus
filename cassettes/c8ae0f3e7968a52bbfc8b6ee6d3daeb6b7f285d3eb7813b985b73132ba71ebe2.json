@@ -1,0 +1,17 @@
+{
+  "key": "c8ae0f3e7968a52bbfc8b6ee6d3daeb6b7f285d3eb7813b985b73132ba71ebe2",
+  "material": {
+    "route": "RTE-essay.review",
+    "promptHash": "c78b164834c87c0e899878d846d52fe74edccb030f31357738d760b48f25008b",
+    "tier": "gg.flash",
+    "excludeFamily": null,
+    "inputHash": "e735430e88c7b047cf4af8ffa3cc9e267ac78a3f45ef4afeb67acfae47515818"
+  },
+  "note": "journey essay.review: Electrical Engineering (2027-FALL)",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"comments\":[{\"start\":0,\"end\":24,\"quote\":\"I am applying to study c\",\"category\":\"SPECIFICITY\",\"comment\":\"Which network did you build first, and what did it connect?\"}],\"overall\":[\"A concrete opening.\"]}",
+    "inputTokens": 900,
+    "outputTokens": 420
+  }
+}

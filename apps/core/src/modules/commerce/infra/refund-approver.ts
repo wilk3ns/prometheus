@@ -7,6 +7,7 @@ import type { ObligationWriter } from './obligation-store.js';
 const REFUSALS = {
   REFUND_APPROVER_ROLE: 'ROLE',
   REFUND_APPROVAL_CAP_EXCEEDED: 'CAP_EXCEEDED',
+  REFUND_APPROVER_IS_CREATOR: 'IS_CREATOR',
   REFUND_APPROVAL_STEP_UP_MISSING: 'STEP_UP_MISSING',
 } as const;
 type RefusalCode = (typeof REFUSALS)[keyof typeof REFUSALS];
@@ -162,7 +163,7 @@ export class KyselyRefundApprover {
   private async closeTickets(tx: TxScope, requestId: string): Promise<void> {
     const trx = toKysely(tx);
     const scope = asTxScope(trx);
-    for (const kind of ['refund-approval', 'refund-overdue', 'refund-stale20'] as const)
+    for (const kind of ['refund-approval', 'refund-sla40', 'refund-overdue', 'refund-stale20'] as const)
       await this.incidents.resolveIn(scope, incidentKey(kind, requestId), 'REFUND_APPROVED');
     const owner = await sql<{ applicant_id: string; still_waiting: boolean }>`
       SELECT o.applicant_id,

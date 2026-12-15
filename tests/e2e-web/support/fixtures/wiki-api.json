@@ -1,0 +1,1968 @@
+{
+  "/api/v1/wiki/countries": {
+    "status": 200,
+    "cacheControl": "public, max-age=300, stale-while-revalidate=600",
+    "body": {
+      "countries": [
+        {
+          "iso2": "IT",
+          "season": "2027-FALL",
+          "citations": [
+            {
+              "field_path": "rules_payload_json.national_pre_enrollment_portal",
+              "source_url": "https://www.polimi.it/en/prospective-students/how-to-apply/after-admission/apply-for-a-student-visa",
+              "retrieved_at": "2026-11-26T16:18:00Z"
+            },
+            {
+              "field_path": "rules_payload_json.student_work_rights_non_eu",
+              "source_url": "https://www.polimi.it/en/prospective-students/how-to-apply/on-arrival-information/residence-permit",
+              "retrieved_at": "2026-11-26T16:18:00Z"
+            }
+          ],
+          "verified_at": "2026-12-13T21:44:26.886Z",
+          "universities_count": 1,
+          "programs_count": 1
+        },
+        {
+          "iso2": "PL",
+          "season": "2027-FALL",
+          "citations": [
+            {
+              "field_path": "rules_payload_json.national_admission_reform_2025",
+              "source_url": "https://www.students.pw.edu.pl/index.php/How-to-Apply/Admission-to-B.Sc",
+              "retrieved_at": "2026-11-26T18:40:00Z"
+            }
+          ],
+          "verified_at": "2026-12-13T21:44:28.944Z",
+          "universities_count": 1,
+          "programs_count": 6
+        }
+      ]
+    }
+  },
+  "/api/v1/wiki/universities?limit=100": {
+    "status": 200,
+    "cacheControl": "public, max-age=300, stale-while-revalidate=600",
+    "body": {
+      "universities": [
+        {
+          "key": "polimi",
+          "slug": "politecnico-di-milano",
+          "name_en": "Politecnico di Milano",
+          "name_local": null,
+          "display_names": {},
+          "country_iso2": "IT",
+          "city_name": "Milan",
+          "institution_type": "PUBLIC",
+          "official_domain": "polimi.it",
+          "programs_count": 1,
+          "verified_at": "2026-12-13T21:44:26.904Z"
+        },
+        {
+          "key": "wut",
+          "slug": "warsaw-university-of-technology",
+          "name_en": "Warsaw University of Technology",
+          "name_local": "Politechnika Warszawska",
+          "display_names": {},
+          "country_iso2": "PL",
+          "city_name": "Warsaw",
+          "institution_type": "PUBLIC",
+          "official_domain": "pw.edu.pl",
+          "programs_count": 6,
+          "verified_at": "2026-12-13T21:44:28.963Z"
+        }
+      ],
+      "next_after": null
+    }
+  },
+  "/api/v1/wiki/program-index?limit=1000": {
+    "status": 200,
+    "cacheControl": "public, max-age=300, stale-while-revalidate=600",
+    "body": {
+      "programs": [
+        {
+          "key": "polimi:msc-cse",
+          "slug": "polimi-msc-cse",
+          "university_key": "polimi",
+          "university_slug": "politecnico-di-milano",
+          "verified_at": "2026-12-13T21:44:26.915Z"
+        },
+        {
+          "key": "wut:bsc-aerospace-eng",
+          "slug": "wut-bsc-aerospace-eng",
+          "university_key": "wut",
+          "university_slug": "warsaw-university-of-technology",
+          "verified_at": "2026-12-13T21:44:28.991Z"
+        },
+        {
+          "key": "wut:bsc-cs-information-systems-mini",
+          "slug": "wut-bsc-cs-information-systems-mini",
+          "university_key": "wut",
+          "university_slug": "warsaw-university-of-technology",
+          "verified_at": "2026-12-13T21:44:29.015Z"
+        },
+        {
+          "key": "wut:bsc-cs-networks",
+          "slug": "wut-bsc-cs-networks",
+          "university_key": "wut",
+          "university_slug": "warsaw-university-of-technology",
+          "verified_at": "2026-12-13T21:44:28.976Z"
+        },
+        {
+          "key": "wut:bsc-electrical-eng",
+          "slug": "wut-bsc-electrical-eng",
+          "university_key": "wut",
+          "university_slug": "warsaw-university-of-technology",
+          "verified_at": "2026-12-13T21:44:29.010Z"
+        },
+        {
+          "key": "wut:bsc-environmental-eng",
+          "slug": "wut-bsc-environmental-eng",
+          "university_key": "wut",
+          "university_slug": "warsaw-university-of-technology",
+          "verified_at": "2026-12-13T21:44:28.997Z"
+        },
+        {
+          "key": "wut:bsc-mechatronics",
+          "slug": "wut-bsc-mechatronics",
+          "university_key": "wut",
+          "university_slug": "warsaw-university-of-technology",
+          "verified_at": "2026-12-13T21:44:29.004Z"
+        }
+      ],
+      "next_after": null
+    }
+  },
+  "/api/v1/wiki/universities?limit=100&country=IT": {
+    "status": 200,
+    "cacheControl": "public, max-age=300, stale-while-revalidate=600",
+    "body": {
+      "universities": [
+        {
+          "key": "polimi",
+          "slug": "politecnico-di-milano",
+          "name_en": "Politecnico di Milano",
+          "name_local": null,
+          "display_names": {},
+          "country_iso2": "IT",
+          "city_name": "Milan",
+          "institution_type": "PUBLIC",
+          "official_domain": "polimi.it",
+          "programs_count": 1,
+          "verified_at": "2026-12-13T21:44:26.904Z"
+        }
+      ],
+      "next_after": null
+    }
+  },
+  "/api/v1/wiki/universities?limit=100&country=PL": {
+    "status": 200,
+    "cacheControl": "public, max-age=300, stale-while-revalidate=600",
+    "body": {
+      "universities": [
+        {
+          "key": "wut",
+          "slug": "warsaw-university-of-technology",
+          "name_en": "Warsaw University of Technology",
+          "name_local": "Politechnika Warszawska",
+          "display_names": {},
+          "country_iso2": "PL",
+          "city_name": "Warsaw",
+          "institution_type": "PUBLIC",
+          "official_domain": "pw.edu.pl",
+          "programs_count": 6,
+          "verified_at": "2026-12-13T21:44:28.963Z"
+        }
+      ],
+      "next_after": null
+    }
+  },
+  "/api/v1/wiki/universities/politecnico-di-milano": {
+    "status": 200,
+    "cacheControl": "public, max-age=300, stale-while-revalidate=600",
+    "body": {
+      "key": "polimi",
+      "slug": "politecnico-di-milano",
+      "name_en": "Politecnico di Milano",
+      "name_local": null,
+      "display_names": {},
+      "country_iso2": "IT",
+      "city_name": "Milan",
+      "institution_type": "PUBLIC",
+      "official_domain": "polimi.it",
+      "programs_count": 1,
+      "verified_at": "2026-12-13T21:44:26.904Z",
+      "city": {
+        "key": "IT-MILAN",
+        "name": "Milan",
+        "monthly_living_min_eur": 682,
+        "monthly_living_max_eur": 1152
+      },
+      "housing": [
+        {
+          "rates_season": "2026-2027",
+          "official_info_url": "https://www.residenze.polimi.it/en/",
+          "monthly_min_eur": null,
+          "monthly_max_eur": null,
+          "total_places": 2131,
+          "citations": [
+            {
+              "field_path": "non_refundable_on_visa_denial",
+              "source_url": "https://www.residenze.polimi.it/en/full-rate-accomodation/",
+              "retrieved_at": "2026-11-26T16:18:00Z"
+            }
+          ],
+          "verified_at": "2026-12-13T21:44:26.909Z"
+        }
+      ],
+      "programs": [
+        {
+          "key": "polimi:msc-cse",
+          "slug": "polimi-msc-cse",
+          "university_key": "polimi",
+          "name_en": "Computer Science and Engineering",
+          "name_local": "Ingegneria Informatica",
+          "degree_level": "MASTER",
+          "field_code": "CS_IT",
+          "instruction_language": "en",
+          "duration_semesters": 4,
+          "ects_total": 120,
+          "official_program_url": "https://www.polimi.it/en/prospective-students/how-to-apply/admission-to-laurea-magistrale/foreign-qualification/deadlines"
+        }
+      ],
+      "citations": [
+        {
+          "field_path": "general_rules_json.rankings",
+          "source_url": "https://www.polimi.it/en/the-politecnico/our-figures",
+          "retrieved_at": "2026-11-26T16:18:00Z"
+        },
+        {
+          "field_path": "general_rules_json.tuition_non_eu_msc",
+          "source_url": "https://www.polimi.it/en/prospective-students/how-much-does-it-cost/laurea-laurea-magistrale-and-single-cycle-programmes",
+          "retrieved_at": "2026-11-26T16:18:00Z"
+        }
+      ]
+    }
+  },
+  "/api/v1/wiki/universities/polimi": {
+    "status": 200,
+    "cacheControl": "public, max-age=300, stale-while-revalidate=600",
+    "body": {
+      "key": "polimi",
+      "slug": "politecnico-di-milano",
+      "name_en": "Politecnico di Milano",
+      "name_local": null,
+      "display_names": {},
+      "country_iso2": "IT",
+      "city_name": "Milan",
+      "institution_type": "PUBLIC",
+      "official_domain": "polimi.it",
+      "programs_count": 1,
+      "verified_at": "2026-12-13T21:44:26.904Z",
+      "city": {
+        "key": "IT-MILAN",
+        "name": "Milan",
+        "monthly_living_min_eur": 682,
+        "monthly_living_max_eur": 1152
+      },
+      "housing": [
+        {
+          "rates_season": "2026-2027",
+          "official_info_url": "https://www.residenze.polimi.it/en/",
+          "monthly_min_eur": null,
+          "monthly_max_eur": null,
+          "total_places": 2131,
+          "citations": [
+            {
+              "field_path": "non_refundable_on_visa_denial",
+              "source_url": "https://www.residenze.polimi.it/en/full-rate-accomodation/",
+              "retrieved_at": "2026-11-26T16:18:00Z"
+            }
+          ],
+          "verified_at": "2026-12-13T21:44:26.909Z"
+        }
+      ],
+      "programs": [
+        {
+          "key": "polimi:msc-cse",
+          "slug": "polimi-msc-cse",
+          "university_key": "polimi",
+          "name_en": "Computer Science and Engineering",
+          "name_local": "Ingegneria Informatica",
+          "degree_level": "MASTER",
+          "field_code": "CS_IT",
+          "instruction_language": "en",
+          "duration_semesters": 4,
+          "ects_total": 120,
+          "official_program_url": "https://www.polimi.it/en/prospective-students/how-to-apply/admission-to-laurea-magistrale/foreign-qualification/deadlines"
+        }
+      ],
+      "citations": [
+        {
+          "field_path": "general_rules_json.rankings",
+          "source_url": "https://www.polimi.it/en/the-politecnico/our-figures",
+          "retrieved_at": "2026-11-26T16:18:00Z"
+        },
+        {
+          "field_path": "general_rules_json.tuition_non_eu_msc",
+          "source_url": "https://www.polimi.it/en/prospective-students/how-much-does-it-cost/laurea-laurea-magistrale-and-single-cycle-programmes",
+          "retrieved_at": "2026-11-26T16:18:00Z"
+        }
+      ]
+    }
+  },
+  "/api/v1/wiki/programs/polimi-msc-cse": {
+    "status": 200,
+    "cacheControl": "public, max-age=300, stale-while-revalidate=600",
+    "body": {
+      "key": "polimi:msc-cse",
+      "slug": "polimi-msc-cse",
+      "university_key": "polimi",
+      "name_en": "Computer Science and Engineering",
+      "name_local": "Ingegneria Informatica",
+      "degree_level": "MASTER",
+      "field_code": "CS_IT",
+      "instruction_language": "en",
+      "duration_semesters": 4,
+      "ects_total": 120,
+      "official_program_url": "https://www.polimi.it/en/prospective-students/how-to-apply/admission-to-laurea-magistrale/foreign-qualification/deadlines",
+      "university": {
+        "key": "polimi",
+        "slug": "politecnico-di-milano",
+        "name_en": "Politecnico di Milano",
+        "display_names": {},
+        "country_iso2": "IT",
+        "city_name": "Milan"
+      },
+      "seasons": [
+        {
+          "season": "2027-FALL",
+          "tuition_annual_eur": 3943,
+          "scholarship_waiver_codes": ["DSU_LOMBARDIA"],
+          "min_english_requirements": {
+            "min_cefr": null,
+            "accepted_tests": [
+              {
+                "exam": "IELTS_ACADEMIC",
+                "min_score": 6,
+                "valid_from": null,
+                "valid_until": null
+              },
+              {
+                "exam": "IELTS_GENERAL",
+                "min_score": 6,
+                "valid_from": null,
+                "valid_until": null
+              },
+              {
+                "exam": "TOEFL_IBT",
+                "min_score": 78,
+                "valid_from": null,
+                "valid_until": "2026-01-20"
+              },
+              {
+                "exam": "TOEFL_IBT",
+                "min_score": 4.5,
+                "valid_from": "2026-01-21",
+                "valid_until": null
+              },
+              {
+                "exam": "PTE_ACADEMIC",
+                "min_score": 59,
+                "valid_from": null,
+                "valid_until": null
+              }
+            ],
+            "rejected_tests": [],
+            "other_accepted": [
+              "FCE Grade B",
+              "CAE Grade C",
+              "CPE Grade C",
+              "TOEIC LR 785 / SW 310",
+              "Trinity ISE II",
+              "LanguageCert B2 Communicator (4-skills)"
+            ]
+          },
+          "required_entrance_exams": [],
+          "app_window_open_at": "2026-09-30T22:00:00.000Z",
+          "app_window_close_at": "2027-02-25T22:59:00.000Z",
+          "qualified_docs_deadline_at": null,
+          "classes_start_date": null,
+          "official_portal_fee_eur_cents": 15000,
+          "verification_depth": "DEEP_VERIFIED",
+          "citations": [
+            {
+              "field_path": "app_window_close_at",
+              "source_url": "https://www.polimi.it/en/prospective-students/how-to-apply/admission-to-laurea-magistrale/foreign-qualification/deadlines",
+              "retrieved_at": "2026-11-26T16:18:00Z"
+            },
+            {
+              "field_path": "min_english_requirements_json",
+              "source_url": "https://www.polimi.it/en/prospective-students/how-to-apply/admission-to-laurea-magistrale/foreign-qualification/application/list-of-documents-required-by-the-admissions-office",
+              "retrieved_at": "2026-11-26T16:18:00Z"
+            },
+            {
+              "field_path": "predicted_grades_accepted",
+              "source_url": "https://www.polimi.it/en/prospective-students/how-to-apply/admission-to-laurea-magistrale/foreign-qualification/application/list-of-documents-required-by-the-admissions-office",
+              "retrieved_at": "2026-11-26T16:18:00Z"
+            },
+            {
+              "field_path": "program_requirements_json.excluded_calls",
+              "source_url": "https://www.polimi.it/en/prospective-students/how-to-apply/admission-to-laurea-magistrale/foreign-qualification/deadlines",
+              "retrieved_at": "2026-11-26T16:18:00Z"
+            },
+            {
+              "field_path": "tuition_annual_eur",
+              "source_url": "https://www.polimi.it/en/prospective-students/how-much-does-it-cost/laurea-laurea-magistrale-and-single-cycle-programmes",
+              "retrieved_at": "2026-11-26T16:18:00Z"
+            }
+          ],
+          "verified_at": "2026-12-13T21:44:26.915Z"
+        }
+      ]
+    }
+  },
+  "/api/v1/wiki/programs/polimi%3Amsc-cse": {
+    "status": 200,
+    "cacheControl": "public, max-age=300, stale-while-revalidate=600",
+    "body": {
+      "key": "polimi:msc-cse",
+      "slug": "polimi-msc-cse",
+      "university_key": "polimi",
+      "name_en": "Computer Science and Engineering",
+      "name_local": "Ingegneria Informatica",
+      "degree_level": "MASTER",
+      "field_code": "CS_IT",
+      "instruction_language": "en",
+      "duration_semesters": 4,
+      "ects_total": 120,
+      "official_program_url": "https://www.polimi.it/en/prospective-students/how-to-apply/admission-to-laurea-magistrale/foreign-qualification/deadlines",
+      "university": {
+        "key": "polimi",
+        "slug": "politecnico-di-milano",
+        "name_en": "Politecnico di Milano",
+        "display_names": {},
+        "country_iso2": "IT",
+        "city_name": "Milan"
+      },
+      "seasons": [
+        {
+          "season": "2027-FALL",
+          "tuition_annual_eur": 3943,
+          "scholarship_waiver_codes": ["DSU_LOMBARDIA"],
+          "min_english_requirements": {
+            "min_cefr": null,
+            "accepted_tests": [
+              {
+                "exam": "IELTS_ACADEMIC",
+                "min_score": 6,
+                "valid_from": null,
+                "valid_until": null
+              },
+              {
+                "exam": "IELTS_GENERAL",
+                "min_score": 6,
+                "valid_from": null,
+                "valid_until": null
+              },
+              {
+                "exam": "TOEFL_IBT",
+                "min_score": 78,
+                "valid_from": null,
+                "valid_until": "2026-01-20"
+              },
+              {
+                "exam": "TOEFL_IBT",
+                "min_score": 4.5,
+                "valid_from": "2026-01-21",
+                "valid_until": null
+              },
+              {
+                "exam": "PTE_ACADEMIC",
+                "min_score": 59,
+                "valid_from": null,
+                "valid_until": null
+              }
+            ],
+            "rejected_tests": [],
+            "other_accepted": [
+              "FCE Grade B",
+              "CAE Grade C",
+              "CPE Grade C",
+              "TOEIC LR 785 / SW 310",
+              "Trinity ISE II",
+              "LanguageCert B2 Communicator (4-skills)"
+            ]
+          },
+          "required_entrance_exams": [],
+          "app_window_open_at": "2026-09-30T22:00:00.000Z",
+          "app_window_close_at": "2027-02-25T22:59:00.000Z",
+          "qualified_docs_deadline_at": null,
+          "classes_start_date": null,
+          "official_portal_fee_eur_cents": 15000,
+          "verification_depth": "DEEP_VERIFIED",
+          "citations": [
+            {
+              "field_path": "app_window_close_at",
+              "source_url": "https://www.polimi.it/en/prospective-students/how-to-apply/admission-to-laurea-magistrale/foreign-qualification/deadlines",
+              "retrieved_at": "2026-11-26T16:18:00Z"
+            },
+            {
+              "field_path": "min_english_requirements_json",
+              "source_url": "https://www.polimi.it/en/prospective-students/how-to-apply/admission-to-laurea-magistrale/foreign-qualification/application/list-of-documents-required-by-the-admissions-office",
+              "retrieved_at": "2026-11-26T16:18:00Z"
+            },
+            {
+              "field_path": "predicted_grades_accepted",
+              "source_url": "https://www.polimi.it/en/prospective-students/how-to-apply/admission-to-laurea-magistrale/foreign-qualification/application/list-of-documents-required-by-the-admissions-office",
+              "retrieved_at": "2026-11-26T16:18:00Z"
+            },
+            {
+              "field_path": "program_requirements_json.excluded_calls",
+              "source_url": "https://www.polimi.it/en/prospective-students/how-to-apply/admission-to-laurea-magistrale/foreign-qualification/deadlines",
+              "retrieved_at": "2026-11-26T16:18:00Z"
+            },
+            {
+              "field_path": "tuition_annual_eur",
+              "source_url": "https://www.polimi.it/en/prospective-students/how-much-does-it-cost/laurea-laurea-magistrale-and-single-cycle-programmes",
+              "retrieved_at": "2026-11-26T16:18:00Z"
+            }
+          ],
+          "verified_at": "2026-12-13T21:44:26.915Z"
+        }
+      ]
+    }
+  },
+  "/api/v1/wiki/universities/warsaw-university-of-technology": {
+    "status": 200,
+    "cacheControl": "public, max-age=300, stale-while-revalidate=600",
+    "body": {
+      "key": "wut",
+      "slug": "warsaw-university-of-technology",
+      "name_en": "Warsaw University of Technology",
+      "name_local": "Politechnika Warszawska",
+      "display_names": {},
+      "country_iso2": "PL",
+      "city_name": "Warsaw",
+      "institution_type": "PUBLIC",
+      "official_domain": "pw.edu.pl",
+      "programs_count": 6,
+      "verified_at": "2026-12-13T21:44:28.963Z",
+      "city": {
+        "key": "PL-WARSAW",
+        "name": "Warsaw",
+        "monthly_living_min_eur": null,
+        "monthly_living_max_eur": null
+      },
+      "housing": [
+        {
+          "rates_season": "2026-2027",
+          "official_info_url": "https://www.students.pw.edu.pl/index.php/Resources/Students-Life/Accommodation",
+          "monthly_min_eur": null,
+          "monthly_max_eur": null,
+          "total_places": null,
+          "citations": [
+            {
+              "field_path": "critical_rules_json.guarantee_fee_pln",
+              "source_url": "https://www.students.pw.edu.pl/index.php/Resources/Students-Life/Accommodation",
+              "retrieved_at": "2026-11-26T18:40:00Z"
+            },
+            {
+              "field_path": "halls_json",
+              "source_url": "https://www.akademiki.pw.edu.pl/akademiki/content/download/1889/12260/file/Cennik%20za%20zakwaterowanie%20w%20Domach%20Studenckich%20PW%20na%20rok%20akademicki%202026-2027%20i%20wakacje%202026.pdf",
+              "retrieved_at": "2026-11-26T18:40:00Z"
+            }
+          ],
+          "verified_at": "2026-12-13T21:44:28.969Z"
+        }
+      ],
+      "programs": [
+        {
+          "key": "wut:bsc-aerospace-eng",
+          "slug": "wut-bsc-aerospace-eng",
+          "university_key": "wut",
+          "name_en": "Aerospace Engineering",
+          "name_local": null,
+          "degree_level": "BACHELOR",
+          "field_code": "AEROSPACE_ENG",
+          "instruction_language": "en",
+          "duration_semesters": 7,
+          "ects_total": null,
+          "official_program_url": "https://www.students.pw.edu.pl/index.php/Studies-Offer/B.Sc.-offer"
+        },
+        {
+          "key": "wut:bsc-cs-information-systems-mini",
+          "slug": "wut-bsc-cs-information-systems-mini",
+          "university_key": "wut",
+          "name_en": "CS & Information Systems — MiNI",
+          "name_local": null,
+          "degree_level": "BACHELOR",
+          "field_code": "CS_IT",
+          "instruction_language": "en",
+          "duration_semesters": 7,
+          "ects_total": null,
+          "official_program_url": "https://www.students.pw.edu.pl/index.php/Studies-Offer/B.Sc.-offer"
+        },
+        {
+          "key": "wut:bsc-cs-networks",
+          "slug": "wut-bsc-cs-networks",
+          "university_key": "wut",
+          "name_en": "Computer Science (specialisation: Computer Systems and Networks)",
+          "name_local": null,
+          "degree_level": "BACHELOR",
+          "field_code": "CS_IT",
+          "instruction_language": "en",
+          "duration_semesters": 8,
+          "ects_total": null,
+          "official_program_url": "https://www.students.pw.edu.pl/index.php/Studies-Offer/B.Sc.-offer"
+        },
+        {
+          "key": "wut:bsc-electrical-eng",
+          "slug": "wut-bsc-electrical-eng",
+          "university_key": "wut",
+          "name_en": "Electrical Engineering",
+          "name_local": null,
+          "degree_level": "BACHELOR",
+          "field_code": "ELECTRICAL_ENG",
+          "instruction_language": "en",
+          "duration_semesters": 7,
+          "ects_total": null,
+          "official_program_url": "https://www.students.pw.edu.pl/index.php/Studies-Offer/B.Sc.-offer"
+        },
+        {
+          "key": "wut:bsc-environmental-eng",
+          "slug": "wut-bsc-environmental-eng",
+          "university_key": "wut",
+          "name_en": "Environmental Engineering",
+          "name_local": null,
+          "degree_level": "BACHELOR",
+          "field_code": "ENVIRONMENTAL_ENG",
+          "instruction_language": "en",
+          "duration_semesters": 7,
+          "ects_total": null,
+          "official_program_url": "https://www.students.pw.edu.pl/index.php/Studies-Offer/B.Sc.-offer"
+        },
+        {
+          "key": "wut:bsc-mechatronics",
+          "slug": "wut-bsc-mechatronics",
+          "university_key": "wut",
+          "name_en": "Mechatronics",
+          "name_local": null,
+          "degree_level": "BACHELOR",
+          "field_code": "MECHATRONICS",
+          "instruction_language": "en",
+          "duration_semesters": 7,
+          "ects_total": null,
+          "official_program_url": "https://www.students.pw.edu.pl/index.php/Studies-Offer/B.Sc.-offer"
+        }
+      ],
+      "citations": [
+        {
+          "field_path": "credit_card_accepted",
+          "source_url": "https://www.students.pw.edu.pl/index.php/Resources/Application-Glossary/Application-fee",
+          "retrieved_at": "2026-11-26T18:40:00Z"
+        },
+        {
+          "field_path": "minor_consents_json",
+          "source_url": "https://www.students.pw.edu.pl/index.php/Resources/Pre-After-Arrival/Registration",
+          "retrieved_at": "2026-11-26T18:40:00Z"
+        }
+      ]
+    }
+  },
+  "/api/v1/wiki/universities/wut": {
+    "status": 200,
+    "cacheControl": "public, max-age=300, stale-while-revalidate=600",
+    "body": {
+      "key": "wut",
+      "slug": "warsaw-university-of-technology",
+      "name_en": "Warsaw University of Technology",
+      "name_local": "Politechnika Warszawska",
+      "display_names": {},
+      "country_iso2": "PL",
+      "city_name": "Warsaw",
+      "institution_type": "PUBLIC",
+      "official_domain": "pw.edu.pl",
+      "programs_count": 6,
+      "verified_at": "2026-12-13T21:44:28.963Z",
+      "city": {
+        "key": "PL-WARSAW",
+        "name": "Warsaw",
+        "monthly_living_min_eur": null,
+        "monthly_living_max_eur": null
+      },
+      "housing": [
+        {
+          "rates_season": "2026-2027",
+          "official_info_url": "https://www.students.pw.edu.pl/index.php/Resources/Students-Life/Accommodation",
+          "monthly_min_eur": null,
+          "monthly_max_eur": null,
+          "total_places": null,
+          "citations": [
+            {
+              "field_path": "critical_rules_json.guarantee_fee_pln",
+              "source_url": "https://www.students.pw.edu.pl/index.php/Resources/Students-Life/Accommodation",
+              "retrieved_at": "2026-11-26T18:40:00Z"
+            },
+            {
+              "field_path": "halls_json",
+              "source_url": "https://www.akademiki.pw.edu.pl/akademiki/content/download/1889/12260/file/Cennik%20za%20zakwaterowanie%20w%20Domach%20Studenckich%20PW%20na%20rok%20akademicki%202026-2027%20i%20wakacje%202026.pdf",
+              "retrieved_at": "2026-11-26T18:40:00Z"
+            }
+          ],
+          "verified_at": "2026-12-13T21:44:28.969Z"
+        }
+      ],
+      "programs": [
+        {
+          "key": "wut:bsc-aerospace-eng",
+          "slug": "wut-bsc-aerospace-eng",
+          "university_key": "wut",
+          "name_en": "Aerospace Engineering",
+          "name_local": null,
+          "degree_level": "BACHELOR",
+          "field_code": "AEROSPACE_ENG",
+          "instruction_language": "en",
+          "duration_semesters": 7,
+          "ects_total": null,
+          "official_program_url": "https://www.students.pw.edu.pl/index.php/Studies-Offer/B.Sc.-offer"
+        },
+        {
+          "key": "wut:bsc-cs-information-systems-mini",
+          "slug": "wut-bsc-cs-information-systems-mini",
+          "university_key": "wut",
+          "name_en": "CS & Information Systems — MiNI",
+          "name_local": null,
+          "degree_level": "BACHELOR",
+          "field_code": "CS_IT",
+          "instruction_language": "en",
+          "duration_semesters": 7,
+          "ects_total": null,
+          "official_program_url": "https://www.students.pw.edu.pl/index.php/Studies-Offer/B.Sc.-offer"
+        },
+        {
+          "key": "wut:bsc-cs-networks",
+          "slug": "wut-bsc-cs-networks",
+          "university_key": "wut",
+          "name_en": "Computer Science (specialisation: Computer Systems and Networks)",
+          "name_local": null,
+          "degree_level": "BACHELOR",
+          "field_code": "CS_IT",
+          "instruction_language": "en",
+          "duration_semesters": 8,
+          "ects_total": null,
+          "official_program_url": "https://www.students.pw.edu.pl/index.php/Studies-Offer/B.Sc.-offer"
+        },
+        {
+          "key": "wut:bsc-electrical-eng",
+          "slug": "wut-bsc-electrical-eng",
+          "university_key": "wut",
+          "name_en": "Electrical Engineering",
+          "name_local": null,
+          "degree_level": "BACHELOR",
+          "field_code": "ELECTRICAL_ENG",
+          "instruction_language": "en",
+          "duration_semesters": 7,
+          "ects_total": null,
+          "official_program_url": "https://www.students.pw.edu.pl/index.php/Studies-Offer/B.Sc.-offer"
+        },
+        {
+          "key": "wut:bsc-environmental-eng",
+          "slug": "wut-bsc-environmental-eng",
+          "university_key": "wut",
+          "name_en": "Environmental Engineering",
+          "name_local": null,
+          "degree_level": "BACHELOR",
+          "field_code": "ENVIRONMENTAL_ENG",
+          "instruction_language": "en",
+          "duration_semesters": 7,
+          "ects_total": null,
+          "official_program_url": "https://www.students.pw.edu.pl/index.php/Studies-Offer/B.Sc.-offer"
+        },
+        {
+          "key": "wut:bsc-mechatronics",
+          "slug": "wut-bsc-mechatronics",
+          "university_key": "wut",
+          "name_en": "Mechatronics",
+          "name_local": null,
+          "degree_level": "BACHELOR",
+          "field_code": "MECHATRONICS",
+          "instruction_language": "en",
+          "duration_semesters": 7,
+          "ects_total": null,
+          "official_program_url": "https://www.students.pw.edu.pl/index.php/Studies-Offer/B.Sc.-offer"
+        }
+      ],
+      "citations": [
+        {
+          "field_path": "credit_card_accepted",
+          "source_url": "https://www.students.pw.edu.pl/index.php/Resources/Application-Glossary/Application-fee",
+          "retrieved_at": "2026-11-26T18:40:00Z"
+        },
+        {
+          "field_path": "minor_consents_json",
+          "source_url": "https://www.students.pw.edu.pl/index.php/Resources/Pre-After-Arrival/Registration",
+          "retrieved_at": "2026-11-26T18:40:00Z"
+        }
+      ]
+    }
+  },
+  "/api/v1/wiki/programs/wut-bsc-aerospace-eng": {
+    "status": 200,
+    "cacheControl": "public, max-age=300, stale-while-revalidate=600",
+    "body": {
+      "key": "wut:bsc-aerospace-eng",
+      "slug": "wut-bsc-aerospace-eng",
+      "university_key": "wut",
+      "name_en": "Aerospace Engineering",
+      "name_local": null,
+      "degree_level": "BACHELOR",
+      "field_code": "AEROSPACE_ENG",
+      "instruction_language": "en",
+      "duration_semesters": 7,
+      "ects_total": null,
+      "official_program_url": "https://www.students.pw.edu.pl/index.php/Studies-Offer/B.Sc.-offer",
+      "university": {
+        "key": "wut",
+        "slug": "warsaw-university-of-technology",
+        "name_en": "Warsaw University of Technology",
+        "display_names": {},
+        "country_iso2": "PL",
+        "city_name": "Warsaw"
+      },
+      "seasons": [
+        {
+          "season": "2027-FALL",
+          "tuition_annual_eur": 4980,
+          "scholarship_waiver_codes": [],
+          "min_english_requirements": {
+            "min_cefr": "B2",
+            "accepted_tests": [
+              {
+                "exam": "IELTS_ACADEMIC",
+                "min_score": 6,
+                "valid_from": null,
+                "valid_until": null
+              },
+              {
+                "exam": "TOEFL_IBT",
+                "min_score": 87,
+                "valid_from": null,
+                "valid_until": "2026-01-20"
+              },
+              {
+                "exam": "TOEFL_IBT",
+                "min_score": 4.5,
+                "valid_from": "2026-01-21",
+                "valid_until": null
+              },
+              {
+                "exam": "PTE_ACADEMIC",
+                "min_score": 59,
+                "valid_from": null,
+                "valid_until": null
+              }
+            ],
+            "rejected_tests": ["DUOLINGO"],
+            "other_accepted": [
+              "B2 First (FCE)",
+              "C1 Advanced (CAE)",
+              "C2 Proficiency (CPE)",
+              "BEC Vantage",
+              "B2 Communicator",
+              "LanguageCert Academic B2",
+              "Test of English B2",
+              "ISE II",
+              "ISE Digital > 80",
+              "English B2",
+              "English Technical B2",
+              "TOEIC LR 785 / S 150 / W 160"
+            ]
+          },
+          "required_entrance_exams": [
+            {
+              "code": "ONLINE_ENTRANCE_INTERVIEW",
+              "kind": "INTERVIEW",
+              "satisfied_by": [],
+              "mandatory": true,
+              "stage": "PRE_ADMISSION"
+            }
+          ],
+          "app_window_open_at": "2027-04-30T22:00:00.000Z",
+          "app_window_close_at": "2027-07-15T21:59:00.000Z",
+          "qualified_docs_deadline_at": "2027-08-15T21:59:00.000Z",
+          "classes_start_date": "2027-10-01",
+          "official_portal_fee_eur_cents": null,
+          "verification_depth": "BASELINE",
+          "citations": [],
+          "verified_at": "2026-12-13T21:44:28.991Z"
+        }
+      ]
+    }
+  },
+  "/api/v1/wiki/programs/wut%3Absc-aerospace-eng": {
+    "status": 200,
+    "cacheControl": "public, max-age=300, stale-while-revalidate=600",
+    "body": {
+      "key": "wut:bsc-aerospace-eng",
+      "slug": "wut-bsc-aerospace-eng",
+      "university_key": "wut",
+      "name_en": "Aerospace Engineering",
+      "name_local": null,
+      "degree_level": "BACHELOR",
+      "field_code": "AEROSPACE_ENG",
+      "instruction_language": "en",
+      "duration_semesters": 7,
+      "ects_total": null,
+      "official_program_url": "https://www.students.pw.edu.pl/index.php/Studies-Offer/B.Sc.-offer",
+      "university": {
+        "key": "wut",
+        "slug": "warsaw-university-of-technology",
+        "name_en": "Warsaw University of Technology",
+        "display_names": {},
+        "country_iso2": "PL",
+        "city_name": "Warsaw"
+      },
+      "seasons": [
+        {
+          "season": "2027-FALL",
+          "tuition_annual_eur": 4980,
+          "scholarship_waiver_codes": [],
+          "min_english_requirements": {
+            "min_cefr": "B2",
+            "accepted_tests": [
+              {
+                "exam": "IELTS_ACADEMIC",
+                "min_score": 6,
+                "valid_from": null,
+                "valid_until": null
+              },
+              {
+                "exam": "TOEFL_IBT",
+                "min_score": 87,
+                "valid_from": null,
+                "valid_until": "2026-01-20"
+              },
+              {
+                "exam": "TOEFL_IBT",
+                "min_score": 4.5,
+                "valid_from": "2026-01-21",
+                "valid_until": null
+              },
+              {
+                "exam": "PTE_ACADEMIC",
+                "min_score": 59,
+                "valid_from": null,
+                "valid_until": null
+              }
+            ],
+            "rejected_tests": ["DUOLINGO"],
+            "other_accepted": [
+              "B2 First (FCE)",
+              "C1 Advanced (CAE)",
+              "C2 Proficiency (CPE)",
+              "BEC Vantage",
+              "B2 Communicator",
+              "LanguageCert Academic B2",
+              "Test of English B2",
+              "ISE II",
+              "ISE Digital > 80",
+              "English B2",
+              "English Technical B2",
+              "TOEIC LR 785 / S 150 / W 160"
+            ]
+          },
+          "required_entrance_exams": [
+            {
+              "code": "ONLINE_ENTRANCE_INTERVIEW",
+              "kind": "INTERVIEW",
+              "satisfied_by": [],
+              "mandatory": true,
+              "stage": "PRE_ADMISSION"
+            }
+          ],
+          "app_window_open_at": "2027-04-30T22:00:00.000Z",
+          "app_window_close_at": "2027-07-15T21:59:00.000Z",
+          "qualified_docs_deadline_at": "2027-08-15T21:59:00.000Z",
+          "classes_start_date": "2027-10-01",
+          "official_portal_fee_eur_cents": null,
+          "verification_depth": "BASELINE",
+          "citations": [],
+          "verified_at": "2026-12-13T21:44:28.991Z"
+        }
+      ]
+    }
+  },
+  "/api/v1/wiki/programs/wut-bsc-cs-information-systems-mini": {
+    "status": 200,
+    "cacheControl": "public, max-age=300, stale-while-revalidate=600",
+    "body": {
+      "key": "wut:bsc-cs-information-systems-mini",
+      "slug": "wut-bsc-cs-information-systems-mini",
+      "university_key": "wut",
+      "name_en": "CS & Information Systems — MiNI",
+      "name_local": null,
+      "degree_level": "BACHELOR",
+      "field_code": "CS_IT",
+      "instruction_language": "en",
+      "duration_semesters": 7,
+      "ects_total": null,
+      "official_program_url": "https://www.students.pw.edu.pl/index.php/Studies-Offer/B.Sc.-offer",
+      "university": {
+        "key": "wut",
+        "slug": "warsaw-university-of-technology",
+        "name_en": "Warsaw University of Technology",
+        "display_names": {},
+        "country_iso2": "PL",
+        "city_name": "Warsaw"
+      },
+      "seasons": [
+        {
+          "season": "2027-FALL",
+          "tuition_annual_eur": 11400,
+          "scholarship_waiver_codes": [],
+          "min_english_requirements": {
+            "min_cefr": "B2",
+            "accepted_tests": [
+              {
+                "exam": "IELTS_ACADEMIC",
+                "min_score": 6,
+                "valid_from": null,
+                "valid_until": null
+              },
+              {
+                "exam": "TOEFL_IBT",
+                "min_score": 87,
+                "valid_from": null,
+                "valid_until": "2026-01-20"
+              },
+              {
+                "exam": "TOEFL_IBT",
+                "min_score": 4.5,
+                "valid_from": "2026-01-21",
+                "valid_until": null
+              },
+              {
+                "exam": "PTE_ACADEMIC",
+                "min_score": 59,
+                "valid_from": null,
+                "valid_until": null
+              }
+            ],
+            "rejected_tests": ["DUOLINGO"],
+            "other_accepted": [
+              "B2 First (FCE)",
+              "C1 Advanced (CAE)",
+              "C2 Proficiency (CPE)",
+              "BEC Vantage",
+              "B2 Communicator",
+              "LanguageCert Academic B2",
+              "Test of English B2",
+              "ISE II",
+              "ISE Digital > 80",
+              "English B2",
+              "English Technical B2",
+              "TOEIC LR 785 / S 150 / W 160"
+            ]
+          },
+          "required_entrance_exams": [
+            {
+              "code": "ONLINE_ENTRANCE_INTERVIEW",
+              "kind": "INTERVIEW",
+              "satisfied_by": [],
+              "mandatory": true,
+              "stage": "PRE_ADMISSION"
+            }
+          ],
+          "app_window_open_at": "2027-04-30T22:00:00.000Z",
+          "app_window_close_at": "2027-07-15T21:59:00.000Z",
+          "qualified_docs_deadline_at": "2027-08-15T21:59:00.000Z",
+          "classes_start_date": "2027-10-01",
+          "official_portal_fee_eur_cents": null,
+          "verification_depth": "BASELINE",
+          "citations": [],
+          "verified_at": "2026-12-13T21:44:29.015Z"
+        }
+      ]
+    }
+  },
+  "/api/v1/wiki/programs/wut%3Absc-cs-information-systems-mini": {
+    "status": 200,
+    "cacheControl": "public, max-age=300, stale-while-revalidate=600",
+    "body": {
+      "key": "wut:bsc-cs-information-systems-mini",
+      "slug": "wut-bsc-cs-information-systems-mini",
+      "university_key": "wut",
+      "name_en": "CS & Information Systems — MiNI",
+      "name_local": null,
+      "degree_level": "BACHELOR",
+      "field_code": "CS_IT",
+      "instruction_language": "en",
+      "duration_semesters": 7,
+      "ects_total": null,
+      "official_program_url": "https://www.students.pw.edu.pl/index.php/Studies-Offer/B.Sc.-offer",
+      "university": {
+        "key": "wut",
+        "slug": "warsaw-university-of-technology",
+        "name_en": "Warsaw University of Technology",
+        "display_names": {},
+        "country_iso2": "PL",
+        "city_name": "Warsaw"
+      },
+      "seasons": [
+        {
+          "season": "2027-FALL",
+          "tuition_annual_eur": 11400,
+          "scholarship_waiver_codes": [],
+          "min_english_requirements": {
+            "min_cefr": "B2",
+            "accepted_tests": [
+              {
+                "exam": "IELTS_ACADEMIC",
+                "min_score": 6,
+                "valid_from": null,
+                "valid_until": null
+              },
+              {
+                "exam": "TOEFL_IBT",
+                "min_score": 87,
+                "valid_from": null,
+                "valid_until": "2026-01-20"
+              },
+              {
+                "exam": "TOEFL_IBT",
+                "min_score": 4.5,
+                "valid_from": "2026-01-21",
+                "valid_until": null
+              },
+              {
+                "exam": "PTE_ACADEMIC",
+                "min_score": 59,
+                "valid_from": null,
+                "valid_until": null
+              }
+            ],
+            "rejected_tests": ["DUOLINGO"],
+            "other_accepted": [
+              "B2 First (FCE)",
+              "C1 Advanced (CAE)",
+              "C2 Proficiency (CPE)",
+              "BEC Vantage",
+              "B2 Communicator",
+              "LanguageCert Academic B2",
+              "Test of English B2",
+              "ISE II",
+              "ISE Digital > 80",
+              "English B2",
+              "English Technical B2",
+              "TOEIC LR 785 / S 150 / W 160"
+            ]
+          },
+          "required_entrance_exams": [
+            {
+              "code": "ONLINE_ENTRANCE_INTERVIEW",
+              "kind": "INTERVIEW",
+              "satisfied_by": [],
+              "mandatory": true,
+              "stage": "PRE_ADMISSION"
+            }
+          ],
+          "app_window_open_at": "2027-04-30T22:00:00.000Z",
+          "app_window_close_at": "2027-07-15T21:59:00.000Z",
+          "qualified_docs_deadline_at": "2027-08-15T21:59:00.000Z",
+          "classes_start_date": "2027-10-01",
+          "official_portal_fee_eur_cents": null,
+          "verification_depth": "BASELINE",
+          "citations": [],
+          "verified_at": "2026-12-13T21:44:29.015Z"
+        }
+      ]
+    }
+  },
+  "/api/v1/wiki/programs/wut-bsc-cs-networks": {
+    "status": 200,
+    "cacheControl": "public, max-age=300, stale-while-revalidate=600",
+    "body": {
+      "key": "wut:bsc-cs-networks",
+      "slug": "wut-bsc-cs-networks",
+      "university_key": "wut",
+      "name_en": "Computer Science (specialisation: Computer Systems and Networks)",
+      "name_local": null,
+      "degree_level": "BACHELOR",
+      "field_code": "CS_IT",
+      "instruction_language": "en",
+      "duration_semesters": 8,
+      "ects_total": null,
+      "official_program_url": "https://www.students.pw.edu.pl/index.php/Studies-Offer/B.Sc.-offer",
+      "university": {
+        "key": "wut",
+        "slug": "warsaw-university-of-technology",
+        "name_en": "Warsaw University of Technology",
+        "display_names": {},
+        "country_iso2": "PL",
+        "city_name": "Warsaw"
+      },
+      "seasons": [
+        {
+          "season": "2027-FALL",
+          "tuition_annual_eur": 11040,
+          "scholarship_waiver_codes": [],
+          "min_english_requirements": {
+            "min_cefr": "B2",
+            "accepted_tests": [
+              {
+                "exam": "IELTS_ACADEMIC",
+                "min_score": 6,
+                "valid_from": null,
+                "valid_until": null
+              },
+              {
+                "exam": "TOEFL_IBT",
+                "min_score": 87,
+                "valid_from": null,
+                "valid_until": "2026-01-20"
+              },
+              {
+                "exam": "TOEFL_IBT",
+                "min_score": 4.5,
+                "valid_from": "2026-01-21",
+                "valid_until": null
+              },
+              {
+                "exam": "PTE_ACADEMIC",
+                "min_score": 59,
+                "valid_from": null,
+                "valid_until": null
+              }
+            ],
+            "rejected_tests": ["DUOLINGO"],
+            "other_accepted": [
+              "B2 First (FCE)",
+              "C1 Advanced (CAE)",
+              "C2 Proficiency (CPE)",
+              "BEC Vantage",
+              "B2 Communicator",
+              "LanguageCert Academic B2",
+              "Test of English B2",
+              "ISE II",
+              "ISE Digital > 80",
+              "English B2",
+              "English Technical B2",
+              "TOEIC LR 785 / S 150 / W 160"
+            ]
+          },
+          "required_entrance_exams": [
+            {
+              "code": "ONLINE_ENTRANCE_INTERVIEW",
+              "kind": "INTERVIEW",
+              "satisfied_by": [],
+              "mandatory": true,
+              "stage": "PRE_ADMISSION"
+            }
+          ],
+          "app_window_open_at": "2027-04-30T22:00:00.000Z",
+          "app_window_close_at": "2027-07-15T21:59:00.000Z",
+          "qualified_docs_deadline_at": "2027-08-15T21:59:00.000Z",
+          "classes_start_date": "2027-10-01",
+          "official_portal_fee_eur_cents": null,
+          "verification_depth": "DEEP_VERIFIED",
+          "citations": [
+            {
+              "field_path": "app_window_close_at",
+              "source_url": "https://www.students.pw.edu.pl/index.php/How-to-Apply/Admission-to-B.Sc",
+              "retrieved_at": "2026-11-26T18:40:00Z"
+            },
+            {
+              "field_path": "min_english_requirements_json",
+              "source_url": "https://www.students.pw.edu.pl/index.php/Resources/Application-Glossary/English-Proficiency",
+              "retrieved_at": "2026-11-26T18:40:00Z"
+            },
+            {
+              "field_path": "predicted_grades_accepted",
+              "source_url": "https://www.students.pw.edu.pl/index.php/Resources/Application-Glossary/High-School-Certificate",
+              "retrieved_at": "2026-11-26T18:40:00Z"
+            },
+            {
+              "field_path": "tuition_annual_eur",
+              "source_url": "https://www.students.pw.edu.pl/index.php/Studies-Offer/B.Sc.-offer",
+              "retrieved_at": "2026-11-26T18:40:00Z"
+            }
+          ],
+          "verified_at": "2026-12-13T21:44:28.976Z"
+        }
+      ]
+    }
+  },
+  "/api/v1/wiki/programs/wut%3Absc-cs-networks": {
+    "status": 200,
+    "cacheControl": "public, max-age=300, stale-while-revalidate=600",
+    "body": {
+      "key": "wut:bsc-cs-networks",
+      "slug": "wut-bsc-cs-networks",
+      "university_key": "wut",
+      "name_en": "Computer Science (specialisation: Computer Systems and Networks)",
+      "name_local": null,
+      "degree_level": "BACHELOR",
+      "field_code": "CS_IT",
+      "instruction_language": "en",
+      "duration_semesters": 8,
+      "ects_total": null,
+      "official_program_url": "https://www.students.pw.edu.pl/index.php/Studies-Offer/B.Sc.-offer",
+      "university": {
+        "key": "wut",
+        "slug": "warsaw-university-of-technology",
+        "name_en": "Warsaw University of Technology",
+        "display_names": {},
+        "country_iso2": "PL",
+        "city_name": "Warsaw"
+      },
+      "seasons": [
+        {
+          "season": "2027-FALL",
+          "tuition_annual_eur": 11040,
+          "scholarship_waiver_codes": [],
+          "min_english_requirements": {
+            "min_cefr": "B2",
+            "accepted_tests": [
+              {
+                "exam": "IELTS_ACADEMIC",
+                "min_score": 6,
+                "valid_from": null,
+                "valid_until": null
+              },
+              {
+                "exam": "TOEFL_IBT",
+                "min_score": 87,
+                "valid_from": null,
+                "valid_until": "2026-01-20"
+              },
+              {
+                "exam": "TOEFL_IBT",
+                "min_score": 4.5,
+                "valid_from": "2026-01-21",
+                "valid_until": null
+              },
+              {
+                "exam": "PTE_ACADEMIC",
+                "min_score": 59,
+                "valid_from": null,
+                "valid_until": null
+              }
+            ],
+            "rejected_tests": ["DUOLINGO"],
+            "other_accepted": [
+              "B2 First (FCE)",
+              "C1 Advanced (CAE)",
+              "C2 Proficiency (CPE)",
+              "BEC Vantage",
+              "B2 Communicator",
+              "LanguageCert Academic B2",
+              "Test of English B2",
+              "ISE II",
+              "ISE Digital > 80",
+              "English B2",
+              "English Technical B2",
+              "TOEIC LR 785 / S 150 / W 160"
+            ]
+          },
+          "required_entrance_exams": [
+            {
+              "code": "ONLINE_ENTRANCE_INTERVIEW",
+              "kind": "INTERVIEW",
+              "satisfied_by": [],
+              "mandatory": true,
+              "stage": "PRE_ADMISSION"
+            }
+          ],
+          "app_window_open_at": "2027-04-30T22:00:00.000Z",
+          "app_window_close_at": "2027-07-15T21:59:00.000Z",
+          "qualified_docs_deadline_at": "2027-08-15T21:59:00.000Z",
+          "classes_start_date": "2027-10-01",
+          "official_portal_fee_eur_cents": null,
+          "verification_depth": "DEEP_VERIFIED",
+          "citations": [
+            {
+              "field_path": "app_window_close_at",
+              "source_url": "https://www.students.pw.edu.pl/index.php/How-to-Apply/Admission-to-B.Sc",
+              "retrieved_at": "2026-11-26T18:40:00Z"
+            },
+            {
+              "field_path": "min_english_requirements_json",
+              "source_url": "https://www.students.pw.edu.pl/index.php/Resources/Application-Glossary/English-Proficiency",
+              "retrieved_at": "2026-11-26T18:40:00Z"
+            },
+            {
+              "field_path": "predicted_grades_accepted",
+              "source_url": "https://www.students.pw.edu.pl/index.php/Resources/Application-Glossary/High-School-Certificate",
+              "retrieved_at": "2026-11-26T18:40:00Z"
+            },
+            {
+              "field_path": "tuition_annual_eur",
+              "source_url": "https://www.students.pw.edu.pl/index.php/Studies-Offer/B.Sc.-offer",
+              "retrieved_at": "2026-11-26T18:40:00Z"
+            }
+          ],
+          "verified_at": "2026-12-13T21:44:28.976Z"
+        }
+      ]
+    }
+  },
+  "/api/v1/wiki/programs/wut-bsc-electrical-eng": {
+    "status": 200,
+    "cacheControl": "public, max-age=300, stale-while-revalidate=600",
+    "body": {
+      "key": "wut:bsc-electrical-eng",
+      "slug": "wut-bsc-electrical-eng",
+      "university_key": "wut",
+      "name_en": "Electrical Engineering",
+      "name_local": null,
+      "degree_level": "BACHELOR",
+      "field_code": "ELECTRICAL_ENG",
+      "instruction_language": "en",
+      "duration_semesters": 7,
+      "ects_total": null,
+      "official_program_url": "https://www.students.pw.edu.pl/index.php/Studies-Offer/B.Sc.-offer",
+      "university": {
+        "key": "wut",
+        "slug": "warsaw-university-of-technology",
+        "name_en": "Warsaw University of Technology",
+        "display_names": {},
+        "country_iso2": "PL",
+        "city_name": "Warsaw"
+      },
+      "seasons": [
+        {
+          "season": "2027-FALL",
+          "tuition_annual_eur": 9000,
+          "scholarship_waiver_codes": [],
+          "min_english_requirements": {
+            "min_cefr": "B2",
+            "accepted_tests": [
+              {
+                "exam": "IELTS_ACADEMIC",
+                "min_score": 6,
+                "valid_from": null,
+                "valid_until": null
+              },
+              {
+                "exam": "TOEFL_IBT",
+                "min_score": 87,
+                "valid_from": null,
+                "valid_until": "2026-01-20"
+              },
+              {
+                "exam": "TOEFL_IBT",
+                "min_score": 4.5,
+                "valid_from": "2026-01-21",
+                "valid_until": null
+              },
+              {
+                "exam": "PTE_ACADEMIC",
+                "min_score": 59,
+                "valid_from": null,
+                "valid_until": null
+              }
+            ],
+            "rejected_tests": ["DUOLINGO"],
+            "other_accepted": [
+              "B2 First (FCE)",
+              "C1 Advanced (CAE)",
+              "C2 Proficiency (CPE)",
+              "BEC Vantage",
+              "B2 Communicator",
+              "LanguageCert Academic B2",
+              "Test of English B2",
+              "ISE II",
+              "ISE Digital > 80",
+              "English B2",
+              "English Technical B2",
+              "TOEIC LR 785 / S 150 / W 160"
+            ]
+          },
+          "required_entrance_exams": [
+            {
+              "code": "ONLINE_ENTRANCE_INTERVIEW",
+              "kind": "INTERVIEW",
+              "satisfied_by": [],
+              "mandatory": true,
+              "stage": "PRE_ADMISSION"
+            }
+          ],
+          "app_window_open_at": "2027-04-30T22:00:00.000Z",
+          "app_window_close_at": "2027-07-15T21:59:00.000Z",
+          "qualified_docs_deadline_at": "2027-08-15T21:59:00.000Z",
+          "classes_start_date": "2027-10-01",
+          "official_portal_fee_eur_cents": null,
+          "verification_depth": "BASELINE",
+          "citations": [],
+          "verified_at": "2026-12-13T21:44:29.010Z"
+        }
+      ]
+    }
+  },
+  "/api/v1/wiki/programs/wut%3Absc-electrical-eng": {
+    "status": 200,
+    "cacheControl": "public, max-age=300, stale-while-revalidate=600",
+    "body": {
+      "key": "wut:bsc-electrical-eng",
+      "slug": "wut-bsc-electrical-eng",
+      "university_key": "wut",
+      "name_en": "Electrical Engineering",
+      "name_local": null,
+      "degree_level": "BACHELOR",
+      "field_code": "ELECTRICAL_ENG",
+      "instruction_language": "en",
+      "duration_semesters": 7,
+      "ects_total": null,
+      "official_program_url": "https://www.students.pw.edu.pl/index.php/Studies-Offer/B.Sc.-offer",
+      "university": {
+        "key": "wut",
+        "slug": "warsaw-university-of-technology",
+        "name_en": "Warsaw University of Technology",
+        "display_names": {},
+        "country_iso2": "PL",
+        "city_name": "Warsaw"
+      },
+      "seasons": [
+        {
+          "season": "2027-FALL",
+          "tuition_annual_eur": 9000,
+          "scholarship_waiver_codes": [],
+          "min_english_requirements": {
+            "min_cefr": "B2",
+            "accepted_tests": [
+              {
+                "exam": "IELTS_ACADEMIC",
+                "min_score": 6,
+                "valid_from": null,
+                "valid_until": null
+              },
+              {
+                "exam": "TOEFL_IBT",
+                "min_score": 87,
+                "valid_from": null,
+                "valid_until": "2026-01-20"
+              },
+              {
+                "exam": "TOEFL_IBT",
+                "min_score": 4.5,
+                "valid_from": "2026-01-21",
+                "valid_until": null
+              },
+              {
+                "exam": "PTE_ACADEMIC",
+                "min_score": 59,
+                "valid_from": null,
+                "valid_until": null
+              }
+            ],
+            "rejected_tests": ["DUOLINGO"],
+            "other_accepted": [
+              "B2 First (FCE)",
+              "C1 Advanced (CAE)",
+              "C2 Proficiency (CPE)",
+              "BEC Vantage",
+              "B2 Communicator",
+              "LanguageCert Academic B2",
+              "Test of English B2",
+              "ISE II",
+              "ISE Digital > 80",
+              "English B2",
+              "English Technical B2",
+              "TOEIC LR 785 / S 150 / W 160"
+            ]
+          },
+          "required_entrance_exams": [
+            {
+              "code": "ONLINE_ENTRANCE_INTERVIEW",
+              "kind": "INTERVIEW",
+              "satisfied_by": [],
+              "mandatory": true,
+              "stage": "PRE_ADMISSION"
+            }
+          ],
+          "app_window_open_at": "2027-04-30T22:00:00.000Z",
+          "app_window_close_at": "2027-07-15T21:59:00.000Z",
+          "qualified_docs_deadline_at": "2027-08-15T21:59:00.000Z",
+          "classes_start_date": "2027-10-01",
+          "official_portal_fee_eur_cents": null,
+          "verification_depth": "BASELINE",
+          "citations": [],
+          "verified_at": "2026-12-13T21:44:29.010Z"
+        }
+      ]
+    }
+  },
+  "/api/v1/wiki/programs/wut-bsc-environmental-eng": {
+    "status": 200,
+    "cacheControl": "public, max-age=300, stale-while-revalidate=600",
+    "body": {
+      "key": "wut:bsc-environmental-eng",
+      "slug": "wut-bsc-environmental-eng",
+      "university_key": "wut",
+      "name_en": "Environmental Engineering",
+      "name_local": null,
+      "degree_level": "BACHELOR",
+      "field_code": "ENVIRONMENTAL_ENG",
+      "instruction_language": "en",
+      "duration_semesters": 7,
+      "ects_total": null,
+      "official_program_url": "https://www.students.pw.edu.pl/index.php/Studies-Offer/B.Sc.-offer",
+      "university": {
+        "key": "wut",
+        "slug": "warsaw-university-of-technology",
+        "name_en": "Warsaw University of Technology",
+        "display_names": {},
+        "country_iso2": "PL",
+        "city_name": "Warsaw"
+      },
+      "seasons": [
+        {
+          "season": "2027-FALL",
+          "tuition_annual_eur": 6000,
+          "scholarship_waiver_codes": [],
+          "min_english_requirements": {
+            "min_cefr": "B2",
+            "accepted_tests": [
+              {
+                "exam": "IELTS_ACADEMIC",
+                "min_score": 6,
+                "valid_from": null,
+                "valid_until": null
+              },
+              {
+                "exam": "TOEFL_IBT",
+                "min_score": 87,
+                "valid_from": null,
+                "valid_until": "2026-01-20"
+              },
+              {
+                "exam": "TOEFL_IBT",
+                "min_score": 4.5,
+                "valid_from": "2026-01-21",
+                "valid_until": null
+              },
+              {
+                "exam": "PTE_ACADEMIC",
+                "min_score": 59,
+                "valid_from": null,
+                "valid_until": null
+              }
+            ],
+            "rejected_tests": ["DUOLINGO"],
+            "other_accepted": [
+              "B2 First (FCE)",
+              "C1 Advanced (CAE)",
+              "C2 Proficiency (CPE)",
+              "BEC Vantage",
+              "B2 Communicator",
+              "LanguageCert Academic B2",
+              "Test of English B2",
+              "ISE II",
+              "ISE Digital > 80",
+              "English B2",
+              "English Technical B2",
+              "TOEIC LR 785 / S 150 / W 160"
+            ]
+          },
+          "required_entrance_exams": [
+            {
+              "code": "ONLINE_ENTRANCE_INTERVIEW",
+              "kind": "INTERVIEW",
+              "satisfied_by": [],
+              "mandatory": true,
+              "stage": "PRE_ADMISSION"
+            }
+          ],
+          "app_window_open_at": "2027-04-30T22:00:00.000Z",
+          "app_window_close_at": "2027-07-15T21:59:00.000Z",
+          "qualified_docs_deadline_at": "2027-08-15T21:59:00.000Z",
+          "classes_start_date": "2027-10-01",
+          "official_portal_fee_eur_cents": null,
+          "verification_depth": "BASELINE",
+          "citations": [],
+          "verified_at": "2026-12-13T21:44:28.997Z"
+        }
+      ]
+    }
+  },
+  "/api/v1/wiki/programs/wut%3Absc-environmental-eng": {
+    "status": 200,
+    "cacheControl": "public, max-age=300, stale-while-revalidate=600",
+    "body": {
+      "key": "wut:bsc-environmental-eng",
+      "slug": "wut-bsc-environmental-eng",
+      "university_key": "wut",
+      "name_en": "Environmental Engineering",
+      "name_local": null,
+      "degree_level": "BACHELOR",
+      "field_code": "ENVIRONMENTAL_ENG",
+      "instruction_language": "en",
+      "duration_semesters": 7,
+      "ects_total": null,
+      "official_program_url": "https://www.students.pw.edu.pl/index.php/Studies-Offer/B.Sc.-offer",
+      "university": {
+        "key": "wut",
+        "slug": "warsaw-university-of-technology",
+        "name_en": "Warsaw University of Technology",
+        "display_names": {},
+        "country_iso2": "PL",
+        "city_name": "Warsaw"
+      },
+      "seasons": [
+        {
+          "season": "2027-FALL",
+          "tuition_annual_eur": 6000,
+          "scholarship_waiver_codes": [],
+          "min_english_requirements": {
+            "min_cefr": "B2",
+            "accepted_tests": [
+              {
+                "exam": "IELTS_ACADEMIC",
+                "min_score": 6,
+                "valid_from": null,
+                "valid_until": null
+              },
+              {
+                "exam": "TOEFL_IBT",
+                "min_score": 87,
+                "valid_from": null,
+                "valid_until": "2026-01-20"
+              },
+              {
+                "exam": "TOEFL_IBT",
+                "min_score": 4.5,
+                "valid_from": "2026-01-21",
+                "valid_until": null
+              },
+              {
+                "exam": "PTE_ACADEMIC",
+                "min_score": 59,
+                "valid_from": null,
+                "valid_until": null
+              }
+            ],
+            "rejected_tests": ["DUOLINGO"],
+            "other_accepted": [
+              "B2 First (FCE)",
+              "C1 Advanced (CAE)",
+              "C2 Proficiency (CPE)",
+              "BEC Vantage",
+              "B2 Communicator",
+              "LanguageCert Academic B2",
+              "Test of English B2",
+              "ISE II",
+              "ISE Digital > 80",
+              "English B2",
+              "English Technical B2",
+              "TOEIC LR 785 / S 150 / W 160"
+            ]
+          },
+          "required_entrance_exams": [
+            {
+              "code": "ONLINE_ENTRANCE_INTERVIEW",
+              "kind": "INTERVIEW",
+              "satisfied_by": [],
+              "mandatory": true,
+              "stage": "PRE_ADMISSION"
+            }
+          ],
+          "app_window_open_at": "2027-04-30T22:00:00.000Z",
+          "app_window_close_at": "2027-07-15T21:59:00.000Z",
+          "qualified_docs_deadline_at": "2027-08-15T21:59:00.000Z",
+          "classes_start_date": "2027-10-01",
+          "official_portal_fee_eur_cents": null,
+          "verification_depth": "BASELINE",
+          "citations": [],
+          "verified_at": "2026-12-13T21:44:28.997Z"
+        }
+      ]
+    }
+  },
+  "/api/v1/wiki/programs/wut-bsc-mechatronics": {
+    "status": 200,
+    "cacheControl": "public, max-age=300, stale-while-revalidate=600",
+    "body": {
+      "key": "wut:bsc-mechatronics",
+      "slug": "wut-bsc-mechatronics",
+      "university_key": "wut",
+      "name_en": "Mechatronics",
+      "name_local": null,
+      "degree_level": "BACHELOR",
+      "field_code": "MECHATRONICS",
+      "instruction_language": "en",
+      "duration_semesters": 7,
+      "ects_total": null,
+      "official_program_url": "https://www.students.pw.edu.pl/index.php/Studies-Offer/B.Sc.-offer",
+      "university": {
+        "key": "wut",
+        "slug": "warsaw-university-of-technology",
+        "name_en": "Warsaw University of Technology",
+        "display_names": {},
+        "country_iso2": "PL",
+        "city_name": "Warsaw"
+      },
+      "seasons": [
+        {
+          "season": "2027-FALL",
+          "tuition_annual_eur": 7200,
+          "scholarship_waiver_codes": [],
+          "min_english_requirements": {
+            "min_cefr": "B2",
+            "accepted_tests": [
+              {
+                "exam": "IELTS_ACADEMIC",
+                "min_score": 6,
+                "valid_from": null,
+                "valid_until": null
+              },
+              {
+                "exam": "TOEFL_IBT",
+                "min_score": 87,
+                "valid_from": null,
+                "valid_until": "2026-01-20"
+              },
+              {
+                "exam": "TOEFL_IBT",
+                "min_score": 4.5,
+                "valid_from": "2026-01-21",
+                "valid_until": null
+              },
+              {
+                "exam": "PTE_ACADEMIC",
+                "min_score": 59,
+                "valid_from": null,
+                "valid_until": null
+              }
+            ],
+            "rejected_tests": ["DUOLINGO"],
+            "other_accepted": [
+              "B2 First (FCE)",
+              "C1 Advanced (CAE)",
+              "C2 Proficiency (CPE)",
+              "BEC Vantage",
+              "B2 Communicator",
+              "LanguageCert Academic B2",
+              "Test of English B2",
+              "ISE II",
+              "ISE Digital > 80",
+              "English B2",
+              "English Technical B2",
+              "TOEIC LR 785 / S 150 / W 160"
+            ]
+          },
+          "required_entrance_exams": [
+            {
+              "code": "ONLINE_ENTRANCE_INTERVIEW",
+              "kind": "INTERVIEW",
+              "satisfied_by": [],
+              "mandatory": true,
+              "stage": "PRE_ADMISSION"
+            }
+          ],
+          "app_window_open_at": "2027-04-30T22:00:00.000Z",
+          "app_window_close_at": "2027-07-15T21:59:00.000Z",
+          "qualified_docs_deadline_at": "2027-08-15T21:59:00.000Z",
+          "classes_start_date": "2027-10-01",
+          "official_portal_fee_eur_cents": null,
+          "verification_depth": "BASELINE",
+          "citations": [],
+          "verified_at": "2026-12-13T21:44:29.004Z"
+        }
+      ]
+    }
+  },
+  "/api/v1/wiki/programs/wut%3Absc-mechatronics": {
+    "status": 200,
+    "cacheControl": "public, max-age=300, stale-while-revalidate=600",
+    "body": {
+      "key": "wut:bsc-mechatronics",
+      "slug": "wut-bsc-mechatronics",
+      "university_key": "wut",
+      "name_en": "Mechatronics",
+      "name_local": null,
+      "degree_level": "BACHELOR",
+      "field_code": "MECHATRONICS",
+      "instruction_language": "en",
+      "duration_semesters": 7,
+      "ects_total": null,
+      "official_program_url": "https://www.students.pw.edu.pl/index.php/Studies-Offer/B.Sc.-offer",
+      "university": {
+        "key": "wut",
+        "slug": "warsaw-university-of-technology",
+        "name_en": "Warsaw University of Technology",
+        "display_names": {},
+        "country_iso2": "PL",
+        "city_name": "Warsaw"
+      },
+      "seasons": [
+        {
+          "season": "2027-FALL",
+          "tuition_annual_eur": 7200,
+          "scholarship_waiver_codes": [],
+          "min_english_requirements": {
+            "min_cefr": "B2",
+            "accepted_tests": [
+              {
+                "exam": "IELTS_ACADEMIC",
+                "min_score": 6,
+                "valid_from": null,
+                "valid_until": null
+              },
+              {
+                "exam": "TOEFL_IBT",
+                "min_score": 87,
+                "valid_from": null,
+                "valid_until": "2026-01-20"
+              },
+              {
+                "exam": "TOEFL_IBT",
+                "min_score": 4.5,
+                "valid_from": "2026-01-21",
+                "valid_until": null
+              },
+              {
+                "exam": "PTE_ACADEMIC",
+                "min_score": 59,
+                "valid_from": null,
+                "valid_until": null
+              }
+            ],
+            "rejected_tests": ["DUOLINGO"],
+            "other_accepted": [
+              "B2 First (FCE)",
+              "C1 Advanced (CAE)",
+              "C2 Proficiency (CPE)",
+              "BEC Vantage",
+              "B2 Communicator",
+              "LanguageCert Academic B2",
+              "Test of English B2",
+              "ISE II",
+              "ISE Digital > 80",
+              "English B2",
+              "English Technical B2",
+              "TOEIC LR 785 / S 150 / W 160"
+            ]
+          },
+          "required_entrance_exams": [
+            {
+              "code": "ONLINE_ENTRANCE_INTERVIEW",
+              "kind": "INTERVIEW",
+              "satisfied_by": [],
+              "mandatory": true,
+              "stage": "PRE_ADMISSION"
+            }
+          ],
+          "app_window_open_at": "2027-04-30T22:00:00.000Z",
+          "app_window_close_at": "2027-07-15T21:59:00.000Z",
+          "qualified_docs_deadline_at": "2027-08-15T21:59:00.000Z",
+          "classes_start_date": "2027-10-01",
+          "official_portal_fee_eur_cents": null,
+          "verification_depth": "BASELINE",
+          "citations": [],
+          "verified_at": "2026-12-13T21:44:29.004Z"
+        }
+      ]
+    }
+  }
+}

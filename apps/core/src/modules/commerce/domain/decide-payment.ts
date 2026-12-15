@@ -1,5 +1,5 @@
 import { isEu27 } from '@prometheus/kernel';
-import { BETA_SEAT_CAP, PAID_LIKE_STATUSES } from './obligations.js';
+import { PAID_LIKE_STATUSES } from './obligations.js';
 
 /**
  * `decidePayment` (ENG-T4 §4.4 `T-PAID`, rules 0..13): the pure decision of what a succeeded charge means for its
@@ -26,7 +26,6 @@ export interface DecideOrder {
   readonly applicantId: string | null;
   readonly grossCents: bigint;
   readonly pricedSha256: string;
-  readonly foundingBetaApplied: boolean;
 }
 
 export interface DecideInput {
@@ -38,9 +37,15 @@ export interface DecideInput {
   readonly fullRefundExists: boolean;
   /** IP country of the order's ACCEPTED checkout evidence (`null` = unknown). */
   readonly checkoutIpCountry: string | null;
-  readonly settledBetaSeats: number;
   /** Rule 12 / 11: whether the CANCELLED order's credit reservation can be re-made. */
   readonly lateFundingPossible: boolean;
+  /** Rule 12 (R1b M-27): whether the CANCELLED order's programme holds can be re-made (no other open or paid order of the applicant holds them now). */
+  readonly lateHoldsPossible: boolean;
+  /**
+   * Rule 12 (ADR-S-T7-23b): whether the CANCELLED order's campaign seat can be re-acquired (true: the order has no campaign, its campaign has no cap, or a seat is free under the campaign lock). An order
+   * paid INSIDE its window already holds its seat and is never asked.
+   */
+  readonly lateSeatPossible: boolean;
 }
 
 export type FailReason =
@@ -48,8 +53,11 @@ export type FailReason =
   | 'EXTERNALLY_REFUNDED'
   | 'EU_RESIDENCY'
   | 'APPLICANT_ERASED'
+  /** Rule 12: the campaign's seat of a CANCELLED order was taken while it was closed; the late payment is refunded (the stored reason keeps its pre-campaign name). */
   | 'BETA_CAP_EXCEEDED'
   | 'LATE_UNFUNDED'
+  /** Rule 12: the programmes of a CANCELLED order were bought or taken by another order while it was closed; the late payment is refunded. */
+  | 'HELD_ELSEWHERE'
   /** Rule 10: the application a SWAP_DELTA upgrades was locked / swapped / disputed while the order was open. */
   | 'SWAP_STALE';
 
@@ -136,12 +144,11 @@ export function decidePayment(i: DecideInput): Decision {
   }
   // 9
   if (order.applicantId === null) return { kind: 'FAIL', reason: 'APPLICANT_ERASED', evidence };
-  // 10b
-  if (order.foundingBetaApplied && i.settledBetaSeats >= BETA_SEAT_CAP)
-    return { kind: 'FAIL', reason: 'BETA_CAP_EXCEEDED', evidence };
   // 11 / 12: the window closed before the payment landed
   if (order.status === 'CANCELLED') {
     if (!i.lateFundingPossible) return { kind: 'FAIL', reason: 'LATE_UNFUNDED', evidence };
+    if (!i.lateHoldsPossible) return { kind: 'FAIL', reason: 'HELD_ELSEWHERE', evidence };
+    if (!i.lateSeatPossible) return { kind: 'FAIL', reason: 'BETA_CAP_EXCEEDED', evidence };
     return { kind: 'PAY', late: true, evidence };
   }
   // 13

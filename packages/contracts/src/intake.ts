@@ -28,6 +28,13 @@ export type StartSessionRequest = z.infer<typeof StartSessionRequest>;
 export const VoiceAgentProfile = z.enum(['NO_AUDIO', 'QA_AUDIO_30D']);
 export type VoiceAgentProfile = z.infer<typeof VoiceAgentProfile>;
 
+/**
+ * Where the browser's voice client connects (ADR-S-T7-24): derived server-side from the ElevenLabs workspace residency the core talks to, so
+ * the client maps it to a fixed set of hosts (never a URL from the server) and the edge CSP carries exactly one of the two sets.
+ */
+export const VoiceRegion = z.enum(['GLOBAL', 'EU']);
+export type VoiceRegion = z.infer<typeof VoiceRegion>;
+
 // ---- slot catalog (every value the matcher reads, validated per key) ----------------------------------
 
 const Pct = z.number().min(0).max(100);
@@ -101,6 +108,71 @@ export type SlotPatch = z.infer<typeof SlotPatch>;
 export const PatchSlotsRequest = z.strictObject({ slots: z.array(SlotPatch).min(1).max(25) });
 
 export const ChatTurnRequest = z.strictObject({ text: z.string().trim().min(1).max(2_000) });
+
+// ---- response shapes (the browser mirrors these: one definition, parsed in the intake ITs) ----------------------------------------
+
+export const SlotSource = z.enum(['STT', 'CHAT', 'USER_EDITED']);
+export const SlotView = z.strictObject({ key: SlotKey, value: z.unknown(), source: SlotSource });
+export type SlotView = z.infer<typeof SlotView>;
+
+/** `POST /intake/sessions` for a CHAT session (201). */
+export const StartChatSessionResponse = z.strictObject({
+  session_id: z.uuid(),
+  opening_line: z.string().min(1),
+});
+/** `POST /intake/sessions` for a VOICE session (201); an idempotent replay answers the same body without `conversation_token`. */
+export const StartVoiceSessionResponse = z.strictObject({
+  session_id: z.uuid(),
+  conversation_token: z.string().min(1),
+  voice_agent_profile: VoiceAgentProfile,
+  slot_expires_at: z.iso.datetime(),
+  voice_region: VoiceRegion,
+  /** The cap of the fixed-duration vendor agent this call runs on (480 FREE / 435 RETRY / 465 BONUS). */
+  max_duration_seconds: z.int().min(60).max(900),
+});
+export const StartVoiceSessionReplay = StartVoiceSessionResponse.omit({ conversation_token: true });
+export const StartSessionResponse = z.union([StartVoiceSessionResponse, StartChatSessionResponse]);
+export type StartSessionResponse = z.infer<typeof StartSessionResponse>;
+
+/** `GET /intake/sessions/:id`. */
+export const IntakeSessionView = z.strictObject({
+  session_id: z.uuid(),
+  modality: z.enum(['WEBRTC_VOICE', 'TEXT_CHAT', 'HYBRID']),
+  language: Locale,
+  status: z.enum(['ACTIVE', 'COMPLETED', 'ABANDONED']),
+  voice_agent_profile: VoiceAgentProfile.nullable(),
+  store_audio: z.boolean(),
+  current_slots: z.array(SlotView),
+  completeness_pct: z.number().min(0).max(100),
+});
+export type IntakeSessionView = z.infer<typeof IntakeSessionView>;
+
+/** `POST /intake/sessions/:id/messages`: `reply` is null (and `reply_withheld` carries the reason) when the claim validator withheld it. */
+export const ChatTurnResponse = z.strictObject({
+  reply: z.string().nullable(),
+  reply_withheld: z.string().nullable(),
+  turn: z.int().min(1),
+  slot_patches: z.array(z.strictObject({ key: z.string(), value: z.unknown() })),
+  rejected_patches: z.array(z.strictObject({ key: z.string(), reason: z.string() })),
+  current_slots: z.array(SlotView),
+  completeness_pct: z.number().min(0).max(100),
+});
+export type ChatTurnResponse = z.infer<typeof ChatTurnResponse>;
+
+/** `PATCH /intake/sessions/:id/slots`. */
+export const PatchSlotsResponse = z.strictObject({
+  current_slots: z.array(SlotView),
+  completeness_pct: z.number().min(0).max(100),
+});
+export type PatchSlotsResponse = z.infer<typeof PatchSlotsResponse>;
+
+/** `POST /intake/sessions/:id/complete`. */
+export const CompleteIntakeResponse = z.strictObject({
+  profile_status: z.literal('PROFILE_READY'),
+  profile_version: z.int().min(1),
+  match_count: z.int().min(0),
+});
+export type CompleteIntakeResponse = z.infer<typeof CompleteIntakeResponse>;
 
 /** RTE-intake.chat output (untrusted: every patch is re-validated against the slot catalog). */
 export const IntakeChatResult = z.strictObject({

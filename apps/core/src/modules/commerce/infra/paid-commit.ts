@@ -1,4 +1,4 @@
-import type { CreditType, Locale } from '@prometheus/contracts';
+import { partnerPayoutCents, type CreditType, type Locale } from '@prometheus/contracts';
 import { COPY_SOURCE, copyText, isLocale, renderCopy } from '@prometheus/copy';
 import type { PaymentFacts } from '@prometheus/infra-ports';
 import type { ClockPort, IdGen } from '@prometheus/kernel';
@@ -13,6 +13,7 @@ import {
 } from '../../apps/index.js';
 import { acceptedCheckoutIpCountryIn } from '../../compliance/index.js';
 import { markActiveApplicantIn } from '../../identity/index.js';
+import { clearShortlistedIn } from '../../matching/index.js';
 import { grantPaidVoiceBonusIn } from '../../intake/index.js';
 import type { CommerceConfig, OrderView } from '../app/ports.js';
 import {
@@ -34,7 +35,8 @@ import {
 import { largestRemainderSplit, type CreditAllocation } from '../domain/pricing.js';
 import type { Trx } from './commerce-runner.js';
 import { catalogKey } from '../domain/cart-pricing.js';
-import { countPaidFoundingBeta, loadCatalogEntries, loadPromo, loadUsableHeads } from './commerce-reads.js';
+import { lateSeatPossibleIn } from './campaign-seats.js';
+import { loadCatalogEntries, loadPromo, loadUsableHeads } from './commerce-reads.js';
 import {
   consumeForOrderIn,
   creditEarnIn,
@@ -43,6 +45,7 @@ import {
   seasonPromoRootsIn,
 } from './credit-ledger.js';
 import { lockScope } from './lock-scope.js';
+import { insertHoldsIn, readHoldsIn } from './order-holds.js';
 import { baselineColumnsIn } from './material-baseline.js';
 import { lineageRefsOf } from './lineage.js';
 import { loadOrder, pricedFacts } from './order-views.js';
@@ -66,6 +69,8 @@ export type PaidOutcome =
       readonly reason: string;
       /** Applications created by this commit: the caller starts their Blueprint resolution AFTER the commit. */
       readonly startedApplications: readonly string[];
+      /** The applicant whose payment this commit settled as PAID (funnel step 7); `null` for every other settlement. */
+      readonly paidApplicantId: string | null;
     };
 
 /** One named P0 alert per FAIL reason (M-3): a refunded payment is never silent. */
@@ -76,6 +81,7 @@ const FAIL_ALERT = {
   APPLICANT_ERASED: 'PAYMENT_APPLICANT_ERASED',
   BETA_CAP_EXCEEDED: 'PAYMENT_BETA_CAP_EXCEEDED',
   LATE_UNFUNDED: 'PAYMENT_LATE_UNFUNDED',
+  HELD_ELSEWHERE: 'PAYMENT_HELD_ELSEWHERE',
   SWAP_STALE: 'PAYMENT_SWAP_STALE',
 } as const satisfies Record<FailReason, string>;
 
@@ -151,12 +157,14 @@ export class PaidCommitter {
               applicantId: order.applicantId,
               grossCents: order.gross,
               pricedSha256: order.pricedSha256,
-              foundingBetaApplied: order.foundingBetaApplied,
             },
       fullRefundExists,
       checkoutIpCountry: order === undefined ? null : await acceptedCheckoutIpCountryIn(trx, order.id),
-      settledBetaSeats: order?.foundingBetaApplied === true ? await countPaidFoundingBeta(trx) : 0,
       lateFundingPossible: plan !== undefined,
+      lateHoldsPossible: !late || order === undefined || (await this.holdsFreeIn(trx, order)),
+      // ADR-S-T7-23b rule 12: a late payment re-acquires the campaign seat its expiry released, under the campaign lock (a leaf: after L1 / L2 above, before any later write)
+      lateSeatPossible:
+        !late || order === undefined || (await lateSeatPossibleIn(trx, order.campaign?.id ?? null)),
     });
     let subject: SwapSubject | undefined;
     let decision = decided;
@@ -228,6 +236,18 @@ export class PaidCommitter {
     return r?.id;
   }
 
+  /** True when no OTHER order of the applicant holds a programme this CANCELLED order wants back (its own holds were released when it closed). */
+  private async holdsFreeIn(trx: Trx, order: OrderView): Promise<boolean> {
+    if (order.applicantId === null) return true;
+    const held = await readHoldsIn(trx, order.applicantId);
+    return !order.inputs.items.some((i) =>
+      held.some(
+        (h) =>
+          h.orderId !== order.id && h.programId === i.program_id && h.admissionSeason === i.admission_season,
+      ),
+    );
+  }
+
   /** The re-reservation of a CANCELLED order's credits (rule 12), or `undefined` when it can no longer be funded. */
   private async fundingPlan(trx: Trx, order: OrderView): Promise<CreditAllocation[] | undefined> {
     const used = order.swapCreditUsed + order.promoCreditUsed;
@@ -279,7 +299,7 @@ export class PaidCommitter {
       reason: string,
     ): Promise<PaidOutcome> => {
       if (!(await writer.settleIn(trx, claimed, status, reason))) return { kind: 'FENCE_LOST' };
-      return { kind: 'SETTLED', reason, startedApplications: [] };
+      return { kind: 'SETTLED', reason, startedApplications: [], paidApplicantId: null };
     };
     switch (d.kind) {
       case 'TRANSIENT':
@@ -365,12 +385,20 @@ export class PaidCommitter {
         if (d.late) {
           if (plan === undefined) throw new Error('late payment without a funding plan');
           await reserveAllocationsIn(trx, this.deps.ids, order.id, plan);
+          // the close released this order's programme holds (trigger): a PAID order keeps them again (the decision checked they are free)
+          if (order.applicantId !== null)
+            await insertHoldsIn(trx, order.id, order.applicantId, order.inputs.items);
           log({ event: 'PAYMENT_LATE_SUCCESS', severity: 'P1', orderId: order.id });
         }
         const started = await this.commitPaid(trx, order, facts, subject);
         if (!(await writer.settleIn(trx, claimed, 'SUCCEEDED', d.late ? 'PAID_LATE' : 'PAID')))
           return { kind: 'FENCE_LOST' };
-        return { kind: 'SETTLED', reason: d.late ? 'PAID_LATE' : 'PAID', startedApplications: started };
+        return {
+          kind: 'SETTLED',
+          reason: d.late ? 'PAID_LATE' : 'PAID',
+          startedApplications: started,
+          paidApplicantId: order.applicantId,
+        };
       }
     }
   }
@@ -440,6 +468,16 @@ export class PaidCommitter {
     await cancelTimersIn(trx, order.id, ['ORDER_PAYMENT_WINDOW']);
     for (const l of links) await cancelTimersIn(trx, l.id, ['PARENT_LINK_EXPIRY']);
     await markActiveApplicantIn(trx, applicantId);
+    // ENG-T7 M-Q: the programmes just paid for leave the applicant's shortlist, in this same transaction
+    await clearShortlistedIn(
+      trx,
+      applicantId,
+      (swapDelta ? order.inputs.items.slice(0, 1) : order.items).map((i) =>
+        'program_id' in i
+          ? { programId: i.program_id, admissionSeason: i.admission_season }
+          : { programId: i.programId, admissionSeason: i.admissionSeason },
+      ),
+    );
     if (!swapDelta) await grantPaidVoiceBonusIn(trx, applicantId);
     await this.upsertFraudSignalIn(trx, applicantId, facts?.cardFingerprint ?? null);
     let started: string[];
@@ -470,8 +508,16 @@ export class PaidCommitter {
           ...(snapshot === undefined ? {} : { matchedProfileSnapshot: snapshot }),
         })),
       );
-      if (order.promoCode !== null && !order.foundingBetaApplied) {
-        await this.rewardIn(trx, order.id, order.promoCode, applicantId, order.seasonCode, active.length);
+      if (order.promoCode !== null && order.campaign === null) {
+        await this.rewardIn(
+          trx,
+          order.id,
+          order.promoCode,
+          applicantId,
+          order.seasonCode,
+          active.length,
+          order.listSubtotal,
+        );
       }
       await this.mintPeerCodeIn(trx, applicantId);
     }
@@ -667,6 +713,7 @@ export class PaidCommitter {
     refereeId: string,
     seasonCode: string,
     itemCount: number,
+    listSubtotal: bigint,
   ): Promise<void> {
     const { ids } = this.deps;
     const promo = await loadPromo(trx, code);
@@ -696,6 +743,12 @@ export class PaidCommitter {
       return;
     }
     if (promo.partnerBountyCents === null || promo.beneficiaryRef === null) return;
+    // U-6: min(bounty, EUR 15) unless the order meets CFO Guard 1 (the 0025 insert trigger refuses anything else)
+    const payoutCents = partnerPayoutCents({
+      bountyCents: Number(promo.partnerBountyCents),
+      activeItems: itemCount,
+      listSubtotalCents: Number(listSubtotal),
+    });
     const payoutId = ids.next();
     const inserted = await trx
       .insertInto('commerce.cac_payout')
@@ -704,7 +757,7 @@ export class PaidCommitter {
         referee_order_id: orderId,
         beneficiary_kind: promo.kind,
         beneficiary_ref: promo.beneficiaryRef,
-        amount_eur_cents: promo.partnerBountyCents.toString(),
+        amount_eur_cents: payoutCents.toString(),
       })
       .onConflict((oc) => oc.column('referee_order_id').doNothing())
       .returning('id')

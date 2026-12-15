@@ -21,7 +21,7 @@ describe('[T4-G5][P-RVE] RECORD_VAT_EVIDENCE outside L0', () => {
   let digester: FieldDigester;
   const log: Array<Record<string, unknown>> = [];
   beforeAll(async () => {
-    h = await openHarness({ PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE', FOUNDING_BETA_ENABLED: 'false' });
+    h = await openHarness({ PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE', CAMPAIGNS_ENABLED: 'false' });
     cat = await seedCatalog(randomUUID().slice(0, 6));
     const ids = createUuidV7Generator(systemClock);
     digester = new FieldDigester(await h.runtime.adapters.secrets.getSecret('compliance_digest_key'));

@@ -53,6 +53,29 @@ export {
   type ProfileCorrectionPort,
   type ResolutionPorts,
 } from './app/resolution-ports.js';
+export { ChannelSpendService, ExperimentService } from './app/growth-services.js';
+export { PricingAdminService } from './app/pricing-services.js';
+export type {
+  PriceCandidate,
+  PriceRefusal,
+  PriceSetRecord,
+  PriceSetStatus,
+  PriceValidation,
+  PriceWrite,
+  PricingAdminPort,
+} from './app/pricing-ports.js';
+export type {
+  ChannelSpendPort,
+  ChannelSpendRecord,
+  ExperimentAdminPort,
+  ExperimentRecord,
+} from './app/growth-ports.js';
+export {
+  OperatorReResolveService,
+  type OperatorReResolveOutcome,
+  type OperatorTx,
+} from './app/operator-re-resolve.js';
+export { KyselyOperatorTx } from './infra/kysely-operator-tx.js';
 export { FeedbackLoopService } from './app/feedback-loop-service.js';
 export { LookingGlassService, ObservatoryService } from './app/intelligence-services.js';
 export type {
@@ -105,7 +128,22 @@ export type {
   SettlementResolvePort,
   SiblingHoldPort,
 } from './app/money-ports.js';
-export type { PortalHealthReadPort, WikiStudioReadPort } from './app/studio-ports.js';
+export type {
+  PortalHealthReadPort,
+  WikiNodeDetail,
+  WikiNodeListQuery,
+  WikiNodeListRow,
+  WikiStudioReadPort,
+} from './app/studio-ports.js';
+export { ApplicantDirectoryService, type DirectorySearchKeys } from './app/directory-service.js';
+export type {
+  ApplicantListQuery,
+  ApplicantListRow,
+  DirectoryReadPort,
+  PromoListRow,
+  SettlementListRow,
+} from './app/directory-ports.js';
+export { KyselyDirectoryReader } from './infra/kysely-directory-reader.js';
 export {
   INBOX_FAMILY_BY_CATEGORY,
   INBOX_FAMILY_BY_ROLE,
@@ -204,3 +242,4 @@ export {
 export { KyselyProvisioningStore } from './infra/kysely-provisioning-store.js';
 export { COUNTED_EVENT_KINDS, RefusalCounters, type CountedEventKind } from './app/refusal-counters.js';
 export { REFUSAL_SPIKE_THRESHOLD, REFUSAL_WINDOW_MS, RefusalWindow } from './domain/refusal-window.js';
+export { OPS_SESSION_COOKIE } from './http/session-cookie.js';

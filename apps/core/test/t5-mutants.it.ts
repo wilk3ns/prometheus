@@ -46,7 +46,7 @@ describe('[T5-G3][M7] removal controls of the T4 carry-over guards (M-C-3 / M-C-
   let cat: Catalog;
   let c: ReturnType<typeof commerceIt>;
   beforeAll(async () => {
-    h = await openHarness({ PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE', FOUNDING_BETA_ENABLED: 'false' });
+    h = await openHarness({ PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE', CAMPAIGNS_ENABLED: 'false' });
     cat = await seedCatalog(randomUUID().slice(0, 6));
     c = commerceIt(() => h);
   });

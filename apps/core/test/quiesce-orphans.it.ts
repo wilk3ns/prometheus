@@ -86,7 +86,7 @@ describe('[T4-G5][Q9] first openHarness of a file quiesces foreign due work', ()
   it('control: quiesce disabled -> ONE sweep leaves the order open (backlog starvation); more sweeps converge (latency, not wrong state)', async () => {
     const mark = seedOrphans();
     h = await openHarness(
-      { PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE', FOUNDING_BETA_ENABLED: 'false' },
+      { PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE', CAMPAIGNS_ENABLED: 'false' },
       undefined,
       { quiesceOrphans: false },
     );
@@ -115,7 +115,7 @@ describe('[T4-G5][Q9] first openHarness of a file quiesces foreign due work', ()
   it('seeded foreign timers + refund legs awaiting approval: zero claimable orphans after openHarness, no leg is released by a later approval pass, and the scenario passes', async () => {
     const mark = seedOrphans();
     const foreign = seedForeignRefunds(mark, foreignOrderId);
-    h = await openHarness({ PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE', FOUNDING_BETA_ENABLED: 'false' });
+    h = await openHarness({ PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE', CAMPAIGNS_ENABLED: 'false' });
     expect(await claimable(h, mark)).toEqual({ timers: 0, obligations: 0 });
     // the quiesce approved and retired the requests: this file's own approval pass finds nothing of the foreign workload to release
     const released = approvePendingRefunds();

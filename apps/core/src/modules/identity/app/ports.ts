@@ -1,4 +1,5 @@
 import type { ConsentKind, Locale, OidcProvider } from '@prometheus/contracts';
+import type { ReuseCause } from '../domain/refresh-grace.js';
 import type { TxScope } from '@prometheus/db';
 import type { ConsentToRecord } from '../domain/profile-completion.js';
 
@@ -47,6 +48,12 @@ export interface OtpChallenge {
   readonly expiresAt: Date;
 }
 
+/** The client facts a grace compares against the family head. */
+export interface ClientFingerprint {
+  readonly ipHash: string | null;
+  readonly userAgentSummary: string | null;
+}
+
 export interface NewSession {
   readonly id: string;
   readonly applicantId: string;
@@ -57,9 +64,21 @@ export interface NewSession {
   readonly expiresAt: Date;
 }
 
+/** A rotation that was a grace (ADR-S-T7-24): the ids and the delay, never a token or a hash. */
+export interface GraceUse {
+  readonly predecessorId: string;
+  readonly supersededHeadId: string;
+  readonly deltaMs: number;
+}
+
 export type RotateOutcome =
-  | { readonly kind: 'ROTATED'; readonly applicantId: string }
-  | { readonly kind: 'REUSE_DETECTED' }
+  | {
+      readonly kind: 'ROTATED';
+      readonly applicantId: string;
+      readonly familyId: string;
+      readonly grace?: GraceUse;
+    }
+  | { readonly kind: 'REUSE_DETECTED'; readonly familyId: string; readonly cause: ReuseCause }
   | { readonly kind: 'INVALID' };
 
 export interface SessionSummary {
@@ -144,7 +163,9 @@ export interface IdentityStore {
   rotateSession(
     refreshTokenSha256: string,
     next: Omit<NewSession, 'applicantId' | 'familyId'>,
-  ): Promise<RotateOutcome & { readonly familyId?: string }>;
+  ): Promise<RotateOutcome>;
+  /** Read-only: is this refresh token what a refresh would rotate: the CURRENT unrevoked unexpired token, or a grace-eligible predecessor of it (for the same client)? Never revokes, even for a reused token. */
+  hasLiveSession(refreshTokenSha256: string, client: ClientFingerprint): Promise<boolean>;
   revokeFamilyByRefreshToken(refreshTokenSha256: string, reason: string): Promise<void>;
   revokeFamily(applicantId: string, sessionId: string, reason: string): Promise<boolean>;
   listActiveSessions(applicantId: string): Promise<SessionSummary[]>;
@@ -160,6 +181,10 @@ export interface IdentityStore {
   /** Latest consent record of `kind` (append-only history; the newest decides). */
   latestConsent(applicantId: string, kind: ConsentKind): Promise<{ readonly granted: boolean } | undefined>;
   setTelegramLink(applicantId: string, tokenSha256: string, expiresAt: Date): Promise<void>;
+  /** When the account's Telegram chat was linked; null when it is not (undefined: no such account). */
+  telegramLinkedAt(applicantId: string): Promise<Date | null | undefined>;
+  /** Unlinks the chat and voids any unredeemed link token; true when a chat was linked. */
+  clearTelegramLink(applicantId: string): Promise<boolean>;
 
   // ---- U-2 ----
   /**
@@ -174,6 +199,8 @@ export interface IdentityStore {
    * page after `after`; every request is returned exactly once per walk. Scans `idx_applicant_pending_deletion` (the paused set is small).
    */
   listPendingDeletion(limit: number, after?: PendingDeletion): Promise<PendingDeletion[]>;
+  /** The person's own switches and the erasure clock (`GET /me`); `undefined` when the applicant is gone. */
+  accountState(applicantId: string): Promise<AccountState | undefined>;
   /** U-T4-1 escape hatch: withdraws the request (`deletion_requested_at` and `first_deletion_requested_at` -> NULL); false when none was pending. */
   cancelDeletion(applicantId: string): Promise<boolean>;
 }
@@ -203,6 +230,12 @@ export interface AccountCleanupHook {
 export interface ErasureParticipant {
   readonly name: string;
   runIn(tx: TxScope, applicantId: string): Promise<void>;
+}
+
+/** What `GET /me` reads beyond the profile: the analytics flag and when an erasure was first requested (null: none pending). */
+export interface AccountState {
+  readonly analyticsOptOut: boolean;
+  readonly deletionRequestedAt: Date | null;
 }
 
 /** An erasure request paused by a D3a block: the GDPR Art. 12(3) clock started at `firstRequestedAt`. */

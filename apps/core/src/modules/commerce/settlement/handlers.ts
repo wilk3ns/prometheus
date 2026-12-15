@@ -1,7 +1,9 @@
 import type { CloseReason } from '@prometheus/contracts';
 import { CloseReason as CloseReasonSchema } from '@prometheus/contracts';
 import { runTx, type Database } from '@prometheus/db';
+import type { ServerEventPort } from '@prometheus/infra-ports';
 import {
+  PaymentIdempotencyMismatchError,
   PaymentProviderError,
   PaymentRejectedError,
   PaymentStateChangedError,
@@ -16,6 +18,7 @@ import type { CommerceRunner } from '../infra/commerce-runner.js';
 import type { PaidCommitter } from '../infra/paid-commit.js';
 import type { Claimed, ObligationWriter } from '../infra/obligation-store.js';
 import type { CommitResult, SettlementStore } from '../infra/settlement-store.js';
+import { piCancelKey, refundCreateKey } from '../domain/stripe-keys.js';
 import type { HandlerOutcome } from './outcome.js';
 import type { ReceiptHandler } from './receipts.js';
 
@@ -36,6 +39,8 @@ export interface HandlerDeps {
   readonly blueprint: BlueprintResolutionPort;
   readonly vendor: PaymentPort;
   readonly log: (event: Record<string, unknown>) => void;
+  /** Funnel step 7 (`order_paid`): told AFTER the paying commit. Absent in compositions that run no analytics. */
+  readonly events?: ServerEventPort;
 }
 
 const SHORT_RETIME_MS = 5_000;
@@ -105,6 +110,7 @@ export class SettlementHandlers {
       case 'TRANSIENT':
         return { kind: 'REARM', error: out.reason };
       case 'SETTLED':
+        if (out.paidApplicantId !== null) this.d.events?.emit(out.paidApplicantId, 'order_paid');
         for (const applicationId of out.startedApplications) {
           try {
             await this.d.blueprint.start(applicationId);
@@ -153,7 +159,7 @@ export class SettlementHandlers {
         case 'requires_capture': {
           if (!(await this.fenceHolds(claimed))) return { kind: 'FENCE_LOST' };
           try {
-            await d.vendor.cancelPaymentIntent(pi, `close:${orderId}:${claimed.mine}`);
+            await this.cancelAtVendor(claimed, pi);
           } catch (error) {
             if (error instanceof PaymentUnexpectedStateError) return { kind: 'RETIME', ms: SHORT_RETIME_MS };
             throw error;
@@ -164,6 +170,27 @@ export class SettlementHandlers {
     return fromCommit(
       await d.runner.driver(KIND_PRIORITY.CLOSE_ORDER, (trx) => d.store.closeIn(trx, claimed, pi, reason)),
     );
+  }
+
+  /** The cancel of an intent, with the named alarm for a key reused with other parameters (R1b N-W: the same P0 as the create path). */
+  private async cancelAtVendor(claimed: Claimed, pi: string): Promise<void> {
+    try {
+      await this.d.vendor.cancelPaymentIntent(pi, piCancelKey(pi));
+    } catch (error) {
+      if (error instanceof PaymentIdempotencyMismatchError)
+        this.idempotencyMismatch('CANCEL_INTENT', claimed);
+      throw error;
+    }
+  }
+
+  private idempotencyMismatch(operation: 'CANCEL_INTENT' | 'REFUND', claimed: Claimed): void {
+    this.d.log({
+      event: 'PAYMENT_IDEMPOTENCY_MISMATCH',
+      severity: 'P0',
+      operation,
+      obligationId: claimed.ob.id,
+      orderId: claimed.ob.orderId,
+    });
   }
 
   // ---- CANCEL_INTENT ---------------------------------------------------------------------------------------------
@@ -192,7 +219,7 @@ export class SettlementHandlers {
     if (facts.status === 'processing') return { kind: 'RETIME', ms: PROCESSING_REARM_MS };
     if (!(await this.fenceHolds(claimed))) return { kind: 'FENCE_LOST' };
     try {
-      await d.vendor.cancelPaymentIntent(pi, `cancel:${pi}`);
+      await this.cancelAtVendor(claimed, pi);
     } catch (error) {
       if (error instanceof PaymentUnexpectedStateError) return { kind: 'RETIME', ms: SHORT_RETIME_MS };
       throw error;
@@ -240,10 +267,12 @@ export class SettlementHandlers {
           paymentIntentId: pi,
           amountCents: ob.kind === 'FULL_REFUND' ? undefined : requested,
           obligationId: ob.id,
-          idempotencyKey: `refund:${ob.id}:a0`,
+          idempotencyKey: refundCreateKey(ob.id),
         });
       } catch (error) {
         if (error instanceof PaymentRejectedError) {
+          // Stripe's idempotency error: our key was reused with other parameters, a bug in OUR derivation (R1b N-W), never an ordinary vendor refusal
+          if (error.vendorCode === 'idempotency_error') this.idempotencyMismatch('REFUND', claimed);
           return manual(error.kind === 'DISPUTED' ? 'BLOCKED_BY_DISPUTE' : 'VENDOR_REJECTED');
         }
         if (error instanceof PaymentStateChangedError) {

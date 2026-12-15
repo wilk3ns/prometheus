@@ -15,7 +15,7 @@ describe('[T6-M-A1c][TC-26] receipt renderers: drift, GONE and byte-identical re
   let h: Harness;
   let cat: Catalog;
   beforeAll(async () => {
-    h = await openHarness({ PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE', FOUNDING_BETA_ENABLED: 'false' });
+    h = await openHarness({ PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE', CAMPAIGNS_ENABLED: 'false' });
     cat = await seedCatalog(randomUUID().slice(0, 6));
   });
   afterAll(async () => {
@@ -148,7 +148,7 @@ describe('[T6-M-A1c][TC-26] receipt renderers: drift, GONE and byte-identical re
     try {
       await c.flushMail();
       adminSql(
-        `UPDATE msg.outbox SET next_attempt_at = now() WHERE order_id = '${o.orderId}' AND status = 'QUEUED'`,
+        `UPDATE msg.outbox SET next_attempt_at = now() - interval '1 minute' WHERE order_id = '${o.orderId}' AND status = 'QUEUED'`,
       );
       await c.flushMail();
     } finally {

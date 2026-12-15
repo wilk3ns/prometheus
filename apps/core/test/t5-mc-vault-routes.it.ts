@@ -16,7 +16,7 @@ describe('[T5-M-C][gate 6] vault routes', () => {
   const db = () => h.runtime.db;
   beforeAll(async () => {
     h = await openHarness(
-      { PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE', FOUNDING_BETA_ENABLED: 'false' },
+      { PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE', CAMPAIGNS_ENABLED: 'false' },
       undefined,
       {
         blueprint: 'REAL',

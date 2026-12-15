@@ -100,7 +100,7 @@ describe('[T5-M-C][TC-16] verdict reuse and post-verdict effects', () => {
       'cycle3 a passport page uploaded as a transcript',
     );
     h = await openHarness(
-      { PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE', FOUNDING_BETA_ENABLED: 'false', AI_CASSETTE_DIR: dir },
+      { PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE', CAMPAIGNS_ENABLED: 'false', AI_CASSETTE_DIR: dir },
       undefined,
       {
         blueprint: 'REAL',

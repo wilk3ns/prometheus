@@ -21,7 +21,7 @@ import { vaultIt } from './support/vault-it.js';
 import { linkDocumentIn } from '../src/modules/apps/index.js';
 import { KyselyEssayStore } from '../src/modules/vault/infra/kysely-essay-store.js';
 import { KyselyValidationStore } from '../src/modules/vault/infra/kysely-validation-store.js';
-import { REQUIREMENT_REGISTRY } from '../src/modules/requirements/index.js';
+import { REQUIREMENT_REGISTRY, lineHandlingClass } from '../src/modules/requirements/index.js';
 import type { IncidentSinkPort } from '../src/modules/ops/index.js';
 import {
   MAX_OPEN_UPLOADS,
@@ -185,7 +185,7 @@ describe('[T5-M-C cycle 2] WF-04 durability, essay spend and checklist integrity
       response: { kind: 'GENERATE', text: JSON.stringify(REVIEW_OK), inputTokens: 900, outputTokens: 420 },
     });
     h = await openHarness(
-      { PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE', FOUNDING_BETA_ENABLED: 'false', AI_CASSETTE_DIR: dir },
+      { PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE', CAMPAIGNS_ENABLED: 'false', AI_CASSETTE_DIR: dir },
       undefined,
       {
         blueprint: 'REAL',
@@ -978,7 +978,7 @@ describe('[T5-M-C cycle 2] WF-04 durability, essay spend and checklist integrity
         expect(JSON.stringify(refused.body), code).toContain('presented in person on arrival');
       }
       const open = await addSlot(s.applicantId, app.id, 'MEDICAL_CERTIFICATE', false, 'SUBMISSION');
-      const d = await upload(s, open);
+      const d = await upload(s, open, undefined, { health: true });
       expect((await confirm(s, d)).status).toBe(202);
       const done = await settled(s, d.id);
       expect(done['validation_status']).toBe('NEEDS_HUMAN_GLANCE');
@@ -1017,7 +1017,14 @@ describe('[T5-M-C cycle 2] WF-04 durability, essay spend and checklist integrity
       expect(codes.length).toBe(17); // 16 registry codes + 1 unknown (below the 20 confirms an hour a applicant may spend)
       for (const code of codes) {
         // SUBMISSION phase everywhere: the health gate (ON_ARRIVAL) is tested elsewhere, this is the pipeline
-        const d = await upload(s, await addSlot(s.applicantId, app.id, code, false, 'SUBMISSION'));
+        const d = await upload(
+          s,
+          await addSlot(s.applicantId, app.id, code, false, 'SUBMISSION'),
+          undefined,
+          {
+            health: lineHandlingClass(code, ['SUBMISSION']) === 'HEALTH',
+          },
+        );
         expect((await confirm(s, d)).status, code).toBe(202);
         await settled(s, d.id);
         expect(sandbox.requests.get(d.id)?.preview_put_url, code).toBeUndefined();

@@ -153,3 +153,20 @@ export interface RefundWatchStore {
   /** Applicants holding an OPEN `refund-erasure*` ticket (the sweep closes the ones whose block cleared). */
   applicantsWithOpenErasureTickets(): Promise<readonly string[]>;
 }
+
+// ---- "being confirmed" PaymentIntent creates ---------------------------------------------------------------------
+export interface IntentConfirmationRow {
+  readonly orderId: string;
+  /** Retries made so far (0 for a freshly claimed first retry). */
+  readonly attempts: number;
+  readonly firstUnknownAt: Date;
+}
+/** An open order whose PaymentIntent create ended UNKNOWN (`commerce.intent_confirmation`, migration 0031). Every instant is the caller's clock, never the database's. */
+export interface IntentConfirmationStore {
+  /** Idempotent: a second unknown outcome of the same order keeps the first row. */
+  mark(orderId: string, now: Date, nextTryAt: Date): Promise<void>;
+  /** Claims due rows in one statement (the lease is the new `next_try_at`), so two sweepers never take the same order. */
+  claimDue(now: Date, leaseUntil: Date, batch: number): Promise<readonly IntentConfirmationRow[]>;
+  backoff(orderId: string, attempts: number, nextTryAt: Date): Promise<void>;
+  clear(orderId: string): Promise<void>;
+}

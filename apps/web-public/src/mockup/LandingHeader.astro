@@ -1,0 +1,96 @@
+---
+// The landing's header (vault mockup/index.html @ 48798e0, BAND 1 header), shared by the landing and the pages ported onto its chrome
+// (legal pages, mailbox views; T7 M-A3R). Markup and classes are the landing port's, unchanged; only the section links are absolute off
+// the landing.
+import type { UiLocale } from '@prometheus/ui-tokens/primitives';
+import { APP_ORIGIN } from '../config';
+import { UI } from '../content/ui';
+import { appHref, localePath, pageHref, type PageRef } from '../routing';
+import { landingText } from './content';
+import Wordmark from './Wordmark.astro';
+
+interface Props {
+  readonly locale: UiLocale;
+  /** The page this chrome sits on: its language links name the same page in each locale. */
+  readonly page: PageRef;
+}
+
+const { locale, page } = Astro.props;
+const t = landingText(locale);
+const ui = UI[locale];
+const labels = ui.landing;
+const home = localePath(locale, 'home');
+// on the landing the section links are in-page anchors (the mockup's); elsewhere they point at the landing's sections
+const anchor = (id: string): string => (page === 'home' ? `#${id}` : `${home}#${id}`);
+const start = appHref(APP_ORIGIN, locale, 'start');
+const signIn = appHref(APP_ORIGIN, locale, 'signIn');
+// the mockup's EN · AZ · RU order; each is a link to that locale's version of this page (ADR-S-T7-22 (d): the URL is the state)
+const languages = (['en', 'az', 'ru'] as const).map((code) => ({ code, href: pageHref(code, page) }));
+---
+
+<header class="site-header">
+  <div class="container header-inner">
+    <a href={home} class="brand-logo" aria-label={labels.home}>
+      <Wordmark class="wordmark-svg" />
+    </a>
+
+    <nav class="header-nav" aria-label={ui.mainNav}>
+      <a href={anchor('how-it-works')} class="nav-link">{t.nav.how}</a>
+      <a href={anchor('pricing')} class="nav-link">{t.nav.pricing}</a>
+      <a href={anchor('faq')} class="nav-link">{t.nav.faq}</a>
+
+      <div class="lang-switch" role="group" aria-label={labels.language}>
+        {
+          languages.map((language, index) => (
+            <>
+              {index > 0 && (
+                <span class="lang-sep" aria-hidden="true">
+                  ·
+                </span>
+              )}
+              <a
+                class:list={['lang-btn', { 'is-active': language.code === locale }]}
+                href={language.href}
+                hreflang={language.code}
+                lang={language.code}
+                aria-current={language.code === locale ? 'true' : undefined}
+              >
+                {language.code.toUpperCase()}
+              </a>
+            </>
+          ))
+        }
+      </div>
+
+      <a class="nav-link nav-login" href={signIn}>{t.nav.login}</a>
+      <a class="btn btn-dark btn-sm" href={start}>
+        <span>{t.cta.getStarted}</span>
+        <span class="btn-arrow" aria-hidden="true">↗</span>
+      </a>
+    </nav>
+
+    <button
+      type="button"
+      class="mobile-menu-btn"
+      id="mobileMenuOpen"
+      aria-label={labels.openMenu}
+      aria-expanded="false"
+      aria-controls="mobileDrawer"
+    >
+      <svg
+        width="22"
+        height="22"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2.2"
+        stroke-linecap="round"
+        aria-hidden="true"
+      >
+        <line x1="4" y1="7" x2="20" y2="7"></line>
+        <line x1="4" y1="12" x2="20" y2="12"></line>
+        <line x1="4" y1="17" x2="20" y2="17"></line>
+      </svg>
+    </button>
+  </div>
+</header>

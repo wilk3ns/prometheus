@@ -1,0 +1,21 @@
+---
+// The permanent imprint page every page footer links to (legal/01 §3.5, InfoTS § 4), on the ported landing chrome (T7 M-A3R).
+import type { UiLocale } from '@prometheus/ui-tokens/primitives';
+import LegalNotice from '../../../components/LegalNotice.astro';
+import { IMPRINT_PENDING } from '../../../content/legal';
+import { UI } from '../../../content/ui';
+import Base from '../../../layouts/Base.astro';
+import { localeStaticPaths } from '../../../routing';
+
+export const getStaticPaths = localeStaticPaths;
+
+const locale = Astro.params.locale as UiLocale;
+const title = UI[locale].pages.imprint;
+---
+
+<!-- noindex and flagged while legal/01 §3.5 still leaves mandatory fields as placeholders (content/legal.ts IMPRINT_PENDING) -->
+<Base locale={locale} page="imprint" title={`${title} · Prometheus`} noindex={IMPRINT_PENDING.length > 0}>
+  <article class="page-article" data-legal-pending={IMPRINT_PENDING.length > 0 ? 'imprint' : undefined}>
+    <LegalNotice headingId="imprint-title" heading={title} level={1} />
+  </article>
+</Base>

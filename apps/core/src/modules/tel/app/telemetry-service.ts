@@ -2,18 +2,17 @@ import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { ApiError, type TelemetryBatch } from '@prometheus/contracts';
 import type { CachePort, RateLimitPort, StreamPort } from '@prometheus/infra-ports';
-import { sha256Hex, type ClockPort, type IdGen } from '@prometheus/kernel';
+import type { ClockPort, IdGen } from '@prometheus/kernel';
 import {
-  SERVER_EVENT_NAMES,
   TELEMETRY_STREAM,
   TELEMETRY_STREAM_MAXLEN,
   TelemetryRejectedError,
   assertClientAuthority,
   assertZeroPiiOrSecrets,
   recordOf,
-  utcDayStart,
   type TelemetryRecord,
 } from '../domain/rules.js';
+import { ServerEventEmitter } from './server-event-emitter.js';
 import type { AnalyticsOptOutPort, ParentOrderLookup, TelemetryMaintenance } from './ports.js';
 
 export interface TelemetryServiceDeps {
@@ -49,12 +48,6 @@ const ptnKey = (nonce: string): string => `ptn:${nonce}`;
 const PtnBinding = z.strictObject({ orderId: z.string().min(1), linkId: z.string().min(1) });
 const NONCE_SHAPE = /^[A-Za-z0-9_-]{32}$/u;
 
-/** A UUID-shaped identifier derived from text: the stable synthetic session of one applicant's server events on one UTC day. */
-function syntheticSessionId(applicantId: string, day: string): string {
-  const h = sha256Hex(`server-session:${applicantId}:${day}`);
-  return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`;
-}
-
 /**
  * The telemetry engine (ENG-T6 5.2 `tel`): a synchronous gate in front of a stream. A batch is refused whole when it claims server authority or
  * holds anything that looks like a person or a secret; it is dropped silently (and uniformly) when the visitor opted out, sent a Global Privacy
@@ -62,7 +55,11 @@ function syntheticSessionId(applicantId: string, day: string): string {
  * is authoritative: an analytics outage never fails a student's request.
  */
 export class TelemetryService {
-  constructor(private readonly d: TelemetryServiceDeps) {}
+  private readonly serverEvents: ServerEventEmitter;
+
+  constructor(private readonly d: TelemetryServiceDeps) {
+    this.serverEvents = new ServerEventEmitter(d);
+  }
 
   /** `POST /telemetry/events`. Returns normally for "accepted" and for "silently dropped" alike (the caller answers 204 for both). */
   async ingest(batch: TelemetryBatch, ctx: IngestContext): Promise<void> {
@@ -103,51 +100,14 @@ export class TelemetryService {
     await this.d.stream.append(TELEMETRY_STREAM, { p: JSON.stringify(record) }, TELEMETRY_STREAM_MAXLEN);
   }
 
-  /**
-   * A SERVER_AUTHORITATIVE event (enums only, no text): the one way the server writes `tel`. Best effort and silent on failure; an applicant who
-   * opted out gets none. The server-only names are a closed set.
-   */
-  async emitServerEvent(
+  /** A SERVER_AUTHORITATIVE event: see {@link ServerEventEmitter} (the ops-api process composes the same emitter without the rest of the engine). */
+  emitServerEvent(
     applicantId: string,
     name: string,
     props: Readonly<Record<string, string | number | boolean>>,
     signals: { readonly globalPrivacyControl: boolean } = { globalPrivacyControl: false },
   ): Promise<void> {
-    if (!SERVER_EVENT_NAMES.has(name)) return;
-    // the visitor's Global Privacy Control signal of the request that caused the event is honoured here too, not only on the client batches
-    if (signals.globalPrivacyControl) return;
-    try {
-      if (await this.d.optOut.isOptedOut(applicantId)) return;
-      const now = this.d.clock.now();
-      const day = utcDayStart(now).toISOString();
-      await this.append({
-        session: {
-          sessionId: syntheticSessionId(applicantId, day),
-          startedAt: day,
-          applicantId,
-          isParentSession: false,
-          locale: null,
-          countryIso2: null,
-          deviceClass: 'UNKNOWN',
-          utmSource: null,
-          utmMedium: null,
-          utmCampaign: null,
-          landingPathNorm: null,
-          referrerHost: null,
-        },
-        event: {
-          eventId: this.d.ids.next(),
-          occurredAt: now.toISOString(),
-          applicantId,
-          name,
-          authority: 'SERVER_AUTHORITATIVE',
-          pathNorm: null,
-          props,
-        },
-      });
-    } catch {
-      this.d.log({ event: 'TELEMETRY_SERVER_EVENT_DROPPED', severity: 'P3', name });
-    }
+    return this.serverEvents.emit(applicantId, name, props, signals);
   }
 
   /** The pre-auth session of a browser meets its applicant at sign-in (unless the applicant opted out: the database function refuses). */

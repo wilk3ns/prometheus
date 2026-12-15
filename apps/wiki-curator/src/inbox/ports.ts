@@ -101,7 +101,8 @@ export interface CrawlRunInsert {
   readonly targetKey: string | null;
   readonly countryIso2: string | null;
   readonly season: string | null;
-  readonly adminId: string;
+  /** `null`: a run the SYSTEM filed (the CB-04 paid-flag re-audit); it never counts against the manual daily cap, which counts runs of an admin. */
+  readonly adminId: string | null;
 }
 
 /** The evidence a step-up verification needs, read in the request's transaction. */
@@ -135,6 +136,11 @@ export interface ControlWrites {
   upsertAllowlist(entry: AllowlistEntry): Promise<UpsertResult>;
   upsertCrawlTarget(target: CrawlTargetWrite): Promise<UpsertResult>;
   findActiveCrawlTarget(targetKey: string): Promise<{ readonly countryIso2: string } | undefined>;
+  /** The ACTIVE crawl target bound to a Wiki node (the one a DEEP_VERIFY run of that node needs), if any. */
+  findBoundCrawlTarget(
+    layer: WikiLayer,
+    nodeKey: string,
+  ): Promise<{ readonly targetKey: string; readonly countryIso2: string } | undefined>;
   /** The mode of the queued or running run of that kind and target, if any (single flight: there is at most one). */
   activeRun(args: {
     readonly runKind: 'CRAWL_TARGET' | 'SEASONAL_BUILD';

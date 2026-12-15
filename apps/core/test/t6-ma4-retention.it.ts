@@ -17,7 +17,7 @@ describe('[T6-M-A4][F-17] retention clock recompute', () => {
   let startedAt = '';
   beforeAll(async () => {
     startedAt = fileClock();
-    h = await openHarness({ PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE', FOUNDING_BETA_ENABLED: 'false' });
+    h = await openHarness({ PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE', CAMPAIGNS_ENABLED: 'false' });
   });
   afterAll(async () => {
     if (startedAt !== '') retireStateSince(startedAt);

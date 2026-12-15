@@ -88,6 +88,27 @@ describe('[T6-M-C3][M3] GET /applicants/:id/360, POST /applicants/:id/pii-reveal
       expect(auditCountOf('APPLICANT_360_VIEWED', s.id)).toBe(3);
     });
 
+    it('[C-18 / R7 M-2] the MASKED profile carries the minor-notice acknowledgement (so a minor correction can be re-sent) and telegram_linked, never the chat id', async () => {
+      const s = fx.student();
+      const before = (await view('STUDENT_SUPPORT', s.id)).body['profile'] as Record<string, unknown>;
+      expect(before).toMatchObject({
+        minor_notice_ack_at: null,
+        minor_notice_copy_sha256: null,
+        telegram_linked: false,
+      });
+      q(
+        `UPDATE identity.applicant SET minor_notice_ack_at = '2026-12-01T10:00:00Z', minor_notice_copy_sha256 = repeat('c', 64), telegram_chat_id = 424242, telegram_linked_at = now() WHERE id = '${s.id}'`,
+      );
+      const res = await view('STUDENT_SUPPORT', s.id);
+      expect(res.body['masked']).toBe(true);
+      expect(res.body['profile']).toMatchObject({
+        minor_notice_ack_at: '2026-12-01T10:00:00.000Z',
+        minor_notice_copy_sha256: 'c'.repeat(64),
+        telegram_linked: true,
+      });
+      expect(JSON.stringify(res.body)).not.toContain('424242');
+    });
+
     it('WIKI_EDITOR and FINANCE_ANALYST are 403 with no audit row; an unknown applicant is 404', async () => {
       const s = fx.student();
       for (const role of ['WIKI_EDITOR', 'FINANCE_ANALYST'] as const) {
@@ -113,6 +134,7 @@ describe('[T6-M-C3][M3] GET /applicants/:id/360, POST /applicants/:id/pii-reveal
       expect(docs.map((d) => d['id'])).toEqual([doc]);
       expect(Object.keys(docs[0] ?? {}).sort()).toEqual(
         [
+          'art9',
           'created_at',
           'document_type',
           'id',
@@ -123,6 +145,14 @@ describe('[T6-M-C3][M3] GET /applicants/:id/360, POST /applicants/:id/pii-reveal
         ].sort(),
       );
       expect((res.body['thread'] as Record<string, unknown>)['human_takeover_active']).toBe(true);
+      // R7 N-7: the Art. 9 flag is the registry's: a transcript is not health data (CONTROL), a medical certificate is
+      expect(docs[0]?.['art9']).toBe(false);
+      const medical = fx.document(s.id, fx.slotGroup(s.id, 'MEDICAL_CERTIFICATE'), {
+        type: 'MEDICAL_CERTIFICATE',
+      });
+      const again = (await view('STUDENT_SUPPORT', s.id)).body['documents'] as Array<Record<string, unknown>>;
+      expect(again.find((d) => d['id'] === medical)?.['art9']).toBe(true);
+      expect(again.find((d) => d['id'] === doc)?.['art9']).toBe(false);
     });
   });
 
@@ -146,6 +176,10 @@ describe('[T6-M-C3][M3] GET /applicants/:id/360, POST /applicants/:id/pii-reveal
       ).toBe('true');
       const seen = await view('OPS_MANAGER', s.id);
       expect(seen.body['masked']).toBe(false);
+      // R7 M-14: the live grant says how long it has left (by the server's clock, within its 300 s); a masked view carries none
+      const left = Number(seen.body['grant_remaining_ms']);
+      expect(left).toBeGreaterThan(0);
+      expect(left).toBeLessThanOrEqual(300_000);
       expect(identityOf(seen.body)).toEqual({
         full_name: M3_NAME,
         email: s.email,
@@ -153,7 +187,9 @@ describe('[T6-M-C3][M3] GET /applicants/:id/360, POST /applicants/:id/pii-reveal
         date_of_birth: '2006-05-17',
       });
       // another admin's grant is not mine: SUPER_ADMIN, with no grant of its own, still sees the mask
-      expect((await view('SUPER_ADMIN', s.id)).body['masked']).toBe(true);
+      const without = await view('SUPER_ADMIN', s.id);
+      expect(without.body['masked']).toBe(true);
+      expect(without.body).not.toHaveProperty('grant_remaining_ms');
       expect(auditText('APPLICANT_360_VIEWED', s.id)).toContain('"unmasked": true');
       const grantAudit = auditText('BREAK_GLASS_APPLICANT_PII', s.id);
       for (const pii of [M3_NAME, M3_EMAIL_LOCAL, '+9945', '2006-05']) expect(grantAudit).not.toContain(pii);

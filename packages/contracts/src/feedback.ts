@@ -77,6 +77,17 @@ export const SubmitFeedbackRequest = z.strictObject({
 });
 export type SubmitFeedbackRequest = z.infer<typeof SubmitFeedbackRequest>;
 
+/**
+ * `PATCH /api/v1/feedback/:id` (docs/11 section 4.2): the second layer of the SAME answer: reason chips and an optional note, within 15 minutes of the answer. The sentiment is not here: an answer
+ * is never changed, and a second `POST /feedback` for the subject still returns the first. `reason_codes: []` clears the chips; `comment: ''` clears the note.
+ */
+export const EnrichFeedbackRequest = z
+  .strictObject({ reason_codes: ReasonCodes.optional(), comment: RawComment.optional() })
+  .refine((body) => body.reason_codes !== undefined || body.comment !== undefined, {
+    message: 'send reason_codes, comment or both',
+  });
+export type EnrichFeedbackRequest = z.infer<typeof EnrichFeedbackRequest>;
+
 export const DismissFeedbackRequest = z.strictObject({ prompt: z.string().min(40).max(1_024) });
 export type DismissFeedbackRequest = z.infer<typeof DismissFeedbackRequest>;
 

@@ -6,6 +6,7 @@ import {
   type STEP_UP_ACTIONS,
   type WaiverReasonCode,
 } from '@prometheus/contracts';
+import type { ServerEventPort } from '@prometheus/infra-ports';
 import type { z } from 'zod';
 import { auditState } from '../domain/audit.js';
 import type { ActionOutcome } from './action-runner.js';
@@ -145,6 +146,8 @@ export class ApplicationOpsService {
   constructor(
     private readonly applications: ApplicationOpsPort,
     private readonly disputes: DisputeUnlockPort,
+    /** Funnel step 9 (`portal_submitted`) is true for an operator's record exactly as for the student's own tap: told after the commit. */
+    private readonly events: ServerEventPort,
   ) {}
 
   async resolveOpsReview(
@@ -165,6 +168,33 @@ export class ApplicationOpsService {
         before: auditState({ application_status: out.fromStatus }),
         after: auditState({ application_status: out.toStatus, note_code: note }),
         reason: `ops review closed as ineligible (${note})`,
+      },
+    };
+  }
+
+  /** `POST /applications/:id/re-resolve`: WF-02 is re-driven (a new attempt the WF-21 sweep starts); the audit row names the two statuses and the attempt number, never the applicant. */
+  async reResolve(
+    tx: AdminTx,
+    applicationId: string,
+    note: ApplicationNoteCode,
+  ): Promise<ActionOutcome<{ application_id: string; status: string; attempt: number }>> {
+    const out = await this.applications.reResolve(tx.scope, applicationId);
+    if (out.kind === 'NOT_FOUND') throw new ApiError('NOT_FOUND');
+    if (out.kind === 'WRONG_STATUS') throw new ApiError('STATE_CONFLICT', `APPLICATION_IS_${out.status}`);
+    if (out.kind === 'REFUSED') throw new ApiError('STATE_CONFLICT', out.code);
+    return {
+      result: { application_id: applicationId, status: out.toStatus, attempt: out.attempt },
+      audit: {
+        action: 'APPLICATION_RE_RESOLVED',
+        targetType: 'APPLICATION',
+        targetId: applicationId,
+        before: auditState({ application_status: out.fromStatus }),
+        after: auditState({
+          application_status: out.toStatus,
+          attempt_count: out.attempt,
+          note_code: note,
+        }),
+        reason: `WF-02 re-driven by an operator (${note})`,
       },
     };
   }
@@ -207,6 +237,7 @@ export class ApplicationOpsService {
         status: out.toStatus,
         portal_check_scheduled: out.remindersScheduled,
       },
+      afterCommit: () => this.events.emit(out.applicantId, 'portal_submitted'),
       audit: {
         action: 'APPLICATION_MARKED_SUBMITTED',
         targetType: 'APPLICATION',

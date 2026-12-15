@@ -1,0 +1,17 @@
+{
+  "key": "36cec91e262b0dc9ec99283d97490c6c2f6767f794c4c162aa066dd83ab08809",
+  "material": {
+    "route": "RTE-essay.review",
+    "promptHash": "c78b164834c87c0e899878d846d52fe74edccb030f31357738d760b48f25008b",
+    "tier": "gg.flash",
+    "excludeFamily": null,
+    "inputHash": "0e9ea3743732f36b667d898570b1c12ba48d561016e13bcdf94acf733cd99aca"
+  },
+  "note": "journey essay.review: Mechatronics (2027-FALL)",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"comments\":[{\"start\":0,\"end\":24,\"quote\":\"I am applying to study c\",\"category\":\"SPECIFICITY\",\"comment\":\"Which network did you build first, and what did it connect?\"}],\"overall\":[\"A concrete opening.\"]}",
+    "inputTokens": 900,
+    "outputTokens": 420
+  }
+}

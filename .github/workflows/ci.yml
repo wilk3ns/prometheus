@@ -17,6 +17,10 @@ on:
         description: 'Also assert the wall-clock bounds (PERF_GATE=1; refuses to measure on a noisy host)'
         type: boolean
         default: false
+      stripe:
+        description: 'Run the Stripe Payment Element spec (test mode; needs the STRIPE_TEST_PUBLISHABLE_KEY secret, a pk_test_ key)'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -52,6 +56,15 @@ jobs:
         run: pnpm lint:deps
       - name: Fitness scans
         run: pnpm lint:fitness
+      - name: Web stylesheet bans (stylelint, ADR-S-T7-05)
+        run: pnpm lint:css
+      - name: Web-surface fitness (fonts, CDNs, inline Astro, local adapters in prod builds)
+        run: pnpm lint:web-fitness
+      # Pinned sha256 always; the byte comparison against the vault pin runs where PROMETHEUS_VAULT_DIR names a vault checkout
+      - name: Vendored brand tokens (tokens:check)
+        env:
+          PROMETHEUS_VAULT_DIR: ${{ vars.PROMETHEUS_VAULT_DIR }}
+        run: pnpm tokens:check
       - name: Format
         run: pnpm format:check
       - name: Public Suffix List (sha and age)
@@ -65,6 +78,75 @@ jobs:
         env:
           PROMETHEUS_VAULT_DIR: ${{ vars.PROMETHEUS_VAULT_DIR }}
         run: pnpm copy:check
+
+  # ADR-S-T7-16 browser guard suite (R2 MED-6): probes P-1/P-2, the auto-guard controls (CSP, client storage incl. unload writes and
+  # HttpOnly cookies, off-origin requests) and the shared-packages gallery with axe, in Chromium against the built skeletons. No stack,
+  # no secrets: the probe servers in tests/e2e-web/support serve the builds.
+  e2e-web:
+    name: web surfaces in Chromium (test:e2e-web)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Build
+        run: pnpm build
+      - name: Cache the Playwright browser
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+      - name: Install Chromium (and its system dependencies)
+        working-directory: tests/e2e-web
+        run: pnpm exec playwright install --with-deps chromium
+      - name: Browser guard suite
+        run: pnpm test:e2e-web
+      - name: Traces on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-web-test-results
+          path: tests/e2e-web/test-results
+          retention-days: 7
+
+  # ADR-S-T7-21 / R3a HIGH: the real Stripe Payment Element under the pay. production CSP (zero cookies on our hosts, no fraud-signals
+  # host, the single scoped __cf_bm exemption). MANUAL only: it reaches Stripe (test mode) and needs a publishable test key from the
+  # secret store; the spec skips itself unless the key is a pk_test_ key. Required green before T8.
+  e2e-stripe:
+    name: Stripe Payment Element in Chromium (manual, test mode)
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.stripe }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      STRIPE_TEST_PUBLISHABLE_KEY: ${{ secrets.STRIPE_TEST_PUBLISHABLE_KEY }}
+      # R3a MED: in this job a missing or non-test key FAILS the run (playwright.stripe.config.ts); locally the spec still skips
+      STRIPE_SPEC_REQUIRED: '1'
+    steps:
+      - name: Stripe test key present (a pk_test_ key; a skip must never pass for the T8 gate)
+        run: |
+          if ! printf '%s' "$STRIPE_TEST_PUBLISHABLE_KEY" | grep -Eq '^pk_test_[A-Za-z0-9]+$'; then
+            echo "::error::secret STRIPE_TEST_PUBLISHABLE_KEY is missing or is not a Stripe pk_test_ key"
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Build
+        run: pnpm build
+      - name: Install Chromium (and its system dependencies)
+        working-directory: tests/e2e-web
+        run: pnpm exec playwright install --with-deps chromium
+      - name: Stripe spec
+        run: pnpm --filter @prometheus/e2e-web test:stripe
 
   integration:
     name: integration suite (manual)

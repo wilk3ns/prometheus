@@ -1,0 +1,76 @@
+/* Loading, empty and error states: flat Stone bands, centred copy, one action at most. */
+@layer components {
+  .skeleton {
+    display: block;
+    background-color: var(--color-stone-100);
+    border-radius: var(--radius-sm);
+    animation: pulse 1.6s var(--ease-standard) infinite;
+  }
+
+  .text {
+    block-size: 0.875rem;
+    inline-size: 100%;
+    margin-block: 0.3125rem;
+  }
+
+  .text:last-child:not(:first-child) {
+    inline-size: 64%;
+  }
+
+  .heading {
+    block-size: 1.5rem;
+    inline-size: 48%;
+    margin-block: 0.25rem 0.75rem;
+  }
+
+  .block {
+    block-size: 9rem;
+    inline-size: 100%;
+    border-radius: var(--radius-card);
+  }
+
+  .state {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    padding: 40px 24px;
+    background-color: var(--color-stone-100);
+    border-radius: var(--radius-card);
+    text-align: center;
+  }
+
+  .stateTitle {
+    font-size: var(--text-h3);
+    font-weight: 700;
+    line-height: 1.3;
+    color: var(--color-ink-primary);
+  }
+
+  .stateBody {
+    max-inline-size: 46ch;
+    font-size: var(--text-sm);
+    line-height: 1.5;
+    color: var(--color-ink-secondary);
+  }
+
+  .stateAction {
+    margin-block-start: 8px;
+  }
+
+  .errorState {
+    border-inline-start: 3px solid var(--color-crimson-600);
+    background-color: var(--color-crimson-50);
+  }
+
+  .warningState {
+    border-inline-start: 3px solid var(--color-amber-700);
+    background-color: var(--color-amber-50);
+  }
+
+  @keyframes pulse {
+    50% {
+      opacity: 0.55;
+    }
+  }
+}

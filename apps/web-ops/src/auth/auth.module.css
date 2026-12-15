@@ -1,0 +1,47 @@
+/* Designed new (T7 M-C1) in the back-office mockup's language: the sign-in and enrolment cards reuse the ported `.audit-modal` box; this
+   only places them on the page and sizes the enrolment's JSON fields. Tokens only. */
+.page {
+  display: grid;
+  place-items: center;
+  min-height: calc(100vh - 57px);
+  padding: 32px 16px;
+  background: var(--color-parchment);
+}
+
+.card {
+  width: min(520px, 100%);
+}
+
+.lead {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--color-ink-secondary);
+}
+
+.json {
+  width: 100%;
+  min-height: 140px;
+  padding: 10px 12px;
+  border: 1px solid var(--color-ink-muted);
+  border-radius: var(--radius-sm);
+  background: var(--color-alabaster);
+  color: var(--color-ink-primary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  resize: vertical;
+}
+
+.steps {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--color-ink-secondary);
+}
+
+.center {
+  display: grid;
+  place-items: center;
+  min-height: calc(100vh - 57px);
+}

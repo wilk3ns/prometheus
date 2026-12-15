@@ -13,11 +13,12 @@ import {
   type PromoCodeInput,
   type VatJurisdiction,
 } from './pricing.js';
+import { resolveCampaign, type ActiveCampaign, type CampaignStanding } from './campaign.js';
 import { checkCartItem, isPricingTier, type CatalogFacts } from './rules.js';
 
 /**
  * Pure assembly of a priced cart from the facts read in ONE transaction (wiki catalog entries, catalog prices,
- * promo code, paid Founding Beta orders, credit heads). Quotes, order creation and `/pay/checkout` re-validation all
+ * promo code, the campaign in force and its seats, credit heads). Quotes, order creation and `/pay/checkout` re-validation all
  * call exactly this, so a re-run over unchanged state reproduces the quote's `priced_sha256` bit for bit.
  */
 export interface CatalogEntry extends CatalogFacts {
@@ -36,10 +37,13 @@ export const catalogKey = (programId: string, admissionSeason: string): string =
 
 export interface PricingState {
   readonly entries: ReadonlyMap<string, CatalogEntry>;
+  /** The price list in force and its price-set id (ADR-S-T7-23): the order created from this state is pinned to it. */
+  readonly priceSetId: string;
   readonly prices: PriceTable;
   readonly promo: PromoCodeInput | undefined;
   readonly promoUnknown: boolean;
-  readonly paidBetaOrdersCount: number;
+  /** The campaign in force and its seats now (ADR-S-T7-23b); `resolveCampaign` decides, per order, whether it applies. */
+  readonly campaign: CampaignStanding;
   readonly credits: readonly CreditHeadInput[];
   /**
    * B17 / M-3 / A6: the applicant's CURRENT profile version and the `(program, season)` keys present in
@@ -59,12 +63,17 @@ export interface PricingContext {
   readonly nowUtc: Date;
   readonly catalog: PricingCatalog;
   readonly azVatRegime: AzVatRegime;
-  readonly foundingBetaEnabled: boolean;
+  /** The operator's campaign kill switch. */
+  readonly campaignsEnabled: boolean;
   readonly vatTin: Readonly<Partial<Record<VatJurisdiction, string>>>;
 }
 
 export interface PricedCart {
   readonly priced: PricedOrder;
+  /** The campaign that discounted this cart, with its display terms (null when none applied; its id and percent are `priced.campaign`). */
+  readonly appliedCampaign: ActiveCampaign | null;
+  /** The price set the cart was priced from; the order pins it. */
+  readonly priceSetId: string;
   readonly pricedSha256: string;
   /** The profile version every line was matched under (frozen into `order.priced_inputs_json`). */
   readonly matchedProfileVersion: number;
@@ -154,6 +163,13 @@ export function priceFromState(
 ): PricingOutcome {
   const facts = lineFacts(items, state, ctx.nowUtc);
   if (!facts.ok) return facts;
+  const campaign = resolveCampaign(state.campaign.active, {
+    catalog: ctx.catalog,
+    isAddOn: ctx.isAddOn,
+    orderKind: 'CART',
+    campaignsEnabled: ctx.campaignsEnabled,
+    seatsTaken: state.campaign.seatsTaken,
+  });
   const result = priceCart({
     catalog: ctx.catalog,
     prices: state.prices,
@@ -164,8 +180,7 @@ export function priceFromState(
     })),
     applicantId: ctx.applicantId,
     isAddOn: ctx.isAddOn,
-    foundingBetaEnabled: ctx.foundingBetaEnabled,
-    paidBetaOrdersCount: state.paidBetaOrdersCount,
+    campaign,
     promo: promoCode === null ? undefined : state.promo,
     promoUnknown: promoCode !== null && state.promoUnknown,
     credits: state.credits,
@@ -180,6 +195,8 @@ export function priceFromState(
     ok: true,
     cart: {
       priced: result.priced,
+      appliedCampaign: campaign === null ? null : state.campaign.active,
+      priceSetId: state.priceSetId,
       pricedSha256: pricedSha256(result.priced),
       matchedProfileVersion: facts.profileVersion,
       lines: facts.lines.map(describe),
@@ -201,7 +218,7 @@ export interface SwapFacts {
 
 /**
  * A paid upgrade swap (ENG-T5 section 3.2, `S-3`): ONE line for the new programme whose cash is the `delta` (the value
- * already paid for the old application is its discount), then H10 credits and the shared VAT split. No Founding Beta
+ * already paid for the old application is its discount), then H10 credits and the shared VAT split. No campaign
  * seat count, no promo code, no `B10` cart floor (the delta is exempt from GR-TAX-007), `isAddOn` is irrelevant:
  * the buyer is by definition an applicant who already paid.
  */
@@ -236,7 +253,7 @@ export function priceSwapDelta(args: {
     catalog: ctx.catalog,
     isAddOn: true,
     tier1Kind: 'NONE',
-    foundingBetaApplied: false,
+    campaign: null,
     promoCode: null,
     promoKind: null,
     promoStatus: 'NONE',
@@ -272,6 +289,8 @@ export function priceSwapDelta(args: {
     ok: true,
     cart: {
       priced,
+      appliedCampaign: null,
+      priceSetId: state.priceSetId,
       pricedSha256: pricedSha256(priced),
       matchedProfileVersion: looked.profileVersion,
       lines: [describe(entry)],

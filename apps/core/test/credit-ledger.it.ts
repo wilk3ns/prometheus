@@ -46,6 +46,7 @@ describe('[T4-G4] credit ledger: append-only, leaf conservation, concurrency, se
         applicant_id: applicantId,
         season_code: '2027-FALL',
         catalog_used: 'OPTION_C_VAT_INCLUSIVE',
+        price_set_id: sql<string>`(SELECT id FROM commerce.active_price_set('OPTION_C_VAT_INCLUSIVE'))`,
         priced_inputs_json: '{}',
         priced_sha256: '0'.repeat(64),
         status: 'PENDING_PAYMENT',

@@ -6,7 +6,14 @@ dist/
 *.tsbuildinfo
 coverage/
 test-results/
+# T7 web: probe builds (never deployed), Astro's generated types, Playwright reports
+dist-probe/
+.astro/
+playwright-report/
 packages/db/src/generated/.verify-db.ts
 packages/db/test/support/*.generated.ts
 
 apps/core/test/settlement-sql-trace.snap.actual
+
+# T7 M-D1: the throwaway public root of an edge test run
+.edge-fixture/

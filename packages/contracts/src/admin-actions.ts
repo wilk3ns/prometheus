@@ -10,6 +10,7 @@ import {
   RolePermissionsResetPayload,
 } from './admin-ops-actions.js';
 import { DocOverridePayload } from './admin-resolution-actions.js';
+import { PriceSetApprovePayload, PriceSetCancelPayload } from './admin-pricing-actions.js';
 import { ManualRefundPayload, PromoMintPayload, SiblingOverridePayload } from './admin-money-actions.js';
 import {
   WikiAllowlistUpsertPayload,
@@ -82,6 +83,20 @@ export const STEP_UP_ACTIONS = {
     defaultRoles: ['OPS_MANAGER', 'STUDENT_SUPPORT', 'SUPER_ADMIN'],
     ceiling: EVERY_ROLE,
     payload: ManualRefundPayload,
+  }),
+  /**
+   * ADR-S-T7-23: approving a proposed price list, and cancelling a scheduled one. SUPER_ADMIN only, and the ceiling says the same (the founder cannot widen it): the price of the
+   * product is the one money decision no other role signs. The SQL recomputes both payloads from the stored row (what is signed is what is scheduled).
+   */
+  PRICE_SET_APPROVE: defineAction({
+    defaultRoles: ['SUPER_ADMIN'],
+    ceiling: ['SUPER_ADMIN'],
+    payload: PriceSetApprovePayload,
+  }),
+  PRICE_SET_CANCEL: defineAction({
+    defaultRoles: ['SUPER_ADMIN'],
+    ceiling: ['SUPER_ADMIN'],
+    payload: PriceSetCancelPayload,
   }),
   /** The third distinct passport on one card in a season is refused by the database (`SIBLING_OVERRIDE_CAP_REACHED`). */
   SIBLING_CARD_OVERRIDE: defineAction({
@@ -246,6 +261,9 @@ export const STEP_UP_ACTIONS = {
 } as const;
 
 export type StepUpActionName = keyof typeof STEP_UP_ACTIONS;
+
+/** C-7: the payload an admin signs for action `A`, typed from the catalogue (the object a WYSIWYS modal renders, hashes and sends). A client renderer map is `{ [A in StepUpActionName]: (p: StepUpPayloadOf<A>) => ... }`. */
+export type StepUpPayloadOf<A extends StepUpActionName> = z.output<(typeof STEP_UP_ACTIONS)[A]['payload']>;
 
 export const isStepUpAction = (name: string): name is StepUpActionName =>
   Object.hasOwn(STEP_UP_ACTIONS, name);

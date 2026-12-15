@@ -41,7 +41,7 @@ export interface IntentRequest {
   readonly orderId: string;
   readonly amountCents: bigint;
   readonly pricedSha256: string;
-  /** Vendor idempotency key (e.g. `pi:${order_id}:${priced_sha256}:${nonce}`). */
+  /** Vendor idempotency key (`pi-create:${order_id}:${price hash 16}:${attempt}`). */
   readonly idempotencyKey: string;
 }
 
@@ -132,6 +132,27 @@ export class PaymentStateChangedError extends Error {
   }
 }
 
+/**
+ * Stripe refused a request because its idempotency key was already used with DIFFERENT parameters. It is a bug alarm in
+ * our key derivation, never a transient fault: it is not retried and never answered with a new key.
+ */
+export class PaymentIdempotencyMismatchError extends Error {
+  override readonly name = 'PaymentIdempotencyMismatchError';
+}
+
+/**
+ * DEFINITE refusal of a PaymentIntent create: the vendor read the request and answered with a client error that is not a
+ * conflict, a timeout, a rate limit or an idempotency error (a bad amount, a revoked key, ...). Nothing was created, so
+ * the caller may close the order. Every OTHER failure of a create (timeout, 5xx, connection, 408/409/429) is
+ * {@link PaymentProviderError}: the outcome is UNKNOWN and the same request is retried under the same key.
+ */
+export class PaymentRefusedError extends Error {
+  override readonly name = 'PaymentRefusedError';
+  constructor(readonly vendorCode: string) {
+    super(`refused: ${vendorCode}`);
+  }
+}
+
 /** The intent is in a state that refuses the operation (e.g. cancel after it just succeeded). */
 export class PaymentUnexpectedStateError extends Error {
   override readonly name = 'PaymentUnexpectedStateError';
@@ -144,7 +165,11 @@ export class PaymentUnexpectedStateError extends Error {
 export type PaymentReadPort = Pick<PaymentPort, 'listDisputes' | 'listRefunds'>;
 
 export interface PaymentPort {
-  /** Card-only PaymentIntent (`payment_method_types: ['card']`, no automatic payment methods). @throws PaymentProviderError */
+  /**
+   * Card-only PaymentIntent (`payment_method_types: ['card']`, no automatic payment methods). The same idempotency key
+   * with the same parameters replays the one intent for 24 h.
+   * @throws PaymentRefusedError (definite: nothing created) | PaymentIdempotencyMismatchError | PaymentProviderError (unknown outcome: retry the SAME key)
+   */
   createPaymentIntent(request: IntentRequest): Promise<MintedIntent>;
   /** @throws PaymentProviderError */
   retrievePaymentFacts(intentId: string): Promise<PaymentFacts>;

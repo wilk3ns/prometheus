@@ -1,0 +1,25 @@
+---
+// The wiki's one Ember action (ENG-T7 M-A: "1 #C94408 Eligibility Preview CTA -> app."), on the landing's closing band grammar
+// (Obsidian ground, centred heading). Pages that already carry the Ember button in their hero omit this band.
+import type { UiLocale } from '@prometheus/ui-tokens/primitives';
+import type { WikiText } from '../copy';
+
+interface Props {
+  readonly t: WikiText;
+  readonly locale: UiLocale;
+  readonly href: string;
+}
+
+const { t, href } = Astro.props;
+---
+
+<section class="band band-ember-cta wiki-cta" aria-labelledby="wiki-cta-title">
+  <div class="container wiki-cta-inner">
+    <h2 class="section-h2 h2-cream wiki-cta-title" id="wiki-cta-title">{t.cta.title}</h2>
+    <p class="wiki-cta-lead">{t.cta.lead}</p>
+    <a class="btn btn-ember" href={href} data-cta="primary">
+      <span>{t.cta.action}</span>
+      <span class="btn-arrow" aria-hidden="true">↗</span>
+    </a>
+  </div>
+</section>

@@ -1,0 +1,122 @@
+{
+  "T1,T2,T3": {
+    "catalog": "BETA_PRE_VAT",
+    "jurisdiction": "AZ",
+    "tier1_kind": "CAMPAIGN",
+    "campaign": {
+      "code": "FOUNDING_BETA",
+      "label_key": "campaign.founding_beta",
+      "percent": 30,
+      "ends_at": null,
+      "seat_limited": true
+    },
+    "lines": [
+      {
+        "pricing_tier": "T1",
+        "unit_price_eur_cents": 4500,
+        "tier1_discount_eur_cents": 1350,
+        "effective_cash_eur_cents": 3150
+      },
+      {
+        "pricing_tier": "T2",
+        "unit_price_eur_cents": 6500,
+        "tier1_discount_eur_cents": 1950,
+        "effective_cash_eur_cents": 4550
+      },
+      {
+        "pricing_tier": "T3",
+        "unit_price_eur_cents": 8500,
+        "tier1_discount_eur_cents": 2550,
+        "effective_cash_eur_cents": 5950
+      }
+    ],
+    "list_subtotal_eur_cents": 19500,
+    "tier1_discount_eur_cents": 5850,
+    "gross_eur_cents": 13650,
+    "vat_eur_cents": 0,
+    "net_eur_cents": 13650,
+    "approx_azn": 257,
+    "vat_block_state": "BETA_BANK_WITHHOLDING_NOTICE",
+    "official_portal_fees": {
+      "paid_separately": true
+    }
+  },
+  "T2,T2,T3": {
+    "catalog": "BETA_PRE_VAT",
+    "jurisdiction": "AZ",
+    "tier1_kind": "CAMPAIGN",
+    "campaign": {
+      "code": "FOUNDING_BETA",
+      "label_key": "campaign.founding_beta",
+      "percent": 30,
+      "ends_at": null,
+      "seat_limited": true
+    },
+    "lines": [
+      {
+        "pricing_tier": "T2",
+        "unit_price_eur_cents": 6500,
+        "tier1_discount_eur_cents": 1950,
+        "effective_cash_eur_cents": 4550
+      },
+      {
+        "pricing_tier": "T2",
+        "unit_price_eur_cents": 6500,
+        "tier1_discount_eur_cents": 1950,
+        "effective_cash_eur_cents": 4550
+      },
+      {
+        "pricing_tier": "T3",
+        "unit_price_eur_cents": 8500,
+        "tier1_discount_eur_cents": 2550,
+        "effective_cash_eur_cents": 5950
+      }
+    ],
+    "list_subtotal_eur_cents": 21500,
+    "tier1_discount_eur_cents": 6450,
+    "gross_eur_cents": 15050,
+    "vat_eur_cents": 0,
+    "net_eur_cents": 15050,
+    "approx_azn": 283,
+    "vat_block_state": "BETA_BANK_WITHHOLDING_NOTICE",
+    "official_portal_fees": {
+      "paid_separately": true
+    }
+  },
+  "T2,T2": {
+    "catalog": "BETA_PRE_VAT",
+    "jurisdiction": "AZ",
+    "tier1_kind": "CAMPAIGN",
+    "campaign": {
+      "code": "FOUNDING_BETA",
+      "label_key": "campaign.founding_beta",
+      "percent": 30,
+      "ends_at": null,
+      "seat_limited": true
+    },
+    "lines": [
+      {
+        "pricing_tier": "T2",
+        "unit_price_eur_cents": 6500,
+        "tier1_discount_eur_cents": 1950,
+        "effective_cash_eur_cents": 4550
+      },
+      {
+        "pricing_tier": "T2",
+        "unit_price_eur_cents": 6500,
+        "tier1_discount_eur_cents": 1950,
+        "effective_cash_eur_cents": 4550
+      }
+    ],
+    "list_subtotal_eur_cents": 13000,
+    "tier1_discount_eur_cents": 3900,
+    "gross_eur_cents": 9100,
+    "vat_eur_cents": 0,
+    "net_eur_cents": 9100,
+    "approx_azn": 172,
+    "vat_block_state": "BETA_BANK_WITHHOLDING_NOTICE",
+    "official_portal_fees": {
+      "paid_separately": true
+    }
+  }
+}

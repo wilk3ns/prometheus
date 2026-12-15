@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   BREAKER_IDS,
+  CB04_PAID_FLAG,
   Wf15,
   evaluateCb01,
   evaluateCb02,
@@ -9,6 +10,8 @@ import {
   evaluateCb05,
   evaluateCb06,
   isEscalation,
+  paidFlagReaudits,
+  specState,
   ticketPriority,
   type BreakerEvaluation,
   type BreakerId,
@@ -17,9 +20,15 @@ import {
   type Cb02Input,
   type Cb05Input,
   type Cb06Input,
+  type PaidFlagSignal,
   type SpecSignal,
 } from '../src/modules/econ/index.js';
-import type { BreakerInputsPort, BreakerStatePort, Cb04QuarantinePort } from '../src/modules/econ/index.js';
+import type {
+  BreakerInputsPort,
+  BreakerStatePort,
+  Cb04QuarantinePort,
+  PaidFlagReauditPort,
+} from '../src/modules/econ/index.js';
 import type { Incident, IncidentSinkPort } from '../src/modules/ops/index.js';
 
 /**
@@ -274,6 +283,7 @@ const GREEN_INPUTS = {
   cb02: () => Promise.resolve(cb02(0, 0)),
   cb03: () => Promise.resolve({ channels: [] }),
   cb04: () => Promise.resolve({ specs: [] }),
+  cb04PaidFlags: () => Promise.resolve([]),
   cb05: () => Promise.resolve({ retainedGrossEurCents: { AZ: 0, UA: 0 }, marketsWithoutVatTin: [] }),
   cb06: () => Promise.resolve(cb06({})),
 } satisfies BreakerInputsPort;
@@ -289,6 +299,7 @@ function harness(
   const raised: Incident[] = [];
   const recorded: BreakerEvaluation[] = [];
   const filed: SpecSignal[] = [];
+  const reaudited: PaidFlagSignal[] = [];
   let released = 0;
   const wf = new Wf15({
     inputs: { ...GREEN_INPUTS, ...over.inputs },
@@ -307,6 +318,7 @@ function harness(
         return Promise.resolve({ requestId: 'r', dedupeKey: 'k', inserted: true });
       },
     } satisfies Cb04QuarantinePort,
+    reaudit: { request: (f) => (reaudited.push(f), Promise.resolve()) } satisfies PaidFlagReauditPort,
     incidents: { raise: (i: Incident) => (raised.push(i), Promise.resolve()) } as unknown as IncidentSinkPort,
     rateLimit: {
       startCooldown: () => Promise.resolve(over.claim ?? true),
@@ -315,7 +327,7 @@ function harness(
     uahPerEur: 40,
     log: () => undefined,
   });
-  return { wf, raised, recorded, filed, released: () => released };
+  return { wf, raised, recorded, filed, reaudited, released: () => released };
 }
 
 describe('[WF-15] one pass', () => {
@@ -365,6 +377,7 @@ describe('[WF-15] one pass', () => {
         record: (e) => (order.push(`record ${e.id}`), Promise.resolve(e.state)),
       },
       quarantine: { file: () => Promise.reject(new Error('unused')) },
+      reaudit: { request: () => Promise.reject(new Error('unused')) },
       incidents: { raise: () => (order.push('raise'), Promise.resolve()) } as unknown as IncidentSinkPort,
       rateLimit: {
         startCooldown: () => Promise.resolve(true),
@@ -376,5 +389,43 @@ describe('[WF-15] one pass', () => {
     await wf.run();
     expect(order.indexOf('raise')).toBeGreaterThanOrEqual(0);
     expect(order.indexOf('raise')).toBeLessThan(order.indexOf('record CB-06'));
+  });
+});
+
+// ---- CB-04 paid-flag branch (docs/11 R3; plan ruling 5) ----------------------------------------------------------------------------------------------------
+describe('[T7-M-0.1][CB-04 paid-flag] three distinct paid households in 14 days ask for a re-audit, never for a lock', () => {
+  const flag = (households14d: number, nodeKey = 'p:2027-FALL'): PaidFlagSignal => ({
+    nodeKey,
+    season: '2027-FALL',
+    households14d,
+  });
+  it('the threshold is exactly 3 households within 14 days', () => {
+    expect([CB04_PAID_FLAG.minHouseholds, CB04_PAID_FLAG.windowDays]).toEqual([3, 14]);
+    expect(paidFlagReaudits([flag(2)])).toEqual([]);
+    expect(paidFlagReaudits([flag(3)])).toEqual([flag(3)]);
+    expect(
+      paidFlagReaudits([flag(9, 'b:2027-FALL'), flag(1, 'z:2027-FALL'), flag(3, 'a:2027-FALL')]).map(
+        (s) => s.nodeKey,
+      ),
+    ).toEqual(['a:2027-FALL', 'b:2027-FALL']);
+  });
+  it('it is NOT a breaker state: a spec with any number of flags and no refund or Scenario A signal stays GREEN, and the evaluation names no red spec', () => {
+    const quiet = spec({ items30d: 100, cashRefundedItems30d: 0, scenarioAEvents30d: 0 });
+    expect(specState(quiet)).toBe('GREEN');
+    const e = evaluateCb04({ specs: [quiet] });
+    expect([e.state, e.redSpecs]).toEqual(['GREEN', []]);
+  });
+  it('WF-15 asks for the re-audit of exactly the flagged specs, quarantines nothing and records CB-04 GREEN (CONTROL: no flags -> no request)', async () => {
+    const quiet = harness();
+    await quiet.wf.run();
+    expect(quiet.reaudited).toEqual([]);
+    const h = harness({
+      inputs: { cb04PaidFlags: () => Promise.resolve([flag(3), flag(2, 'q:2027-FALL')]) },
+    });
+    await h.wf.run();
+    expect(h.reaudited).toEqual([flag(3)]);
+    expect(h.filed).toEqual([]);
+    expect(h.recorded.find((e) => e.id === 'CB-04')?.state).toBe('GREEN');
+    expect(h.raised).toEqual([]);
   });
 });

@@ -53,7 +53,12 @@ describe('[T6-M-A1b] dev mail emit-event route', () => {
         payload: { university_name: 'Emit University', uni_portal_url: 'https://portal.example.test' },
       }),
     );
-    for (let i = 0; i < 5; i += 1) if ((await h.runtime.msg.dispatcher.runOnce()).length === 0) break;
+    // the integration files share one outbox: drive the dispatcher until THIS row has a provider id (a batch can hold rows of other files first), never a fixed number of rounds
+    for (let i = 0; i < 20; i += 1) {
+      await h.runtime.msg.dispatcher.runOnce();
+      if (adminSql(`SELECT provider_message_id FROM msg.outbox WHERE idempotency_key = '${key}'`) !== '')
+        break;
+    }
     const providerId = adminSql(
       `SELECT provider_message_id FROM msg.outbox WHERE idempotency_key = '${key}'`,
     );

@@ -1,6 +1,8 @@
 import Stripe from 'stripe';
 import {
+  PaymentIdempotencyMismatchError,
   PaymentProviderError,
+  PaymentRefusedError,
   PaymentUnexpectedStateError,
   type DisputeFacts,
   type IntentRequest,
@@ -15,6 +17,7 @@ import {
 } from '@prometheus/infra-ports';
 import { parseStripeEvent } from './event.js';
 import { refundFacts } from './refund-facts.js';
+import { definiteRefusal } from './create-refusal.js';
 import { mapRefundCreateError, mapRefundLookupError } from './refund-errors.js';
 import { verifyStripeSignature } from './signature.js';
 
@@ -60,6 +63,10 @@ export class StripePayments implements PaymentPort {
     try {
       return await work();
     } catch (error) {
+      if (error instanceof PaymentRefusedError) throw error;
+      // same key, other parameters: a bug in our derivation (never retried, never re-keyed)
+      if (error instanceof Stripe.errors.StripeIdempotencyError)
+        throw new PaymentIdempotencyMismatchError(`${what}: idempotency key reused with other parameters`);
       if (
         error instanceof Stripe.errors.StripeInvalidRequestError &&
         error.code === 'payment_intent_unexpected_state'
@@ -73,17 +80,22 @@ export class StripePayments implements PaymentPort {
   async createPaymentIntent(r: IntentRequest): Promise<MintedIntent> {
     const metadata = { order_id: r.orderId, priced_sha256: r.pricedSha256 };
     const intent = await this.vendor('PaymentIntent create', () =>
-      this.stripe.paymentIntents.create(
-        {
-          amount: Number(r.amountCents),
-          currency: 'eur',
-          metadata,
-          // ENG-T4 NEW-3: card only (SDK v23 name of payment_method_types); automatic payment methods stay disabled
-          allowed_payment_method_types: ['card'],
-          automatic_payment_methods: { enabled: false },
-        },
-        { idempotencyKey: r.idempotencyKey },
-      ),
+      this.stripe.paymentIntents
+        .create(
+          {
+            amount: Number(r.amountCents),
+            currency: 'eur',
+            metadata,
+            // ENG-T4 NEW-3: card only (SDK v23 name of payment_method_types); automatic payment methods stay disabled
+            allowed_payment_method_types: ['card'],
+            automatic_payment_methods: { enabled: false },
+          },
+          { idempotencyKey: r.idempotencyKey },
+        )
+        .catch((error: unknown) => {
+          const code = definiteRefusal(error);
+          throw code === undefined ? error : new PaymentRefusedError(code);
+        }),
     );
     if (intent.client_secret === null) throw new PaymentProviderError('PaymentIntent without client secret');
     return { intentId: intent.id, clientSecret: intent.client_secret };
@@ -153,8 +165,8 @@ export class StripePayments implements PaymentPort {
     } catch (error) {
       throw mapRefundCreateError(
         error instanceof Stripe.errors.StripeError
-          ? { type: error.type, code: error.code }
-          : { type: 'api_connection_error' },
+          ? { type: error.type, rawType: error.rawType, code: error.code, statusCode: error.statusCode }
+          : { rawType: 'api_connection_error' },
       );
     }
     return refundFacts(refund, r.paymentIntentId);

@@ -29,7 +29,7 @@ describe('[T6-M-A3b][HUMAN-2] material change after payment', () => {
   beforeAll(async () => {
     startedAt = fileClock();
     h = await openHarness(
-      { PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE', FOUNDING_BETA_ENABLED: 'false' },
+      { PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE', CAMPAIGNS_ENABLED: 'false' },
       undefined,
       {
         blueprint: 'REAL',

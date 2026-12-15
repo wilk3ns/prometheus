@@ -1,4 +1,5 @@
 import fc from 'fast-check';
+import { canonicalJson, sha256Hex } from '@prometheus/kernel';
 import { describe, expect, it } from 'vitest';
 import type { AzVatRegime, PricingCatalog, PricingTier } from '@prometheus/contracts';
 import {
@@ -7,6 +8,7 @@ import {
   largestRemainderSplit,
   priceCart,
   pricedSha256,
+  pricedView,
   type CreditHeadInput,
   type PriceTable,
   type WaterfallInput,
@@ -23,6 +25,7 @@ const PRICES: Readonly<Record<PricingCatalog, PriceTable>> = {
 const ME = '00000000-0000-7000-8000-000000000001';
 const OTHER = '00000000-0000-7000-8000-000000000002';
 const RUNS = 1_500;
+const CAMPAIGN_ID = '5eed0000-0000-4000-8000-00000000be7a';
 
 const tierArb = fc.constantFrom<PricingTier>('T1', 'T2', 'T3');
 const creditArb = fc.record({
@@ -37,8 +40,7 @@ const inputArb = fc
     catalog: fc.constantFrom<PricingCatalog>('BETA_PRE_VAT', 'OPTION_C_VAT_INCLUSIVE'),
     tiers: fc.array(tierArb, { minLength: 1, maxLength: 8 }),
     isAddOn: fc.boolean(),
-    foundingBetaEnabled: fc.boolean(),
-    paidBetaOrdersCount: fc.integer({ min: 0, max: 80 }),
+    campaignPct: fc.option(fc.integer({ min: 1, max: 90 }), { nil: null }),
     promo: fc.option(
       fc.record({
         kind: fc.constantFrom('PEER_REFERRAL' as const, 'IELTS_PARTNER' as const, 'AMBASSADOR' as const),
@@ -57,8 +59,7 @@ const inputArb = fc
     lines: g.tiers.map((tier, i) => ({ programId: `p${i}`, admissionSeason: '2027-FALL', tier })),
     applicantId: ME,
     isAddOn: g.isAddOn,
-    foundingBetaEnabled: g.foundingBetaEnabled,
-    paidBetaOrdersCount: g.paidBetaOrdersCount,
+    campaign: g.campaignPct === null ? null : { id: CAMPAIGN_ID, pct: g.campaignPct },
     promo:
       g.promo === undefined
         ? undefined
@@ -76,21 +77,143 @@ const inputArb = fc
 const sum = (xs: readonly bigint[]) => xs.reduce((a, b) => a + b, 0n);
 
 describe('[T4-G3] pricing waterfall: non-stacking, conservation, VAT and Stripe minimum (fast-check)', () => {
-  it('Founding Beta 30% never stacks with 10%/15% bundles or the -20 EUR code', () => {
+  it('[ADR-S-T7-23b] a campaign of any percent never stacks with 10%/15% bundles or the -20 EUR code, and is ignored on an add-on', () => {
     fc.assert(
       fc.property(inputArb, (input) => {
         const r = priceCart(input);
-        if (!r.ok || !r.priced.foundingBetaApplied) return;
+        if (!r.ok) return;
         const p = r.priced;
-        expect(p.catalog).toBe('BETA_PRE_VAT');
+        expect(p.campaign !== null).toBe(input.campaign !== null && !input.isAddOn);
+        expect(p.tier1Kind === 'CAMPAIGN').toBe(p.campaign !== null);
+        if (p.campaign === null) return;
         expect(p.isAddOn).toBe(false);
-        expect(p.tier1Kind).toBe('FOUNDING_BETA');
+        expect(p.campaign).toEqual(input.campaign);
         expect(p.totals.promoDiscount).toBe(0n);
         expect(p.promoCode).toBeNull();
-        for (const l of p.lines) expect(l.tier1Discount).toBe((l.unitPrice * 30n + 50n) / 100n);
+        if (input.promo !== undefined) expect(p.promoStatus).toBe('BLOCKED_BY_CAMPAIGN');
+        for (const l of p.lines)
+          expect(l.tier1Discount).toBe((l.unitPrice * BigInt(p.campaign.pct) + 50n) / 100n);
       }),
       { numRuns: RUNS },
     );
+  });
+
+  it('[ADR-S-T7-23b] a campaign dearer than the bundle it replaces is a policy warning, never a throw: 1% on 8 lines prices, and costs more than the 15% bundle would', () => {
+    const lines = Array.from({ length: 8 }, (_, i) => ({
+      programId: `p${i}`,
+      admissionSeason: '2027-FALL',
+      tier: 'T3' as const,
+    }));
+    const base: WaterfallInput = {
+      catalog: 'BETA_PRE_VAT',
+      prices: PRICES.BETA_PRE_VAT,
+      lines,
+      applicantId: ME,
+      isAddOn: false,
+      campaign: null,
+      promo: undefined,
+      promoUnknown: false,
+      credits: [],
+      tax: { jurisdiction: 'AZ', azVatRegime: 'PRE_STS_BETA', vatTin: {} },
+    };
+    const bundle = priceCart(base);
+    const low = priceCart({ ...base, campaign: { id: CAMPAIGN_ID, pct: 1 } });
+    expect(bundle.ok && bundle.priced.tier1Kind).toBe('BUNDLE_15');
+    expect(low.ok && low.priced.tier1Kind).toBe('CAMPAIGN');
+    if (!bundle.ok || !low.ok) return;
+    expect(low.priced.totals.gross).toBeGreaterThan(bundle.priced.totals.gross);
+  });
+
+  it('[ADR-S-T7-23b] the waterfall knows no catalogue rule: eligibility is decided by resolveCampaign, the terms it is handed are applied', () => {
+    const r = priceCart({
+      catalog: 'OPTION_C_VAT_INCLUSIVE',
+      prices: PRICES.OPTION_C_VAT_INCLUSIVE,
+      lines: [
+        { programId: 'a', admissionSeason: '2027-FALL', tier: 'T1' },
+        { programId: 'b', admissionSeason: '2027-FALL', tier: 'T2' },
+      ],
+      applicantId: ME,
+      isAddOn: false,
+      campaign: { id: CAMPAIGN_ID, pct: 20 },
+      promo: undefined,
+      promoUnknown: false,
+      credits: [],
+      tax: { jurisdiction: 'AZ', azVatRegime: 'POST_STS_INCLUSIVE', vatTin: {} },
+    });
+    expect(r.ok && r.priced.totals.tier1Discount).toBe(980n + 1440n);
+  });
+
+  it.each([0, 91, 1.5])(
+    '[review F-2] CONTROL: terms of %s %% handed to the waterfall throw, never price',
+    (pct) => {
+      const input: WaterfallInput = {
+        catalog: 'BETA_PRE_VAT',
+        prices: PRICES.BETA_PRE_VAT,
+        lines: [
+          { programId: 'a', admissionSeason: '2027-FALL', tier: 'T3' },
+          { programId: 'b', admissionSeason: '2027-FALL', tier: 'T2' },
+        ],
+        applicantId: ME,
+        isAddOn: false,
+        campaign: { id: CAMPAIGN_ID, pct },
+        promo: undefined,
+        promoUnknown: false,
+        credits: [],
+        tax: { jurisdiction: 'AZ', azVatRegime: 'PRE_STS_BETA', vatTin: {} },
+      };
+      expect(() => priceCart(input)).toThrow('CAMPAIGN_PCT_OUT_OF_RANGE');
+    },
+  );
+
+  it('[review F-1] a quote hashed in the pre-R1 view shape never equals the new hash for the same money: the order-create compare answers PRICE_CHANGED (a string inequality, no parse of the old shape)', () => {
+    const r = priceCart({
+      catalog: 'BETA_PRE_VAT',
+      prices: PRICES.BETA_PRE_VAT,
+      lines: [
+        { programId: 'a', admissionSeason: '2027-FALL', tier: 'T3' },
+        { programId: 'b', admissionSeason: '2027-FALL', tier: 'T2' },
+      ],
+      applicantId: ME,
+      isAddOn: false,
+      campaign: { id: CAMPAIGN_ID, pct: 30 },
+      promo: undefined,
+      promoUnknown: false,
+      credits: [],
+      tax: { jurisdiction: 'AZ', azVatRegime: 'PRE_STS_BETA', vatTin: {} },
+    });
+    if (!r.ok) throw new Error(r.error);
+    const { campaign_id: _id, campaign_pct: _pct, tier1_kind: _kind, ...rest } = pricedView(r.priced);
+    const oldShape = { ...rest, tier1_kind: 'FOUNDING_BETA', founding_beta_applied: true };
+    const oldHash = sha256Hex(canonicalJson(oldShape));
+    expect(oldHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(oldHash).not.toBe(pricedSha256(r.priced));
+  });
+
+  it('[ADR-S-T7-23b] the campaign terms are bound into the priced hash: the same money under another id or percent hashes differently', () => {
+    const lines = [
+      { programId: 'a', admissionSeason: '2027-FALL', tier: 'T3' as const },
+      { programId: 'b', admissionSeason: '2027-FALL', tier: 'T2' as const },
+    ];
+    const at = (campaign: WaterfallInput['campaign']) => {
+      const r = priceCart({
+        catalog: 'BETA_PRE_VAT',
+        prices: PRICES.BETA_PRE_VAT,
+        lines,
+        applicantId: ME,
+        isAddOn: false,
+        campaign,
+        promo: undefined,
+        promoUnknown: false,
+        credits: [],
+        tax: { jurisdiction: 'AZ', azVatRegime: 'PRE_STS_BETA', vatTin: {} },
+      });
+      if (!r.ok) throw new Error(r.error);
+      return pricedSha256(r.priced);
+    };
+    const a = at({ id: CAMPAIGN_ID, pct: 30 });
+    expect(at({ id: CAMPAIGN_ID, pct: 30 })).toBe(a);
+    expect(at({ id: '5eed0000-0000-4000-8000-000000000001', pct: 30 })).not.toBe(a);
+    expect(at({ id: CAMPAIGN_ID, pct: 29 })).not.toBe(a);
   });
 
   it('at most ONE code (-2000 cents) ever applies, never on < 2 items, < 115 EUR, add-ons or self-referral', () => {
@@ -105,7 +228,7 @@ describe('[T4-G3] pricing waterfall: non-stacking, conservation, VAT and Stripe 
           expect(p.lines.length).toBeGreaterThanOrEqual(2);
           expect(p.totals.listSubtotal).toBeGreaterThanOrEqual(11_500n);
           expect(p.isAddOn).toBe(false);
-          expect(p.foundingBetaApplied).toBe(false);
+          expect(p.campaign).toBeNull();
           expect(input.promo?.active).toBe(true);
           expect(input.promo?.ownerApplicantId).not.toBe(ME);
         }
@@ -232,8 +355,7 @@ describe('[T4-G3] worst-case OPTION_C floor margin >= 49% (post-VAT, card fee, m
       ],
       applicantId: ME,
       isAddOn: false,
-      foundingBetaEnabled: false,
-      paidBetaOrdersCount: 0,
+      campaign: null,
       promo: { code: 'IELTS-1', kind: 'IELTS_PARTNER', active: true, ownerApplicantId: null },
       promoUnknown: false,
       credits: [],

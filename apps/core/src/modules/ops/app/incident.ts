@@ -19,7 +19,7 @@ export function incidentKey(kind: 'RECEIPT_NO_RECIPIENT', orderId: string): Inci
 export function incidentKey(kind: 'RECEIPT_ROW_DEAD', orderId: string, role: string): IncidentKey;
 export function incidentKey(kind: 'ORDER_MAIL_BOUNCED', orderId: string, templateKey: string): IncidentKey;
 export function incidentKey(
-  kind: 'refund-approval' | 'refund-overdue' | 'refund-stale20',
+  kind: 'refund-approval' | 'refund-sla40' | 'refund-overdue' | 'refund-stale20',
   requestId: string,
 ): IncidentKey;
 export function incidentKey(kind: 'refund-erasure' | 'refund-erasure-d20', applicantId: string): IncidentKey;
@@ -50,6 +50,7 @@ export function incidentKey(
 export function incidentKey(kind: 'role-permission-changed', changeId: string): IncidentKey;
 export function incidentKey(kind: 'breaker', breakerId: string, state: string): IncidentKey;
 export function incidentKey(kind: 'wiki-discrepancy-lock', cb04DedupeKey: string): IncidentKey;
+export function incidentKey(kind: 'cb04-paid-flag', specNodeKey: string): IncidentKey;
 export function incidentKey(kind: 'stepup-assertion-fail', challengeSha256Prefix: string): IncidentKey;
 export function incidentKey(kind: 'admin-refusal-spike', securityEventKind: string): IncidentKey;
 export function incidentKey(kind: string, subject: string, extra?: string): IncidentKey {
@@ -63,6 +64,7 @@ export const AUTO_RESOLVABLE_CATEGORIES: ReadonlySet<Incident['category']> = new
   'RECEIPT_NOT_SENT',
   'RECEIPT_UNDELIVERED',
   'REFUND_APPROVAL_PENDING',
+  'SYSTEM_REFUND_PENDING_SLA_BREACH',
   'REFUND_APPROVAL_OVERDUE',
   'REFUND_APPROVAL_STALE_20D',
   'REFUND_BLOCKS_ERASURE',
@@ -90,6 +92,13 @@ export type Incident =
       readonly category: 'REFUND_APPROVAL_PENDING';
       readonly dedupeKey: IncidentKey;
       readonly summary: RefundRequestSummary;
+    }
+  | {
+      /** A system-created refund request is still unapproved after 40 hours (finance U-7): paged while the 48-hour promise can still be kept. */
+      readonly priority: 'P1';
+      readonly category: 'SYSTEM_REFUND_PENDING_SLA_BREACH';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: RefundRequestSummary & { readonly ageS: number };
     }
   | {
       /** A refund request is still unapproved after 72 hours. */
@@ -362,6 +371,18 @@ export type Incident =
         readonly nodeKey: string;
         readonly season: string;
         readonly requestId: string;
+      };
+    }
+  | {
+      /** Three distinct paid households called the same spec wrong inside 14 days (CB-04 paid-flag branch): a dual-pass re-audit is due. Never a lock of its own. */
+      readonly priority: 'P1';
+      readonly category: 'WIKI_PAID_FLAG_REAUDIT';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: {
+        readonly layer: string;
+        readonly nodeKey: string;
+        readonly season: string;
+        readonly households14d: number;
       };
     }
   | {

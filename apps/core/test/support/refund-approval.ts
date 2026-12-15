@@ -1,7 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { adminSql } from '@prometheus/db/testing';
 import { DRIVE_TIMER } from '../../src/modules/commerce/domain/obligations.js';
-import { APPROVE_ALL_PENDING_SQL, releaseOneSql } from './refund-release.js';
+import {
+  APPROVE_ALL_PENDING_SQL,
+  ENSURE_TESTKIT_CREATOR_SQL,
+  TESTKIT_CREATOR,
+  releaseOneSql,
+} from './refund-release.js';
 
 /**
  * Refund-approval testkit (TC-21 B-3). Fixtures that need a refund obligation in some status go THROUGH the gate: the request row, the legs
@@ -18,6 +23,8 @@ export interface SeedRefundRequest {
   readonly amountCents?: number | bigint | null;
   /** A SQL interval ("73 hours") the request is back-dated by, for SLA and escalation tests. */
   readonly createdAgo?: string;
+  /** OPS_MANUAL only: the staff member that created the request (default: the testkit creator, never the testkit approver). */
+  readonly createdByAdminId?: string;
 }
 
 export interface SeedRefundLeg {
@@ -69,11 +76,13 @@ export function seedRefundStatements(
   const amount =
     r.amountCents !== undefined ? r.amountCents : r.category === 'PAYMENT_INTEGRITY' ? null : sum;
   const out: string[] = [];
+  const manual = r.category === 'OPS_MANUAL';
+  if (manual) out.push(ENSURE_TESTKIT_CREATOR_SQL);
   out.push(
-    `INSERT INTO commerce.refund_approval_request (id, group_key, category, order_id, order_item_id, amount_eur_cents, created_at)
+    `INSERT INTO commerce.refund_approval_request (id, group_key, category, order_id, order_item_id, amount_eur_cents, created_at, created_by_admin_id)
      VALUES (${lit(requestId)}, ${lit(groupKeyOf(r, requestId, legs))}, ${lit(r.category)}, ${lit(r.orderId)},
              ${lit(r.orderItemId ?? null)}, ${lit(amount === null ? null : BigInt(amount))},
-             now() - ${lit(r.createdAgo ?? '0 seconds')}::interval)`,
+             now() - ${lit(r.createdAgo ?? '0 seconds')}::interval, ${manual ? lit(r.createdByAdminId ?? TESTKIT_CREATOR) : 'NULL'})`,
   );
   const ids = legs.map((l) => l.id ?? randomUUID());
   legs.forEach((l, i) => {
@@ -83,7 +92,7 @@ export function seedRefundStatements(
        VALUES (${lit(ids[i])}, ${lit(l.dedupeKey ?? `refund:testkit:${ids[i] ?? ''}`)}, ${lit(l.kind)}, ${lit(l.orderId ?? r.orderId)},
                ${lit(l.orderItemId ?? r.orderItemId ?? null)}, ${lit(l.paymentIntentId)},
                ${lit(l.amountCents === undefined || l.amountCents === null ? null : BigInt(l.amountCents))},
-               ${lit(l.reasonCode ?? 'TEST')}, '${AWAIT}', ${lit(requestId)})`,
+               ${lit(l.reasonCode ?? (manual ? 'GOODWILL_DELAY' : 'TEST'))}, '${AWAIT}', ${lit(requestId)})`,
     );
   });
   const released = legs.some((l) => l.status !== AWAIT);

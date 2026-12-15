@@ -78,7 +78,7 @@ describe('[T6-M-C3][P3] the audit log still refuses what is not a zero-PII row',
           after: auditState({
             request_status: 'APPROVED',
             amount_cents: 5000,
-            reason_code: 'GOODWILL',
+            reason_code: 'GOODWILL_DELAY',
             leg_count: 1,
             self_approved: true,
           }),

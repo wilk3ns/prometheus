@@ -12,6 +12,7 @@ import { assertOpsAdminSealedIn, connectAs, type Database } from '@prometheus/db
 import { createUuidV7Generator, systemClock, type ClockPort } from '@prometheus/kernel';
 import type { CoreAdapters } from './composition/adapters.js';
 import { wireApps } from './composition/apps.js';
+import { KyselyPurchaseHolds, KyselyTierListPrices } from './modules/commerce/index.js';
 import { wireCommerce, type CommerceWiring } from './composition/commerce.js';
 import { wireMsg, type MsgWiring } from './composition/msg.js';
 import { wireOps } from './composition/ops.js';
@@ -76,6 +77,8 @@ import {
 import type { RouteSpec } from './http/context.js';
 import { BlobErasureDrainer, type DocumentWorkflowOptions } from './modules/vault/index.js';
 import { TicketIncidentSink, readInstanceEpoch, type IncidentSinkPort } from './modules/ops/index.js';
+import { CachedCatalogueReader, KyselyPublicWikiReader, PublicWikiService } from './modules/wikipub/index.js';
+import { publicReadThrottle, type PublicReadThrottle } from './http/public-read-throttle.js';
 
 /**
  * Wiring of apps/core (the only place services are assembled; adapters come from composition/dev.ts or
@@ -87,9 +90,15 @@ export interface CoreRuntime {
   readonly db: Database;
   readonly matching: MatchService;
   readonly programs: ProgramListingPort;
+  /** The public, read-only Wiki of the programmatic SEO pages (`GET /api/v1/wiki/{countries, universities, programs/:slugOrKey}`). */
+  readonly publicWiki: PublicWikiService;
+  /** The per-address budget of the anonymous read routes (`/wiki/*`, `/public/price-quote`). */
+  readonly publicReadThrottle: PublicReadThrottle;
   readonly clock: ClockPort;
   readonly devEndpoints: boolean;
   readonly clientIpHeader: string | undefined;
+  /** The exact origins a refresh / logout carrying the session cookie may come from (the student app; ADR-S-T7-07). */
+  readonly sessionOrigins: readonly string[];
   readonly auth: AuthService;
   readonly profile: ProfileService;
   readonly intake: IntakeService;
@@ -239,6 +248,19 @@ export async function openCoreRuntime(
     await secrets.getSecret('jwt_es256_private_jwk'),
     () => Math.floor(clock.now().getTime() / 1000),
   );
+  // T6 M-B2: the two engines the counselor reports to; the parent's pay link is bound once commerce exists. Telemetry is wired BEFORE the modules that tell it the funnel steps (T7 M-0.1).
+  const parentOrders = new CommerceParentOrders(() => clock.now());
+  const telemetry = wireTelemetry({
+    db,
+    config,
+    ids,
+    clock,
+    adapters,
+    parents: parentOrders,
+    tokens,
+    identityStore,
+    log,
+  });
   const auth = new AuthService({
     store: identityStore,
     crypto,
@@ -250,6 +272,9 @@ export async function openCoreRuntime(
     ids,
     clock,
     appPublicOrigin: config.appPublicOrigin,
+    events: telemetry.serverEvents,
+    log,
+    counter: adapters.counter,
   });
   // durable voice workflows are registered before DBOS launches (DBOS requirement)
   const meter = new VoiceMeter(intakeStore, adapters.voice, log);
@@ -266,8 +291,6 @@ export async function openCoreRuntime(
     config.publicBaseDomain,
     () => clock.now().getTime(),
   );
-  // T6 M-B2: the two engines the counselor reports to; the parent's pay link is bound once commerce exists
-  const parentOrders = new CommerceParentOrders(() => clock.now());
   const feedback = await wireFeedback({
     db,
     ids,
@@ -275,17 +298,6 @@ export async function openCoreRuntime(
     adapters,
     parents: parentOrders,
     seasonCode: config.commerce.seasonCode,
-  });
-  const telemetry = wireTelemetry({
-    db,
-    config,
-    ids,
-    clock,
-    adapters,
-    parents: parentOrders,
-    tokens,
-    identityStore,
-    log,
   });
   const counselor = await wireCounselor({
     db,
@@ -329,6 +341,7 @@ export async function openCoreRuntime(
     incidents,
     ipRef: (ip) => crypto.opaqueRef('pay-ip', ip),
     log,
+    events: telemetry.serverEvents,
     wireApps: (ineligibility, digester, commerceFacing) =>
       wireApps({
         db,
@@ -342,6 +355,7 @@ export async function openCoreRuntime(
         outbox: noticeOutbox,
         incidents,
         pushPortalCheck: (input) => msg.reminderMute.pushPortalCheck(input),
+        events: telemetry.serverEvents,
         log,
         ...(options.blueprintTuning === undefined ? {} : { tuning: options.blueprintTuning }),
         ...(adapters.blueprintCache === undefined || cacheEpoch === undefined
@@ -396,6 +410,7 @@ export async function openCoreRuntime(
     log,
   });
   const intake = new IntakeService({
+    events: telemetry.serverEvents,
     replyGuard: new ClaimReplyGuard(officialHosts),
     store: intakeStore,
     chat: new RouterIntakeChat(router),
@@ -452,18 +467,33 @@ export async function openCoreRuntime(
   // a DBOS queue is a row in the system database: it exists only once DBOS has launched
   await vault.prepare();
 
+  const publicWiki = new PublicWikiService(new CachedCatalogueReader(new KyselyPublicWikiReader(db), clock));
+
   return {
     db,
     matching,
     programs: catalog,
+    publicWiki,
+    publicReadThrottle: publicReadThrottle({
+      rateLimit: adapters.rateLimit,
+      ipRef: (ip) => crypto.opaqueRef('public-read-ip', ip),
+      log,
+      clock,
+    }),
     clock,
     devEndpoints: config.devEndpoints,
     clientIpHeader: config.clientIpHeader,
+    sessionOrigins: [config.appPublicOrigin],
     auth,
     profile,
     intake,
     webhooks,
-    matches: new PersistedMatchesService(new KyselyPersistedMatches(db)),
+    matches: new PersistedMatchesService(
+      new KyselyPersistedMatches(db),
+      new KyselyPurchaseHolds(db),
+      { prices: new KyselyTierListPrices(db, config.commerce.catalog), sources: publicWiki, clock },
+      telemetry.serverEvents,
+    ),
     tokens,
     identityStore,
     idempotencyStore,

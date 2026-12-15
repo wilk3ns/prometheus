@@ -5,14 +5,17 @@ import {
 } from '@prometheus/infra-ports';
 
 /**
- * Maps a failed `refunds.create` to the port's vendor-neutral outcome (architect consult-2 Q3). Pure: it reads the
- * Stripe error `type` and `code` only. Reads (retrieve / list) stay TRANSIENT except `resource_missing` on a stored
- * refund id (`mapRefundLookupError`).
+ * Maps a failed `refunds.create` to the port's vendor-neutral outcome (architect consult-2 Q3). Pure and SDK-free: it reads what the Stripe SDK's own error carries.
+ * The SDK sets `type` to its CLASS name (`StripeInvalidRequestError`, `StripeAuthenticationError`, ...) and `rawType` to the API's `error.type` (`invalid_request_error`, ...);
+ * a revoked or wrong key is a 401 whose `rawType` is `invalid_request_error`, so the HTTP status counts too (R1b M-32). Both naming schemes are read, the class name first.
  */
 export interface StripeErrorShape {
+  /** The SDK class name (`error.type` of a `StripeError`). */
   readonly type?: string | undefined;
+  /** The API's own `error.type` (`error.rawType` of a `StripeError`). */
+  readonly rawType?: string | undefined;
   readonly code?: string | undefined;
-  readonly name?: string | undefined;
+  readonly statusCode?: number | undefined;
 }
 
 const DISPUTED = new Set(['charge_disputed', 'refund_disputed_payment']);
@@ -33,22 +36,36 @@ const ACCOUNT_WIDE = new Set([
 ]);
 const TRANSIENT_CODES = new Set(['rate_limit', 'lock_timeout', 'idempotency_key_in_use']);
 
+const AUTH = new Set([
+  'StripeAuthenticationError',
+  'StripePermissionError',
+  'authentication_error',
+  'permission_error',
+]);
+const IDEMPOTENCY = new Set(['StripeIdempotencyError', 'idempotency_error']);
+const RATE_LIMIT = new Set(['StripeRateLimitError', 'rate_limit_error']);
+const UNAVAILABLE = new Set(['StripeAPIError', 'StripeConnectionError', 'api_error', 'api_connection_error']);
+const INVALID = new Set([
+  'StripeInvalidRequestError',
+  'StripeCardError',
+  'invalid_request_error',
+  'card_error',
+]);
+
 export function mapRefundCreateError(e: StripeErrorShape): Error {
   const code = e.code ?? '';
-  const type = e.type ?? '';
+  const kinds = [e.type ?? '', e.rawType ?? ''];
+  const is = (set: ReadonlySet<string>): boolean => kinds.some((k) => set.has(k));
+  const label = code || kinds.find((k) => k !== '') || 'unknown';
   if (DISPUTED.has(code)) return new PaymentRejectedError(code, 'DISPUTED');
   if (ALREADY_DONE.has(code)) return new PaymentStateChangedError(code);
-  if (ACCOUNT_WIDE.has(code) || type === 'authentication_error' || type === 'permission_error') {
-    return new PaymentProviderError(`refund blocked (${code || type})`, true);
-  }
-  if (type === 'idempotency_error') return new PaymentRejectedError('idempotency_error', 'REJECTED');
-  if (type === 'rate_limit_error' || TRANSIENT_CODES.has(code))
-    return new PaymentProviderError('refund busy');
-  if (type === 'api_error' || type === 'api_connection_error')
-    return new PaymentProviderError('refund failed');
-  if (type === 'invalid_request_error' || type === 'card_error') {
-    return new PaymentRejectedError(code === '' ? type : code, 'REJECTED');
-  }
+  // a key that is revoked, expired or without the permission blocks EVERY refund: the account-wide block, never a retry and never a per-refund rejection
+  if (ACCOUNT_WIDE.has(code) || is(AUTH) || e.statusCode === 401 || e.statusCode === 403)
+    return new PaymentProviderError(`refund blocked (${label})`, true);
+  if (is(IDEMPOTENCY)) return new PaymentRejectedError('idempotency_error', 'REJECTED');
+  if (is(RATE_LIMIT) || TRANSIENT_CODES.has(code)) return new PaymentProviderError('refund busy');
+  if (is(UNAVAILABLE)) return new PaymentProviderError('refund failed');
+  if (is(INVALID)) return new PaymentRejectedError(code === '' ? label : code, 'REJECTED');
   return new PaymentProviderError('refund failed (unknown)');
 }
 

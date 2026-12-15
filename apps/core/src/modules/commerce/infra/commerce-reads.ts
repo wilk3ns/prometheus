@@ -1,8 +1,10 @@
-import type { CartItem, CreditType, PricingCatalog } from '@prometheus/contracts';
+import { CampaignLabelKey, PricingCatalog } from '@prometheus/contracts';
+import type { CartItem, CreditType } from '@prometheus/contracts';
 import type { Database, DB } from '@prometheus/db';
 import { sql, type Transaction } from 'kysely';
+import type { ActiveCampaign, CampaignStanding } from '../domain/campaign.js';
 import { catalogKey, type CatalogEntry, type PricingState } from '../domain/cart-pricing.js';
-import type { PromoKind } from '../domain/pricing.js';
+import type { PriceTable, PromoKind } from '../domain/pricing.js';
 
 /**
  * Reads behind the pure waterfall, taking the caller's executor so a re-price inside a `commerceTx` (L0 held) sees
@@ -71,21 +73,41 @@ export async function loadCatalogEntries(
   return entries;
 }
 
-export async function loadPrices(
-  ex: Executor,
-  catalog: PricingCatalog,
-): Promise<{ T1: bigint; T2: bigint; T3: bigint }> {
-  const rows = await ex
-    .selectFrom('commerce.catalog_price')
-    .selectAll()
-    .where('catalog', '=', catalog)
-    .execute();
-  const price = (tier: string) => {
-    const r = rows.find((x) => x.tier === tier);
-    if (r === undefined) throw new Error(`commerce.catalog_price has no ${catalog}/${tier} row`);
-    return BigInt(r.price_eur_cents);
-  };
-  return { T1: price('T1'), T2: price('T2'), T3: price('T3') };
+/** One price list: the id every order priced from it is pinned to, and its three tier prices (ADR-S-T7-23). */
+export interface PriceList {
+  readonly priceSetId: string;
+  readonly prices: PriceTable;
+}
+
+const listOf = (r: {
+  id: string;
+  t1_eur_cents: string;
+  t2_eur_cents: string;
+  t3_eur_cents: string;
+}): PriceList => ({
+  priceSetId: r.id,
+  prices: { T1: BigInt(r.t1_eur_cents), T2: BigInt(r.t2_eur_cents), T3: BigInt(r.t3_eur_cents) },
+});
+
+/** The list of `catalog` in force now: the SCHEDULED price set with the greatest `effective_from <= now()` (derived in the database, no flip job). */
+export async function loadActivePriceList(ex: Executor, catalog: PricingCatalog): Promise<PriceList> {
+  const r = await sql<{ id: string; t1_eur_cents: string; t2_eur_cents: string; t3_eur_cents: string }>`
+    SELECT id, t1_eur_cents, t2_eur_cents, t3_eur_cents FROM commerce.active_price_set(${catalog})`.execute(
+    ex,
+  );
+  const row = r.rows[0];
+  if (row === undefined || row.id === null) throw new Error(`no price set in force for ${catalog}`);
+  return listOf(row);
+}
+
+/** The list an existing order was priced from (re-pricing an order never reads today's list). */
+export async function loadPriceListOfSet(ex: Executor, priceSetId: string): Promise<PriceList> {
+  const r = await ex
+    .selectFrom('commerce.price_set')
+    .select(['id', 't1_eur_cents', 't2_eur_cents', 't3_eur_cents'])
+    .where('id', '=', priceSetId)
+    .executeTakeFirstOrThrow();
+  return listOf(r);
 }
 
 export interface PromoRow {
@@ -115,15 +137,48 @@ export async function loadPromo(ex: Executor, code: string): Promise<PromoRow | 
       };
 }
 
-/** Founding Beta seats taken: orders that were ever paid with the 30% beta discount. */
-export async function countPaidFoundingBeta(ex: Executor): Promise<number> {
-  const r = await ex
-    .selectFrom('commerce.order')
-    .select((eb) => eb.fn.countAll<string>().as('n'))
-    .where('founding_beta_applied', '=', true)
-    .where('paid_at', 'is not', null)
-    .executeTakeFirstOrThrow();
-  return Number(r.n);
+interface ActiveCampaignRow {
+  readonly id: string;
+  readonly code: string;
+  readonly label_key: string;
+  readonly catalog: string;
+  readonly pct: number;
+  readonly ends_at: Date | null;
+  readonly seat_cap: number | null;
+}
+
+/** The campaign in force now (`commerce.active_campaign()`: none, or one), validated at this boundary. */
+export async function loadActiveCampaign(ex: Executor): Promise<ActiveCampaign | null> {
+  const r =
+    await sql<ActiveCampaignRow>`SELECT id, code, label_key, catalog, pct, ends_at, seat_cap FROM commerce.active_campaign()`.execute(
+      ex,
+    );
+  const row = r.rows[0];
+  if (row === undefined) return null;
+  return {
+    id: row.id,
+    code: row.code,
+    labelKey: CampaignLabelKey.parse(row.label_key),
+    catalog: PricingCatalog.parse(row.catalog),
+    pct: row.pct,
+    seatCap: row.seat_cap,
+    endsAt: row.ends_at,
+  };
+}
+
+/**
+ * The campaign in force and the seats it holds (ADR-S-T7-23b R3): ONE seat rule, `commerce.campaign_seats_taken()`: paid orders (a refunded one keeps its seat) plus open ones; an expired, cancelled or
+ * failed unpaid order frees its seat. Read unlocked for a quote; order-create and the late payment read it again under the campaign lock (`campaign-seats.ts`).
+ * Review L-3 (known, no behaviour change): a quote is priced while the buyer's OWN open order may still hold the last seat, so it can show the bundle price; the order-create closes that order first and re-prices
+ * with the campaign (one `409 PRICE_CHANGED`, cheaper for the buyer), and the seat may be lost in between.
+ */
+export async function loadCampaignStanding(ex: Executor): Promise<CampaignStanding> {
+  const active = await loadActiveCampaign(ex);
+  if (active === null) return { active: null, seatsTaken: 0 };
+  const r = await sql<{
+    taken: number;
+  }>`SELECT commerce.campaign_seats_taken(${active.id}::uuid) AS taken`.execute(ex);
+  return { active, seatsTaken: r.rows[0]?.taken ?? 0 };
 }
 
 /**
@@ -214,7 +269,7 @@ export async function loadPricingState(
   const promo = args.promoCode === null ? undefined : await loadPromo(ex, args.promoCode);
   return {
     entries: await loadCatalogEntries(ex, args.items),
-    prices: await loadPrices(ex, args.catalog),
+    ...(await loadActivePriceList(ex, args.catalog)),
     promo:
       promo === undefined
         ? undefined
@@ -225,7 +280,7 @@ export async function loadPricingState(
             ownerApplicantId: promo.ownerApplicantId,
           },
     promoUnknown: args.promoCode !== null && promo === undefined,
-    paidBetaOrdersCount: await countPaidFoundingBeta(ex),
+    campaign: await loadCampaignStanding(ex),
     credits: await loadUsableHeads(ex, args.applicantId, args.reservedFor),
     eligibility: await loadEligibility(ex, args.applicantId, args.items),
   };

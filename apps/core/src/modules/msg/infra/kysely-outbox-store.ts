@@ -20,6 +20,7 @@ import type {
 import type { OutboxChannel, Purpose } from '../domain/gate.js';
 import type { ApplyOutcome, DeliveryHooks, DeliveryStore } from '../app/webhook-service.js';
 import { withdrawMarketingIn } from './consent-withdrawal.js';
+import { FRESH_ROW_DUE } from './outbox-due.js';
 
 type Trx = Transaction<DB>;
 
@@ -103,7 +104,7 @@ export class KyselyOutboxStore implements OutboxStore, DeliveryStore {
                               next_attempt_at)
       VALUES (${id}::uuid, ${req.idempotencyKey}, ${req.group?.key ?? null}, ${req.applicantId}::uuid, ${req.orderId ?? null}::uuid,
               ${req.applicationId ?? null}::uuid, ${req.recipient.role}, ${req.channel}, ${req.purpose}, ${recipientHmac},
-              ${sealed === null ? null : sealed(id)}, ${req.templateKey}, ${req.locale}, ${JSON.stringify(req.payload)}::jsonb, ${unsub}, now())
+              ${sealed === null ? null : sealed(id)}, ${req.templateKey}, ${req.locale}, ${JSON.stringify(req.payload)}::jsonb, ${unsub}, ${FRESH_ROW_DUE})
       ON CONFLICT (idempotency_key) DO NOTHING
       RETURNING id`.execute(trx);
     return r.rows.length === 1 ? 'ENQUEUED' : 'DUPLICATE';

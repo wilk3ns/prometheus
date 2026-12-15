@@ -6,6 +6,7 @@ import {
   commerceRoutes,
   type CheckoutService,
   type PayService,
+  type PublicQuoteService,
   type PostPaymentService,
   type StripeWebhooks,
 } from '../modules/commerce/index.js';
@@ -30,9 +31,11 @@ import {
   type PersistedMatchesService,
   type ProgramListingPort,
 } from '../modules/matching/index.js';
+import { publicWikiRoutes, type PublicWikiService } from '../modules/wikipub/index.js';
 import { readBody, readQuery } from './body.js';
 import { installCommonHttp } from './common.js';
 import type { AppEnv, RouteSpec } from './context.js';
+import type { PublicReadThrottle } from './public-read-throttle.js';
 import { RouteTable } from './route-table.js';
 
 /**
@@ -56,10 +59,15 @@ const ProgramsQuery = z.strictObject({ season: AdmissionSeason, country: Iso2.op
 
 export interface AppDeps {
   readonly programs: ProgramListingPort;
+  readonly publicWiki: PublicWikiService;
+  /** R1: the per-address budget of the anonymous read routes (`/wiki/*`, `/public/price-quote`). */
+  readonly publicReadThrottle: PublicReadThrottle;
   readonly matching: MatchService;
   /** LOW-5: dev/test routes exist only when explicitly enabled (INFRA_PROFILE=local). */
   readonly devEndpoints: boolean;
   readonly clientIpHeader: string | undefined;
+  /** Exact origins allowed to refresh / log out with the session cookie (ADR-S-T7-07). */
+  readonly sessionOrigins: readonly string[];
   readonly auth: AuthService;
   readonly profile: ProfileService;
   readonly intake: IntakeService;
@@ -70,6 +78,7 @@ export interface AppDeps {
   readonly idempotencyStore: IdempotencyStore;
   readonly commerce: {
     readonly checkout: CheckoutService;
+    readonly publicQuote: PublicQuoteService;
     readonly pay: PayService;
     readonly post: PostPaymentService;
     readonly webhooks: StripeWebhooks;
@@ -107,7 +116,7 @@ export function buildApp(deps: AppDeps): BuiltApp {
     isProfileGateExempt,
   });
   for (const spec of [
-    ...identityRoutes(deps.auth, deps.profile, deps.telemetry.onSignedIn),
+    ...identityRoutes(deps.auth, deps.profile, deps.sessionOrigins, deps.telemetry.onSignedIn),
     ...intakeRoutes(deps.intake, deps.webhooks),
     ...matchingRoutes(deps.matches),
     ...applicationRoutes(deps.stage6, deps.corrections),
@@ -116,12 +125,15 @@ export function buildApp(deps: AppDeps): BuiltApp {
     ...deps.counselorRoutes,
     ...deps.feedbackRoutes,
     ...deps.telemetry.routes(),
+    ...publicWikiRoutes(deps.publicWiki, deps.publicReadThrottle),
     ...commerceRoutes({
       checkout: deps.commerce.checkout,
+      publicQuote: deps.commerce.publicQuote,
       pay: deps.commerce.pay,
       post: deps.commerce.post,
       webhooks: deps.commerce.webhooks,
       edge: deps.edge,
+      throttle: deps.publicReadThrottle,
     }),
   ]) {
     routes.add(spec);
@@ -132,6 +144,7 @@ export function buildApp(deps: AppDeps): BuiltApp {
     path: '/api/v1/wiki/programs',
     audience: 'public',
     handler: async (c) => {
+      await deps.publicReadThrottle.enforce(c, 'wiki');
       const q = readQuery(c, ProgramsQuery);
       return c.json({ programs: await deps.programs.listMatchable(q.season, q.country) });
     },

@@ -51,6 +51,11 @@ export interface Applicant360Facts {
     readonly preferredLanguage: string;
     readonly preferredChannel: string;
     readonly profileVersion: number;
+    /** The guardian/minor notice acknowledgement the profile holds: a correction of a minor's profile re-sends both (the 0020 definer refuses a minor without them). */
+    readonly minorNoticeAckAt: Date | null;
+    readonly minorNoticeCopySha256: string | null;
+    /** The student has a linked Telegram chat (a staff reply can be queued there); the chat id itself is never read. */
+    readonly telegramLinked: boolean;
     readonly createdAt: Date;
   };
   readonly applications: ReadonlyArray<{
@@ -76,6 +81,8 @@ export interface Applicant360Facts {
     readonly mime: string;
     readonly sizeBytes: number;
     readonly createdAt: Date;
+    /** GDPR Art. 9 health data (decided by the requirements registry): only the roles of the Art. 9 row policy may act on it. */
+    readonly art9: boolean;
   }>;
   readonly thread: {
     readonly humanTakeoverActive: boolean;
@@ -200,7 +207,17 @@ export interface ApplicationOpsPort {
   markSubmitted(
     tx: TxScope,
     input: { readonly applicationId: string; readonly externalApplicationRef: string | undefined },
-  ): Promise<ApplicationActionOutcome<{ readonly remindersScheduled: boolean }>>;
+  ): Promise<
+    ApplicationActionOutcome<{ readonly remindersScheduled: boolean; readonly applicantId: string }>
+  >;
+  /**
+   * Re-drives WF-02 on a stuck `PAID_RESOLVING_REQ` or a parked `OPS_REVIEW_REQ` application whose Wiki is servable again: the application returns to `PAID_RESOLVING_REQ` on the next attempt and
+   * the WF-21 sweep starts the run. Refusals: `STILL_RESOLVING` (a live run may be working), `WIKI_NOT_ACTIVE`.
+   */
+  reResolve(
+    tx: TxScope,
+    applicationId: string,
+  ): Promise<ApplicationActionOutcome<{ readonly attempt: number }>>;
   /** Waives one checklist item for a human reason, then recomputes the readiness of its application. */
   waiveItem(
     tx: TxScope,

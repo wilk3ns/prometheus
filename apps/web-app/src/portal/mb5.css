@@ -1,0 +1,283 @@
+/*
+ * T7 M-B5: the student-app states vault mockup/dashboard.css does not draw, in its language (STUDIO): the same surface cards, section
+ * labels, mono tags, hairlines, field groups and forgiving helpers, brand tokens only. Nothing here restyles a mockup rule.
+ */
+
+/* Refer & Earn: the credit ledger under the share card */
+.refer-ledger-card {
+  margin-top: 16px;
+  padding: 18px;
+}
+
+.refer-ledger-list {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+}
+
+.refer-ledger-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 0;
+  border-top: 1px solid var(--color-hairline);
+  font-size: 0.8125rem;
+}
+
+.refer-ledger-amount {
+  font-family: var(--font-mono);
+  font-weight: 700;
+  color: var(--color-ink-primary);
+}
+
+.refer-ledger-when {
+  flex: 1;
+  min-width: 0;
+  color: var(--color-ink-secondary);
+}
+
+/* Profile: a field's helper line and the intake note under the grid */
+.profile-field-hint {
+  display: block;
+  margin: 2px 0 0;
+  font-size: 0.75rem;
+  color: var(--color-ink-secondary);
+}
+
+.profile-form-grid + .profile-field-hint {
+  margin: 10px 0 0;
+}
+
+.field-input[readonly] {
+  background: var(--color-stone-100);
+}
+
+.switch-btn[aria-disabled='true'] {
+  cursor: default;
+}
+
+/* Scenario A preview: the status line is always shown (the mockup reveals it only after a click) */
+.scenario-a-grid .btn-charcoal-md:disabled,
+.scenario-a-grid .btn-outline-charcoal-md:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+/* Stage 6 pack, submission, reminders, outcome and corrections (inside the application card) */
+.stage-block {
+  margin-top: 16px;
+  padding: 14px;
+  border-radius: var(--radius-md);
+  background: var(--color-stone-100);
+  font-size: 0.8125rem;
+  color: var(--color-ink-secondary);
+}
+
+.stage-block > strong {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--color-ink-primary);
+  font-size: 0.875rem;
+}
+
+.stage-block p {
+  margin: 0 0 8px;
+}
+
+.stage-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-top: 10px;
+}
+
+.stage-pack-list {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  background: var(--color-alabaster);
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--radius-md);
+}
+
+.stage-pack-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  color: var(--color-ink-primary);
+}
+
+.stage-pack-list li + li {
+  border-top: 1px solid var(--color-hairline);
+}
+
+.stage-pack-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+}
+
+.stage-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 10px;
+}
+
+.stage-field .field-input {
+  max-width: 360px;
+}
+
+.stage-select-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: flex-end;
+  margin-top: 10px;
+}
+
+.stage-select-row .field-group {
+  min-width: 180px;
+  flex: 1;
+}
+
+.stage-corrections {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+}
+
+.stage-corrections li {
+  padding: 6px 0;
+}
+
+/* the program change sheet */
+.modal-panel.modal-swap {
+  max-width: 560px;
+}
+
+.swap-options {
+  list-style: none;
+  margin: 12px 0;
+  padding: 0;
+  max-height: 46vh;
+  overflow-y: auto;
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--radius-md);
+}
+
+.swap-options li + li {
+  border-top: 1px solid var(--color-hairline);
+}
+
+.swap-option {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 10px 12px;
+  cursor: pointer;
+  font-size: 0.84375rem;
+  color: var(--color-ink-primary);
+}
+
+.swap-option input {
+  margin-top: 3px;
+  accent-color: var(--color-obsidian-900);
+}
+
+.swap-option small {
+  display: block;
+  color: var(--color-ink-secondary);
+}
+
+.swap-note {
+  margin: 0 0 8px;
+  font-size: 0.8125rem;
+  color: var(--color-ink-secondary);
+}
+
+/* Stage 8 archive card (after the application cards) */
+.handover-card {
+  margin-top: 16px;
+  padding: 18px;
+}
+
+.handover-card p {
+  margin: 4px 0 0;
+  font-size: 0.8125rem;
+  color: var(--color-ink-secondary);
+}
+
+/* Counselor: the AI notice, a thread state line, and the composer's helper */
+.counselor-disclosure {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--color-stone-100);
+  font-size: 0.75rem;
+  line-height: 1.45;
+  color: var(--color-ink-secondary);
+}
+
+.counselor-state {
+  margin: 8px 0 0;
+  font-size: 0.8125rem;
+  color: var(--color-ink-secondary);
+}
+
+.counselor-composer-note {
+  margin: 0;
+  padding: 0 16px 8px;
+  font-size: 0.75rem;
+  color: var(--color-crimson-600);
+}
+
+/* Telegram link sheet */
+.modal-panel.modal-telegram {
+  max-width: 480px;
+}
+
+.telegram-link-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+/* M-B5 H-6: who wrote a counselor message, said in place; a team member's bubble is set apart; an answer's records as plain text */
+.chat-role-tag {
+  display: block;
+  margin-bottom: 4px;
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--color-ink-secondary);
+}
+
+.chat-bubble-staff {
+  border-left: 3px solid var(--color-ink-primary);
+}
+
+.chat-sources {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--color-hairline);
+  font-size: 0.75rem;
+  color: var(--color-ink-secondary);
+}
+
+.chat-sources ul {
+  margin: 4px 0 0;
+  padding-left: 16px;
+}
+
+.chat-sources-title {
+  font-family: var(--font-mono);
+  font-weight: 700;
+}

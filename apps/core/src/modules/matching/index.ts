@@ -15,6 +15,9 @@ export type {
   TriagePort,
   ProgramListing,
   ProgramListingPort,
+  ProgramSourcesPort,
+  ListPricePort,
+  MatchSources,
 } from './app/ports.js';
 export {
   evaluateL1,
@@ -37,8 +40,15 @@ export {
   PersistedMatchesService,
   toEligibilityRow,
   type PersistedMatchesPort,
+  type PurchaseHoldView,
+  type PurchaseStatePort,
   type PersistedMatchView,
   type MatchListFilter,
+  type MatchReadDeps,
 } from './app/persisted-matches.js';
-export { insertEligibilityMatches, KyselyPersistedMatches } from './infra/kysely-persisted-matches.js';
+export {
+  clearShortlistedIn,
+  insertEligibilityMatches,
+  KyselyPersistedMatches,
+} from './infra/kysely-persisted-matches.js';
 export { matchingRoutes } from './http/routes.js';

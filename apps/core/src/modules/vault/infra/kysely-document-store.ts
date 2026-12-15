@@ -19,6 +19,7 @@ import {
   type SweepCursor,
   type SweepWatermarkPort,
 } from '../../ops/index.js';
+import { appendHealthUploadConsentIn } from '../../identity/index.js';
 import { PRIOR_DEGREE_DIPLOMA_CODES } from '../../requirements/index.js';
 import { PURGE_TIMER_KINDS, purgeTimersOf } from '../domain/purge-timers.js';
 import type { ConfirmResult, DocumentRow, DocumentStore } from '../app/document-service.js';
@@ -39,6 +40,7 @@ export class KyselyDocumentStore implements DocumentStore {
     readonly slotGroupId: string;
     readonly mime: DocumentMime;
     readonly sizeBytes: number;
+    readonly art9Consent?: { readonly copyKey: string; readonly copySha256: string; readonly locale: string };
   }): Promise<{ readonly documentType: string; readonly quarantineKey: string } | undefined> {
     const slot = await this.db
       .selectFrom('apps.slot_group')
@@ -48,18 +50,31 @@ export class KyselyDocumentStore implements DocumentStore {
       .executeTakeFirst();
     if (slot === undefined) return undefined;
     const quarantineKey = `doc/${args.id}/q`;
-    await this.db
-      .insertInto('vault.document')
-      .values({
-        id: args.id,
-        applicant_id: args.applicantId,
-        slot_group_id: args.slotGroupId,
-        document_type: slot.requirement_code,
-        quarantine_blob: quarantineKey,
-        size_bytes: args.sizeBytes.toString(),
-        mime: args.mime,
-      })
-      .execute();
+    // the consent row and the document row commit together: a document of a health slot never exists without its evidence
+    await runTx(this.db, 'DEFAULT', async (trx) => {
+      await trx
+        .insertInto('vault.document')
+        .values({
+          id: args.id,
+          applicant_id: args.applicantId,
+          slot_group_id: args.slotGroupId,
+          document_type: slot.requirement_code,
+          quarantine_blob: quarantineKey,
+          size_bytes: args.sizeBytes.toString(),
+          mime: args.mime,
+        })
+        .execute();
+      if (args.art9Consent !== undefined) {
+        await appendHealthUploadConsentIn(trx, () => this.ids.next(), {
+          applicantId: args.applicantId,
+          documentId: args.id,
+          slotGroupId: args.slotGroupId,
+          copyKey: args.art9Consent.copyKey,
+          copySha256: args.art9Consent.copySha256,
+          locale: args.art9Consent.locale,
+        });
+      }
+    });
     return { documentType: slot.requirement_code, quarantineKey };
   }
 

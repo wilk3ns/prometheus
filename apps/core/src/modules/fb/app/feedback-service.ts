@@ -4,6 +4,7 @@ import {
   type FeedbackEligibilityRequest,
   type FeedbackEligibilityResponse,
   type FeedbackPromptView,
+  type EnrichFeedbackRequest,
   type FeedbackSuppressionReason,
   type ImplicitSignalRequest,
   type ParentFeedbackRequest,
@@ -207,6 +208,22 @@ export class FeedbackService {
     const found = await this.d.store.findEvent(applicantId, id);
     if (found === undefined) throw new ApiError('NOT_FOUND');
     return found;
+  }
+
+  /**
+   * `PATCH /feedback/:id`: the second layer of the applicant's own answer (reason chips, a note), 15 minutes after it was given. The note is scrubbed and cut BEFORE the database sees it, exactly like
+   * the first layer's. Someone else's answer and a missing one are the same 404; a closed window and a comment a moderator removed are a 409 STATE_CONFLICT.
+   */
+  async enrich(applicantId: string, id: string, req: EnrichFeedbackRequest): Promise<StoredFeedback> {
+    await this.throttle(`fb:submit:${applicantId}`, SUBMIT_LIMIT_PER_MINUTE);
+    const outcome = await this.d.store.enrichEvent(applicantId, id, {
+      ...(req.reason_codes === undefined ? {} : { reasonCodes: req.reason_codes }),
+      ...(req.comment === undefined ? {} : { comment: scrubFeedbackComment(req.comment) }),
+    });
+    if (outcome === 'NOT_FOUND') throw new ApiError('NOT_FOUND');
+    if (outcome === 'WINDOW_CLOSED') throw new ApiError('STATE_CONFLICT', 'FEEDBACK_ENRICH_WINDOW_CLOSED');
+    if (outcome === 'COMMENT_LOCKED') throw new ApiError('STATE_CONFLICT', 'FEEDBACK_COMMENT_REMOVED');
+    return this.get(applicantId, id);
   }
 
   /** `POST /feedback/dismiss`: 7 days, then 30 days, then the season. */

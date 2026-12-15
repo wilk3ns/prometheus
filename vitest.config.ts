@@ -37,6 +37,17 @@ const workspaceSources = {
   },
 };
 
+/** The T7 frontend workspaces: their tests run in the 'web' project, never in 'unit'. */
+const WEB_SURFACES = [
+  'apps/web-public',
+  'apps/web-app',
+  'apps/web-ops',
+  'packages/ui-tokens',
+  'packages/telemetry-core',
+  'packages/feedback-whisper',
+  'packages/api-client',
+];
+
 function itEnv(): Record<string, string> {
   const env: Record<string, string | undefined> = applyLocalDefaults({ ...process.env });
   const db = env['PG_DATABASE'] ?? 'prometheus';
@@ -52,8 +63,8 @@ export default defineConfig({
         ...workspaceSources,
         test: {
           name: 'unit',
-          include: ['{packages,apps}/**/test/**/*.test.ts'],
-          exclude: ['**/*.golden.test.ts', '**/node_modules/**'],
+          include: ['{packages,apps}/**/test/**/*.test.ts', 'tests/e2e-web/fitness/**/*.test.ts'],
+          exclude: ['**/*.golden.test.ts', '**/node_modules/**', ...WEB_SURFACES.map((dir) => `${dir}/**`)],
           environment: 'node',
           // pure tests finish in milliseconds; the margin absorbs a stalled worker on a loaded host (138 files in parallel) and still catches a real hang.
           // Tests that start threads or processes set their own, larger timeout.
@@ -75,6 +86,18 @@ export default defineConfig({
           fileParallelism: false,
           testTimeout: 60_000,
           hookTimeout: 120_000,
+        },
+      },
+      {
+        // T7 web surfaces (ADR-S-T7-02): browser code under happy-dom, Preact JSX, workspace packages from source through the
+        // '@prometheus/source' export condition (no CJS server dependency is reachable from browser code).
+        resolve: { conditions: ['@prometheus/source', 'module', 'browser', 'development|production'] },
+        oxc: { jsx: { runtime: 'automatic', importSource: 'preact' } },
+        test: {
+          name: 'web',
+          include: WEB_SURFACES.map((dir) => `${dir}/test/**/*.test.{ts,tsx}`),
+          environment: 'happy-dom',
+          testTimeout: 30_000,
         },
       },
       {

@@ -5,22 +5,27 @@ import {
   PayCheckoutRequest,
   PayDeclineHelpRequest,
   PayResolveRequest,
+  PayStatusRequest,
+  PublicCampaignResponse,
+  PublicPriceQuoteQuery,
   QuoteRequest,
   ScenarioAChoiceRequest,
   SwapRequest,
 } from '@prometheus/contracts';
 import type { EdgeContextPort } from '@prometheus/infra-ports';
-import { pathId, readBody } from '../../../http/body.js';
+import { pathId, readBody, readQuery } from '../../../http/body.js';
 import { principal, replayPick, type AppContext, type RouteSpec } from '../../../http/context.js';
+import type { PublicReadThrottle } from '../../../http/public-read-throttle.js';
 import type { CheckoutService, RequestFacts } from '../app/checkout-service.js';
 import type { PayService } from '../app/pay-service.js';
+import type { PublicQuoteService } from '../app/public-quote-service.js';
 import type { StripeWebhooks } from '../settlement/webhooks.js';
 import type { PostPaymentService } from '../app/post-payment-service.js';
 
 /**
  * Commerce HTTP surface (ENG-T4 §4):
  *   student (`aud=app`, profile-gated): POST /cart/quote, POST /orders, POST /orders/parent-link,
- *     POST /orders/:id/share-link/regenerate, GET /orders/:id, GET /credits, POST /applications/:id/swap,
+ *     POST /orders/:id/share-link/regenerate, GET /orders, GET /orders/:id, POST /orders/:id/payment-session, GET /credits, POST /applications/:id/swap,
  *     POST /orders/:id/items/:itemId/scenario-a-choice
  *   parent (`aud=pay`, capability token in the body): POST /pay/resolve, /pay/checkout, /pay/decline-help
  *   vendor: POST /webhooks/stripe (raw-body signature)
@@ -34,6 +39,10 @@ export interface CommerceRouteDeps {
   readonly post: PostPaymentService;
   readonly webhooks: StripeWebhooks;
   readonly edge: EdgeContextPort;
+  /** `GET /api/v1/public/price-quote`: the landing's price card (anonymous, cacheable). */
+  readonly publicQuote: PublicQuoteService;
+  /** The per-address budget of the anonymous routes (R1). */
+  readonly throttle: PublicReadThrottle;
 }
 
 export function commerceRoutes(d: CommerceRouteDeps): RouteSpec[] {
@@ -42,6 +51,35 @@ export function commerceRoutes(d: CommerceRouteDeps): RouteSpec[] {
     userAgent: c.req.header('user-agent'),
   });
   return [
+    {
+      method: 'GET',
+      path: '/api/v1/public/price-quote',
+      audience: 'public',
+      handler: async (c) => {
+        await d.throttle.enforce(c, 'priceQuote');
+        const { quote, maxAgeSeconds } = await d.publicQuote.quote(readQuery(c, PublicPriceQuoteQuery));
+        // the same tiers cost the same until the price list or the Founding Beta count moves: a minute at the edge is safe, but never past the instant the next scheduled list takes effect
+        c.header(
+          'cache-control',
+          `public, max-age=${String(maxAgeSeconds)}, s-maxage=${String(maxAgeSeconds)}`,
+        );
+        return c.json(quote);
+      },
+    },
+    {
+      method: 'GET',
+      path: '/api/v1/public/campaign',
+      audience: 'public',
+      handler: async (c) => {
+        await d.throttle.enforce(c, 'campaign');
+        const { campaign, maxAgeSeconds } = await d.publicQuote.campaign();
+        c.header(
+          'cache-control',
+          `public, max-age=${String(maxAgeSeconds)}, s-maxage=${String(maxAgeSeconds)}`,
+        );
+        return c.json(PublicCampaignResponse.parse({ campaign }));
+      },
+    },
     {
       method: 'POST',
       path: '/api/v1/cart/quote',
@@ -56,14 +94,23 @@ export function commerceRoutes(d: CommerceRouteDeps): RouteSpec[] {
       path: '/api/v1/orders',
       audience: 'app',
       idempotent: true,
-      replayView: replayPick('order_id', 'order_ref', 'status', 'priced_sha256'),
-      replayHydrate: async (c, view) => ({
-        ...view,
-        payment_intent_client_secret: await d.checkout.replaySecret(
-          principal(c).applicantId,
-          String(view['order_id']),
-        ),
-      }),
+      replayView: replayPick(
+        'order_id',
+        'order_ref',
+        'status',
+        'priced_sha256',
+        'gross_eur_cents',
+        'replaced_order_ids',
+      ),
+      replayHydrate: async (c, view) => {
+        const secret = await d.checkout.replaySecret(principal(c).applicantId, String(view['order_id']));
+        return {
+          ...view,
+          payment_intent_client_secret: secret,
+          intent_state:
+            secret !== null ? 'READY' : view['gross_eur_cents'] === 0 ? 'NOT_REQUIRED' : 'CONFIRMING',
+        };
+      },
       handler: async (c) =>
         c.json(
           await d.checkout.createOrder(
@@ -79,8 +126,12 @@ export function commerceRoutes(d: CommerceRouteDeps): RouteSpec[] {
       path: '/api/v1/orders/parent-link',
       audience: 'app',
       idempotent: true,
-      // the share URL carries the capability token: only the order id and expiry are replayable
-      replayView: replayPick('order_id', 'order_ref', 'expires_at'),
+      // the share URL carries the capability token: only the order id and expiry are replayable, and the replay says the link EXISTS (it is not shown again)
+      replayView: (body) => ({
+        ...replayPick('order_id', 'order_ref', 'expires_at', 'replaced_order_ids')(body),
+        link_state: 'EXISTS',
+        share_url: null,
+      }),
       handler: async (c) =>
         c.json(
           await d.checkout.createParentLink(principal(c).applicantId, await readBody(c, ParentLinkRequest)),
@@ -92,21 +143,51 @@ export function commerceRoutes(d: CommerceRouteDeps): RouteSpec[] {
       path: '/api/v1/orders/:id/share-link/regenerate',
       audience: 'app',
       idempotent: true,
-      replayView: replayPick('order_id', 'expires_at'),
+      replayView: (body) => ({ ...replayPick('order_id', 'expires_at')(body), share_url: null }),
       handler: async (c) =>
         c.json(await d.checkout.regenerateLink(principal(c).applicantId, pathId(c, 'id')), 201),
+    },
+    {
+      // ENG-T7 M-Q: the applicant's open orders and recent settled ones (a reload restores `current_open_order_id`); never carries a link token
+      method: 'GET',
+      path: '/api/v1/orders',
+      audience: 'app',
+      handler: async (c) => {
+        c.header('cache-control', 'no-store');
+        return c.json(await d.checkout.listOrders(principal(c).applicantId));
+      },
     },
     {
       method: 'GET',
       path: '/api/v1/orders/:id',
       audience: 'app',
-      handler: async (c) => c.json(await d.checkout.order(principal(c).applicantId, pathId(c, 'id'))),
+      handler: async (c) => {
+        c.header('cache-control', 'no-store');
+        return c.json(await d.checkout.order(principal(c).applicantId, pathId(c, 'id')));
+      },
+    },
+    {
+      // M-21: the same order's card payment again (a decline, a reload): the SAME PaymentIntent's secret, refused at the failed-confirmation cap. Never idempotent-replayed: the secret is re-read each time.
+      method: 'POST',
+      path: '/api/v1/orders/:id/payment-session',
+      audience: 'app',
+      handler: async (c) => {
+        c.header('cache-control', 'no-store');
+        return c.json(await d.checkout.paymentSession(principal(c).applicantId, pathId(c, 'id')));
+      },
     },
     {
       method: 'GET',
       path: '/api/v1/credits',
       audience: 'app',
       handler: async (c) => c.json(await d.checkout.credits(principal(c).applicantId)),
+    },
+    {
+      // ENG-T7 M-0.2b: the student's referral ledger (own `PRM-` code, rewards with their 72 h vest); under /account so the app. edge's existing prefix carries it
+      method: 'GET',
+      path: '/api/v1/account/referrals',
+      audience: 'app',
+      handler: async (c) => c.json(await d.checkout.referrals(principal(c).applicantId)),
     },
     {
       // equal-tier / downgrade / waived-upgrade swap; a paid upgrade (N - E >= 50) answers PAYMENT_REQUIRED (S-3)
@@ -157,6 +238,16 @@ export function commerceRoutes(d: CommerceRouteDeps): RouteSpec[] {
       handler: async (c) => {
         const body = await readBody(c, PayResolveRequest);
         return c.json(await d.pay.resolve(body.token, facts(c).edge.clientIp ?? c.get('clientIp')));
+      },
+    },
+    {
+      method: 'POST',
+      path: '/api/v1/pay/status',
+      audience: 'pay',
+      bodyLimitBytes: 4 * 1024,
+      handler: async (c) => {
+        const body = await readBody(c, PayStatusRequest);
+        return c.json(await d.pay.status(body.token, facts(c).edge.clientIp ?? c.get('clientIp')));
       },
     },
     {

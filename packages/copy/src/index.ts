@@ -1,5 +1,17 @@
 import { sha256Hex } from '@prometheus/kernel';
-import { COPY_U1 } from './generated/copy-u1.generated.js';
+import {
+  COPY_SOURCE,
+  CopyRenderError,
+  ENTRIES,
+  LOCALES,
+  fillPlaceholders,
+  isCopyKey,
+  isLocale,
+  placeholders,
+  type CopyKey,
+  type Locale,
+  type RenderOptions,
+} from './strings.js';
 
 /**
  * Trilingual product copy (COPY-U1), imported VERBATIM from the vault by `scripts/import-copy-u1.mjs`.
@@ -8,27 +20,12 @@ import { COPY_U1 } from './generated/copy-u1.generated.js';
  * the applicant was shown, recomputed at runtime and asserted against the import-time hash.
  */
 
-export const LOCALES = ['az', 'ru', 'en'] as const;
-export type Locale = (typeof LOCALES)[number];
-
-export type CopyKey = keyof typeof COPY_U1.entries;
-
-export const COPY_SOURCE = COPY_U1.source;
+export { LOCALES, isLocale, placeholders, CopyRenderError, COPY_SOURCE, isCopyKey };
+export type { Locale, CopyKey, RenderOptions };
 
 export class CopyIntegrityError extends Error {
   override readonly name = 'CopyIntegrityError';
 }
-
-export class CopyRenderError extends Error {
-  override readonly name = 'CopyRenderError';
-}
-
-const ENTRIES: Readonly<
-  Record<
-    string,
-    { readonly text: Readonly<Record<Locale, string>>; readonly sha256: Readonly<Record<Locale, string>> }
-  >
-> = COPY_U1.entries;
 
 /**
  * Boot assertion (MA1-C2 ruling 3): every string of every locale still hashes to its import-time SHA-256. `copyText` checks one string
@@ -45,14 +42,6 @@ export function assertCopyIntegrity(entries: typeof ENTRIES = ENTRIES): number {
     }
   }
   return checked;
-}
-
-export function isCopyKey(key: string): key is CopyKey {
-  return Object.hasOwn(ENTRIES, key);
-}
-
-export function isLocale(value: string): value is Locale {
-  return (LOCALES as readonly string[]).includes(value);
 }
 
 function entry(key: CopyKey) {
@@ -78,30 +67,9 @@ export function copySha256(locale: Locale, key: CopyKey): string {
   return entry(key).sha256[locale];
 }
 
-const PLACEHOLDER = /\{([a-z_]+)\}/g;
-
-/** Placeholder names (`{name}`) used by a string. */
-export function placeholders(text: string): string[] {
-  return [...new Set([...text.matchAll(PLACEHOLDER)].map((m) => m[1] ?? ''))].sort();
-}
-
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
-export interface RenderOptions {
-  /** `html`: variable VALUES are HTML-escaped (the verbatim template keeps its own markup). */
-  readonly escape: 'html' | 'none';
-}
-
 /**
- * Fills `{var}` placeholders. The variable set must match the string's placeholders exactly (missing or extra
- * variables are errors), so a template change can never silently drop a value.
+ * Fills `{var}` placeholders of the hash-verified verbatim string. The variable set must match the string's placeholders exactly
+ * (missing or extra variables are errors), so a template change can never silently drop a value.
  */
 export function renderCopy(
   locale: Locale,
@@ -109,16 +77,7 @@ export function renderCopy(
   vars: Readonly<Record<string, string | number>>,
   options: RenderOptions,
 ): string {
-  const text = copyText(locale, key);
-  const needed = placeholders(text);
-  const given = Object.keys(vars).sort();
-  if (needed.join(',') !== given.join(',')) {
-    throw new CopyRenderError(`${key}: needs {${needed.join(',')}}, got {${given.join(',')}}`);
-  }
-  return text.replace(PLACEHOLDER, (_m, name: string) => {
-    const value = String(vars[name]);
-    return options.escape === 'html' ? escapeHtml(value) : value;
-  });
+  return fillPlaceholders(copyText(locale, key), key, vars, options);
 }
 
 export { i18nLint, type I18nLintIssue } from './i18n-lint.js';

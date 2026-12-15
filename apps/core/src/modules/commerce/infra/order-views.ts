@@ -1,7 +1,8 @@
 import type { AzVatRegime, CloseReason, OrderStatus, PricingCatalog } from '@prometheus/contracts';
 import type { DB } from '@prometheus/db';
 import type { Selectable } from 'kysely';
-import type { OrderItemView, OrderView, QuoteInputs } from '../app/ports.js';
+import { CampaignLabelKey } from '@prometheus/contracts';
+import type { OrderCampaignRef, OrderItemView, OrderView, QuoteInputs } from '../app/ports.js';
 import { REFUND_KINDS } from '../domain/obligations.js';
 import { refundStateOf, type RefundLegFacts } from '../domain/refund-state.js';
 import type { Executor } from './commerce-reads.js';
@@ -93,7 +94,9 @@ export function toItemView(r: ItemDb, legs: readonly RefundLegFacts[] = []): Ord
 export function toOrderView(
   o: OrderDb,
   items: readonly ItemDb[],
-  legsByItem: ReadonlyMap<string, readonly RefundLegFacts[]> = new Map(),
+  legsByItem: ReadonlyMap<string, readonly RefundLegFacts[]>,
+  /** Required: an omitted campaign would silently disable the bounty gate and the late seat check (review L-2). */
+  campaign: OrderCampaignRef | null,
 ): OrderView {
   return {
     id: o.id,
@@ -103,7 +106,7 @@ export function toOrderView(
     paidByRole: o.paid_by_role as OrderView['paidByRole'],
     seasonCode: o.season_code,
     catalogUsed: o.catalog_used as PricingCatalog,
-    foundingBetaApplied: o.founding_beta_applied,
+    campaign,
     promoCode: o.promo_code,
     inputs: inputsFromJson(o.priced_inputs_json),
     pricedSha256: o.priced_sha256,
@@ -146,6 +149,18 @@ export function pricedFacts(order: OrderView): { pricedProfileVersion: number; p
   return { pricedProfileVersion: version, pricedAt: order.createdAt };
 }
 
+/** The campaign an order was priced under: its id and code from the campaign table, the percent the ORDER froze (never the campaign's current one). */
+async function loadOrderCampaign(ex: Executor, o: OrderDb): Promise<OrderCampaignRef | null> {
+  if (o.campaign_id === null) return null;
+  if (o.campaign_pct === null) throw new Error('an order carries a campaign id without its frozen percent');
+  const c = await ex
+    .selectFrom('commerce.price_campaign')
+    .select(['id', 'code', 'label_key'])
+    .where('id', '=', o.campaign_id)
+    .executeTakeFirstOrThrow();
+  return { id: c.id, code: c.code, labelKey: CampaignLabelKey.parse(c.label_key), pct: o.campaign_pct };
+}
+
 /** The order (and its items) matching `id`. Never locks: take L2 through `lockOrder` first. */
 export async function loadOrder(ex: Executor, id: string): Promise<OrderView | undefined> {
   const o = await ex.selectFrom('commerce.order').selectAll().where('id', '=', id).executeTakeFirst();
@@ -179,5 +194,5 @@ export async function loadOrder(ex: Executor, id: string): Promise<OrderView | u
       { kind: l.kind, status: l.status, opsResolution: l.ops_resolution },
     ]);
   }
-  return toOrderView(o, items, byItem);
+  return toOrderView(o, items, byItem, await loadOrderCampaign(ex, o));
 }

@@ -145,6 +145,62 @@ describe('[T4-G5] closeUnpaidOrder vs OrderPaid race safety', () => {
     );
   });
 
+  const forceCancelled = async (orderId: string) => {
+    await h.runtime.db
+      .updateTable('commerce.order')
+      .set({ status: 'CANCELLED', close_reason: 'OPS' })
+      .where('id', '=', orderId)
+      .execute();
+  };
+  const holdsOf = async (orderId: string) =>
+    (
+      await h.runtime.db
+        .selectFrom('commerce.order_hold')
+        .select('program_id')
+        .where('order_id', '=', orderId)
+        .execute()
+    ).length;
+
+  it('(e3) [R1b M-27] a late success on a CANCELLED order restores its programme holds with the PAID order', async () => {
+    const s = await c.buyer('race-e3');
+    const { orderId, intentId } = await c.placeOrder(s, cart());
+    expect(await holdsOf(orderId)).toBe(2);
+    await forceCancelled(orderId);
+    expect(await holdsOf(orderId), 'the close released the holds').toBe(0);
+    await c.pay(intentId);
+    expect((await c.orderRow(orderId)).status).toBe('PAID');
+    expect(await holdsOf(orderId), 'the PAID order keeps its programmes again').toBe(2);
+  });
+
+  it("(e4) [R1b M-27] A is cancelled, B buys the same programmes and is PAID, then A's late success lands: A is FAILED and refunded, B alone is PAID, one application set", async () => {
+    const s = await c.buyer('race-e4');
+    const a = await c.placeOrder(s, cart());
+    await forceCancelled(a.orderId);
+    const b = await c.placeOrder(s, cart()); // allowed: A's holds were released
+    await c.pay(b.intentId);
+    expect((await c.orderRow(b.orderId)).status).toBe('PAID');
+    const events = captureEvents();
+    try {
+      await c.pay(a.intentId);
+      await c.approveRefunds();
+    } finally {
+      events.restore();
+    }
+    expect((await c.orderRow(a.orderId)).status).toBe('FAILED');
+    expect((await c.orderRow(b.orderId)).status).toBe('PAID');
+    expect(
+      c.fake().refunds.filter((x) => x.intentId === a.intentId),
+      'A is refunded through the existing refund path',
+    ).toHaveLength(1);
+    expect(c.fake().refunds.filter((x) => x.intentId === b.intentId)).toEqual([]);
+    expect(events.named('PAYMENT_HELD_ELSEWHERE')).toContainEqual(
+      expect.objectContaining({ severity: 'P0', orderId: a.orderId }),
+    );
+    expect(await applications(a.orderId)).toEqual([]);
+    expect(await applications(b.orderId)).toHaveLength(2);
+    expect(await holdsOf(b.orderId)).toBe(2);
+  });
+
   it('(e2) late success after the credits were spent elsewhere -> FAILED + full refund + P0 PAYMENT_LATE_SUCCESS', async () => {
     const s = await c.buyer('race-e2');
     await c.earn(s.applicantId, 'SWAP_CREDIT', 1_500);

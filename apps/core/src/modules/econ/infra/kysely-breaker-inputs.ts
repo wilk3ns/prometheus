@@ -1,7 +1,7 @@
 import type { Database } from '@prometheus/db';
 import { sql } from 'kysely';
-import type { RegistrationMarket, SpecSignal } from '../domain/breakers.js';
-import { CB05 } from '../domain/breakers.js';
+import type { PaidFlagSignal, RegistrationMarket, SpecSignal } from '../domain/breakers.js';
+import { CB04_PAID_FLAG, CB05 } from '../domain/breakers.js';
 import type { BreakerInputsPort } from '../app/ports.js';
 
 /** An order that was paid and has not been clawed back by a chargeback: it counts as a sale. */
@@ -164,6 +164,32 @@ export class KyselyBreakerInputs implements BreakerInputsPort {
       });
     }
     return { specs: [...bySpec.values()].sort((a, b) => (a.nodeKey < b.nodeKey ? -1 : 1)) };
+  }
+
+  async cb04PaidFlags(): Promise<readonly PaidFlagSignal[]> {
+    // A flag is a feedback answer of an APPLICANT who PAID (an order paid and not clawed back), thumbs down, carrying the reason code, about a blueprint (target = the application)
+    // or a match result (target = the match): both resolve to ONE program-season spec, the unit a Wiki node can be re-audited at. The household is the card fingerprint stamped on the
+    // answer at insert; an answer without one (no card on file) counts for nothing, and two answers of one household count once.
+    const rows = (
+      await sql<{ program_id: string; season: string; households: number }>`
+        SELECT s.program_id, s.admission_season AS season, count(DISTINCT e.card_fingerprint_hmac)::int AS households
+          FROM fb.ai_feedback_event e
+          LEFT JOIN apps.application a ON e.subject_type = 'BLUEPRINT' AND e.target_id = a.id::text AND a.applicant_id = e.applicant_id
+          LEFT JOIN matching.eligibility_match m ON e.subject_type = 'MATCH_RESULT' AND e.target_id = m.id::text AND m.applicant_id = e.applicant_id
+          JOIN wiki.program_season_spec s ON s.id = coalesce(a.program_season_spec_id, m.program_season_spec_id)
+         WHERE e.respondent_role = 'APPLICANT' AND e.sentiment = 'DOWN'
+           AND e.subject_type IN ${sql.raw(`('${CB04_PAID_FLAG.subjectTypes.join("', '")}')`)}
+           AND e.reason_codes @> ARRAY[${CB04_PAID_FLAG.reasonCode}]::text[]
+           AND e.card_fingerprint_hmac IS NOT NULL
+           AND e.created_at >= now() - ${`${CB04_PAID_FLAG.windowDays} days`}::interval
+           AND EXISTS (SELECT 1 FROM commerce."order" o WHERE o.applicant_id = e.applicant_id AND o.status IN ${PAID_LIKE} AND o.paid_at IS NOT NULL)
+         GROUP BY s.program_id, s.admission_season`.execute(this.db)
+    ).rows;
+    return rows.map((r) => ({
+      nodeKey: `${r.program_id}:${r.season}`,
+      season: r.season,
+      households14d: num(r.households),
+    }));
   }
 
   async cb05() {

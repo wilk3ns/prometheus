@@ -192,6 +192,170 @@ function check0024(psql, database) {
   };
 }
 
+/**
+ * 0025 (`2026121400025`, T7 M-0.1): its `down` drops `commerce.refund_approval_request.created_by_admin_id`, the creator evidence behind the approver <> creator rule of a staff refund. It is
+ * refused while any request carries one (the `down` raises the same condition). Counts only.
+ */
+export const CHECK_0025_QUERIES = [
+  [
+    'CREATOR_RECORDED',
+    'SELECT count(*) FROM commerce.refund_approval_request WHERE created_by_admin_id IS NOT NULL',
+  ],
+];
+
+function check0025(psql, database) {
+  const hits = CHECK_0025_QUERIES.map(([name, sql]) => [name, Number(psql(database, sql))]).filter(
+    ([, n]) => n > 0,
+  );
+  if (hits.length === 0) return undefined;
+  return {
+    code: 'ROLLBACK_PREFLIGHT_0025_REFUND_CREATOR_EVIDENCE_EXISTS',
+    detail: hits.map(([name, n]) => `${name}=${n}`).join(', '),
+  };
+}
+
+/**
+ * 0026 (`2026121400026`, T7 M-0.2): its `down` narrows the curator inbox back to the urgent quarantine, drops `apps.application.resolve_requested_at` and removes the two route capabilities.
+ * It is refused while a CB-04 paid-flag re-audit request exists or the founder has ever changed one of the two capabilities (the `down` raises the same conditions). Counts only.
+ */
+export const CHECK_0026_QUERIES = [
+  [
+    'PAID_FLAG_REAUDIT_REQUESTS',
+    "SELECT count(*) FROM apps.wiki_curator_request WHERE kind = 'PAID_FLAG_REAUDIT'",
+  ],
+  [
+    'CAPABILITY_HISTORY',
+    "SELECT count(*) FROM ops.role_permission_change WHERE capability IN ('EXPERIMENT_WORK', 'CHANNEL_SPEND_WORK')",
+  ],
+];
+
+function check0026(psql, database) {
+  const hits = CHECK_0026_QUERIES.map(([name, sql]) => [name, Number(psql(database, sql))]).filter(
+    ([, n]) => n > 0,
+  );
+  if (hits.length === 0) return undefined;
+  return {
+    code: 'ROLLBACK_PREFLIGHT_0026_T7_M02_STATE_EXISTS',
+    detail: hits.map(([name, n]) => `${name}=${n}`).join(', '),
+  };
+}
+
+/**
+ * 0028 (`2026121500028`, T7 M-P): its `down` drops `commerce.price_set` (every proposal, decision and approver of a price list), the `price_set_id` pin of every order and the four price capabilities. It is refused while a
+ * back-office price set exists or the founder has ever changed one of the four capabilities (the `down` raises the same conditions). Counts only.
+ */
+export const CHECK_0028_QUERIES = [
+  ['BACKOFFICE_PRICE_SETS', "SELECT count(*) FROM commerce.price_set WHERE source = 'BACKOFFICE'"],
+  [
+    'CAPABILITY_HISTORY',
+    "SELECT count(*) FROM ops.role_permission_change WHERE capability IN ('PRICE_CATALOG_READ', 'PRICE_CATALOG_WORK', 'PRICE_SET_APPROVE', 'PRICE_SET_CANCEL')",
+  ],
+];
+
+function check0028(psql, database) {
+  const hits = CHECK_0028_QUERIES.map(([name, sql]) => [name, Number(psql(database, sql))]).filter(
+    ([, n]) => n > 0,
+  );
+  if (hits.length === 0) return undefined;
+  return {
+    code: 'ROLLBACK_PREFLIGHT_0028_PRICE_SET_STATE_EXISTS',
+    detail: hits.map(([name, n]) => `${name}=${n}`).join(', '),
+  };
+}
+
+/**
+ * 0029 (`2026121700029`, T7 M-Q): its `down` restores the narrower `close_reason` CHECK, which has no home for `ATTEMPTS_EXHAUSTED`. It is refused while an order was closed for exhausted payment attempts (the
+ * `down` raises the same condition). The purchase holds are derived from the orders and rebuilt by the up, so dropping them is not a loss. Counts only.
+ */
+export const CHECK_0029_QUERIES = [
+  [
+    'ATTEMPTS_EXHAUSTED_ORDERS',
+    'SELECT count(*) FROM commerce."order" WHERE close_reason = \'ATTEMPTS_EXHAUSTED\'',
+  ],
+];
+
+function check0029(psql, database) {
+  const hits = CHECK_0029_QUERIES.map(([name, sql]) => [name, Number(psql(database, sql))]).filter(
+    ([, n]) => n > 0,
+  );
+  if (hits.length === 0) return undefined;
+  return {
+    code: 'ROLLBACK_PREFLIGHT_0029_ATTEMPTS_EXHAUSTED_ORDERS_EXIST',
+    detail: hits.map(([name, n]) => `${name}=${n}`).join(', '),
+  };
+}
+
+/**
+ * 0030 (`2026121700030`, T7 M-Q): its `down` drops the `document_id` / `slot_group_id` columns of `identity.consent_record` and narrows its kind CHECK. It is refused while an Art. 9 health-upload consent exists
+ * (that evidence would be destroyed with its columns; the `down` raises the same condition). Counts only.
+ */
+export const CHECK_0030_QUERIES = [
+  [
+    'ART9_CONSENT_ROWS',
+    "SELECT count(*) FROM identity.consent_record WHERE consent_kind = 'ART9_HEALTH_UPLOAD'",
+  ],
+];
+
+function check0030(psql, database) {
+  const hits = CHECK_0030_QUERIES.map(([name, sql]) => [name, Number(psql(database, sql))]).filter(
+    ([, n]) => n > 0,
+  );
+  if (hits.length === 0) return undefined;
+  return {
+    code: 'ROLLBACK_PREFLIGHT_0030_ART9_CONSENT_EVIDENCE_EXISTS',
+    detail: hits.map(([name, n]) => `${name}=${n}`).join(', '),
+  };
+}
+
+/**
+ * 0032 (`2026121800032`, T7 M-R2 R2): its `down` drops `commerce.price_campaign` (every proposal, decision and approver of a campaign) and the `campaign_id` / `campaign_pct` terms of every order. It is refused while a
+ * back-office campaign exists, an order was priced under a campaign other than the seed, or the seed itself was decided, ended or closed (re-applying the up would reopen the Founding Beta) (the `down` raises the same conditions). The seed's own orders lose nothing: `founding_beta_applied` still says it. Counts only.
+ */
+export const CHECK_0032_QUERIES = [
+  ['BACKOFFICE_CAMPAIGNS', "SELECT count(*) FROM commerce.price_campaign WHERE source = 'BACKOFFICE'"],
+  [
+    'SEED_STATE_MOVED',
+    "SELECT count(*) FROM commerce.price_campaign WHERE id = '5eed0000-0000-4000-8000-00000000be7a' AND (status <> 'SCHEDULED' OR ended_at IS NOT NULL OR decided_at IS NOT NULL OR closed_at IS NOT NULL)",
+  ],
+  [
+    'ORDERS_UNDER_OTHER_CAMPAIGNS',
+    'SELECT count(*) FROM commerce."order" WHERE campaign_id IS NOT NULL AND campaign_id <> \'5eed0000-0000-4000-8000-00000000be7a\'',
+  ],
+];
+
+function check0032(psql, database) {
+  const hits = CHECK_0032_QUERIES.map(([name, sql]) => [name, Number(psql(database, sql))]).filter(
+    ([, n]) => n > 0,
+  );
+  if (hits.length === 0) return undefined;
+  return {
+    code: 'ROLLBACK_PREFLIGHT_0032_CAMPAIGN_STATE_EXISTS',
+    detail: hits.map(([name, n]) => `${name}=${n}`).join(', '),
+  };
+}
+
+/**
+ * 0033 (`2026121800033`, T7 M-R2 R4): its `down` restores `founding_beta_applied` as "this order carries a campaign". The old shape cannot say WHICH campaign, so the down is refused while an order carries a campaign other than
+ * the founding-beta seed (the `down` raises the same condition). Counts only.
+ */
+export const CHECK_0033_QUERIES = [
+  [
+    'ORDERS_UNDER_OTHER_CAMPAIGNS',
+    'SELECT count(*) FROM commerce."order" WHERE campaign_id IS NOT NULL AND campaign_id <> \'5eed0000-0000-4000-8000-00000000be7a\'',
+  ],
+];
+
+function check0033(psql, database) {
+  const hits = CHECK_0033_QUERIES.map(([name, sql]) => [name, Number(psql(database, sql))]).filter(
+    ([, n]) => n > 0,
+  );
+  if (hits.length === 0) return undefined;
+  return {
+    code: 'ROLLBACK_PREFLIGHT_0033_CAMPAIGN_ORDERS_EXIST',
+    detail: hits.map(([name, n]) => `${name}=${n}`).join(', '),
+  };
+}
+
 /** Migration version (the filename prefix) -> check. */
 export const PREFLIGHTS = {
   2026120700016: check0016,
@@ -201,6 +365,13 @@ export const PREFLIGHTS = {
   2026121000022: check0022,
   2026121200023: check0023,
   2026121200024: check0024,
+  2026121400025: check0025,
+  2026121400026: check0026,
+  2026121500028: check0028,
+  2026121700029: check0029,
+  2026121700030: check0030,
+  2026121800032: check0032,
+  2026121800033: check0033,
 };
 
 /** `undefined` when the rollback of `version` may proceed (no check registered, or the check passed). */

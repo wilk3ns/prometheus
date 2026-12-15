@@ -1,5 +1,6 @@
 import {
   DismissFeedbackRequest,
+  EnrichFeedbackRequest,
   FeedbackEligibilityRequest,
   ImplicitSignalRequest,
   ParentFeedbackRequest,
@@ -10,9 +11,21 @@ import { getCookie, setCookie } from 'hono/cookie';
 import { pathId, readBody } from '../../../http/body.js';
 import { principal, type RouteSpec } from '../../../http/context.js';
 import type { FeedbackService } from '../app/feedback-service.js';
+import type { StoredFeedback } from '../app/ports.js';
 import { PARENT_COOKIE, PARENT_TOKEN_TTL_SECONDS } from '../domain/parent-token.js';
 
 const BODY_LIMIT = 4 * 1024;
+
+const feedbackView = (f: StoredFeedback) => ({
+  id: f.id,
+  subject_type: f.subjectType,
+  target_id: f.targetId,
+  surface_code: f.surfaceCode,
+  sentiment: f.sentiment,
+  reason_codes: f.reasonCodes,
+  comment: f.commentRedacted,
+  created_at: f.createdAt.toISOString(),
+});
 
 /**
  * `/api/v1/feedback/*` (ENG-T6 5.2). The student routes are `aud=app`: the applicant is the principal and no body names one. The two parent
@@ -69,19 +82,18 @@ export function feedbackRoutes(service: FeedbackService): RouteSpec[] {
       method: 'GET',
       path: '/api/v1/feedback/:id',
       audience: 'app',
+      handler: async (c) =>
+        c.json(feedbackView(await service.get(principal(c).applicantId, pathId(c, 'id')))),
+    },
+    {
+      method: 'PATCH',
+      path: '/api/v1/feedback/:id',
+      audience: 'app',
+      bodyLimitBytes: BODY_LIMIT,
       handler: async (c) => {
         const { applicantId } = principal(c);
-        const f = await service.get(applicantId, pathId(c, 'id'));
-        return c.json({
-          id: f.id,
-          subject_type: f.subjectType,
-          target_id: f.targetId,
-          surface_code: f.surfaceCode,
-          sentiment: f.sentiment,
-          reason_codes: f.reasonCodes,
-          comment: f.commentRedacted,
-          created_at: f.createdAt.toISOString(),
-        });
+        const body = await readBody(c, EnrichFeedbackRequest);
+        return c.json(feedbackView(await service.enrich(applicantId, pathId(c, 'id'), body)));
       },
     },
     {

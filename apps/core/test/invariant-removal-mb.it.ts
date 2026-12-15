@@ -142,7 +142,7 @@ describe('[T4-G5][consult-4 TQ1][M-B] L0+L2 pairwise and L3..L9 single removals 
   beforeAll(async () => {
     h = await openHarness({
       PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE',
-      FOUNDING_BETA_ENABLED: 'false',
+      CAMPAIGNS_ENABLED: 'false',
       STRIPE_WEBHOOK_AWAIT_MS: '15000',
     });
     cat = await seedCatalog(randomUUID().slice(0, 6));

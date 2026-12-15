@@ -95,6 +95,7 @@ describe('[T6-M-A1] msg outbox, dispatcher and delivery webhooks', () => {
   let store: KyselyOutboxStore;
   let enqueuer: OutboxEnqueuer;
   let dispatcher: OutboxDispatcher;
+  let dispatcherDeps: ConstructorParameters<typeof OutboxDispatcher>[0];
   let webhooks: EmailWebhooks;
   let webhookDeps: WebhookDeps;
 
@@ -106,7 +107,7 @@ describe('[T6-M-A1] msg outbox, dispatcher and delivery webhooks', () => {
       fallbacks.push(g.groupKey),
       Promise.resolve()
     );
-    dispatcher = new OutboxDispatcher({
+    dispatcherDeps = {
       store,
       templates,
       hasher,
@@ -130,12 +131,14 @@ describe('[T6-M-A1] msg outbox, dispatcher and delivery webhooks', () => {
         },
       },
       clock: systemClock,
-      appPublicOrigin: 'https://app.example.test',
+      publicSiteOrigin: 'https://site.example.test',
       unsubscribeKey: unsubKey,
+      muteToken: (applicationId) => `mute-for-${applicationId}`,
       log: (e) => void logged.push(e),
       onHardBounceFallback,
       onIncident: (i) => (incidents.push(i), Promise.resolve()),
-    });
+    };
+    dispatcher = new OutboxDispatcher(dispatcherDeps);
     webhookDeps = {
       store,
       hasher,
@@ -232,6 +235,23 @@ describe('[T6-M-A1] msg outbox, dispatcher and delivery webhooks', () => {
     for (let i = 0; i < 5; i += 1) if ((await dispatcher.runOnce()).length === 0) break;
   };
 
+  it('[clock] a fresh row is due whatever the application clock says: a dispatcher whose clock runs 10 minutes BEHIND the database still claims it (rows were stamped by the database clock and claimed against the application clock: a drift of a few ms made the first drain find nothing)', async () => {
+    const a = applicant('clock-skew@example.test');
+    const req = request(a, 'clock-skew@example.test');
+    expect(await enqueue(req)).toBe('ENQUEUED');
+    const behind = new OutboxDispatcher({
+      ...dispatcherDeps,
+      clock: { now: () => new Date(Date.now() - 10 * 60_000) },
+    });
+    sent.length = 0;
+    const out = await behind.runOnce();
+    expect(out.length).toBeGreaterThanOrEqual(1);
+    expect(status(req.idempotencyKey)).toBe('SENT');
+    expect(
+      sent.some((m) => m.idempotencyKey.includes(req.idempotencyKey) || m.to === 'clock-skew@example.test'),
+    ).toBe(true);
+  });
+
   it('[idempotent] a replayed enqueue inserts nothing; the row stores the template key and variables, never an address', async () => {
     const a = applicant('idem@example.test');
     const req = request(a, 'idem@example.test');
@@ -291,7 +311,9 @@ describe('[T6-M-A1] msg outbox, dispatcher and delivery webhooks', () => {
         ),
       ),
     ).toBeGreaterThan(20);
-    adminSql(`UPDATE msg.outbox SET next_attempt_at = now() WHERE idempotency_key = '${req.idempotencyKey}'`);
+    adminSql(
+      `UPDATE msg.outbox SET next_attempt_at = now() - interval '1 minute' WHERE idempotency_key = '${req.idempotencyKey}'`,
+    );
     await drain();
     expect(status(req.idempotencyKey)).toBe('SENT');
     const b = applicant('gone@example.test');
@@ -329,10 +351,35 @@ describe('[T6-M-A1] msg outbox, dispatcher and delivery webhooks', () => {
       expect(status(r1.idempotencyKey)).toBe('SENT');
       const mailed = sent.find((m) => m.idempotencyKey === r1.idempotencyKey);
       expect(mailed?.listUnsubscribeUrl).toMatch(
-        /^https:\/\/app\.example\.test\/api\/v1\/public\/unsubscribe\//,
+        /^https:\/\/site\.example\.test\/api\/v1\/public\/unsubscribe\//,
+      );
+      // the header is invisible to a person: the body carries the same unsubscribe as a visible page link, the token in the FRAGMENT (ENG-T7 M-0.2b)
+      const page = /https:\/\/site\.example\.test\/en\/unsubscribe\/#u=([A-Za-z0-9_.-]+)/.exec(
+        mailed?.html ?? '',
+      );
+      expect(page?.[1], 'the unsubscribe page link is in the body').toBeDefined();
+      expect(mailed?.listUnsubscribeUrl).toMatch(
+        new RegExp(`/unsubscribe/${(page?.[1] ?? '').replaceAll('.', '\\.')}$`),
       );
       expect(status(r2.idempotencyKey)).toBe('SUPPRESSED');
       expect(status(r3.idempotencyKey)).toBe('SUPPRESSED');
+    });
+
+    it('CONTROL: a transactional mail carries no unsubscribe link; the portal-check reminder carries the mute page link (fragment token, COPY-U1 label), and only it [ENG-T7 M-0.2b]', async () => {
+      const a = applicant('links@example.test');
+      const application = randomUUID();
+      const plain = request(a, 'links@example.test', { templateKey: 'msg.matches_ready', payload: {} });
+      const reminder = request(a, 'links@example.test', { applicationId: application, locale: 'ru' });
+      await enqueue(plain);
+      await enqueue(reminder);
+      await drain();
+      const html = (key: string): string => sent.find((m) => m.idempotencyKey === key)?.html ?? '';
+      expect(html(plain.idempotencyKey)).not.toMatch(/unsubscribe|reminders\/mute|<a /);
+      expect(html(reminder.idempotencyKey)).toContain(
+        `<a href="https://site.example.test/ru/reminders/mute/#m=mute-for-${application}">`,
+      );
+      expect(html(reminder.idempotencyKey)).not.toContain('unsubscribe');
+      expect(html(reminder.idempotencyKey)).toContain('Отключить напоминания для этого вуза');
     });
 
     it('a withdrawal AFTER the enqueue wins at dispatch (the gate is re-checked at send time)', async () => {
@@ -1306,7 +1353,9 @@ describe('[T6-M-A1] msg outbox, dispatcher and delivery webhooks', () => {
       expect([status(m.key), field(m.key, 'last_error_code')]).toEqual(['QUEUED', 'SEND_TRANSIENT']);
       tgBehaviour = 'OK';
       tgSent.length = 0;
-      adminSql(`UPDATE msg.outbox SET next_attempt_at = now() WHERE idempotency_key = '${m.key}'`);
+      adminSql(
+        `UPDATE msg.outbox SET next_attempt_at = now() - interval '1 minute' WHERE idempotency_key = '${m.key}'`,
+      );
       await drain();
       expect(status(m.key)).toBe('SENT');
       expect(tgSent.map((t) => t.text)).toContain('retry me');

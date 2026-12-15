@@ -1,20 +1,19 @@
 import type { AzVatRegime, CreditType, PricingCatalog, PricingTier } from '@prometheus/contracts';
 import { canonicalJson, sha256Hex } from '@prometheus/kernel';
+import { isValidCampaignPct, type CampaignTerms } from './campaign.js';
 
 /**
  * ENG-T4 §3: the pure, deterministic 3-tier NON-STACKING promo waterfall + VAT split. Zero I/O; money is `bigint`
  * euro cents end to end (never a float). Property-tested with fast-check (`pricing-waterfall.test.ts`, Exit Gate 3).
  *
  *   line base (catalog x university tier)
- *   -> Tier 1: Founding Beta 30% (BETA catalog, enabled, < 50 paid beta orders, not an add-on) XOR bundle 10% / 15%
- *   -> Tier 2: at most ONE acquisition promo code (-2000 cents), only when Tier 1 is not Founding Beta, the order is
+ *   -> Tier 1: the price campaign the caller resolved (`campaign.ts`: catalogue, kill switch and seats are decided there, ADR-S-T7-23b) XOR bundle 10% / 15%
+ *   -> Tier 2: at most ONE acquisition promo code (-2000 cents), only when Tier 1 is not a campaign, the order is
  *      an initial one with >= 2 items and a list subtotal >= 11500; spread pro rata (largest remainder)
  *   -> Tier 3: credits FIFO (expires_at, id): SWAP_CREDIT up to 100% of the cash; PROMO_CREDIT only on add-ons,
  *      capped at min(remaining / 2, cheapest line); Stripe minimum charge (gross 0 or >= 50 cents)
  *   -> VAT: AZ PRE_STS_BETA 0 / AZ POST_STS 18% inclusive; KZ / GE / UZ only with a configured registration.
  */
-export const FOUNDING_BETA_PCT = 30n;
-export const FOUNDING_BETA_ORDER_LIMIT = 50;
 export const PROMO_CODE_DISCOUNT_CENTS = 2000n;
 export const MIN_INITIAL_ITEMS = 2;
 export const MIN_INITIAL_LIST_SUBTOTAL_CENTS = 11500n;
@@ -75,8 +74,8 @@ export interface WaterfallInput {
   readonly applicantId: string;
   /** `applicant.status === 'ACTIVE_APPLICANT'` (add-on order). */
   readonly isAddOn: boolean;
-  readonly foundingBetaEnabled: boolean;
-  readonly paidBetaOrdersCount: number;
+  /** The campaign this order takes, resolved by `resolveCampaign` (the waterfall knows no catalogue rule, cap or kill switch); null: none. Ignored for an add-on. */
+  readonly campaign: CampaignTerms | null;
   /** The submitted code, resolved (undefined: none submitted or unknown). */
   readonly promo: PromoCodeInput | undefined;
   /** True when a code was submitted but does not exist. */
@@ -85,16 +84,10 @@ export interface WaterfallInput {
   readonly tax: TaxContext;
 }
 
-export type Tier1Kind = 'FOUNDING_BETA' | 'BUNDLE_10' | 'BUNDLE_15' | 'NONE';
+export type Tier1Kind = 'CAMPAIGN' | 'BUNDLE_10' | 'BUNDLE_15' | 'NONE';
 
 export type PromoStatus =
-  | 'NONE'
-  | 'APPLIED'
-  | 'UNKNOWN_CODE'
-  | 'INACTIVE'
-  | 'SELF_REFERRAL'
-  | 'BLOCKED_BY_FOUNDING_BETA'
-  | 'NOT_ELIGIBLE';
+  'NONE' | 'APPLIED' | 'UNKNOWN_CODE' | 'INACTIVE' | 'SELF_REFERRAL' | 'BLOCKED_BY_CAMPAIGN' | 'NOT_ELIGIBLE';
 
 export type VatBlockState = 'BETA_BANK_WITHHOLDING_NOTICE' | 'VAT_18_INCLUDED_BADGE' | 'VAT_INCLUDED' | null;
 
@@ -133,7 +126,8 @@ export interface PricedOrder {
   readonly catalog: PricingCatalog;
   readonly isAddOn: boolean;
   readonly tier1Kind: Tier1Kind;
-  readonly foundingBetaApplied: boolean;
+  /** The campaign that discounted Tier 1 (null: none); its id and percent are bound into the priced hash. */
+  readonly campaign: CampaignTerms | null;
   readonly promoCode: string | null;
   readonly promoKind: PromoKind | null;
   readonly promoStatus: PromoStatus;
@@ -186,13 +180,12 @@ export function largestRemainderSplit(amount: bigint, weights: readonly bigint[]
 // ---- stages ------------------------------------------------------------------------------------------------
 
 function tier1(input: WaterfallInput, bases: readonly bigint[]): { kind: Tier1Kind; discounts: bigint[] } {
-  const founding =
-    input.catalog === 'BETA_PRE_VAT' &&
-    input.foundingBetaEnabled &&
-    input.paidBetaOrdersCount < FOUNDING_BETA_ORDER_LIMIT &&
-    !input.isAddOn;
-  if (founding)
-    return { kind: 'FOUNDING_BETA', discounts: bases.map((b) => pctHalfUp(b, FOUNDING_BETA_PCT)) };
+  if (input.campaign !== null && !input.isAddOn) {
+    // resolveCampaign never hands over a percent outside 1..90; reaching here with one is a programming error and must not price
+    if (!isValidCampaignPct(input.campaign.pct)) throw new RangeError('CAMPAIGN_PCT_OUT_OF_RANGE');
+    const pct = BigInt(input.campaign.pct);
+    return { kind: 'CAMPAIGN', discounts: bases.map((b) => pctHalfUp(b, pct)) };
+  }
   const n = bases.length;
   const pct = n >= 5 ? 15n : n >= 3 ? 10n : 0n;
   return {
@@ -201,9 +194,9 @@ function tier1(input: WaterfallInput, bases: readonly bigint[]): { kind: Tier1Ki
   };
 }
 
-function promoStatus(input: WaterfallInput, foundingBeta: boolean, listSubtotal: bigint): PromoStatus {
+function promoStatus(input: WaterfallInput, campaignApplied: boolean, listSubtotal: bigint): PromoStatus {
   if (input.promo === undefined) return input.promoUnknown ? 'UNKNOWN_CODE' : 'NONE';
-  if (foundingBeta) return 'BLOCKED_BY_FOUNDING_BETA';
+  if (campaignApplied) return 'BLOCKED_BY_CAMPAIGN';
   if (
     input.isAddOn ||
     input.lines.length < MIN_INITIAL_ITEMS ||
@@ -374,9 +367,9 @@ export function priceCart(input: WaterfallInput): WaterfallResult {
     return { ok: false, error: 'MIN_CART_2_APPS_115_EUR' };
   }
   const t1 = tier1(input, bases);
-  const foundingBeta = t1.kind === 'FOUNDING_BETA';
+  const campaignApplied = t1.kind === 'CAMPAIGN';
   const afterTier1 = bases.map((b, i) => b - (t1.discounts[i] ?? 0n));
-  const status = promoStatus(input, foundingBeta, listSubtotal);
+  const status = promoStatus(input, campaignApplied, listSubtotal);
   const promoShares =
     status === 'APPLIED'
       ? largestRemainderSplit(PROMO_CODE_DISCOUNT_CENTS, afterTier1)
@@ -406,7 +399,7 @@ export function priceCart(input: WaterfallInput): WaterfallResult {
       catalog: input.catalog,
       isAddOn: input.isAddOn,
       tier1Kind: t1.kind,
-      foundingBetaApplied: foundingBeta,
+      campaign: campaignApplied ? input.campaign : null,
       promoCode: status === 'APPLIED' && input.promo !== undefined ? input.promo.code : null,
       promoKind: status === 'APPLIED' && input.promo !== undefined ? input.promo.kind : null,
       promoStatus: status,
@@ -438,7 +431,8 @@ export function pricedView(p: PricedOrder): Record<string, unknown> {
     catalog: p.catalog,
     is_add_on: p.isAddOn,
     tier1_kind: p.tier1Kind,
-    founding_beta_applied: p.foundingBetaApplied,
+    campaign_id: p.campaign?.id ?? null,
+    campaign_pct: p.campaign?.pct ?? null,
     promo_code: p.promoCode,
     promo_status: p.promoStatus,
     tax_jurisdiction: p.taxJurisdiction,

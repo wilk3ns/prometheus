@@ -1,3 +1,4 @@
+import { isHealthHandling, registryHandlingOf } from '../../requirements/index.js';
 import { toKysely, type TxScope } from '@prometheus/db';
 import type { Applicant360Facts, Applicant360ReadPort } from '../app/resolution-ports.js';
 
@@ -27,6 +28,9 @@ export class KyselyApplicant360Reader implements Applicant360ReadPort {
         'preferred_language',
         'preferred_channel',
         'profile_version',
+        'minor_notice_ack_at',
+        'minor_notice_copy_sha256',
+        'telegram_linked_at',
         'created_at',
       ])
       .where('id', '=', applicantId)
@@ -109,6 +113,9 @@ export class KyselyApplicant360Reader implements Applicant360ReadPort {
         preferredLanguage: a.preferred_language,
         preferredChannel: a.preferred_channel,
         profileVersion: a.profile_version,
+        minorNoticeAckAt: a.minor_notice_ack_at,
+        minorNoticeCopySha256: a.minor_notice_copy_sha256,
+        telegramLinked: a.telegram_linked_at !== null,
         createdAt: a.created_at,
       },
       applications: apps.map((x) => ({
@@ -136,6 +143,7 @@ export class KyselyApplicant360Reader implements Applicant360ReadPort {
         mime: d.mime,
         sizeBytes: Number(d.size_bytes),
         createdAt: d.created_at,
+        art9: isHealthHandling(registryHandlingOf(d.document_type)),
       })),
       thread:
         thread === undefined

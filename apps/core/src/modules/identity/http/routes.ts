@@ -10,42 +10,58 @@ import {
   NonceRequest,
   OidcSignInRequest,
   PrivacyPatchRequest,
+  ProfileCompletionForm,
   ProfileCompletionRequest,
+  ProfileView,
   ProfileUpdateRequest,
   RefreshRequest,
 } from '@prometheus/contracts';
 import { pathId, readBody, readQuery } from '../../../http/body.js';
+import { requireExactOrigin } from '../../../http/origin.js';
 import { principal, replayPick, type AppContext, type RouteSpec } from '../../../http/context.js';
 import type { AuthService, IssuedSession, RequestContext } from '../app/auth-service.js';
 import type { ProfileService } from '../app/profile-service.js';
 
-/** `/api/v1/auth/*`, `/api/v1/profile*`, `/api/v1/account*` (ENG-T3 §3). */
-export const REFRESH_COOKIE = 'prom_rt';
-const REFRESH_COOKIE_PATH = '/api/v1/auth';
+/**
+ * `/api/v1/auth/*`, `/api/v1/profile*`, `/api/v1/account*` (ENG-T3 §3).
+ * The refresh cookie (ADR-S-T7-07): `__Host-` pins it to the exact host (Secure, Path=/, no Domain), HttpOnly keeps it from script, SameSite=Strict
+ * from every cross-site request. A browser (a request carrying `Origin`) never sees the token in JSON.
+ */
+export const REFRESH_COOKIE = '__Host-prom_rt';
 
 function requestContext(c: AppContext): RequestContext {
   return { ip: c.get('clientIp'), userAgent: c.req.header('user-agent') };
 }
 
 function sessionResponse(c: AppContext, issued: IssuedSession): Response {
-  setCookie(c, REFRESH_COOKIE, issued.tokens.refresh_token, {
+  setCookie(c, REFRESH_COOKIE, issued.refreshToken, {
     httpOnly: true,
     secure: true,
-    sameSite: 'Lax',
-    path: REFRESH_COOKIE_PATH,
+    sameSite: 'Strict',
+    path: '/',
     expires: issued.refreshExpiresAt,
   });
   c.header('cache-control', 'no-store');
-  return c.json(issued.tokens, 200);
+  const { access_token, token_type, expires_in, applicant_id, profile_completed } = issued.tokens;
+  return c.json(
+    c.req.header('origin') === undefined
+      ? issued.tokens
+      : { access_token, token_type, expires_in, applicant_id, profile_completed },
+    200,
+  );
 }
 
 function clearRefreshCookie(c: AppContext): void {
-  deleteCookie(c, REFRESH_COOKIE, {
-    path: REFRESH_COOKIE_PATH,
-    secure: true,
-    httpOnly: true,
-    sameSite: 'Lax',
-  });
+  deleteCookie(c, REFRESH_COOKIE, { path: '/', secure: true, httpOnly: true, sameSite: 'Strict' });
+}
+
+/**
+ * The session cookie is a browser's credential: a request that carries an `Origin`, or the cookie itself, must come from an allowed origin
+ * (exact match). A pure-API client (no `Origin`, no cookie) presents its token in the body or header and is not a CSRF vector.
+ */
+function guardSessionOrigin(c: AppContext, allowedOrigins: readonly string[]): void {
+  if (c.req.header('origin') !== undefined || getCookie(c, REFRESH_COOKIE) !== undefined)
+    requireExactOrigin(c, allowedOrigins);
 }
 
 /** Refresh token from the HttpOnly cookie, or the JSON / header fallback for pure-API clients (ENG-T3 §3.1). */
@@ -72,6 +88,8 @@ export type SignedInHook = (applicantId: string, analyticsSessionId: string | un
 export function identityRoutes(
   auth: AuthService,
   profile: ProfileService,
+  /** The exact origins a refresh / logout may come from (the student app). */
+  allowedOrigins: readonly string[],
   onSignedIn?: SignedInHook,
 ): RouteSpec[] {
   const signedIn = async (c: AppContext, issued: IssuedSession): Promise<Response> => {
@@ -148,6 +166,7 @@ export function identityRoutes(
       path: '/api/v1/auth/refresh',
       audience: 'public',
       handler: async (c) => {
+        guardSessionOrigin(c, allowedOrigins);
         let token: string | undefined;
         try {
           token = await presentedRefreshToken(c);
@@ -163,10 +182,27 @@ export function identityRoutes(
       },
     },
     {
+      method: 'GET',
+      path: '/api/v1/auth/session',
+      audience: 'public',
+      handler: async (c) => {
+        // a same-origin GET carries no Origin header, so the browser's own `Sec-Fetch-Site: same-origin` stands in for it; any Origin that IS sent must be exact
+        const cookie = getCookie(c, REFRESH_COOKIE);
+        if (c.req.header('origin') !== undefined) requireExactOrigin(c, allowedOrigins);
+        else if (cookie !== undefined && c.req.header('sec-fetch-site') !== 'same-origin')
+          throw new ApiError('FORBIDDEN', 'ORIGIN_NOT_ALLOWED');
+        c.header('cache-control', 'no-store');
+        return c.json({
+          signed_in: await auth.isSignedIn(c.req.header('x-refresh-token') ?? cookie, requestContext(c)),
+        });
+      },
+    },
+    {
       method: 'POST',
       path: '/api/v1/auth/logout',
       audience: 'public',
       handler: async (c) => {
+        guardSessionOrigin(c, allowedOrigins);
         let token: string | undefined;
         try {
           token = await presentedRefreshToken(c);
@@ -211,7 +247,9 @@ export function identityRoutes(
       audience: 'app',
       handler: async (c) => {
         const q = readQuery(c, CompletionQuery);
-        return c.json(await profile.completionForm(principal(c).applicantId, q.locale));
+        return c.json(
+          ProfileCompletionForm.parse(await profile.completionForm(principal(c).applicantId, q.locale)),
+        );
       },
     },
     {
@@ -220,14 +258,14 @@ export function identityRoutes(
       audience: 'app',
       handler: async (c) => {
         const body = await readBody(c, ProfileCompletionRequest);
-        return c.json(await profile.completeProfile(principal(c).applicantId, body));
+        return c.json(ProfileView.parse(await profile.completeProfile(principal(c).applicantId, body)));
       },
     },
     {
       method: 'GET',
       path: '/api/v1/profile',
       audience: 'app',
-      handler: async (c) => c.json(await profile.getProfile(principal(c).applicantId)),
+      handler: async (c) => c.json(ProfileView.parse(await profile.getProfile(principal(c).applicantId))),
     },
     {
       method: 'PUT',
@@ -235,7 +273,7 @@ export function identityRoutes(
       audience: 'app',
       handler: async (c) => {
         const body = await readBody(c, ProfileUpdateRequest);
-        return c.json(await profile.updateProfile(principal(c).applicantId, body));
+        return c.json(ProfileView.parse(await profile.updateProfile(principal(c).applicantId, body)));
       },
     },
     {
@@ -246,6 +284,12 @@ export function identityRoutes(
         const body = await readBody(c, AccountConsentsRequest);
         return c.json(await profile.updateConsents(principal(c).applicantId, body));
       },
+    },
+    {
+      method: 'GET',
+      path: '/api/v1/me',
+      audience: 'app',
+      handler: async (c) => c.json(await profile.me(principal(c).applicantId)),
     },
     {
       // ENG-T6 5.2: the analytics switch belongs to the person (and is exempt from the Profile Gate, like the consents)
@@ -266,6 +310,18 @@ export function identityRoutes(
       // the deep-link token is a bearer secret: only its expiry is replayable
       replayView: replayPick('expires_at'),
       handler: async (c) => c.json(await profile.telegramLink(principal(c).applicantId), 201),
+    },
+    {
+      method: 'GET',
+      path: '/api/v1/account/telegram-link',
+      audience: 'app',
+      handler: async (c) => c.json(await profile.telegramLinkState(principal(c).applicantId)),
+    },
+    {
+      method: 'DELETE',
+      path: '/api/v1/account/telegram-link',
+      audience: 'app',
+      handler: async (c) => c.json(await profile.telegramUnlink(principal(c).applicantId)),
     },
     {
       // U-T4-1: a paused deletion request can be withdrawn in one tap (Idempotency-Key honoured, safe to repeat)

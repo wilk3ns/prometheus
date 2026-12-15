@@ -1,3 +1,6 @@
+import type { Locale } from '@prometheus/contracts';
+import type { LineHandlingClass } from '../../requirements/index.js';
+
 /** One checklist line of an application as the applicant sees it. */
 export interface ChecklistLine {
   readonly id: string;
@@ -9,6 +12,21 @@ export interface ChecklistLine {
   readonly constraints: Readonly<Record<string, unknown>>;
   readonly due_at: string | null;
   readonly document: ChecklistDocument | null;
+  /** `apps.checklist_item.phase`. */
+  readonly phase: string;
+  /** How the vault handles the line (decided by the requirement registry): the client never mirrors it. */
+  readonly handling: LineHandlingClass;
+  /** The newest document of the line's slot in ANY state (a refusal or a park is not lost on reload). */
+  readonly latest_document: LatestDocument | null;
+}
+
+export interface LatestDocument {
+  readonly id: string;
+  readonly validation_status: string;
+  readonly reason_codes: readonly string[];
+  readonly mime: string;
+  readonly size_bytes: number;
+  readonly created_at: string;
 }
 
 export interface ChecklistDocument {
@@ -25,6 +43,8 @@ export interface ApplicationRecord {
   readonly id: string;
   readonly status: string;
   readonly program_id: string;
+  readonly program_name: string;
+  readonly university_name: string;
   readonly admission_season: string;
   readonly eligibility_verdict: string | null;
   readonly eligibility_reasons: readonly string[];
@@ -55,7 +75,26 @@ export type PackResult =
   | { readonly kind: 'WRONG_STATUS'; readonly status: string }
   | { readonly kind: 'OPEN_SWAP_DELTA' }
   | { readonly kind: 'CHECKLIST_OPEN'; readonly open: number }
-  | { readonly kind: 'LOCKED'; readonly swapLockedAt: Date; readonly items: readonly PackItem[] };
+  | {
+      readonly kind: 'LOCKED';
+      readonly swapLockedAt: Date;
+      /** `true` only for the call that set `swap_locked_at`: an idempotent re-lock is `false` (the funnel step is stated once per application). */
+      readonly firstLock: boolean;
+      readonly items: readonly PackItem[];
+    };
+
+/** The checkbox the student ticked (key, text hash, locale): recorded in the WORM attestation. Absent only on the operator plane (the student must have started the hand-over). */
+export interface SubmitConfirmationEvidence {
+  readonly copyKey: string;
+  readonly copySha256: string;
+  readonly locale: Locale;
+}
+
+export interface SubmitInput {
+  readonly externalApplicationRef: string | undefined;
+  readonly receiptDocumentId: string | undefined;
+  readonly confirmation?: SubmitConfirmationEvidence | undefined;
+}
 
 export interface SubmitEvidence {
   readonly clientIp: string | null;
@@ -87,10 +126,7 @@ export interface Stage6Store {
   markSubmitted(
     applicantId: string,
     applicationId: string,
-    input: {
-      readonly externalApplicationRef: string | undefined;
-      readonly receiptDocumentId: string | undefined;
-    },
+    input: SubmitInput,
     evidence: SubmitEvidence,
   ): Promise<SubmitResult>;
   setReminders(applicantId: string, applicationId: string, enabled: boolean): Promise<RemindersResult>;

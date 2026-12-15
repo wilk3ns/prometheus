@@ -70,6 +70,14 @@ function migrationsBefore(version) {
 }
 
 /**
+ * The 0033 down re-adds `commerce.order.founding_beta_applied`, and a column cannot be re-inserted in its old place: after it, the table dump lists the column last instead of where 0005 put it. Every down-versus-reference
+ * comparison therefore ignores that one column line (its constraints, index and trigger are still compared); a fresh up always puts it in its original place.
+ */
+function withoutFoundingBetaColumn(dump) {
+  return dump.replace(/^ {4}founding_beta_applied boolean DEFAULT false NOT NULL,?\n/gm, '');
+}
+
+/**
  * Schema-only dump via the postgres container's own pg_dump (matches the server major version; no host
  * client required). Privileges are kept on purpose: the GRANT/REVOKE set IS the role-isolation contract.
  */
@@ -622,6 +630,223 @@ function assertMc3ManualResolution(db) {
     fail('commerce.settlement_obligation.swap_unlocked_at is missing');
 }
 
+/** T7 M-0.1 / 0025: the role ceilings have ONE SQL statement, the staff-refund and payout guards exist, and the creator column is writable by app_core alone. */
+function assertT7Deltas(db) {
+  const fail = (msg) => {
+    throw new Error(`0025 assertion failed: ${msg}`);
+  };
+  if (
+    psql(
+      db,
+      `SELECT commerce.manual_refund_self_approve_ceiling('OPS_MANAGER') || ',' || commerce.manual_refund_self_approve_ceiling('SUPER_ADMIN') || ',' || commerce.manual_refund_self_approve_ceiling('FINANCE_ANALYST')`,
+    ) !== '15000,50000,0'
+  )
+    fail('the self-approval ceilings are not 15000 / 50000 / 0');
+  if (
+    psql(
+      db,
+      `SELECT count(*) FROM pg_trigger WHERE NOT tgisinternal AND tgname IN ('trg_rar_manual_refund_order_cap', 'trg_so_manual_refund_reason', 'trg_cac_payout_guard_tier', 'trg_cac_payout_guard_update')`,
+    ) !== '4'
+  )
+    fail('a staff-refund or payout guard trigger is missing');
+  // R1: app_core may UPDATE the payout STATUS only (the amount and the order are immutable at the grant as well as in the trigger)
+  if (
+    psql(
+      db,
+      `SELECT has_column_privilege('app_core', 'commerce.cac_payout', 'status', 'UPDATE')
+          AND NOT has_column_privilege('app_core', 'commerce.cac_payout', 'amount_eur_cents', 'UPDATE')
+          AND NOT has_column_privilege('app_core', 'commerce.cac_payout', 'referee_order_id', 'UPDATE')`,
+    ) !== 't'
+  )
+    fail('app_core must hold UPDATE on commerce.cac_payout.status alone');
+  if (
+    psql(
+      db,
+      `SELECT NOT has_function_privilege('public', 'commerce.manual_refund_self_approve_ceiling(text)'::regprocedure, 'EXECUTE')
+          AND has_column_privilege('app_core', 'commerce.refund_approval_request', 'created_by_admin_id', 'INSERT')
+          AND NOT has_column_privilege('app_core', 'commerce.refund_approval_request', 'created_by_admin_id', 'UPDATE')`,
+    ) !== 't'
+  )
+    fail('created_by_admin_id must be INSERT-only for app_core and the ceiling function closed to PUBLIC');
+}
+
+/** T7 M-Q / 0029: the purchase holds are unique per applicant and programme, released by their two triggers, written (never edited) by app_core, and the cap's event index exists. */
+function assertT7Holds(db) {
+  const fail = (msg) => {
+    throw new Error(`0029 assertion failed: ${msg}`);
+  };
+  if (
+    psql(
+      db,
+      `SELECT count(*) FROM pg_indexes WHERE schemaname = 'commerce' AND indexname IN ('uq_order_hold_applicant_program', 'idx_stripe_event_failed_by_intent')`,
+    ) !== '2'
+  )
+    fail('the hold unique index or the failed-confirmation index is missing');
+  if (
+    psql(
+      db,
+      `SELECT count(*) FROM pg_trigger WHERE NOT tgisinternal AND tgname IN ('trg_order_hold_release_order', 'trg_order_hold_release_item')`,
+    ) !== '2'
+  )
+    fail('a hold release trigger is missing');
+  if (
+    psql(
+      db,
+      `SELECT has_table_privilege('app_core', 'commerce.order_hold', 'INSERT')
+          AND has_table_privilege('app_core', 'commerce.order_hold', 'SELECT')
+          AND NOT has_table_privilege('app_core', 'commerce.order_hold', 'UPDATE')
+          AND NOT has_table_privilege('app_core', 'commerce.order_hold', 'DELETE')
+          AND NOT has_function_privilege('public', 'commerce.order_hold_release_order()'::regprocedure, 'EXECUTE')
+          AND NOT has_function_privilege('public', 'commerce.order_hold_release_item()'::regprocedure, 'EXECUTE')`,
+    ) !== 't'
+  )
+    fail(
+      'app_core may only SELECT and INSERT order_hold (the triggers release); the release functions are closed to PUBLIC',
+    );
+}
+
+/** T7 M-R / 0031: the "being confirmed" queue of unknown PaymentIntent creates exists, keyed by order, and the core may write it. */
+function assertT7IntentConfirmation(db) {
+  const fail = (msg) => {
+    throw new Error(`0031 assertion failed: ${msg}`);
+  };
+  if (
+    psql(
+      db,
+      `SELECT count(*) FROM information_schema.columns WHERE table_schema = 'commerce' AND table_name = 'intent_confirmation' AND column_name IN ('order_id', 'attempts', 'first_unknown_at', 'next_try_at')`,
+    ) !== '4'
+  )
+    fail('commerce.intent_confirmation lacks its columns');
+  if (
+    psql(
+      db,
+      `SELECT has_table_privilege('app_core', 'commerce.intent_confirmation', 'SELECT,INSERT,UPDATE,DELETE')`,
+    ) !== 't'
+  )
+    fail('app_core cannot read and write commerce.intent_confirmation');
+}
+
+/** T7 M-R2 R2+R4 / 0032+0033: the campaign table holds exactly the seed under its fixed id, one campaign is in force, the orders carry the frozen terms (and no longer the old founding-beta flag) and the core may read but not write them. */
+function assertT7Campaigns(db) {
+  const fail = (msg) => {
+    throw new Error(`0032/0033 assertion failed: ${msg}`);
+  };
+  if (
+    psql(
+      db,
+      `SELECT id || '/' || code || '/' || catalog || '/' || pct || '/' || seat_cap || '/' || status || '/' || source FROM commerce.price_campaign`,
+    ) !== '5eed0000-0000-4000-8000-00000000be7a/FOUNDING_BETA/BETA_PRE_VAT/30/50/SCHEDULED/SEED'
+  )
+    fail('commerce.price_campaign is not exactly the Founding Beta seed');
+  if (psql(db, `SELECT count(*) FROM commerce.active_campaign()`) !== '1')
+    fail('commerce.active_campaign() does not return the seed');
+  if (
+    psql(
+      db,
+      `SELECT has_table_privilege('app_core', 'commerce.price_campaign', 'SELECT'), has_table_privilege('app_core', 'commerce.price_campaign', 'INSERT,UPDATE,DELETE')`,
+    ) !== 't|f'
+  )
+    fail('app_core must only SELECT commerce.price_campaign');
+  if (
+    psql(
+      db,
+      `SELECT count(*) FROM information_schema.columns WHERE table_schema = 'commerce' AND table_name = 'order' AND column_name IN ('campaign_id', 'campaign_pct')`,
+    ) !== '2'
+  )
+    fail('commerce.order lacks campaign_id / campaign_pct');
+  if (
+    psql(
+      db,
+      `SELECT count(*) FROM pg_constraint WHERE conname IN ('chk_order_campaign_pair', 'chk_order_campaign_pct', 'ex_pc_one_at_a_time')`,
+    ) !== '3'
+  )
+    fail('a campaign constraint is missing');
+  if (
+    psql(
+      db,
+      `SELECT (SELECT count(*) FROM information_schema.columns WHERE table_schema = 'commerce' AND table_name = 'order' AND column_name = 'founding_beta_applied') || '/' || (SELECT count(*) FROM pg_constraint WHERE conname = 'chk_order_campaign_bridge') || '/' || (SELECT count(*) FROM pg_indexes WHERE indexname = 'idx_order_beta_active') || '/' || (SELECT count(*) FROM pg_trigger WHERE tgname = 'trg_order_campaign_freeze' AND NOT tgisinternal)`,
+    ) !== '0/0/0/1'
+  )
+    fail(
+      'the old founding-beta flag, its bridge or its index is still there, or the order freeze trigger is missing',
+    );
+}
+
+/** T7 M-Q / 0030: the Art. 9 consent evidence kind and its two columns exist, a document consent names its upload (and no other kind does), and the ledger stays append-only. */
+function assertT7Art9Consent(db) {
+  const fail = (msg) => {
+    throw new Error(`0030 assertion failed: ${msg}`);
+  };
+  if (
+    psql(
+      db,
+      `SELECT count(*) FROM information_schema.columns WHERE table_schema = 'identity' AND table_name = 'consent_record' AND column_name IN ('document_id', 'slot_group_id')`,
+    ) !== '2'
+  )
+    fail('identity.consent_record lacks document_id / slot_group_id');
+  if (
+    psql(
+      db,
+      `SELECT count(*) FROM pg_trigger WHERE NOT tgisinternal AND tgname = 'trg_consent_append_only' AND tgrelid = 'identity.consent_record'::regclass`,
+    ) !== '1'
+  )
+    fail('the consent ledger is no longer append-only');
+  if (
+    psql(
+      db,
+      `SELECT pg_get_constraintdef(oid) LIKE '%ART9_HEALTH_UPLOAD%' FROM pg_constraint WHERE conname = 'consent_record_consent_kind_check'`,
+    ) !== 't'
+  )
+    fail('the consent kind CHECK does not admit ART9_HEALTH_UPLOAD');
+}
+
+/** T7 M-0.2 / 0026: the curator inbox admits the system re-audit kind only from the breaker, the two route capabilities are seeded, and re-resolve has its instant column. */
+function assertT7M02(db) {
+  const fail = (msg) => {
+    throw new Error(`0026 assertion failed: ${msg}`);
+  };
+  if (
+    psql(
+      db,
+      `SELECT string_agg(capability, ',' ORDER BY capability) FROM ops.role_permission WHERE capability IN ('EXPERIMENT_WORK', 'CHANNEL_SPEND_WORK')`,
+    ) !== 'CHANNEL_SPEND_WORK,EXPERIMENT_WORK'
+  )
+    fail('the EXPERIMENT_WORK / CHANNEL_SPEND_WORK capabilities are not seeded');
+  if (
+    psql(
+      db,
+      `SELECT count(*) FROM information_schema.columns WHERE table_schema = 'apps' AND table_name = 'application' AND column_name = 'resolve_requested_at'`,
+    ) !== '1'
+  )
+    fail('apps.application.resolve_requested_at is missing');
+  if (
+    psql(
+      db,
+      `SELECT pg_get_constraintdef(oid) ~ 'PAID_FLAG_REAUDIT' FROM pg_constraint WHERE conname = 'chk_wcr_source' AND conrelid = 'apps.wiki_curator_request'::regclass`,
+    ) !== 't'
+  )
+    fail('chk_wcr_source does not bind PAID_FLAG_REAUDIT to the breaker');
+  // the feedback enrichment is ONE definer app_core may execute: no UPDATE on the answers, nothing for PUBLIC, a pinned search path
+  if (
+    psql(
+      db,
+      `SELECT p.prosecdef AND p.proconfig @> ARRAY['search_path=pg_catalog, pg_temp']
+              AND has_function_privilege('app_core', p.oid, 'EXECUTE') AND NOT has_function_privilege('public', p.oid, 'EXECUTE')
+              AND NOT has_table_privilege('app_core', 'fb.ai_feedback_event', 'UPDATE')
+         FROM pg_proc p WHERE p.oid = to_regprocedure('fb.fn_enrich_feedback(uuid, uuid, boolean, text[], boolean, varchar)')`,
+    ) !== 't'
+  )
+    fail('fb.fn_enrich_feedback is not a closed definer (or app_core can UPDATE the answers)');
+  // R1: ops_api_server inherits app_core, so the definer itself refuses an ops-api login
+  if (
+    psql(
+      db,
+      `SELECT prosrc ~ 'FEEDBACK_ENRICH_NOT_FOR_OPS_API' FROM pg_proc WHERE oid = to_regprocedure('fb.fn_enrich_feedback(uuid, uuid, boolean, text[], boolean, varchar)')`,
+    ) !== 't'
+  )
+    fail('fb.fn_enrich_feedback does not refuse an ops-api session');
+}
+
 function assertMc2aHardening(db) {
   const fail = (msg) => {
     throw new Error(`0021 assertion failed: ${msg}`);
@@ -679,8 +904,9 @@ function assertMc2aHardening(db) {
     ) !== 'f'
   )
     fail('ops_api_server can EXECUTE ops.fn_advance_credential_counter');
-  if (psql(db, 'SELECT count(*) FROM ops.role_permission') !== '45')
-    fail('ops.role_permission is not the 45-row seed');
+  // the 45 of 0021, the two route capabilities 0026 seeds (EXPERIMENT_WORK, CHANNEL_SPEND_WORK; asserted by assertT7M02) and the four of 0028 (the price lists)
+  if (psql(db, 'SELECT count(*) FROM ops.role_permission') !== '51')
+    fail('ops.role_permission is not the 51-row seed');
 }
 
 /**
@@ -759,9 +985,24 @@ if (command === 'migrate' || command === 'reset-local') {
     assertMc2bCrawlerAdmin(scratch);
     assertMc3AssertionVerdict(scratch);
     assertMc3ManualResolution(scratch);
+    assertT7Deltas(scratch);
+    assertT7M02(scratch);
+    assertT7Holds(scratch);
+    assertT7Art9Consent(scratch);
+    assertT7IntentConfirmation(scratch);
+    assertT7Campaigns(scratch);
     const first = dumpSchema(scratch);
     // each of the newest migrations in turn: its down alone must leave EXACTLY the schema of the migrations before it (compared with a database migrated only that far)
     for (const [label, before, previous] of [
+      ['0033', '2026121800033', '0032'],
+      ['0032', '2026121800032', '0031'],
+      ['0031', '2026121800031', '0030'],
+      ['0030', '2026121700030', '0029'],
+      ['0029', '2026121700029', '0028'],
+      ['0028', '2026121500028', '0027'],
+      ['0027', '2026121500027', '0026'],
+      ['0026', '2026121400026', '0025'],
+      ['0025', '2026121400025', '0024'],
       ['0024', '2026121200024', '0023'],
       ['0023', '2026121200023', '0022'],
       ['0022', '2026121000022', '0021'],
@@ -780,7 +1021,9 @@ if (command === 'migrate' || command === 'reset-local') {
         } finally {
           rmSync(dir, { recursive: true, force: true });
         }
-        if (dumpSchema(reference) !== dumpSchema(scratch))
+        if (
+          withoutFoundingBetaColumn(dumpSchema(reference)) !== withoutFoundingBetaColumn(dumpSchema(scratch))
+        )
           throw new Error(`the ${label} down did not restore the schema of ${previous} byte-for-byte`);
       } finally {
         dbmate(reference, 'drop');
@@ -796,7 +1039,7 @@ if (command === 'migrate' || command === 'reset-local') {
       throw new Error(
         'the 0017 down did not restore commerce.credit_before_insert_guard / identity.snapshot_quota_tombstone_before_delete byte-for-byte',
       );
-    for (let i = 8; i < migrationCount(); i += 1) rollbackOne(scratch); // 0024, 0023, 0022, 0021, 0020, 0019, 0018 and 0017 are already down
+    for (let i = 17; i < migrationCount(); i += 1) rollbackOne(scratch); // 0033, 0032, 0031, 0030, 0029, 0028, 0027, 0026, 0025, 0024, 0023, 0022, 0021, 0020, 0019, 0018 and 0017 are already down
     const leftover = psql(
       scratch,
       `SELECT count(*) FROM pg_namespace WHERE nspname IN (${APP_SCHEMAS_SQL}, 'dbos_core') AND nspname <> 'public'`,

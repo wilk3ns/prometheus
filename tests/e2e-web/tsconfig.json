@@ -1,0 +1,18 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "allowImportingTsExtensions": true,
+    "noEmit": true
+  },
+  "include": [
+    "smoke-t7.ts",
+    "specs",
+    "support",
+    "fitness",
+    "playwright.config.ts",
+    "playwright.edge.config.ts",
+    "playwright.journey.config.ts",
+    "playwright.stripe.config.ts"
+  ]
+}

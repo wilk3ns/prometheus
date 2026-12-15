@@ -1,0 +1,179 @@
+/* Parent Post-Checkout Pulse (mockup intelligence.html surface 04, docs/11 §2.1 S3): calm institutional scale, 16 px+ body, 48 px rows,
+ * ZERO Ember (ENG-T7 1.1). Stone box on the Alabaster receipt card. */
+@layer components {
+  .box {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 16px;
+    background-color: var(--color-stone-100);
+    border: 1px solid var(--color-hairline);
+    border-radius: var(--radius-md);
+    color: var(--color-ink-primary);
+  }
+
+  .question {
+    font-size: var(--text-body);
+    font-weight: 700;
+    line-height: 1.45;
+  }
+
+  .scale {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .option {
+    min-block-size: 48px;
+    padding: 8px 10px;
+    background-color: var(--color-alabaster);
+    border: 1px solid var(--color-ink-muted);
+    border-radius: var(--radius-md);
+    font-size: var(--text-sm);
+    font-weight: 700;
+    line-height: 1.3;
+    color: var(--color-ink-primary);
+    cursor: pointer;
+    transition:
+      background-color var(--duration-fast) var(--ease-standard),
+      border-color var(--duration-fast) var(--ease-standard),
+      color var(--duration-fast) var(--ease-standard);
+  }
+
+  .option:hover {
+    border-color: var(--color-ink-primary);
+  }
+
+  .option[aria-pressed='true'] {
+    background-color: var(--color-ink-primary);
+    border-color: var(--color-ink-primary);
+    color: var(--color-parchment);
+  }
+
+  .option:focus-visible,
+  .chip:focus-visible,
+  .submit:focus-visible,
+  .ack:focus-visible {
+    outline: 2px solid var(--color-ink-primary);
+    outline-offset: 2px;
+  }
+
+  .details {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding-block-start: 12px;
+    border-block-start: 1px solid var(--color-hairline);
+    animation: tray var(--duration-base) var(--ease-standard);
+  }
+
+  .legend {
+    margin-block-end: 8px;
+    font-size: var(--text-body);
+    font-weight: 700;
+  }
+
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 0;
+    margin: 0;
+    border: 0;
+  }
+
+  .chip {
+    min-block-size: 44px;
+    padding: 8px 14px;
+    background-color: var(--color-alabaster);
+    border: 1px solid var(--color-hairline);
+    border-radius: var(--radius-pill);
+    font-size: var(--text-sm);
+    font-weight: 600;
+    color: var(--color-ink-primary);
+    cursor: pointer;
+  }
+
+  .chip:hover {
+    border-color: var(--color-ink-primary);
+  }
+
+  .chip[aria-pressed='true'] {
+    background-color: var(--color-ink-primary);
+    border-color: var(--color-ink-primary);
+    color: var(--color-parchment);
+  }
+
+  .actions {
+    display: flex;
+    justify-content: flex-end;
+  }
+
+  .submit {
+    min-block-size: 48px;
+    padding: 10px 22px;
+    background-color: var(--color-ink-primary);
+    border: 1px solid var(--color-ink-primary);
+    border-radius: var(--radius-pill);
+    font-size: var(--text-body);
+    font-weight: 700;
+    color: var(--color-parchment);
+    cursor: pointer;
+  }
+
+  .submit:hover {
+    background-color: var(--color-ink-secondary);
+    border-color: var(--color-ink-secondary);
+  }
+
+  .submit[aria-busy='true'] {
+    cursor: progress;
+  }
+
+  .ack {
+    display: flex;
+    align-items: center;
+    min-block-size: 48px;
+    padding: 10px 14px;
+    background-color: var(--color-emerald-50);
+    border-radius: var(--radius-md);
+    font-size: var(--text-body);
+    font-weight: 600;
+    line-height: 1.45;
+    color: var(--color-emerald-600);
+  }
+
+  .ack:focus {
+    outline: none;
+  }
+
+  .note {
+    min-block-size: 48px;
+    padding: 10px 14px;
+    background-color: var(--color-alabaster);
+    border-radius: var(--radius-md);
+    font-size: var(--text-body);
+    line-height: 1.45;
+    color: var(--color-ink-secondary);
+  }
+
+  .error {
+    font-size: var(--text-sm);
+    font-weight: 600;
+    color: var(--color-crimson-600);
+  }
+
+  @media (width <= 380px) {
+    .scale {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  @keyframes tray {
+    from {
+      opacity: 0;
+      transform: translateY(-4px);
+    }
+  }
+}

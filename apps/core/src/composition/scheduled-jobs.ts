@@ -7,6 +7,7 @@ import {
   KyselyBreakerInputs,
   KyselyBreakerState,
   KyselyCb04Quarantine,
+  KyselyPaidFlagReaudit,
   Wf15,
   type RegistrationMarket,
 } from '../modules/econ/index.js';
@@ -40,6 +41,7 @@ export function wireScheduledJobs(deps: {
       inputs: new KyselyBreakerInputs(deps.db, registered),
       breakers: new KyselyBreakerState(deps.db),
       quarantine: new KyselyCb04Quarantine(deps.db, deps.ids, deps.incidents),
+      reaudit: new KyselyPaidFlagReaudit(deps.db, deps.ids, deps.incidents),
       incidents: deps.incidents,
       rateLimit: deps.adapters.rateLimit,
       uahPerEur: deps.config.commerce.uahPerEur ?? null,

@@ -1,5 +1,6 @@
 import type { ObligationWriter } from '../infra/obligation-store.js';
 import { DeletionAudit } from './deletion-audit.js';
+import type { IntentConfirmationSweep } from './intent-confirmation.js';
 import type { OrphanIntentSweep } from './orphan-intents.js';
 import type { AgedObligation, AuditStore, DeletionAuditStore } from './ports.js';
 import type { RefundApprovalWatch } from './refund-watch.js';
@@ -34,6 +35,8 @@ export interface AuditDeps {
   readonly kick: (obligationIds: readonly string[]) => Promise<void>;
   /** A `CLAIM_IN_PROGRESS` older than this (from its CLAIM audit row) is a P0 `CLAIM_STALE`: the money is still owed. */
   readonly claimStaleAfterMs: number;
+  /** Founder directive 2026-12-17: orders whose PaymentIntent create ended unknown are retried under the same key. */
+  readonly intentConfirmation: Pick<IntentConfirmationSweep, 'run'>;
   readonly orphanIntents: Pick<OrphanIntentSweep, 'run'>;
   /** FO-T6-1: the escalation ladder of unapproved refunds (it escalates, it never approves). */
   readonly refundWatch: Pick<RefundApprovalWatch, 'run'>;
@@ -88,6 +91,13 @@ export class SettlementAudit {
     await this.alertManual(now);
     await this.alertStaleClaims(now);
     if (kicks.length > 0) await this.d.kick(kicks).catch(() => undefined);
+    await this.d.intentConfirmation.run(now).catch((e: unknown) => {
+      this.d.log({
+        event: 'INTENT_CONFIRMATION_SWEEP_FAILED',
+        severity: 'P1',
+        error: e instanceof Error ? e.name : 'unknown',
+      });
+    });
     const orphans = await this.d.orphanIntents.run(now).catch(() => ({ ordersSwept: 0, cancelsEnqueued: 0 }));
     const healed = await this.d.healer.run().catch(() => ({ healed: 0, unexplained: 0 }));
     await this.d.refundWatch.run().catch((e: unknown) => {

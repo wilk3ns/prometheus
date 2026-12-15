@@ -153,11 +153,10 @@ export class AdminAuthService {
     throw refused();
   }
 
-  /** The principal behind a bearer token: signature, `aud = 'ops'`, `amr = ['webauthn']`, then the LIVE session and admin rows. */
-  async authenticate(authorization: string | undefined): Promise<AdminPrincipal | undefined> {
-    const match =
-      authorization === undefined ? null : /^Bearer ([A-Za-z0-9._-]{20,4096})$/.exec(authorization);
-    const claims = match?.[1] === undefined ? undefined : await this.d.tokens.verify(match[1]);
+  /** The principal behind a session token (the `__Host-ops_session` cookie's value): signature, `aud = 'ops'`, `amr = ['webauthn']`, then the LIVE session (not revoked, not expired, not idle) and admin rows. */
+  async authenticate(sessionToken: string | undefined): Promise<AdminPrincipal | undefined> {
+    if (sessionToken === undefined || !/^[A-Za-z0-9._-]{20,4096}$/.test(sessionToken)) return undefined;
+    const claims = await this.d.tokens.verify(sessionToken);
     return claims === undefined ? undefined : this.d.store.findLiveSession(sha256Hex(claims.jti));
   }
 

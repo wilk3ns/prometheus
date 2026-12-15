@@ -1,4 +1,4 @@
-import type { TelemetryBatch, TelemetryEventIn } from '@prometheus/contracts';
+import { FUNNEL_SERVER_EVENT_NAMES, type TelemetryBatch, type TelemetryEventIn } from '@prometheus/contracts';
 import { containsSensitiveText, normalizeRoutePath } from '@prometheus/kernel';
 
 /** The Valkey stream between the HTTP handler and the `telemetry_writer` drain (`MAXLEN 50000`). */
@@ -13,6 +13,7 @@ export const SERVER_EVENT_NAMES: ReadonlySet<string> = new Set([
   'counselor_turn',
   'counselor_short_circuit',
   'counselor_throttled',
+  ...FUNNEL_SERVER_EVENT_NAMES,
 ]);
 
 /** Why a batch was refused (closed codes; the response never echoes the batch). */

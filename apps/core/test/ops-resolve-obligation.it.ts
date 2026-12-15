@@ -33,7 +33,7 @@ describe('[T4-G2][P-ops] ops:resolve-obligation', () => {
   const logs: Array<Record<string, unknown>> = [];
 
   beforeAll(async () => {
-    h = await openHarness({ PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE', FOUNDING_BETA_ENABLED: 'false' });
+    h = await openHarness({ PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE', CAMPAIGNS_ENABLED: 'false' });
     cat = await seedCatalog(randomUUID().slice(0, 6));
     adminSql(
       `DO $b$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${OPS_LOGIN}') THEN

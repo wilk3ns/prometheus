@@ -1,0 +1,357 @@
+/*
+ * T7 M-B4: the application workspace states vault mockup/dashboard.css does not draw, in its language (STUDIO): the same card
+ * (`.surface-card.app-unlocked-card`), row (`.apps-checklist-ul li`), mono tags, forgiving helper and modal grammar, brand tokens only.
+ * Nothing here restyles a mockup rule; it adds the parts below a row and the timeline under a card head.
+ */
+
+/* a checklist row keeps the mockup's "N. task / tag" line and stacks its states under it */
+.apps-checklist-ul li.app-check-item {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.app-check-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+
+.app-check-row > span:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.app-check-tags {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.app-check-optional {
+  color: var(--color-ink-secondary);
+}
+
+.app-check-detail,
+.app-phase-note,
+.app-status-note {
+  margin: 0;
+  font-size: 0.8125rem;
+  color: var(--color-ink-secondary);
+}
+
+.app-check-detail.is-amber {
+  color: var(--color-amber-700);
+  font-weight: 600;
+}
+
+.app-check-live:empty {
+  display: none;
+}
+
+.app-check-live {
+  font-size: 0.8125rem;
+  color: var(--color-ink-primary);
+}
+
+.app-upload-progress {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.app-upload-progress progress {
+  flex: 1;
+  height: 6px;
+  accent-color: var(--color-obsidian-900);
+}
+
+/* crimson in the mono-tag grammar (the mockup's .tier-locked colours) */
+.mono-tag-crimson {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: var(--radius-sm);
+  background: var(--color-crimson-50);
+  color: var(--color-crimson-600);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 0.68rem;
+  font-weight: 700;
+}
+
+/* an issue under a row: the mockup's locked-explain strip (crimson) or a neutral note */
+.app-issue {
+  padding: 9px 12px;
+  border-radius: var(--radius-md);
+  background: var(--color-alabaster);
+  border: 1px solid var(--color-hairline);
+  color: var(--color-ink-primary);
+  font-size: 0.8125rem;
+}
+
+.app-issue.is-crimson {
+  background: var(--color-crimson-50);
+  border-color: transparent;
+  color: var(--color-crimson-600);
+}
+
+.app-issue p,
+.app-issue ul {
+  margin: 0;
+}
+
+.app-issue ul {
+  padding-left: 18px;
+  margin-top: 4px;
+}
+
+/* the picker on the row's second line, also the drop target (outlined only while a file is dragged over it) */
+.app-drop {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin: 0 -6px -4px;
+  padding: 2px 6px 4px;
+  border: 1px dashed transparent;
+  border-radius: var(--radius-md);
+}
+
+.app-drop.is-dragging {
+  border-color: var(--color-obsidian-900);
+  background: var(--color-alabaster);
+}
+
+.app-drop-hint {
+  font-size: 0.78125rem;
+  color: var(--color-ink-secondary);
+}
+
+.app-cancel,
+.app-essay-row {
+  align-self: flex-start;
+}
+
+/* the Art. 9 gate: the mockup's consent row on its own, then "Not now" */
+.app-art9 {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.app-art9-title {
+  margin: 0;
+  font-size: 0.8125rem;
+  font-weight: 700;
+  color: var(--color-ink-primary);
+}
+
+.app-art9 .text-action-btn {
+  align-self: flex-start;
+}
+
+/* the status timeline under the card head: six steps, hairline track, the current step in Obsidian */
+.app-timeline {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 4px;
+  margin: 4px 0 12px;
+  padding: 0;
+  list-style: none;
+}
+
+.app-timeline li {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  font-size: 0.6875rem;
+  color: var(--color-ink-secondary);
+}
+
+.app-timeline-dot {
+  display: block;
+  height: 4px;
+  border-radius: var(--radius-pill);
+  background: var(--color-hairline);
+}
+
+.app-timeline li.is-done .app-timeline-dot {
+  background: var(--color-emerald-600);
+}
+
+.app-timeline li.is-current .app-timeline-dot {
+  background: var(--color-obsidian-900);
+}
+
+.app-timeline li.is-current {
+  color: var(--color-ink-primary);
+  font-weight: 700;
+}
+
+.app-timeline-label {
+  overflow-wrap: anywhere;
+}
+
+.app-status-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.app-progress-text {
+  font-size: 0.8125rem;
+  color: var(--color-ink-secondary);
+}
+
+.app-status-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.app-phase + .app-phase {
+  margin-top: 16px;
+}
+
+.app-phase-head {
+  margin: 0 0 2px;
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--color-ink-primary);
+}
+
+/* a calm notice (the redeemed upload link): the alabaster note in the helper's shape */
+.app-notice {
+  padding: 10px 13px;
+  margin-bottom: 12px;
+  border-radius: var(--radius-md);
+  background: var(--color-emerald-50);
+  color: var(--color-emerald-600);
+  font-size: 0.84375rem;
+  font-weight: 600;
+}
+
+.app-notice:focus,
+.forgiving-helper:focus {
+  outline: 2px solid var(--color-obsidian-900);
+  outline-offset: 2px;
+}
+
+/* a small ring for the waiting states */
+.app-spinner {
+  display: inline-block;
+  flex-shrink: 0;
+  width: 12px;
+  height: 12px;
+  margin-right: 6px;
+  vertical-align: -1px;
+  border: 2px solid var(--color-hairline);
+  border-top-color: var(--color-obsidian-900);
+  border-radius: var(--radius-pill);
+  animation: app-spin 0.9s linear infinite;
+}
+
+@keyframes app-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-spinner {
+    animation: none;
+  }
+}
+
+/* the essay review sheet: the mockup's modal, wider for quoted passages */
+.modal-panel.modal-essay {
+  max-width: 640px;
+}
+
+.essay-state {
+  display: flex;
+  align-items: center;
+  margin: 8px 0 0;
+  font-size: 0.875rem;
+  color: var(--color-ink-secondary);
+}
+
+.essay-body section + section {
+  margin-top: 16px;
+}
+
+.essay-overall,
+.essay-comments {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  font-size: 0.875rem;
+  color: var(--color-ink-primary);
+}
+
+.essay-comment + .essay-comment {
+  margin-top: 12px;
+}
+
+.essay-quote {
+  margin: 0 0 6px;
+  padding: 6px 10px;
+  border-left: 3px solid var(--color-hairline);
+  background: var(--color-parchment);
+  font-family: var(--font-editorial);
+  color: var(--color-ink-primary);
+  overflow-wrap: anywhere;
+}
+
+.essay-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.essay-note p {
+  margin: 0;
+}
+
+@media (max-width: 820px) {
+  .app-timeline {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    row-gap: 8px;
+  }
+
+  .app-check-row {
+    align-items: flex-start;
+  }
+}
+
+/* the card head keeps the mockup's one-line badge; a long program name wraps beside it, and on a phone the badge drops under it */
+.app-unlocked-card .card-section-head {
+  align-items: flex-start;
+}
+
+.app-unlocked-card .card-section-head > [class^='mono-tag-'] {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+/* a button the mockup draws whose action arrives later (Scenario A preview, M-B5): visibly unavailable */
+.btn-outline-sm:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+@media (max-width: 480px) {
+  .app-unlocked-card .card-section-head {
+    flex-wrap: wrap;
+  }
+}

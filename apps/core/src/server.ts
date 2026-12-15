@@ -5,7 +5,10 @@ import { openDevRuntime } from './composition/dev.js';
 import { FileSecretsAdapter } from '@prometheus/infra-adapters/local';
 import {
   clockDevRoutes,
+  requirementLineDevRoutes,
   mailDevRoutes,
+  quoteDevRoutes,
+  stripeFaultDevRoutes,
   stripeFakeDevRoutes,
   telegramDevRoutes,
 } from './composition/dev-routes.js';
@@ -26,6 +29,9 @@ async function main(): Promise<void> {
     devRoutes: [
       ...stripeFakeDevRoutes(runtime.adapters.stripeFake),
       ...clockDevRoutes(runtime),
+      ...quoteDevRoutes(runtime.db),
+      ...requirementLineDevRoutes(runtime.db),
+      ...stripeFaultDevRoutes(runtime.adapters.stripeFake),
       ...telegramDevRoutes(runtime.adapters.telegramFake, runtime.adapters.opsAlertFake),
       ...mailDevRoutes(
         runtime.msg.webhooks,

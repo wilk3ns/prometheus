@@ -1,0 +1,58 @@
+---
+// The document shell of the SEO wiki (T7 M-A2, ADR-S-T7-03: server-rendered). The wiki has no mockup: it sits on the PORTED landing
+// chrome (mockup/LandingHeader, LandingFooter, LandingDrawer) with the landing's own stylesheet, and its body is DERIVED in the mockups'
+// language (wiki.css; design notes there). brand/tokens.css is imported first so the Cobalt citation tokens exist; landing.css then
+// keeps its own values for every name both define. The one script is the drawer's (mockup/chrome.ts), external under `script-src 'self'`.
+import '@prometheus/ui-tokens/fonts';
+import '@prometheus/ui-tokens/tokens.css';
+import '../mockup/landing.css';
+import '../mockup/pages.css';
+import './wiki.css';
+import type { UiLocale } from '@prometheus/ui-tokens/primitives';
+import DocumentHead from '../components/DocumentHead.astro';
+import { landingText } from '../mockup/content';
+import LandingDrawer from '../mockup/LandingDrawer.astro';
+import LandingFooter from '../mockup/LandingFooter.astro';
+import LandingHeader from '../mockup/LandingHeader.astro';
+import type { PageRef } from '../routing';
+import type { JsonLdText } from './seo';
+
+interface Props {
+  readonly locale: UiLocale;
+  readonly page: PageRef;
+  readonly title: string;
+  readonly description?: string | undefined;
+  readonly noindex?: boolean;
+  readonly jsonLd?: JsonLdText | undefined;
+}
+
+const { locale, page, title, description, noindex = false, jsonLd } = Astro.props;
+---
+
+<!doctype html>
+<html lang={locale}>
+  <head>
+    <DocumentHead
+      locale={locale}
+      page={page}
+      title={title}
+      description={description}
+      noindex={noindex}
+      jsonLd={noindex ? undefined : jsonLd}
+    />
+  </head>
+  <body>
+    <a class="skip-link" href="#main">{landingText(locale).skip}</a>
+    <LandingHeader locale={locale} page={page} />
+    <main id="main" tabindex="-1" class="wiki-main">
+      <slot />
+    </main>
+    <LandingFooter locale={locale} page={page} />
+    <LandingDrawer locale={locale} page={page} />
+    <script>
+      import { initDrawer } from '../mockup/chrome';
+
+      initDrawer();
+    </script>
+  </body>
+</html>

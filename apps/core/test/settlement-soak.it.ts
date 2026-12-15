@@ -26,7 +26,7 @@ describe.skipIf(!SOAK)('[T4-SOAK] settlement soak', () => {
   beforeAll(async () => {
     h = await openHarness({
       PRICING_CATALOG: 'BETA_PRE_VAT',
-      FOUNDING_BETA_ENABLED: 'false',
+      CAMPAIGNS_ENABLED: 'false',
       STRIPE_WEBHOOK_AWAIT_MS: '0',
     });
     cat = await seedCatalog(randomUUID().slice(0, 6));

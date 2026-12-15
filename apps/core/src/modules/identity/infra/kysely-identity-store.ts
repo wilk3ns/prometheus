@@ -4,10 +4,14 @@ import { pgErrorCode, runSerializable, runTx, type Database } from '@prometheus/
 import type { IdGen } from '@prometheus/kernel';
 import { sql, type Selectable } from 'kysely';
 import type { DB } from '@prometheus/db';
+import { GRACE_SUPERSEDED, GRACE_WINDOW_MS, graceVerdict, type GraceFacts } from '../domain/refresh-grace.js';
 import type {
   PendingDeletion,
+  AccountState,
   ApplicantRow,
   AuthState,
+  ClientFingerprint,
+  GraceUse,
   CompletionWrite,
   ConsentRecordWrite,
   IdempotencyBegin,
@@ -75,6 +79,8 @@ export class KyselyIdentityStore implements IdentityStore {
   constructor(
     private readonly db: Database,
     private readonly ids: IdGen,
+    /** ADR-S-T7-24 grace window in ms; 0 disables the grace (the failing control of its tests). */
+    private readonly refreshGraceMs: number = GRACE_WINDOW_MS,
   ) {}
 
   async insertNonce(nonceSha256: string, provider: OidcProvider, expiresAt: Date): Promise<void> {
@@ -270,42 +276,140 @@ export class KyselyIdentityStore implements IdentityStore {
   async rotateSession(
     refreshTokenSha256: string,
     next: Omit<NewSession, 'applicantId' | 'familyId'>,
-  ): Promise<RotateOutcome & { familyId?: string }> {
-    const outcome = await runTx(this.db, 'DEFAULT', async (trx) => {
+  ): Promise<RotateOutcome> {
+    const outcome = await runTx(this.db, 'DEFAULT', async (trx): Promise<RotateOutcome> => {
+      const probe = await trx
+        .selectFrom('identity.auth_session')
+        .select('family_id')
+        .where('refresh_token_sha256', '=', refreshTokenSha256)
+        .executeTakeFirst();
+      if (probe === undefined) return { kind: 'INVALID' };
+      const familyId = probe.family_id;
+      // ADR-S-T7-24: the whole family is locked (ascending ids) before anything is read, so two requests of one family are
+      // serialised and the second sees the first's replacement; the next statement takes a fresh snapshot of the family.
+      await trx
+        .selectFrom('identity.auth_session')
+        .select('id')
+        .where('family_id', '=', familyId)
+        .orderBy('id')
+        .forUpdate()
+        .execute();
       const current = await trx
         .selectFrom('identity.auth_session')
         .selectAll()
+        .select(
+          sql<number | null>`(extract(epoch from (clock_timestamp() - replaced_at)) * 1000)::float8`.as(
+            'elapsed_ms',
+          ),
+        )
         .where('refresh_token_sha256', '=', refreshTokenSha256)
-        .forUpdate()
         .executeTakeFirst();
-      if (current === undefined) return { kind: 'INVALID' as const };
-      if (current.replaced_by_session_id !== null || current.revoked_at !== null) {
-        return { kind: 'REUSE_DETECTED' as const, familyId: current.family_id };
+      if (current === undefined) return { kind: 'INVALID' };
+      if (current.revoked_at !== null) {
+        const cause = current.revoke_reason === GRACE_SUPERSEDED ? 'SUPERSEDED_TOKEN' : 'REVOKED_TOKEN';
+        return { kind: 'REUSE_DETECTED', familyId, cause };
       }
-      if (current.expires_at <= new Date()) return { kind: 'INVALID' as const };
+      let grace: GraceUse | undefined;
+      if (current.replaced_by_session_id !== null) {
+        const verdict = graceVerdict(await this.graceFacts(trx, current, next));
+        if (!verdict.ok) return { kind: 'REUSE_DETECTED', familyId, cause: verdict.cause };
+        grace = {
+          predecessorId: current.id,
+          supersededHeadId: current.replaced_by_session_id,
+          deltaMs: Math.round(current.elapsed_ms ?? 0),
+        };
+      } else if (current.expires_at <= new Date()) {
+        return { kind: 'INVALID' };
+      }
       await trx
         .insertInto('identity.auth_session')
         .values({
           id: next.id,
           applicant_id: current.applicant_id,
-          family_id: current.family_id,
+          family_id: familyId,
           refresh_token_sha256: next.refreshTokenSha256,
           ip_hash: next.ipHash,
           user_agent_summary: next.userAgentSummary,
           expires_at: next.expiresAt,
         })
         .execute();
-      await trx
-        .updateTable('identity.auth_session')
-        .set({ replaced_by_session_id: next.id })
-        .where('id', '=', current.id)
-        .execute();
-      return { kind: 'ROTATED' as const, applicantId: current.applicant_id, familyId: current.family_id };
+      if (grace === undefined) {
+        await trx
+          .updateTable('identity.auth_session')
+          .set({ replaced_by_session_id: next.id, replaced_at: sql`now()` })
+          .where('id', '=', current.id)
+          .execute();
+      } else {
+        // the head the predecessor's first rotation produced is superseded: revoked for good (a presented copy of it is a reuse)
+        await trx
+          .updateTable('identity.auth_session')
+          .set({
+            replaced_by_session_id: next.id,
+            replaced_at: sql`now()`,
+            revoked_at: sql`now()`,
+            revoke_reason: GRACE_SUPERSEDED,
+          })
+          .where('id', '=', grace.supersededHeadId)
+          .execute();
+        await trx
+          .updateTable('identity.auth_session')
+          .set({ grace_used_at: sql`now()` })
+          .where('id', '=', current.id)
+          .execute();
+      }
+      return grace === undefined
+        ? { kind: 'ROTATED', applicantId: current.applicant_id, familyId }
+        : { kind: 'ROTATED', applicantId: current.applicant_id, familyId, grace };
     });
     // reuse of a rotated / revoked token: revoke EVERY session of the family (outside the read transaction)
     if (outcome.kind === 'REUSE_DETECTED')
       await this.revokeWholeFamily(outcome.familyId, 'REFRESH_REUSE_DETECTED');
     return outcome;
+  }
+
+  /** The facts of ADR-S-T7-24 about an already-replaced token `current`, read inside the caller's (locked or read-only) transaction. */
+  private async graceFacts(
+    ex: Pick<Database, 'selectFrom'>,
+    current: {
+      id: string;
+      family_id: string;
+      replaced_by_session_id: string | null;
+      grace_used_at: Date | null;
+      expires_at: Date;
+      elapsed_ms: number | null;
+    },
+    client: ClientFingerprint,
+  ): Promise<GraceFacts> {
+    const head =
+      current.replaced_by_session_id === null
+        ? undefined
+        : await ex
+            .selectFrom('identity.auth_session')
+            .select(['replaced_by_session_id', 'revoked_at', 'ip_hash', 'user_agent_summary', 'expires_at'])
+            .where('id', '=', current.replaced_by_session_id)
+            .executeTakeFirst();
+    const spent = await ex
+      .selectFrom('identity.auth_session')
+      .select((eb) => eb.fn.countAll<string>().as('n'))
+      .where('family_id', '=', current.family_id)
+      .where('grace_used_at', '>', sql<Date>`now() - interval '24 hours'`)
+      .executeTakeFirstOrThrow();
+    return {
+      windowMs: this.refreshGraceMs,
+      elapsedMs: current.elapsed_ms,
+      headFound: head !== undefined,
+      headLive:
+        head !== undefined &&
+        head.replaced_by_session_id === null &&
+        head.revoked_at === null &&
+        head.expires_at > new Date(),
+      clientMatchesHead:
+        head !== undefined &&
+        head.ip_hash === client.ipHash &&
+        head.user_agent_summary === client.userAgentSummary,
+      graceAlreadyUsed: current.grace_used_at !== null,
+      gracesInFamilyLast24h: Number(spent.n),
+    };
   }
 
   private async revokeWholeFamily(familyId: string, reason: string): Promise<void> {
@@ -315,6 +419,26 @@ export class KyselyIdentityStore implements IdentityStore {
       .where('family_id', '=', familyId)
       .where('revoked_at', 'is', null)
       .execute();
+  }
+
+  async hasLiveSession(refreshTokenSha256: string, client: ClientFingerprint): Promise<boolean> {
+    const row = await this.db
+      .selectFrom('identity.auth_session as s')
+      .innerJoin('identity.applicant as a', 'a.id', 's.applicant_id')
+      .selectAll('s')
+      .select(
+        sql<number | null>`(extract(epoch from (clock_timestamp() - s.replaced_at)) * 1000)::float8`.as(
+          'elapsed_ms',
+        ),
+      )
+      .where('s.refresh_token_sha256', '=', refreshTokenSha256)
+      .where('s.revoked_at', 'is', null)
+      .where('s.expires_at', '>', sql<Date>`now()`)
+      .executeTakeFirst();
+    if (row === undefined) return false;
+    if (row.replaced_by_session_id === null) return true;
+    // a replaced token is live for the probe only when a refresh would still be granted its grace
+    return graceVerdict(await this.graceFacts(this.db, row, client)).ok;
   }
 
   async revokeFamilyByRefreshToken(refreshTokenSha256: string, reason: string): Promise<void> {
@@ -496,6 +620,27 @@ export class KyselyIdentityStore implements IdentityStore {
       .execute();
   }
 
+  async telegramLinkedAt(applicantId: string): Promise<Date | null | undefined> {
+    const r = await this.db
+      .selectFrom('identity.applicant')
+      .select('telegram_linked_at')
+      .where('id', '=', applicantId)
+      .executeTakeFirst();
+    return r === undefined ? undefined : r.telegram_linked_at;
+  }
+
+  async clearTelegramLink(applicantId: string): Promise<boolean> {
+    // one statement: the previous value is read from the row the UPDATE locks, so two unlinks never both report a chat
+    const r = await sql<{ was_linked: boolean }>`
+      WITH prior AS (SELECT telegram_chat_id IS NOT NULL AS was_linked FROM identity.applicant WHERE id = ${applicantId}::uuid FOR UPDATE)
+      UPDATE identity.applicant a
+         SET telegram_chat_id = NULL, telegram_linked_at = NULL, telegram_link_token_sha256 = NULL, telegram_link_expires_at = NULL
+        FROM prior
+       WHERE a.id = ${applicantId}::uuid
+      RETURNING prior.was_linked`.execute(this.db);
+    return r.rows[0]?.was_linked === true;
+  }
+
   async eraseIn(tx: TxScope, applicantId: string): Promise<boolean> {
     const trx = toKysely(tx);
     await sql`
@@ -529,6 +674,20 @@ export class KyselyIdentityStore implements IdentityStore {
         ? []
         : [{ applicantId: r.id, firstRequestedAt: r.first_deletion_requested_at }],
     );
+  }
+
+  async accountState(applicantId: string): Promise<AccountState | undefined> {
+    const r = await this.db
+      .selectFrom('identity.applicant')
+      .select(['analytics_opt_out', 'deletion_requested_at', 'first_deletion_requested_at'])
+      .where('id', '=', applicantId)
+      .executeTakeFirst();
+    return r === undefined
+      ? undefined
+      : {
+          analyticsOptOut: r.analytics_opt_out,
+          deletionRequestedAt: r.first_deletion_requested_at ?? r.deletion_requested_at,
+        };
   }
 
   async cancelDeletion(applicantId: string): Promise<boolean> {

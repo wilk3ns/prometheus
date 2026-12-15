@@ -3,8 +3,10 @@ import { bodyLimit } from 'hono/body-limit';
 import type { z } from 'zod';
 import { ApiError, STEP_UP_ACTIONS, StepUpEnvelope } from '@prometheus/contracts';
 import { readBody } from '../../../http/body.js';
+import { requireExactOrigin, SAFE_METHODS } from '../../../http/origin.js';
 import type { AppContext, AppEnv, AppMiddleware } from '../../../http/context.js';
 import { problemResponse, validationError } from '../../../http/problem.js';
+import { readOpsSessionCookie } from './session-cookie.js';
 import { assertTargetsBound, type ActionOutcome, type AdminActionRunner } from '../app/action-runner.js';
 import type { AdminPrincipal, AdminReadTx, AdminTx, StepUpProof } from '../app/ports.js';
 import { ART9_ROLES, type BreakGlassPort, type LiveGrant } from '../app/resolution-ports.js';
@@ -45,8 +47,10 @@ export interface GatherCtx {
 export interface ReadCtx {
   readonly principal: AdminPrincipal;
   readonly pathParams: Readonly<Record<string, string>>;
-  /** The URL query (a handler validates it against its own strict schema). */
+  /** The URL query (a handler validates it against its own strict schema). Never a personal selector: that is `body`. */
   readonly query: Readonly<Record<string, string>>;
+  /** The parsed body of a row with `readBody` (validated by the handler's `input` schema); `undefined` on every other read. */
+  readonly body: unknown;
   readonly disclosure: Disclosure;
   /** The caller's live break-glass grant on the path's target, present only on a row that declares a `grant` (and, for `REQUIRED`, always: the registration refused otherwise). */
   readonly grant: LiveGrant | undefined;
@@ -64,6 +68,8 @@ export type AdminRouteHandler =
     }
   | {
       readonly kind: 'READ';
+      /** The body schema of a `readBody` row (a POST read); a GET read has none. */
+      readonly input?: z.ZodType;
       query(
         tx: AdminReadTx,
         ctx: ReadCtx,
@@ -88,7 +94,10 @@ type DenyAllId = Extract<(typeof ADMIN_ROUTES)[number], { access: 'DENY_ALL' }>[
 
 export interface AdminRouteTableDeps {
   readonly app: Hono<AppEnv>;
-  readonly authenticate: (authorization: string | undefined) => Promise<AdminPrincipal | undefined>;
+  /** The principal behind the `__Host-ops_session` cookie's token (ADR-S-T7-08: no other transport). */
+  readonly authenticate: (sessionToken: string | undefined) => Promise<AdminPrincipal | undefined>;
+  /** The one origin a state-changing request may come from (exact match; the ops SPA). */
+  readonly origin: string;
   readonly runner: AdminActionRunner;
   /** A refusal of a DENY_ALL row (the raw export) is a zero-PII security event. */
   readonly events: SecurityEventSink;
@@ -157,6 +166,11 @@ export function registerAdminRoutes(deps: AdminRouteTableDeps): readonly Registe
         c.set('routeKey', routeKeyOf(def));
         await next();
       },
+      // ADR-S-T7-08: every non-GET carries the exact ops origin, checked before any session is read or body parsed
+      async (c, next) => {
+        if (!SAFE_METHODS.has(c.req.method)) requireExactOrigin(c, [deps.origin]);
+        await next();
+      },
       bodyLimit({
         maxSize: ADMIN_BODY_LIMIT_BYTES,
         onError: () => {
@@ -171,7 +185,7 @@ export function registerAdminRoutes(deps: AdminRouteTableDeps): readonly Registe
     ];
     if (def.access !== 'PUBLIC')
       chain.push(async (c, next) => {
-        const admin = await deps.authenticate(c.req.header('authorization'));
+        const admin = await deps.authenticate(readOpsSessionCookie(c));
         if (admin === undefined) return problemResponse(c, new ApiError('UNAUTHENTICATED'));
         // the role gate is the LIVE capability of the caller's role (the principal was loaded with this request), checked BEFORE any body is read;
         // a DENY_ALL row refuses every role with its own code
@@ -258,11 +272,12 @@ async function respond(
     case 'READ': {
       const principal = principalOf(c);
       const disclosure = def.disclosure?.[principal.role] ?? 'FULL';
+      const body = def.readBody === true ? await readBody(c, handler.input as z.ZodType) : undefined;
       return c.json(
         await runner.read(principal, def, { ip, disclosure }, async (tx) => {
           const grant = await liveGrantOf(deps, def, tx.scope, principal, pathParams);
           await enforceRowPolicy(deps, def, tx.scope, principal, pathParams);
-          return handler.query(tx, { principal, pathParams, query: c.req.query(), disclosure, grant });
+          return handler.query(tx, { principal, pathParams, query: c.req.query(), body, disclosure, grant });
         }),
       );
     }

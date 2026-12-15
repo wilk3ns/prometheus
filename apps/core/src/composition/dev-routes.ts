@@ -1,4 +1,6 @@
+import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
+import type { Database } from '@prometheus/db';
 import { ApiError } from '@prometheus/contracts';
 import { signedMailEvent, type StripeFake, type TelegramFake } from '@prometheus/infra-adapters/local';
 import { WebhookSignatureError, type EmailWebhooks } from '../modules/msg/index.js';
@@ -81,6 +83,121 @@ export function clockDevRoutes(runtime: DevClockRuntime): RouteSpec[] {
       handler: async (c) => c.json({ report: await runtime.sweep() }),
     },
   ];
+}
+
+/**
+ * LOCAL ONLY (same registration gate): the quote lives 15 minutes (`QUOTE_TTL_MS`, a constant of the pricing rules), which a browser journey cannot wait for and time-travel does not
+ * reach (it fires timers). `POST /api/v1/dev/quotes/:id/expire` moves ONE quote's `expires_at` into the past; the ordinary checkout then refuses it with `QUOTE_EXPIRED` through the
+ * real clock comparison (nothing is skipped, no TTL is configurable, no clock is faked). The route lives in this file, which only `server.ts` imports (fitness: `t7-mr-quote-expiry.it.ts`),
+ * so the production composition does not contain it.
+ */
+export function quoteDevRoutes(db: Database): RouteSpec[] {
+  return [
+    {
+      method: 'POST',
+      path: '/api/v1/dev/quotes/:id/expire',
+      audience: 'public',
+      handler: async (c) => {
+        const id = c.req.param('id');
+        if (id === undefined || !z.uuid().safeParse(id).success) throw new ApiError('NOT_FOUND');
+        const res = await db
+          .updateTable('commerce.quote')
+          .set({ expires_at: new Date(Date.now() - 1000) })
+          .where('id', '=', id)
+          .executeTakeFirst();
+        if (res.numUpdatedRows === 0n) throw new ApiError('NOT_FOUND');
+        return c.json({ expired: true });
+      },
+    },
+  ];
+}
+
+/** The lines a local journey can have seeded, by route segment: a HEALTH_ART9 slot (pre-arrival) and a TEXT slot (the essay review), both of the requirement registry. */
+const SEEDED_LINES = { 'health-line': 'MEDICAL_CERTIFICATE', 'essay-line': 'MOTIVATION_LETTER' } as const;
+
+const FailNextCreates = z.strictObject({
+  count: z.number().int().min(1).max(10),
+  /** `unknown`: the vendor never answers usefully (5xx / timeout): the order stays open CONFIRMING. `refused`: a definite 4xx: the order closes. */
+  kind: z.enum(['unknown', 'refused']),
+});
+
+/**
+ * LOCAL ONLY (same registration gate; wired by `server.ts`, never imported by the production composition): scripts the stripe-fake's NEXT PaymentIntent creates from an out-of-process
+ * journey (`POST /api/v1/dev/stripe/fail-next-creates {count, kind}`), so a browser can walk the unknown-outcome ("being confirmed") and the definite-refusal paths. Nothing is
+ * skipped: the order service, the minter and the confirmation sweep run exactly as in production, only the vendor's answer is scripted.
+ */
+export function stripeFaultDevRoutes(fake: StripeFake): RouteSpec[] {
+  return [
+    {
+      method: 'POST',
+      path: '/api/v1/dev/stripe/fail-next-creates',
+      audience: 'public',
+      handler: async (c) => {
+        const body = await readBody(c, FailNextCreates);
+        if (body.kind === 'unknown') fake.failNextCreates(body.count);
+        else fake.refuseNextCreates(body.count);
+        return c.json({ scripted: body.count, kind: body.kind });
+      },
+    },
+  ];
+}
+
+/**
+ * LOCAL ONLY (same registration gate): no golden fixture has a PRE-ARRIVAL health line (WUT's `OCCUPATIONAL_MEDICAL_EXAM` is presented on arrival, so it is IN_PERSON and takes no upload), so
+ * the GDPR Art. 9 consent upload could not be walked in a browser. `POST /api/v1/dev/applications/:id/health-line` adds a `MEDICAL_CERTIFICATE` line (a HEALTH_ART9 slot of the requirement
+ * registry, phase SUBMISSION, mandatory) and `.../essay-line` a `MOTIVATION_LETTER` line (a TEXT slot: the VALIDATED verdict and the essay review; only one golden programme has one, and a master persona buys no 2-programme cart there) to ONE application of a local database, through the ordinary tables the blueprint writes: the upload gate, the consent binding and the
+ * health handling then run unchanged. It is idempotent (a second call returns the same line) and touches no vault fixture.
+ */
+export function requirementLineDevRoutes(db: Database): RouteSpec[] {
+  return Object.entries(SEEDED_LINES).map(([segment, code]) => ({
+    method: 'POST',
+    path: `/api/v1/dev/applications/:id/${segment}`,
+    audience: 'public',
+    handler: async (c) => {
+      const id = c.req.param('id');
+      if (id === undefined || !z.uuid().safeParse(id).success) throw new ApiError('NOT_FOUND');
+      // two idempotent upserts, no transaction: a crash between them leaves an empty slot group, which the retry fills (the dev seed is idempotent)
+      const line = await (async () => {
+        const app = await db
+          .selectFrom('apps.application')
+          .select(['applicant_id'])
+          .where('id', '=', id)
+          .executeTakeFirst();
+        if (app === undefined) throw new ApiError('NOT_FOUND');
+        const group = await db
+          .insertInto('apps.slot_group')
+          .values({ id: randomUUID(), applicant_id: app.applicant_id, requirement_code: code })
+          .onConflict((oc) =>
+            oc.columns(['applicant_id', 'requirement_code']).doUpdateSet({ updated_at: new Date() }),
+          )
+          .returning(['id'])
+          .executeTakeFirstOrThrow();
+        const item = await db
+          .insertInto('apps.checklist_item')
+          .values({
+            id: randomUUID(),
+            application_id: id,
+            slot_group_id: group.id,
+            requirement_code: code,
+            is_mandatory: true,
+            phase: 'SUBMISSION',
+          })
+          .onConflict((oc) =>
+            oc.columns(['application_id', 'requirement_code']).doUpdateSet({ updated_at: new Date() }),
+          )
+          .returning(['id', 'requirement_code', 'phase', 'status'])
+          .executeTakeFirstOrThrow();
+        return { ...item, slot_group_id: group.id };
+      })();
+      return c.json({
+        checklist_item_id: line.id,
+        slot_group_id: line.slot_group_id,
+        requirement_code: line.requirement_code,
+        phase: line.phase,
+        status: line.status,
+      });
+    },
+  }));
 }
 
 export function stripeFakeDevRoutes(fake: StripeFake): RouteSpec[] {

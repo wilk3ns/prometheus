@@ -13,7 +13,6 @@ export {
   approxAzn,
   largestRemainderSplit,
   pctHalfUp,
-  FOUNDING_BETA_ORDER_LIMIT,
   VAT_RATE_BPS,
   type VatJurisdiction,
   PROMO_CODE_DISCOUNT_CENTS,
@@ -109,6 +108,15 @@ export {
 export { PaidCommitter, type SignalHasher } from './infra/paid-commit.js';
 export { SettlementStore } from './infra/settlement-store.js';
 export { KyselyOrderStore } from './infra/kysely-order-store.js';
+export { KyselyOrderReads } from './infra/kysely-order-reads.js';
+export { KyselyPurchaseHolds } from './infra/kysely-purchase-holds.js';
+export { KyselyTierListPrices } from './infra/kysely-tier-list-prices.js';
+export { KyselyPublicPricing } from './infra/kysely-public-pricing.js';
+export {
+  PublicQuoteService,
+  type PublicPricingPort,
+  type PublicPriceQuote,
+} from './app/public-quote-service.js';
 export { KyselyPostPaymentStore } from './infra/kysely-post-payment-store.js';
 export { KyselyErasureStore } from './infra/kysely-erasure-store.js';
 export type { ErasureOutcome } from './domain/erasure.js';
@@ -121,6 +129,16 @@ export { KyselyManualRefund } from './infra/admin/manual-refund.js';
 export { KyselyDisputeUnlock } from './infra/admin/dispute-unlock.js';
 export { KyselySiblingHold } from './infra/admin/sibling-hold.js';
 export { KyselyPromoMint } from './infra/admin/promo-mint.js';
+export { KyselyPricingAdmin } from './infra/admin/pricing-admin.js';
+export {
+  validatePriceSet,
+  worstMargin,
+  tierMultisets,
+  PRICE_MIN_CENTS,
+  PRICE_MAX_CENTS,
+  PRICE_MAX_STEP_PCT,
+  type PriceSetViolation,
+} from './domain/price-policy.js';
 export { KyselyOrderOps } from './infra/admin/order-ops.js';
 export { KyselySettlementAdmin } from './infra/admin/settlement-admin.js';
 export { KyselyRefundApprover } from './infra/refund-approver.js';
@@ -164,6 +182,13 @@ export {
   DEFAULT_ORPHAN_SWEEP,
   STUCK_AFTER_ATTEMPTS,
 } from './settlement/orphan-intents.js';
+export {
+  IntentConfirmationSweep,
+  CONFIRM_HORIZON_MS,
+  CONFIRM_MAX_ATTEMPTS,
+  confirmBackoffMs,
+} from './settlement/intent-confirmation.js';
+export { IntentMinter, CONFIRM_FIRST_RETRY_MS, type MintOutcome } from './app/intent-minter.js';
 export { ReceiptHandler } from './settlement/receipts.js';
 export { receiptRenderers } from './infra/receipt-renderers.js';
 export { RECEIPT_TEMPLATE_KEYS } from './domain/receipt-source.js';

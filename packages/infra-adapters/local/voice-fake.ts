@@ -90,6 +90,7 @@ export function conversationIdFor(conversationToken: string): string {
 }
 
 export class VoiceAgentFake implements VoiceAgentPort {
+  readonly voiceRegion = 'GLOBAL' as const;
   readonly ledgerProvider = 'voice-fake';
   readonly ledgerFamily = 'replay' as const;
   readonly mints: MintRequest[] = [];

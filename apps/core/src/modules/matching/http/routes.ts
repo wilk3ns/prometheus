@@ -4,7 +4,7 @@ import { pathId, readBody, readQuery } from '../../../http/body.js';
 import { principal, replayPick, type RouteSpec } from '../../../http/context.js';
 import type { PersistedMatchesService } from '../app/persisted-matches.js';
 
-/** `GET /api/v1/matches`, `POST /api/v1/matches/:id/shortlist` (ENG-T3 §5; gated, scoped by jwt.sub). */
+/** `GET /api/v1/matches`, `GET /api/v1/matches/:id` + `/profile-summary` (M-0.G2), `POST /api/v1/matches/:id/shortlist` (ENG-T3 §5; gated, scoped by jwt.sub). */
 const ListQuery = z.strictObject({
   fit_tier: FitTier.optional(),
   country: Iso2.optional(),
@@ -29,6 +29,18 @@ export function matchingRoutes(service: PersistedMatchesService): RouteSpec[] {
           }),
         );
       },
+    },
+    {
+      method: 'GET',
+      path: '/api/v1/matches/profile-summary',
+      audience: 'app',
+      handler: async (c) => c.json(await service.profileSummary(principal(c).applicantId)),
+    },
+    {
+      method: 'GET',
+      path: '/api/v1/matches/:id',
+      audience: 'app',
+      handler: async (c) => c.json(await service.detail(principal(c).applicantId, pathId(c, 'id'))),
     },
     {
       method: 'POST',

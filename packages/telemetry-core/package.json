@@ -1,0 +1,23 @@
+{
+  "name": "@prometheus/telemetry-core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "@prometheus/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint src test",
+    "size": "vitest run --root ../.. --project web packages/telemetry-core/test/size-budget.test.ts"
+  },
+  "dependencies": {
+    "@prometheus/contracts": "workspace:*"
+  }
+}

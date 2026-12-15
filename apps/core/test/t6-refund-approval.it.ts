@@ -13,7 +13,7 @@ import { createUuidV7Generator, systemClock } from '@prometheus/kernel';
 import { call, openHarness, type Harness, type Session } from './support/core-it.js';
 import { commerceIt, seedCatalog, type Catalog } from './support/commerce-it.js';
 import { approvePendingRefunds, seedRefundObligations } from './support/refund-approval.js';
-import { releaseOneSql } from './support/refund-release.js';
+import { ENSURE_TESTKIT_CREATOR_SQL, TESTKIT_CREATOR, releaseOneSql } from './support/refund-release.js';
 import { asMigrator, restoreRolePermissions, setRolePermission } from './support/step-up-it.js';
 import { ORIGIN, openOpsApiIt, type OpsApiIt, type TestAdmin } from './support/ops-api-it.js';
 import { ObligationWriter, RefundApprovalStore, canApprove } from '../src/modules/commerce/index.js';
@@ -59,7 +59,7 @@ describe('[T6-M-A3][FO-T6-1] refund approval gate', () => {
       PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE',
       AZ_VAT_REGIME: 'POST_STS_INCLUSIVE',
       VAT_REGISTRATIONS_JSON: JSON.stringify({ AZ: 'AZ1234567890' }),
-      FOUNDING_BETA_ENABLED: 'false',
+      CAMPAIGNS_ENABLED: 'false',
     });
     cat = await seedCatalog(randomUUID().slice(0, 6));
     c = commerceIt(() => h);
@@ -365,10 +365,11 @@ describe('[T6-M-A3][FO-T6-1] refund approval gate', () => {
       readonly requestId?: string | null;
       readonly pi?: string;
       readonly amount?: number | null;
+      readonly reason?: string;
     }) =>
       sql`INSERT INTO commerce.settlement_obligation (id, dedupe_key, kind, order_id, payment_intent_id, amount_eur_cents, reason_code, status, refund_approval_request_id)
           VALUES (${over.id ?? randomUUID()}::uuid, ${over.dedupe}, ${over.kind ?? 'FULL_REFUND'}, ${over.orderId}::uuid, ${over.pi ?? null},
-                  ${over.amount ?? null}, 'TEST', ${over.status ?? 'AWAITING_APPROVAL'}, ${over.requestId ?? null}::uuid)
+                  ${over.amount ?? null}, ${over.reason ?? 'GOODWILL_DELAY'}, ${over.status ?? 'AWAITING_APPROVAL'}, ${over.requestId ?? null}::uuid)
           ON CONFLICT (dedupe_key) DO NOTHING`.execute(db());
     const openReq = async (
       orderId: string,
@@ -484,8 +485,11 @@ describe('[T6-M-A3][FO-T6-1] refund approval gate', () => {
     it('[B-4] OPS_MANUAL leg on a foreign PI -> REFUND_REQUEST_MISMATCH; a PARTIAL leg with no amount -> 23514; CONTROL: the order PI with an amount is accepted', async () => {
       const { orderId, intentId } = await paid('ra-b4');
       const rid = randomUUID();
-      await sql`INSERT INTO commerce.refund_approval_request (id, group_key, category, order_id, amount_eur_cents)
-                VALUES (${rid}::uuid, ${`ops:${rid}`}, 'OPS_MANUAL', ${orderId}::uuid, 500)`.execute(db());
+      adminSql(ENSURE_TESTKIT_CREATOR_SQL);
+      await sql`INSERT INTO commerce.refund_approval_request (id, group_key, category, order_id, amount_eur_cents, created_by_admin_id)
+                VALUES (${rid}::uuid, ${`ops:${rid}`}, 'OPS_MANUAL', ${orderId}::uuid, 500, ${TESTKIT_CREATOR}::uuid)`.execute(
+        db(),
+      );
       expect(
         (
           await failure(
@@ -496,6 +500,7 @@ describe('[T6-M-A3][FO-T6-1] refund approval gate', () => {
               pi: pi(),
               amount: 100,
               requestId: rid,
+              reason: 'GOODWILL_DELAY',
             }),
           )
         ).message,
@@ -510,6 +515,7 @@ describe('[T6-M-A3][FO-T6-1] refund approval gate', () => {
               pi: intentId,
               amount: null,
               requestId: rid,
+              reason: 'GOODWILL_DELAY',
             }),
           )
         ).code,
@@ -524,6 +530,7 @@ describe('[T6-M-A3][FO-T6-1] refund approval gate', () => {
               pi: intentId,
               amount: 600,
               requestId: rid,
+              reason: 'GOODWILL_DELAY',
             }),
           )
         ).message,
@@ -1054,7 +1061,7 @@ describe('[T6-M-A3][FO-T6-1] refund approval gate', () => {
       orderId,
       paymentIntentId: orderPi,
       amountCents: 100n,
-      reasonCode: 'TEST',
+      reasonCode: 'GOODWILL_DELAY',
     });
     await runTx(db(), 'COMMERCE', (trx) => writer.enqueueIn(trx, leg(a)));
     await runTx(db(), 'COMMERCE', (trx) => writer.enqueueIn(trx, leg(a)));
@@ -1168,6 +1175,36 @@ describe('[T6-M-A3][FO-T6-1] refund approval gate', () => {
       await release(stale.requestId);
       expect(await open(`refund-stale20:${stale.requestId}`)).toEqual([]);
       expect(await open(`refund-overdue:${stale.requestId}`)).toEqual([]);
+    });
+
+    it('[T7 U-7] 40 h -> P1 SYSTEM_REFUND_PENDING_SLA_BREACH once per SYSTEM request (control: 39 h 59 m -> none; a staff OPS_MANUAL request at 41 h -> none); a second sweep adds no second ticket; approval closes it', async () => {
+      const o = await paid('lad-sla40');
+      const system = (ago: string) =>
+        seedRefundObligations({ category: 'PAYMENT_INTEGRITY', orderId: o.orderId, createdAgo: ago }, [
+          { kind: 'FULL_REFUND', paymentIntentId: pi(), status: 'AWAITING_APPROVAL' },
+        ]);
+      const young = system('39 hours 59 minutes');
+      const breached = system('40 hours');
+      const staffPi = (await paid('lad-sla40-staff')).intentId;
+      const staffOrder = adminSql(
+        `SELECT id FROM commerce."order" WHERE provider_payment_intent_id = '${staffPi}'`,
+      );
+      const staff = seedRefundObligations(
+        { category: 'OPS_MANUAL', orderId: staffOrder, amountCents: 500, createdAgo: '41 hours' },
+        [{ kind: 'PARTIAL_REFUND', paymentIntentId: staffPi, amountCents: 500, status: 'AWAITING_APPROVAL' }],
+      );
+      await sweep();
+      await sweep();
+      expect(await open(`refund-sla40:${young.requestId}`)).toEqual([]);
+      expect(await open(`refund-sla40:${staff.requestId}`)).toEqual([]);
+      const tickets = await open(`refund-sla40:${breached.requestId}`);
+      expect(tickets).toHaveLength(1);
+      expect(tickets[0]).toMatchObject({ priority: 'P1', category: 'SYSTEM_REFUND_PENDING_SLA_BREACH' });
+      expect(JSON.stringify(tickets[0]?.summary_struct)).not.toMatch(/@/);
+      // the 72 h page is a different, later key: nothing at 40 h
+      expect(await open(`refund-overdue:${breached.requestId}`)).toEqual([]);
+      await release(breached.requestId);
+      expect(await open(`refund-sla40:${breached.requestId}`)).toEqual([]);
     });
 
     it('a requested deletion + an awaiting leg -> P0 BLOCKS_ERASURE (applicant_id set, deadline = first request + 1 month); +20 d -> D20 FOUNDER (control 19 d 23 h); the block cleared by approval closes both; the predicate equals the erasure gate', async () => {

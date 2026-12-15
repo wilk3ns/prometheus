@@ -1,0 +1,12 @@
+---
+// P-2 probe (ADR-S-T7-09): one Preact island per hydration directive the public site will use, rendered under the edge CSP
+// `script-src 'self'; style-src 'self'`. Injected only into probe builds (astro.config.mjs); never part of dist/.
+import Base from '../layouts/Base.astro';
+import { HydrationProbe } from './HydrationProbe';
+---
+
+<Base locale="az" page="home" title="P-2 probe" noindex>
+  <HydrationProbe client:load name="load" />
+  <HydrationProbe client:idle name="idle" />
+  <HydrationProbe client:visible name="visible" />
+</Base>

@@ -1,0 +1,129 @@
+/* Inline status and toasts: flat tinted bands with a 3 px semantic accent (docs/12 data-viz grammar), never a shadowed nested box. */
+@layer components {
+  .status {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    align-items: start;
+    gap: 4px 12px;
+    padding: 12px 16px;
+    border-inline-start: 3px solid var(--color-cobalt-600);
+    border-radius: var(--radius-md);
+    background-color: var(--color-cobalt-50);
+    color: var(--color-ink-primary);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+  }
+
+  .success {
+    border-inline-start-color: var(--color-emerald-600);
+    background-color: var(--color-emerald-50);
+  }
+
+  .warning {
+    border-inline-start-color: var(--color-amber-700);
+    background-color: var(--color-amber-50);
+  }
+
+  .error {
+    border-inline-start-color: var(--color-crimson-600);
+    background-color: var(--color-crimson-50);
+  }
+
+  .title {
+    font-weight: 700;
+  }
+
+  .text {
+    grid-column: 1;
+    color: var(--color-ink-secondary);
+  }
+
+  .action {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+    align-self: center;
+  }
+
+  .region {
+    position: fixed;
+    z-index: 50;
+    inset-block-end: 16px;
+    inset-inline: 16px;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    pointer-events: none;
+  }
+
+  @media (width > 760px) {
+    .region {
+      inset-inline: auto 24px;
+      inset-block-end: 24px;
+      inline-size: 380px;
+    }
+  }
+
+  .toast {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    align-items: center;
+    gap: 8px;
+    padding: 12px 8px 12px 16px;
+    background-color: var(--color-alabaster);
+    border: 1px solid var(--color-hairline);
+    border-inline-start: 3px solid var(--color-cobalt-600);
+    border-radius: var(--radius-card);
+    box-shadow: var(--shadow-float);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+    color: var(--color-ink-primary);
+    pointer-events: auto;
+    animation: rise var(--duration-base) var(--ease-standard);
+  }
+
+  .toast.success {
+    border-inline-start-color: var(--color-emerald-600);
+    background-color: var(--color-alabaster);
+  }
+
+  .toast.warning {
+    border-inline-start-color: var(--color-amber-700);
+    background-color: var(--color-alabaster);
+  }
+
+  .toast.error {
+    border-inline-start-color: var(--color-crimson-600);
+    background-color: var(--color-alabaster);
+  }
+
+  .dismiss {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    inline-size: 44px;
+    block-size: 44px;
+    padding: 0;
+    background-color: transparent;
+    border: 0;
+    border-radius: var(--radius-pill);
+    color: var(--color-ink-secondary);
+  }
+
+  .dismiss:hover {
+    background-color: var(--color-stone-100);
+    color: var(--color-ink-primary);
+  }
+
+  .dismiss:focus-visible {
+    outline: 2px solid var(--color-ink-primary);
+    outline-offset: 0;
+  }
+
+  @keyframes rise {
+    from {
+      opacity: 0;
+      transform: translateY(8px);
+    }
+  }
+}

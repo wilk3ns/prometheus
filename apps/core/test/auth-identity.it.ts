@@ -323,13 +323,22 @@ describe('[T3-G3] auth-identity: OIDC, email OTP / magic link, linking, refresh 
     expect(rows[0]?.live).toBe('0');
   });
 
-  it('refresh via the HttpOnly cookie, logout, and session revocation scoped to the owner (404 otherwise)', async () => {
+  it('refresh via the HttpOnly cookie, logout, and session revocation scoped to the owner (404 otherwise) [GR-SEC session transport, ADR-S-T7-07]', async () => {
+    const appOrigin = h.runtime.sessionOrigins[0] ?? '';
     const s = await signInOidc(h, 'GOOGLE', `ck-${randomUUID()}`, uniqueEmail('ck'));
     const viaCookie = await call(h, 'POST', '/api/v1/auth/refresh', {
-      headers: { cookie: `prom_rt=${s.refreshToken}` },
+      headers: { cookie: `__Host-prom_rt=${s.refreshToken}`, origin: appOrigin },
     });
     expect(viaCookie.status).toBe(200);
-    expect(viaCookie.headers.get('set-cookie')).toMatch(/prom_rt=.*HttpOnly.*Secure.*SameSite=Lax/i);
+    const setCookie = viaCookie.headers.get('set-cookie') ?? '';
+    expect(setCookie).toMatch(/^__Host-prom_rt=[^;]+/);
+    for (const attribute of [/HttpOnly/i, /Secure/i, /SameSite=Strict/i, /Path=\/(;|$)/i])
+      expect(setCookie).toMatch(attribute);
+    expect(setCookie).not.toMatch(/Domain=/i);
+    // a browser (Origin present) never reads the refresh token from JSON
+    expect(viaCookie.body).not.toHaveProperty('refresh_token');
+    const rotated = /^__Host-prom_rt=([^;]+)/.exec(setCookie)?.[1] ?? '';
+    expect(rotated).not.toBe('');
     const other = await signInOidc(h, 'GOOGLE', `ot-${randomUUID()}`, uniqueEmail('ot'));
     const mine = await call(h, 'GET', '/api/v1/auth/sessions', {
       token: String(viaCookie.body['access_token']),
@@ -340,12 +349,119 @@ describe('[T3-G3] auth-identity: OIDC, email OTP / magic link, linking, refresh 
       (await call(h, 'DELETE', `/api/v1/auth/sessions/${ids[0]}`, { token: other.accessToken })).status,
     ).toBe(404);
     const out = await call(h, 'POST', '/api/v1/auth/logout', {
-      body: { refresh_token: String(viaCookie.body['refresh_token']) },
+      headers: { cookie: `__Host-prom_rt=${rotated}`, origin: appOrigin },
     });
     expect(out.status).toBe(204);
+    expect(out.headers.get('set-cookie')).toMatch(/__Host-prom_rt=;/);
     expect(
       (await call(h, 'GET', '/api/v1/auth/sessions', { token: String(viaCookie.body['access_token']) }))
         .status,
     ).toBe(401);
+  });
+
+  it('refresh / logout refuse any origin that is not the exact app origin, and the failing refusals leave the session alive [ADR-S-T7-07 controls]', async () => {
+    const appOrigin = h.runtime.sessionOrigins[0] ?? '';
+    const s = await signInOidc(h, 'GOOGLE', `og-${randomUUID()}`, uniqueEmail('og'));
+    const cookie = `__Host-prom_rt=${s.refreshToken}`;
+    for (const origin of [
+      'https://evil.example',
+      `${appOrigin}.evil.example`,
+      `${appOrigin}/`,
+      appOrigin.replace(/^http:/, 'https:'),
+      'null',
+    ]) {
+      for (const path of ['/api/v1/auth/refresh', '/api/v1/auth/logout']) {
+        const r = await call(h, 'POST', path, { headers: { cookie, origin } });
+        expect(r.status, `${path} from ${origin}`).toBe(403);
+        expect(r.body['detail']).toBe('ORIGIN_NOT_ALLOWED');
+        expect(r.headers.get('set-cookie')).toBeNull();
+      }
+    }
+    // the cookie without any Origin is no browser request: refused too, and a refused request rotates and revokes nothing
+    expect((await call(h, 'POST', '/api/v1/auth/refresh', { headers: { cookie } })).status).toBe(403);
+    expect(
+      (
+        await call(h, 'POST', '/api/v1/auth/refresh', {
+          body: { refresh_token: s.refreshToken },
+          headers: { origin: 'https://evil.example' },
+        })
+      ).status,
+    ).toBe(403);
+    expect((await call(h, 'GET', '/api/v1/auth/sessions', { token: s.accessToken })).status).toBe(200);
+    // the old un-prefixed cookie is not a session transport any more
+    expect(
+      (
+        await call(h, 'POST', '/api/v1/auth/refresh', {
+          headers: { cookie: `prom_rt=${s.refreshToken}`, origin: appOrigin },
+        })
+      ).status,
+    ).toBe(401);
+    // the pure-API path (no Origin, no cookie) still gets the token in JSON
+    const api = await call(h, 'POST', '/api/v1/auth/refresh', { body: { refresh_token: s.refreshToken } });
+    expect(api.status).toBe(200);
+    expect(typeof api.body['refresh_token']).toBe('string');
+  });
+  it('[R1 C2 vanta] GET /auth/session is a side-effect-free probe: signed-out is a 200 {signed_in:false}; a live cookie is {signed_in:true}, never rotates, never sets a cookie and carries no token', async () => {
+    const appOrigin = h.runtime.sessionOrigins[0] ?? '';
+    const s = await signInOidc(h, 'GOOGLE', `pr-${randomUUID()}`, uniqueEmail('pr'));
+    const cookie = `__Host-prom_rt=${s.refreshToken}`;
+    const tokenRows = async (): Promise<string> =>
+      String(
+        (
+          await sql<{
+            n: string;
+          }>`SELECT count(*)::text AS n FROM identity.auth_session WHERE applicant_id = ${s.applicantId}::uuid`.execute(
+            h.runtime.db,
+          )
+        ).rows[0]?.n,
+      );
+    const before = await tokenRows();
+    // signed out: no cookie, no Origin (a same-origin GET): 200, never a 401
+    const out = await call(h, 'GET', '/api/v1/auth/session', {});
+    expect(out.status).toBe(200);
+    expect(out.body).toEqual({ signed_in: false });
+    // signed in, as a browser sends it (cookie + exact Origin), several times: still the SAME token (no rotation)
+    for (let i = 0; i < 3; i += 1) {
+      const live = await call(h, 'GET', '/api/v1/auth/session', { headers: { cookie, origin: appOrigin } });
+      expect(live.status).toBe(200);
+      expect(live.body).toEqual({ signed_in: true });
+      expect(live.headers.get('set-cookie')).toBeNull();
+      expect(live.headers.get('cache-control')).toBe('no-store');
+    }
+    expect(await tokenRows()).toBe(before);
+    // a same-origin GET without Origin (Sec-Fetch-Site: same-origin) is accepted; without that proof the cookie is refused
+    expect(
+      (await call(h, 'GET', '/api/v1/auth/session', { headers: { cookie, 'sec-fetch-site': 'same-origin' } }))
+        .body,
+    ).toEqual({ signed_in: true });
+    expect((await call(h, 'GET', '/api/v1/auth/session', { headers: { cookie } })).status).toBe(403);
+    // FAILING CONTROL: another origin is refused (the exact-Origin rule), and the refusal leaves the session alive
+    const evil = await call(h, 'GET', '/api/v1/auth/session', {
+      headers: { cookie, origin: 'https://evil.example' },
+    });
+    expect(evil.status).toBe(403);
+    expect(evil.body['detail']).toBe('ORIGIN_NOT_ALLOWED');
+    // a garbage cookie is signed-out, not an error
+    expect(
+      (
+        await call(h, 'GET', '/api/v1/auth/session', {
+          headers: { cookie: '__Host-prom_rt=nope', origin: appOrigin },
+        })
+      ).body,
+    ).toEqual({ signed_in: false });
+    // refresh semantics are unchanged: the cookie still refreshes ONCE; the spent token then probes false, and the probe does not revoke the family that a reuse would
+    const rotated = await call(h, 'POST', '/api/v1/auth/refresh', { headers: { cookie, origin: appOrigin } });
+    expect(rotated.status).toBe(200);
+    const next = /^__Host-prom_rt=([^;]+)/.exec(rotated.headers.get('set-cookie') ?? '')?.[1] ?? '';
+    expect(
+      (await call(h, 'GET', '/api/v1/auth/session', { headers: { cookie, origin: appOrigin } })).body,
+    ).toEqual({ signed_in: false });
+    expect(
+      (
+        await call(h, 'GET', '/api/v1/auth/session', {
+          headers: { cookie: `__Host-prom_rt=${next}`, origin: appOrigin },
+        })
+      ).body,
+    ).toEqual({ signed_in: true });
   });
 });

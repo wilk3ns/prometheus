@@ -2,3 +2,5 @@
 *.pdf binary
 *.png binary
 *.jpg binary
+# Brand files vendored byte for byte from the vault pin (pnpm tokens:check): git never rewrites their line endings
+packages/ui-tokens/src/vendor/** -text

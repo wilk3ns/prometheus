@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { SoftAuthenticator } from '@prometheus/infra-adapters/testing';
 import { ADMIN_ROLES, type AdminRole } from '@prometheus/contracts';
 import { check, expectStatus, run, sleep, type Reply } from './smoke-kit.js';
-import { OPS_ADMIN_CLI, OPS_ORIGIN, opsAdminCliEnv, opsApi } from './smoke-ops.js';
+import { OPS_ADMIN_CLI, OPS_ORIGIN, opsAdminCliEnv, opsApi, opsSessionOf } from './smoke-ops.js';
 
 type CreationOptions = Parameters<SoftAuthenticator['register']>[0];
 type RequestOptions = Parameters<SoftAuthenticator['assert']>[0];
@@ -68,7 +68,7 @@ export async function loginAdmins(admins: ReadonlyMap<AdminRole, SmokeAdmin>): P
       200,
       'login',
     );
-    admin.token = String(verify.body['access_token']);
+    admin.token = opsSessionOf(verify.headers);
   }
 }
 

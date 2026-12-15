@@ -2,6 +2,7 @@ export { type BlobStorePort, type PutOutcome, blobRef } from './blob-store.js';
 export { type SecretsPort, SecretNotFoundError } from './secrets.js';
 export { type CachePort } from './cache.js';
 export { type CounterPort } from './counter.js';
+export { type ServerEventPort } from './server-events.js';
 export {
   type HopRefusal,
   type SniffedBodyKind,
@@ -23,6 +24,7 @@ export {
   type VoiceAgentProfileName,
   type VoiceCallVariant,
   type VoiceAgentPolicy,
+  type VoiceRegionName,
   type MintRequest,
   type MintedConversation,
   type ConversationFacts,
@@ -46,6 +48,8 @@ export {
   PaymentProviderError,
   PaymentRejectedError,
   PaymentStateChangedError,
+  PaymentIdempotencyMismatchError,
+  PaymentRefusedError,
   PaymentUnexpectedStateError,
 } from './payment.js';
 export { type EdgeContextPort, type EdgeContext } from './edge-context.js';

@@ -1,3 +1,4 @@
+import { KyselyPricingAdmin } from '../../src/modules/commerce/index.js';
 import { execFileSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
@@ -15,27 +16,32 @@ import {
   composeIntelligence,
   composeMoneyOps,
   composeResolutionOps,
+  directorySearchKeys,
 } from '../../src/composition/ops-api.js';
 import { FieldDigester } from '../../src/modules/compliance/index.js';
+import { IdentityCrypto, canonicalEmail } from '../../src/modules/identity/index.js';
 import { buildOpsApp, type BuiltOpsApp } from '../../src/http/ops-app.js';
 import {
   EnrollmentService,
   Es256OpsSessionTokens,
   KyselyAdminStore,
   KyselyCrawlerAdminReader,
+  KyselyDirectoryReader,
   KyselyEconomicsReader,
   KyselyStudioReader,
   KyselyTicketStore,
   KyselyCuratorInbox,
   KyselyFlagStore,
   KyselyProvisioningStore,
+  OPS_SESSION_COOKIE,
   KyselyRolePermissionStore,
   type SecurityEvent,
 } from '../../src/modules/admin/index.js';
 import { KyselyRefundApprover, ObligationWriter } from '../../src/modules/commerce/index.js';
 import type { PaymentPort, VaultBlobStorePort } from '@prometheus/infra-ports';
 import { HmacRecipientHasher, KyselyThreadTakeover } from '../../src/modules/msg/index.js';
-import { KyselyBreakerClear } from '../../src/modules/econ/index.js';
+import { KyselyBreakerClear, KyselyChannelSpend } from '../../src/modules/econ/index.js';
+import { KyselyExperimentAdmin } from '../../src/modules/tel/index.js';
 import { TicketIncidentSink } from '../../src/modules/ops/index.js';
 
 const REPO = fileURLToPath(new URL('../../../../', import.meta.url));
@@ -48,6 +54,18 @@ function secret(name: string, fallback: string): string {
   const file = join(process.env['SECRETS_DIR'] ?? `${REPO}.secrets`, name);
   return existsSync(file) ? readFileSync(file, 'utf8').trim() : fallback;
 }
+
+/** The e-mail pepper of the harness's directory search: the local secret when the file exists (the identity module's own), else a fixed one. */
+const IT_EMAIL_PEPPER = secret('identity_email_pepper', 'it-email-pepper-'.repeat(3));
+const itSearchKeys = directorySearchKeys({ emailPepper: IT_EMAIL_PEPPER, auditKey: 'it-ip-key' });
+/** The identity module's own crypto (the object `AuthService` writes `email_canonical_hmac` with): the fixtures seed through it, so a drift of the directory search from the identity derivation turns the lookups red. */
+const itIdentityCrypto = new IdentityCrypto({
+  email: IT_EMAIL_PEPPER,
+  anchor: 'it-anchor-pepper-'.repeat(2),
+  ip: 'it-ip-pepper-'.repeat(3),
+});
+/** `identity.applicant.email_canonical_hmac` of an e-mail exactly as the identity module writes it. */
+export const itEmailHmac = (email: string): string => itIdentityCrypto.emailHmac(canonicalEmail(email));
 
 export const allowAllLimiter: RateLimitPort = {
   hit: () => Promise.resolve({ allowed: true, retryAfterSeconds: 0 }),
@@ -75,12 +93,22 @@ export interface OpsApiIt {
   readonly foreignTokens: Es256OpsSessionTokens;
   /** Every security event the ops-api recorded (zero PII: a kind and a reason enum). */
   readonly events: SecurityEvent[];
+  /** The funnel events an operator's action told the analytics engine, after its commit (the harness records them instead of writing a stream). */
+  readonly emitted: { readonly applicantId: string; readonly name: string }[];
   admin(role: AdminRole, auth?: SoftAuthenticator): Promise<TestAdmin>;
   login(admin: TestAdmin): Promise<string>;
   request(
     method: string,
     path: string,
-    init?: { token?: string; body?: unknown; ip?: string },
+    init?: {
+      token?: string;
+      body?: unknown;
+      ip?: string;
+      /** The `Origin` header of a non-GET request: the ops origin by default (a browser always sends it); `null` sends none. */
+      origin?: string | null;
+      /** A Bearer header: since ADR-S-T7-08 the ops-api reads no such transport (a control sends one and expects a 401). */
+      bearer?: string;
+    },
   ): Promise<{ status: number; body: Record<string, unknown>; headers: Headers }>;
   stepUpOptions(
     token: string,
@@ -141,6 +169,7 @@ export async function openOpsApiIt(
   const verifier = new SimpleWebAuthnVerifier();
   const store = new KyselyAdminStore(db);
   const events: SecurityEvent[] = [];
+  const emitted: { applicantId: string; name: string }[] = [];
   const incidents = new TicketIncidentSink(db, ids);
   const built = buildOpsApp({
     store,
@@ -156,10 +185,14 @@ export async function openOpsApiIt(
     breakers: new KyselyBreakerClear(),
     curatorInbox: new KyselyCuratorInbox(),
     crawler: new KyselyCrawlerAdminReader(db),
+    directory: new KyselyDirectoryReader(),
     economics: new KyselyEconomicsReader(),
+    growth: { experiments: new KyselyExperimentAdmin(), channelSpend: new KyselyChannelSpend() },
+    pricing: new KyselyPricingAdmin(),
     tickets: new KyselyTicketStore(),
     studio: new KyselyStudioReader(),
     intelligence: composeIntelligence(),
+    serverEvents: { emit: (applicantId, name) => void emitted.push({ applicantId, name }) },
     ...composeResolutionOps({
       db,
       ids,
@@ -181,6 +214,7 @@ export async function openOpsApiIt(
     rpId: RP_ID,
     origin: ORIGIN,
     ipHmac: auditIpHmac('it-ip-key'),
+    directorySearch: itSearchKeys,
     clientIpHeader: 'cf-connecting-ip',
   });
   const enrollment = new EnrollmentService({
@@ -199,7 +233,9 @@ export async function openOpsApiIt(
         headers: {
           'content-type': 'application/json',
           'cf-connecting-ip': init.ip ?? '203.0.113.7',
-          ...(init.token === undefined ? {} : { authorization: `Bearer ${init.token}` }),
+          ...(init.token === undefined ? {} : { cookie: `${OPS_SESSION_COOKIE}=${init.token}` }),
+          ...(init.bearer === undefined ? {} : { authorization: `Bearer ${init.bearer}` }),
+          ...(method === 'GET' || init.origin === null ? {} : { origin: init.origin ?? ORIGIN }),
         },
         ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
       }),
@@ -220,6 +256,7 @@ export async function openOpsApiIt(
     store,
     foreignTokens,
     events,
+    emitted,
     request,
     async admin(role, auth = new SoftAuthenticator()) {
       const email = `${role.toLowerCase()}-${randomUUID().slice(0, 8)}@it.example.eu`;
@@ -240,7 +277,7 @@ export async function openOpsApiIt(
       });
       if (verify.status !== 200)
         throw new Error(`login refused: ${verify.status} ${JSON.stringify(verify.body)}`);
-      return String(verify.body['access_token']);
+      return sessionTokenOf(verify.headers);
     },
     async stepUpOptions(token, actionType, payload) {
       const res = await request('POST', '/api/v1/admin/step-up/options', {
@@ -257,6 +294,13 @@ export async function openOpsApiIt(
       await provisioning.destroy();
     },
   };
+}
+
+/** The value of the `__Host-ops_session` cookie a response sets (the helper's "token"); throws when the response sets none or sets it unsafely. */
+export function sessionTokenOf(headers: Headers): string {
+  const line = headers.getSetCookie().find((c) => c.startsWith(`${OPS_SESSION_COOKIE}=`));
+  if (line === undefined) throw new Error('the response set no ops session cookie');
+  return line.slice(OPS_SESSION_COOKIE.length + 1).split(';')[0] ?? '';
 }
 
 export const sha256 = (data: string | Buffer): string => createHash('sha256').update(data).digest('hex');

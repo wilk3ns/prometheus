@@ -18,7 +18,7 @@ const UUID2 = '5f1d0f1e-3b7d-4c52-8f5c-2a0d1c9b7e11';
  */
 describe('[T6-M-C3][P3] economics step-up payloads', () => {
   const refund = STEP_UP_ACTIONS.MANUAL_REFUND_REQUEST.payload;
-  const base = { request_id: UUID, order_id: UUID2, amount_eur_cents: 5000, reason_code: 'GOODWILL' };
+  const base = { request_id: UUID, order_id: UUID2, amount_eur_cents: 5000, reason_code: 'GOODWILL_DELAY' };
 
   it('a manual refund is a whole positive amount up to the ceiling, with a reason from the closed set', () => {
     expect(refund.safeParse(base).success).toBe(true);

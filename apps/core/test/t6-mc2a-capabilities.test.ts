@@ -15,7 +15,7 @@ import {
 
 /**
  * [T6 M-C2a][architect RBAC-CONFIGURABLE revision 2 sections R and 4][guardrails: docs/08 5-tier RBAC matrix, founder locks L1-L9] the pure half of the
- * founder-adjustable permission table: the catalogue (45 capabilities with the docs/08 seed and the ceilings), the locks as data, the preflight of an edit
+ * founder-adjustable permission table: the catalogue (51 capabilities with the docs/08 seed and the ceilings), the locks as data, the preflight of an edit
  * and the self-approval rule of a staff manual refund (docs/08 L57).
  */
 const rowsOf = (): CapabilityRow[] =>
@@ -27,13 +27,13 @@ const rowsOf = (): CapabilityRow[] =>
   }));
 
 describe('[T6-M-C2a][RBAC] the capability catalogue', () => {
-  it('has 45 capabilities: 27 step-up actions and 18 route groups, unique, sorted by key', () => {
-    expect(CAPABILITY_CATALOGUE).toHaveLength(45);
-    expect(CAPABILITY_CATALOGUE.filter((c) => c.kind === 'STEP_UP_ACTION')).toHaveLength(27);
-    expect(CAPABILITY_CATALOGUE.filter((c) => c.kind === 'ROUTE')).toHaveLength(18);
-    expect(ROUTE_CAPABILITIES).toHaveLength(18);
+  it('has 51 capabilities: 29 step-up actions and 22 route groups (T7 M-0.2 added EXPERIMENT_WORK and CHANNEL_SPEND_WORK, T7 M-P the price lists), unique, sorted by key', () => {
+    expect(CAPABILITY_CATALOGUE).toHaveLength(51);
+    expect(CAPABILITY_CATALOGUE.filter((c) => c.kind === 'STEP_UP_ACTION')).toHaveLength(29);
+    expect(CAPABILITY_CATALOGUE.filter((c) => c.kind === 'ROUTE')).toHaveLength(22);
+    expect(ROUTE_CAPABILITIES).toHaveLength(22);
     const keys = CAPABILITY_CATALOGUE.map((c) => c.key);
-    expect(new Set(keys).size).toBe(45);
+    expect(new Set(keys).size).toBe(51);
     expect(keys).toEqual([...keys].sort());
   });
 
@@ -171,16 +171,20 @@ describe('[T6-M-C2a][RBAC] the preflight of a founder edit (the database enforce
 });
 
 describe('[T6-M-C2a][RBAC][docs/08 L57] a staff manual refund: who may approve their own request', () => {
-  const base = { isSuperAdmin: false, holdsRefundApprove: true, amountCents: 10_000, capCents: 10_000 };
-  it('SUPER_ADMIN always; another role only with the capability and within its cap; over the cap and no capability are different answers', () => {
-    expect(selfApproval({ ...base, isSuperAdmin: true, holdsRefundApprove: false, capCents: 0 })).toBe(
-      'SELF',
-    );
+  const base = {
+    role: 'OPS_MANAGER',
+    holdsRefundApprove: true,
+    amountCents: 10_000,
+    personalCapCents: 10_000 as number | null,
+    priorSelfApprovedCents: 0,
+  };
+  it('a role decides itself only with the capability and within LEAST(personal cap, role ceiling); over the cap and no capability are different answers', () => {
     expect(selfApproval(base)).toBe('SELF');
     expect(selfApproval({ ...base, amountCents: 10_001 })).toBe('CAP_EXCEEDED');
     expect(selfApproval({ ...base, holdsRefundApprove: false })).toBe('ROLE_REQUEST_ONLY');
     expect(selfApproval({ ...base, holdsRefundApprove: false, amountCents: 1 })).toBe('ROLE_REQUEST_ONLY');
-    expect(selfApproval({ ...base, capCents: 0, amountCents: 1 })).toBe('CAP_EXCEEDED');
+    expect(selfApproval({ ...base, personalCapCents: 0, amountCents: 1 })).toBe('CAP_EXCEEDED');
+    expect(selfApproval({ ...base, personalCapCents: null, amountCents: 1 })).toBe('CAP_EXCEEDED');
   });
 });
 

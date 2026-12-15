@@ -1,14 +1,19 @@
 import { Hono } from 'hono';
-import type { RateLimitPort, WebAuthnVerifierPort } from '@prometheus/infra-ports';
+import type { RateLimitPort, ServerEventPort, WebAuthnVerifierPort } from '@prometheus/infra-ports';
 import type { IdGen } from '@prometheus/kernel';
 import {
   AdminActionRunner,
   AdminAuthService,
   Applicant360Service,
+  ApplicantDirectoryService,
+  type DirectorySearchKeys,
   ApplicantMessageService,
   ApplicationOpsService,
   BreakGlassService,
   BreakerClearService,
+  ChannelSpendService,
+  ExperimentService,
+  PricingAdminService,
   DocumentBreakGlassService,
   DocumentOverrideService,
   ProfileCorrectionService,
@@ -33,7 +38,11 @@ import {
   type BreakGlassPort,
   type ResolutionPorts,
   type BreakerClearPort,
+  type ChannelSpendPort,
+  type ExperimentAdminPort,
+  type PricingAdminPort,
   type CrawlerAdminReadPort,
+  type DirectoryReadPort,
   type EconomicsReadPort,
   type CrawlerPolicyEnv,
   type CuratorInboxPort,
@@ -69,6 +78,8 @@ export interface OpsAppDeps {
   readonly breakers: BreakerClearPort;
   readonly curatorInbox: CuratorInboxPort;
   readonly crawler: CrawlerAdminReadPort;
+  /** The student / promo / settlement directories (ENG-T7 M-0.2b). */
+  readonly directory: DirectoryReadPort;
   readonly economics: EconomicsReadPort;
   /** M1: the inbox's read and work sides over `ops.discrepancy_ticket`. */
   readonly tickets: TicketReadPort & TicketWorkPort;
@@ -78,16 +89,24 @@ export interface OpsAppDeps {
   readonly money: MoneyOpsPorts;
   /** M3: the student 360 view, the document override, the profile correction, staff messages and the application actions, implemented by the owning modules. */
   readonly resolution: ResolutionPorts;
+  /** M8 zone 5 / M6: the safe-slot experiments (owned by `tel`) and the channel spend (owned by `econ`). */
+  readonly growth: { readonly experiments: ExperimentAdminPort; readonly channelSpend: ChannelSpendPort };
+  /** M6: the price lists (ADR-S-T7-23), implemented by the commerce module that owns `commerce.price_set`. */
+  readonly pricing: PricingAdminPort;
   /** M3: the break-glass grants (`ops.break_glass_grant`, owned by the admin plane). */
   readonly grants: BreakGlassPort;
   /** M7 / M8: the Looking Glass and the Observatory readers (K5 and FULL) and the loop actions on a feedback event. */
   readonly intelligence: IntelligencePorts;
+  /** The funnel's server-authoritative steps an operator's action makes true (`portal_submitted` on a recorded submission), told after the commit. */
+  readonly serverEvents: ServerEventPort;
   /** `publicBaseDomain` and the local fixture hosts: the COMM-ARCH-T6-OPTION-B host policy reads both. */
   readonly crawlerPolicy: CrawlerPolicyEnv;
   readonly events: SecurityEventSink;
   readonly rpId: string;
   readonly origin: string;
   readonly ipHmac: (ip: string | undefined) => string;
+  /** The keys of the applicant directory search (exact e-mail by HMAC, keyed query digest in the audit row). */
+  readonly directorySearch: DirectorySearchKeys;
   readonly clientIpHeader: string | undefined;
 }
 
@@ -131,7 +150,8 @@ export function buildOpsApp(deps: OpsAppDeps): BuiltOpsApp {
   });
   const routes = registerAdminRoutes({
     app,
-    authenticate: (authorization) => auth.authenticate(authorization),
+    authenticate: (sessionToken) => auth.authenticate(sessionToken),
+    origin: deps.origin,
     runner: actions,
     events: deps.events,
     grants: deps.grants,
@@ -146,6 +166,11 @@ export function buildOpsApp(deps: OpsAppDeps): BuiltOpsApp {
       wiki,
       crawler: deps.crawler,
       economics: deps.economics,
+      directory: deps.directory,
+      applicantDirectory: new ApplicantDirectoryService(deps.directory, deps.directorySearch),
+      experiments: new ExperimentService(deps.growth.experiments),
+      channelSpend: new ChannelSpendService(deps.growth.channelSpend, () => new Date()),
+      pricing: new PricingAdminService(deps.pricing),
       inbox: new InboxService(deps.tickets, deps.tickets),
       studio: deps.studio,
       portals: deps.studio,
@@ -154,7 +179,7 @@ export function buildOpsApp(deps: OpsAppDeps): BuiltOpsApp {
       promos: new PromoMintService(deps.money.promos),
       orderOps: new OrderOpsService(deps.money.orders, deps.money.mail),
       settlements: new SettlementResolveService(deps.money.settlements),
-      applicant360: new Applicant360Service(deps.resolution.view),
+      applicant360: new Applicant360Service(deps.resolution.view, () => new Date()),
       breakGlass: new BreakGlassService(deps.grants, deps.ids),
       documentView: new DocumentBreakGlassService(
         deps.resolution.documents,
@@ -164,7 +189,11 @@ export function buildOpsApp(deps: OpsAppDeps): BuiltOpsApp {
       documentOverride: new DocumentOverrideService(deps.resolution.documents),
       profileCorrection: new ProfileCorrectionService(deps.resolution.profiles),
       applicantMessages: new ApplicantMessageService(deps.resolution.messages),
-      applicationOps: new ApplicationOpsService(deps.resolution.applications, deps.resolution.disputes),
+      applicationOps: new ApplicationOpsService(
+        deps.resolution.applications,
+        deps.resolution.disputes,
+        deps.serverEvents,
+      ),
       lookingGlass: new LookingGlassService(
         deps.intelligence.lookingGlassK5,
         deps.intelligence.lookingGlassFull,

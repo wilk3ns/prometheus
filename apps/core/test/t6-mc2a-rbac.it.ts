@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { ADMIN_ROLES, type AdminRole } from '@prometheus/contracts';
+import { ADMIN_ROLES, manualRefundSelfApproveCeilingCents, type AdminRole } from '@prometheus/contracts';
 import { connectAs, pgErrorCode, toKysely, type Database } from '@prometheus/db';
 import { adminSql, itConnection } from '@prometheus/db/testing';
 import { payloadSha256, sha256Hex } from '@prometheus/kernel';
@@ -71,7 +71,7 @@ describe('[T6-M-C2a][RBAC] the permission table, its locks and what rides on it'
       `INSERT INTO commerce."order" (id, order_ref, season_code, catalog_used, priced_inputs_json, priced_sha256, status, tax_jurisdiction,
           az_vat_regime, list_subtotal_eur_cents, gross_eur_cents, net_eur_cents, payment_window_expires_at, provider_payment_intent_id)
        VALUES ('${id}', 'PRM-2026-' || upper(substr(md5('${id}'), 1, 10)), 'S2026', 'OPTION_C_VAT_INCLUSIVE', '{}'::jsonb, repeat('a', 64),
-               'PENDING_PAYMENT', 'AZ', 'POST_STS_INCLUSIVE', 10000, 10000, 10000, now() + interval '1 hour',
+               'PENDING_PAYMENT', 'AZ', 'POST_STS_INCLUSIVE', 200000, 200000, 200000, now() + interval '1 hour',
                ${paymentIntentId === undefined ? 'NULL' : `'${paymentIntentId}'`})`,
     );
     return id;
@@ -79,9 +79,9 @@ describe('[T6-M-C2a][RBAC] the permission table, its locks and what rides on it'
 
   // ---- seed equality (IT 2) --------------------------------------------------------------------------------------------------
 
-  it('[IT 2] the database seed IS the code catalogue (45 rows: kind, default roles, ceiling) and on a fresh table roles = default_roles; version 1 means "never edited"', async () => {
+  it('[IT 2] the database seed IS the code catalogue (51 rows: kind, default roles, ceiling) and on a fresh table roles = default_roles; version 1 means "never edited"', async () => {
     expect(catalogueDrift(await it$.store.readCapabilityRows())).toEqual([]);
-    expect(adminSql('SELECT count(*) FROM ops.role_permission')).toBe('45');
+    expect(adminSql('SELECT count(*) FROM ops.role_permission')).toBe('51');
     expect(adminSql('SELECT count(*) FROM ops.role_permission WHERE roles <> default_roles')).toBe('0');
     // FAILING CONTROL: a catalogue that drifted names the capability (and the service would not start)
     const rows = (await it$.store.readCapabilityRows()).map((r) =>
@@ -246,7 +246,7 @@ describe('[T6-M-C2a][RBAC] the permission table, its locks and what rides on it'
           "INSERT INTO ops.role_permission (capability, kind, roles, default_roles, ceiling) VALUES ('EXPORT_RAW', 'ROUTE', '{SUPER_ADMIN}', '{SUPER_ADMIN}', '{SUPER_ADMIN}')",
         ),
       ).toThrow(/chk_rp_capability/);
-      expect(adminSql('SELECT count(*) FROM ops.role_permission')).toBe('45');
+      expect(adminSql('SELECT count(*) FROM ops.role_permission')).toBe('51');
     });
 
     it('the ops-api login can read the table and the history and cannot write either; a reset by a non-SUPER_ADMIN role is refused; a reset that changes nothing writes no history', async () => {
@@ -259,7 +259,7 @@ describe('[T6-M-C2a][RBAC] the permission table, its locks and what rides on it'
           (await sql<{ n: string }>`SELECT count(*) AS n FROM ops.role_permission`.execute(it$.db)).rows[0]
             ?.n,
         ),
-      ).toBe(45);
+      ).toBe(51);
       const before = adminSql('SELECT count(*) FROM ops.role_permission_change');
       // a reset on defaults (the epoch is the sum of the versions): nothing to restore, so no row
       const epoch = Number(adminSql('SELECT sum(version) FROM ops.role_permission'));
@@ -886,11 +886,11 @@ describe('[T6-M-C2a][H-2] api_self_approve_manual_refund', () => {
       `INSERT INTO commerce."order" (id, order_ref, season_code, catalog_used, priced_inputs_json, priced_sha256, status, tax_jurisdiction,
           az_vat_regime, list_subtotal_eur_cents, gross_eur_cents, net_eur_cents, payment_window_expires_at, provider_payment_intent_id)
        VALUES ('${id}', 'PRM-2026-' || upper(substr(md5('${id}'), 1, 10)), 'S2026', 'OPTION_C_VAT_INCLUSIVE', '{}'::jsonb, repeat('a', 64),
-               'PENDING_PAYMENT', 'AZ', 'POST_STS_INCLUSIVE', 10000, 10000, 10000, now() + interval '1 hour', '${pi}')`,
+               'PENDING_PAYMENT', 'AZ', 'POST_STS_INCLUSIVE', 200000, 200000, 200000, now() + interval '1 hour', '${pi}')`,
     );
     return id;
   };
-  const payloadOf = (requestId: string, orderId: string, cents: number, reason = 'GOODWILL') => ({
+  const payloadOf = (requestId: string, orderId: string, cents: number, reason = 'GOODWILL_DELAY') => ({
     amount_eur_cents: cents,
     order_id: orderId,
     reason_code: reason,
@@ -906,7 +906,12 @@ describe('[T6-M-C2a][H-2] api_self_approve_manual_refund', () => {
     const pi = `pi_it_${randomUUID().replaceAll('-', '')}`;
     const orderId = over.stored?.orderId ?? orderWith(pi);
     const requestId = over.stored?.requestId ?? randomUUID();
-    const stored = await storeStepUp(it$, who, 'MANUAL_REFUND_REQUEST', payloadOf(requestId, orderId, cents));
+    const stored = await storeStepUp(
+      it$,
+      who,
+      'MANUAL_REFUND_REQUEST',
+      payloadOf(requestId, orderId, cents, over.reason),
+    );
     try {
       await it$.store.atomically(async (tx) => {
         const { consumeIn } = await import('./support/step-up-it.js');
@@ -915,16 +920,16 @@ describe('[T6-M-C2a][H-2] api_self_approve_manual_refund', () => {
         const trx = toKysely(tx.scope);
         const category = over.category ?? 'OPS_MANUAL';
         const group = category === 'PAYMENT_INTEGRITY' ? `pi:${pi}` : `ops:${requestId}`;
-        await sql`INSERT INTO commerce.refund_approval_request (id, group_key, category, order_id, amount_eur_cents)
-                  VALUES (${requestId}::uuid, ${group}, ${category}, ${orderId}::uuid, ${category === 'PAYMENT_INTEGRITY' ? null : cents})`.execute(
+        await sql`INSERT INTO commerce.refund_approval_request (id, group_key, category, order_id, amount_eur_cents, created_by_admin_id)
+                  VALUES (${requestId}::uuid, ${group}, ${category}, ${orderId}::uuid, ${category === 'PAYMENT_INTEGRITY' ? null : cents}, ${category === 'PAYMENT_INTEGRITY' ? null : who.id}::uuid)`.execute(
           trx,
         );
         await sql`INSERT INTO commerce.settlement_obligation (id, dedupe_key, kind, order_id, payment_intent_id, amount_eur_cents, reason_code, status, refund_approval_request_id)
                   VALUES (${randomUUID()}::uuid, ${`refund:h2:${requestId}`}, ${category === 'PAYMENT_INTEGRITY' ? 'FULL_REFUND' : 'PARTIAL_REFUND'}, ${orderId}::uuid, ${pi},
-                          ${category === 'PAYMENT_INTEGRITY' ? null : cents}, 'TEST', 'AWAITING_APPROVAL', ${requestId}::uuid)`.execute(
+                          ${category === 'PAYMENT_INTEGRITY' ? null : cents}, ${category === 'PAYMENT_INTEGRITY' ? 'TEST' : 'GOODWILL_DELAY'}, 'AWAITING_APPROVAL', ${requestId}::uuid)`.execute(
           trx,
         );
-        await sql`SELECT * FROM commerce.api_self_approve_manual_refund(${requestId}::uuid, ${who.id}::uuid, ${stored.sha}::bpchar, ${over.reason ?? 'GOODWILL'})`.execute(
+        await sql`SELECT * FROM commerce.api_self_approve_manual_refund(${requestId}::uuid, ${who.id}::uuid, ${stored.sha}::bpchar, ${over.reason ?? 'GOODWILL_DELAY'})`.execute(
           trx,
         );
       });
@@ -943,8 +948,8 @@ describe('[T6-M-C2a][H-2] api_self_approve_manual_refund', () => {
       `SELECT coalesce((SELECT status FROM commerce.refund_approval_request WHERE id = '${id}'), 'NONE')`,
     );
 
-  it('SUPER_ADMIN approves its own request whatever the amount; the request is APPROVED in the same transaction and the leg is released', async () => {
-    const out = await selfApprove(founder, 900_000);
+  it('[U-7] SUPER_ADMIN approves its own request up to its EUR 500 ceiling and no further: the request is APPROVED in the same transaction and the leg is released; one cent over queues (CONTROL: the T6 rule was "whatever the amount")', async () => {
+    const out = await selfApprove(founder, 50_000);
     expect(out.ok).toBe(true);
     expect(
       adminSql(
@@ -956,15 +961,48 @@ describe('[T6-M-C2a][H-2] api_self_approve_manual_refund', () => {
         `SELECT status FROM commerce.settlement_obligation WHERE refund_approval_request_id = '${out.requestId}'`,
       ),
     ).toBe('PENDING');
-  });
-
-  it('OPS_MANAGER within its cap approves; one cent over, a NULL cap, STUDENT_SUPPORT (no REFUND_APPROVE) and a FINANCE_ANALYST without the grant all QUEUE: the whole transaction is refused and no request is left behind', async () => {
-    const ops = await it$.admin('OPS_MANAGER');
-    adminSql(`UPDATE ops.admin_user SET refund_cap_eur_cents = 20000 WHERE id = '${ops.id}'`);
-    expect((await selfApprove(ops, 20_000)).ok).toBe(true);
-    const over = await selfApprove(ops, 20_001);
+    const over = await selfApprove(founder, 50_001);
     expect(over).toMatchObject({ ok: false, code: '42501', message: 'REFUND_APPROVAL_CAP_EXCEEDED' });
     expect(status(over.requestId)).toBe('NONE');
+    // a personal cap below the ceiling binds first (LEAST), and an above-ceiling personal cap never lifts the ceiling
+    adminSql(`UPDATE ops.admin_user SET refund_cap_eur_cents = 30000 WHERE id = '${founder.id}'`);
+    try {
+      expect((await selfApprove(founder, 30_000)).ok).toBe(true);
+      expect(await selfApprove(founder, 30_001)).toMatchObject({
+        ok: false,
+        message: 'REFUND_APPROVAL_CAP_EXCEEDED',
+      });
+      adminSql(`UPDATE ops.admin_user SET refund_cap_eur_cents = 1000000 WHERE id = '${founder.id}'`);
+      expect(await selfApprove(founder, 50_001)).toMatchObject({
+        ok: false,
+        message: 'REFUND_APPROVAL_CAP_EXCEEDED',
+      });
+    } finally {
+      adminSql(`UPDATE ops.admin_user SET refund_cap_eur_cents = NULL WHERE id = '${founder.id}'`);
+    }
+    // the order ceiling is a separate trigger: EUR 1,000 cumulative on one order, whoever approves
+    expect(
+      adminSql(
+        "SELECT commerce.manual_refund_self_approve_ceiling('OPS_MANAGER') || ',' || commerce.manual_refund_self_approve_ceiling('SUPER_ADMIN') || ',' || commerce.manual_refund_self_approve_ceiling('FINANCE_ANALYST')",
+      ),
+    ).toBe(
+      ['OPS_MANAGER', 'SUPER_ADMIN', 'FINANCE_ANALYST'].map(manualRefundSelfApproveCeilingCents).join(','),
+    ); // the SQL statement of the ceilings and the contract's are one set of numbers
+  });
+
+  it('[U-7] OPS_MANAGER approves within LEAST(personal cap, EUR 150) (a EUR 200 personal cap does not lift the ceiling); one cent over, a NULL cap, STUDENT_SUPPORT (no REFUND_APPROVE) and a FINANCE_ANALYST without the grant all QUEUE: the whole transaction is refused and no request is left behind', async () => {
+    const ops = await it$.admin('OPS_MANAGER');
+    adminSql(`UPDATE ops.admin_user SET refund_cap_eur_cents = 20000 WHERE id = '${ops.id}'`);
+    expect((await selfApprove(ops, 15_000)).ok).toBe(true);
+    const over = await selfApprove(ops, 15_001);
+    expect(over).toMatchObject({ ok: false, code: '42501', message: 'REFUND_APPROVAL_CAP_EXCEEDED' });
+    expect(status(over.requestId)).toBe('NONE');
+    adminSql(`UPDATE ops.admin_user SET refund_cap_eur_cents = 10000 WHERE id = '${ops.id}'`);
+    expect((await selfApprove(ops, 10_000)).ok).toBe(true);
+    expect(await selfApprove(ops, 10_001)).toMatchObject({
+      ok: false,
+      message: 'REFUND_APPROVAL_CAP_EXCEEDED',
+    });
     const none = await it$.admin('OPS_MANAGER');
     expect(await selfApprove(none, 100)).toMatchObject({
       ok: false,
@@ -980,7 +1018,7 @@ describe('[T6-M-C2a][H-2] api_self_approve_manual_refund', () => {
     const finance = await it$.admin('FINANCE_ANALYST');
     adminSql(`UPDATE ops.admin_user SET refund_cap_eur_cents = 1000000 WHERE id = '${finance.id}'`);
     expect(await selfApprove(finance, 100)).toMatchObject({ ok: false, code: '42501' }); // no MANUAL_REFUND_REQUEST capability: refused at the consumption
-    // a founder grant of REFUND_APPROVE to a role that may request lets it self-approve within its cap, and nothing more
+    // a founder grant of REFUND_APPROVE to a role that may request does NOT let it self-approve: its self-approval ceiling is EUR 0
     await setRolePermission(
       it$,
       founder,
@@ -989,14 +1027,128 @@ describe('[T6-M-C2a][H-2] api_self_approve_manual_refund', () => {
       'support may approve small refunds',
     );
     try {
-      expect((await selfApprove(support, 100)).ok).toBe(true);
-      expect(await selfApprove(support, 2_000_000)).toMatchObject({
+      expect(await selfApprove(support, 100)).toMatchObject({
         ok: false,
         message: 'REFUND_APPROVAL_CAP_EXCEEDED',
       });
     } finally {
       restoreRolePermissions(founder.id);
     }
+  });
+
+  it('[U-7] the six reason codes are the only ones api_self_approve_manual_refund accepts, and the leg of a staff request carries one of them (each interim T6 code is refused at both)', async () => {
+    for (const reason of [
+      'GOODWILL_DELAY',
+      'DUPLICATE_CHARGE',
+      'TECH_FAILURE_VOICE_OR_VAULT',
+      'WIKI_ERROR_POST_PAY',
+      'OPS_ESCALATION_APPROVED',
+      'LEGAL_WITHDRAWAL',
+    ])
+      expect((await selfApprove(founder, 100, { reason })).ok, reason).toBe(true);
+    for (const old of [
+      'SERVICE_FAILURE',
+      'DUPLICATE_PAYMENT',
+      'POST_PAYMENT_INELIGIBILITY',
+      'GOODWILL',
+      'OTHER_SEE_TICKET',
+    ])
+      expect(await selfApprove(founder, 100, { reason: old }), old).toMatchObject({
+        ok: false,
+        code: '22023',
+        message: 'MANUAL_REFUND_REASON_INVALID',
+      });
+    const pi = `pi_it_${randomUUID().replaceAll('-', '')}`;
+    const orderId = orderWith(pi);
+    const rid = randomUUID();
+    expect(() =>
+      adminSql(
+        `INSERT INTO commerce.refund_approval_request (id, group_key, category, order_id, amount_eur_cents, created_by_admin_id)
+           VALUES ('${rid}', 'ops:${rid}', 'OPS_MANUAL', '${orderId}', 100, '${founder.id}');
+         INSERT INTO commerce.settlement_obligation (id, dedupe_key, kind, order_id, payment_intent_id, amount_eur_cents, reason_code, status, refund_approval_request_id)
+           VALUES (gen_random_uuid(), 'refund:u7:${rid}', 'PARTIAL_REFUND', '${orderId}', '${pi}', 100, 'GOODWILL', 'AWAITING_APPROVAL', '${rid}')`,
+      ),
+    ).toThrow(/MANUAL_REFUND_REASON_INVALID/);
+  });
+
+  it('[U-7] approver <> creator: a queued OPS_MANUAL request is refused to its own creator (REFUND_APPROVER_IS_CREATOR) and approved by another admin; a request without a creator cannot be inserted', async () => {
+    const pi = `pi_it_${randomUUID().replaceAll('-', '')}`;
+    const orderId = orderWith(pi);
+    const seeded = seedRefundObligations(
+      { category: 'OPS_MANUAL', orderId, amountCents: 700, createdByAdminId: founder.id },
+      [{ kind: 'PARTIAL_REFUND', paymentIntentId: pi, amountCents: 700, status: 'AWAITING_APPROVAL' }],
+    );
+    const payload = {
+      request_id: seeded.requestId,
+      group_key: `ops:${seeded.requestId}`,
+      amount_eur_cents: 700,
+    };
+    const stored = await storeStepUp(it$, founder, 'REFUND_APPROVE', payload);
+    const own = await it$.store
+      .atomically(async (tx) => {
+        const { consumeIn } = await import('./support/step-up-it.js');
+        const consumed = await consumeIn(tx, founder, stored);
+        if (!consumed.consumed) throw new Error(consumed.refusal);
+        await sql`SELECT * FROM commerce.approve_refund_request(${seeded.requestId}::uuid, ${founder.id}::uuid, ${stored.sha}::bpchar)`.execute(
+          toKysely(tx.scope),
+        );
+        return 'approved';
+      })
+      .catch((error: unknown) => (error instanceof Error ? error.message : ''));
+    expect(own).toBe('REFUND_APPROVER_IS_CREATOR');
+    expect(status(seeded.requestId)).toBe('PENDING_APPROVAL');
+    // CONTROL: the very same request, created by someone else, is approved by the founder
+    const pi2 = `pi_it_${randomUUID().replaceAll('-', '')}`;
+    const other = seedRefundObligations(
+      { category: 'OPS_MANUAL', orderId: orderWith(pi2), amountCents: 700 },
+      [{ kind: 'PARTIAL_REFUND', paymentIntentId: pi2, amountCents: 700, status: 'AWAITING_APPROVAL' }],
+    );
+    const stored2 = await storeStepUp(it$, founder, 'REFUND_APPROVE', {
+      request_id: other.requestId,
+      group_key: `ops:${other.requestId}`,
+      amount_eur_cents: 700,
+    });
+    await it$.store.atomically(async (tx) => {
+      const { consumeIn } = await import('./support/step-up-it.js');
+      const consumed = await consumeIn(tx, founder, stored2);
+      if (!consumed.consumed) throw new Error(consumed.refusal);
+      await sql`SELECT * FROM commerce.approve_refund_request(${other.requestId}::uuid, ${founder.id}::uuid, ${stored2.sha}::bpchar)`.execute(
+        toKysely(tx.scope),
+      );
+    });
+    expect(status(other.requestId)).toBe('APPROVED');
+    const rid = randomUUID();
+    expect(() =>
+      adminSql(
+        `INSERT INTO commerce.refund_approval_request (id, group_key, category, order_id, amount_eur_cents)
+           VALUES ('${rid}', 'ops:${rid}', 'OPS_MANUAL', '${orderWith(`pi_it_${randomUUID().replaceAll('-', '')}`)}', 100)`,
+      ),
+    ).toThrow(/chk_rar_ops_manual_creator/);
+  });
+
+  it('[U-7] the cumulative staff refunds of one order stay within min(card-paid, EUR 1,000): the insert that would pass it is refused (CONTROL: the same sum split under the ceiling is accepted), and another order is unaffected', () => {
+    const pi = `pi_it_${randomUUID().replaceAll('-', '')}`;
+    const orderId = orderWith(pi); // gross 200000: the EUR 1,000 ceiling binds
+    const insert = (cents: number, order: string): string => {
+      const rid = randomUUID();
+      return `INSERT INTO commerce.refund_approval_request (id, group_key, category, order_id, amount_eur_cents, created_by_admin_id)
+                VALUES ('${rid}', 'ops:${rid}', 'OPS_MANUAL', '${order}', ${cents}, '${founder.id}')`;
+    };
+    adminSql(insert(60_000, orderId));
+    expect(() => adminSql(insert(40_001, orderId))).toThrow(/MANUAL_REFUND_ORDER_CAP_EXCEEDED/);
+    adminSql(insert(40_000, orderId)); // exactly the ceiling
+    expect(() => adminSql(insert(1, orderId))).toThrow(/MANUAL_REFUND_ORDER_CAP_EXCEEDED/);
+    adminSql(insert(100_000, orderWith(`pi_it_${randomUUID().replaceAll('-', '')}`)));
+    // the card-paid amount bounds it too: an order of EUR 100 has at most EUR 100
+    const small = randomUUID();
+    adminSql(
+      `INSERT INTO commerce."order" (id, order_ref, season_code, catalog_used, priced_inputs_json, priced_sha256, status, tax_jurisdiction,
+          az_vat_regime, list_subtotal_eur_cents, gross_eur_cents, net_eur_cents, payment_window_expires_at, provider_payment_intent_id)
+       VALUES ('${small}', 'PRM-2026-' || upper(substr(md5('${small}'), 1, 10)), 'S2026', 'OPTION_C_VAT_INCLUSIVE', '{}'::jsonb, repeat('a', 64),
+               'PENDING_PAYMENT', 'AZ', 'POST_STS_INCLUSIVE', 10000, 10000, 10000, now() + interval '1 hour', 'pi_it_${randomUUID().replaceAll('-', '')}')`,
+    );
+    expect(() => adminSql(insert(10_001, small))).toThrow(/MANUAL_REFUND_ORDER_CAP_EXCEEDED/);
+    adminSql(insert(10_000, small));
   });
 
   it('L5 and the payload binding: a PAYMENT_INTEGRITY request is never self-approvable (MANUAL_REFUND_SELF_APPROVAL_INVALID); a reason code that is not a code is 22023; a payload that names another amount is STEP_UP_MISSING; a request created in an EARLIER transaction cannot be self-approved', async () => {
@@ -1027,7 +1179,7 @@ describe('[T6-M-C2a][H-2] api_self_approve_manual_refund', () => {
         const { consumeIn } = await import('./support/step-up-it.js');
         const consumed = await consumeIn(tx, founder, stored);
         if (!consumed.consumed) throw new Error(consumed.refusal);
-        await sql`SELECT * FROM commerce.api_self_approve_manual_refund(${seeded.requestId}::uuid, ${founder.id}::uuid, ${stored.sha}::bpchar, 'GOODWILL')`.execute(
+        await sql`SELECT * FROM commerce.api_self_approve_manual_refund(${seeded.requestId}::uuid, ${founder.id}::uuid, ${stored.sha}::bpchar, 'GOODWILL_DELAY')`.execute(
           toKysely(tx.scope),
         );
         return 'approved';
@@ -1066,7 +1218,7 @@ describe('[T6-M-C2a][H-2] api_self_approve_manual_refund', () => {
     const stored = await storeStepUp(it$, founder, 'MANUAL_REFUND_REQUEST');
     const out = await it$.store
       .atomically((tx) =>
-        sql`SELECT * FROM commerce.api_self_approve_manual_refund(${randomUUID()}::uuid, ${founder.id}::uuid, ${stored.sha}::bpchar, 'GOODWILL')`.execute(
+        sql`SELECT * FROM commerce.api_self_approve_manual_refund(${randomUUID()}::uuid, ${founder.id}::uuid, ${stored.sha}::bpchar, 'GOODWILL_DELAY')`.execute(
           toKysely(tx.scope),
         ),
       )

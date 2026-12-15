@@ -25,6 +25,7 @@
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { copySha256, copyText, renderCopy } from '@prometheus/copy';
+import { submitConfirmation } from '../../apps/core/test/support/submit-confirmation.js';
 import { ownCounselorCalls } from '../../apps/core/test/support/counselor-keys.js';
 import { signSvix } from '../../apps/core/src/modules/msg/domain/svix.js';
 import { makeCanaryApplicant, scanDbosCore } from '../../packages/db/test/dbos-canary.js';
@@ -79,7 +80,14 @@ import { SoftAuthenticator } from '@prometheus/infra-adapters/testing';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { OPS_ADMIN_CLI, OPS_ORIGIN, OpsApiProcess, opsAdminCliEnv, opsApi } from './support/smoke-ops.js';
+import {
+  OPS_ADMIN_CLI,
+  OPS_ORIGIN,
+  OpsApiProcess,
+  opsAdminCliEnv,
+  opsApi,
+  opsSessionOf,
+} from './support/smoke-ops.js';
 import { stageS8 } from './support/smoke-t6-s8.js';
 import { stageS9 } from './support/smoke-t6-s9.js';
 
@@ -843,7 +851,7 @@ async function stageS3(): Promise<void> {
           await api('POST', `/api/v1/applications/${appId}/mark-submitted`, {
             token: student.token,
             idem: true,
-            body: {},
+            body: { confirmation: submitConfirmation() },
           }),
           200,
           'mark-submitted',
@@ -1904,7 +1912,7 @@ async function stageS7(): Promise<void> {
           200,
           'login verify',
         );
-        token = String(verify.body['access_token']);
+        token = opsSessionOf(verify.headers);
         const me = expectStatus(await opsApi('GET', '/api/v1/admin/me', { token }), 200, 'me');
         check(
           me.body['role'] === role && JSON.stringify(me.body['amr']) === '["webauthn"]',
@@ -1912,7 +1920,7 @@ async function stageS7(): Promise<void> {
           me.body,
         );
         const publicCore = await fetch(`${BASE}/api/v1/admin/me`, {
-          headers: { authorization: `Bearer ${token}` },
+          headers: { cookie: `__Host-ops_session=${token}` },
         }).catch(() => undefined);
         check(
           publicCore === undefined || publicCore.status === 404,

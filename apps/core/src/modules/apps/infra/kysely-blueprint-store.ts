@@ -154,12 +154,14 @@ export class KyselyBlueprintStore implements BlueprintStorePort, StaleResolvingS
     after: string | null,
     limit: number,
   ): Promise<readonly ResolvingRow[]> {
+    // an Ops re-resolve (T7) restarts the clock: the run it asked for is dated from the request, not from the payment
+    const since = sql<Date>`coalesce(resolve_requested_at, created_at)`;
     let q = this.db
       .selectFrom('apps.application')
       .select(['id', 'order_id'])
       .where('status', '=', 'PAID_RESOLVING_REQ')
-      .where('created_at', '<', window.to);
-    if (window.from !== null) q = q.where('created_at', '>=', window.from);
+      .where(since, '<', window.to);
+    if (window.from !== null) q = q.where(since, '>=', window.from);
     if (after !== null) q = q.where('id', '>', after);
     const rows = await q.orderBy('id').limit(limit).execute();
     return rows.map((r) => ({ id: r.id, orderId: r.order_id }));

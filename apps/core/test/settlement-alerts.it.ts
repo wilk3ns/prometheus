@@ -16,7 +16,7 @@ describe('[T4-G6] settlement alerts (M-3)', () => {
   let h: Harness;
   let cat: Catalog;
   beforeAll(async () => {
-    h = await openHarness({ PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE', FOUNDING_BETA_ENABLED: 'false' });
+    h = await openHarness({ PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE', CAMPAIGNS_ENABLED: 'false' });
     cat = await seedCatalog(randomUUID().slice(0, 6));
   });
   afterAll(async () => {
@@ -184,6 +184,7 @@ describe('[T4-G6] settlement alerts (M-3)', () => {
         log: (e) => console.warn(JSON.stringify(e)),
         kick: () => Promise.resolve(),
         claimStaleAfterMs: 24 * 3_600_000,
+        intentConfirmation: { run: () => Promise.resolve({ adopted: 0, closed: 0, retrying: 0 }) },
         orphanIntents: { run: () => Promise.resolve({ ordersSwept: 0, cancelsEnqueued: 0 }) },
         healer: { run: () => Promise.resolve({ healed: 0, unexplained: 0 }) },
         refundWatch: { run: () => Promise.resolve({ raised: 0, closed: 0 }) },

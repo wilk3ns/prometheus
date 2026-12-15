@@ -1,0 +1,65 @@
+{
+  "name": "@prometheus/ui-tokens",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "sideEffects": [
+    "**/*.css"
+  ],
+  "exports": {
+    ".": {
+      "@prometheus/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./primitives": {
+      "@prometheus/source": "./src/primitives/index.ts",
+      "types": "./dist/primitives/index.d.ts",
+      "default": "./dist/primitives/index.js"
+    },
+    "./problem": {
+      "@prometheus/source": "./src/problem/index.ts",
+      "types": "./dist/problem/index.d.ts",
+      "default": "./dist/problem/index.js"
+    },
+    "./locale": {
+      "@prometheus/source": "./src/locale.ts",
+      "types": "./dist/locale.d.ts",
+      "default": "./dist/locale.js"
+    },
+    "./payment-ui": {
+      "@prometheus/source": "./src/payment-ui/index.ts",
+      "types": "./dist/payment-ui/index.d.ts",
+      "default": "./dist/payment-ui/index.js"
+    },
+    "./font-preloads": {
+      "@prometheus/source": "./src/font-preloads.ts",
+      "types": "./dist/font-preloads.d.ts",
+      "default": "./dist/font-preloads.js"
+    },
+    "./css": "./src/css/index.css",
+    "./fonts": "./src/css/fonts.css",
+    "./tokens.css": "./src/vendor/tokens.css",
+    "./tokens.json": "./src/vendor/tokens.json",
+    "./assets/*": "./src/vendor/logos/*",
+    "./logos/*": "./src/vendor/logos/*"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json && node scripts/copy-css-modules.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint src test"
+  },
+  "dependencies": {
+    "@fontsource-variable/inter": "5.3.1",
+    "@fontsource-variable/jetbrains-mono": "5.3.1",
+    "@fontsource-variable/plus-jakarta-sans": "5.3.1",
+    "@fontsource-variable/source-serif-4": "5.3.2",
+    "@preact/signals": "2.12.0",
+    "@prometheus/contracts": "workspace:*",
+    "preact": "11.3.0"
+  },
+  "devDependencies": {
+    "@testing-library/preact": "3.2.6",
+    "@testing-library/user-event": "14.6.15"
+  }
+}

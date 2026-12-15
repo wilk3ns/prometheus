@@ -42,8 +42,34 @@ const VENDOR_OWNERS = [
   },
   {
     sdk: '@simplewebauthn/server',
-    path: '(^|/)node_modules/@simplewebauthn/',
+    path: '(^|/)node_modules/@simplewebauthn/server/',
     owner: '^packages/infra-adapters/webauthn/',
+  },
+  // ---- T7 browser vendor SDKs (ADR-S-T7-12): each lives behind its browser port, in the prod adapter only ----
+  {
+    sdk: '@simplewebauthn/browser',
+    path: '(^|/)node_modules/@simplewebauthn/browser/',
+    owner: '^apps/web-ops/src/',
+  },
+  {
+    sdk: '@stripe/stripe-js',
+    path: '(^|/)node_modules/@stripe/stripe-js/',
+    owner: '^apps/web-(public/src/pay|app/src)/adapters/prod/',
+  },
+  {
+    sdk: '@elevenlabs/client',
+    path: '(^|/)node_modules/(@elevenlabs|livekit-client)/',
+    owner: '^apps/web-app/src/adapters/prod/',
+  },
+  {
+    sdk: '@tanstack/router+query',
+    path: '(^|/)node_modules/@tanstack/(react-router|preact-query)/',
+    owner: '^apps/web-(app|ops)/',
+  },
+  {
+    sdk: 'astro',
+    path: '(^|/)node_modules/(astro|@astrojs)/',
+    owner: '^apps/web-public/',
   },
   {
     sdk: '@azure',
@@ -391,18 +417,84 @@ module.exports = {
       from: { path: '/src/' },
       to: { path: '/test/' },
     },
+    // ---- T7 web surfaces (ADR-S-T7-01). ESLint repeats the app allowlist for .astro frontmatter, which this tool cannot parse. ----
+    {
+      name: 'web-surfaces-import-allowlist',
+      comment:
+        'ADR-S-T7-01: a web app imports only itself and packages/{contracts,copy,ui-tokens,api-client,telemetry-core,feedback-whisper}',
+      severity: 'error',
+      from: { path: '^apps/(web-(?:public|app|ops))/' },
+      to: {
+        path: '^(packages|apps)/',
+        pathNot: [
+          '^apps/$1/',
+          '^packages/(contracts|copy|ui-tokens|api-client|telemetry-core|feedback-whisper)/',
+        ],
+      },
+    },
+    {
+      name: 'web-no-unresolvable-imports',
+      comment:
+        'an undeclared workspace package is not linked by pnpm, so its edge is unresolvable and every allowlist rule above would silently miss it',
+      severity: 'error',
+      from: { path: '^(apps/web-[a-z]+|packages/(ui-tokens|telemetry-core|feedback-whisper|api-client))/' },
+      to: { couldNotResolve: true },
+    },
+    {
+      name: 'web-packages-import-allowlist',
+      comment:
+        'ADR-S-T7-01: the frontend packages stay inside the same allowlist and never reach backend code',
+      severity: 'error',
+      from: { path: '^packages/(ui-tokens|telemetry-core|feedback-whisper|api-client)/' },
+      to: {
+        path: '^(packages|apps)/',
+        pathNot: '^packages/(contracts|copy|ui-tokens|api-client|telemetry-core|feedback-whisper)/',
+      },
+    },
+    {
+      name: 'telemetry-core-is-a-leaf',
+      comment:
+        'telemetry-core (<= 2.8 KB gz) imports no other frontend package; contracts as types only (next rule)',
+      severity: 'error',
+      from: { path: '^packages/telemetry-core/' },
+      to: { path: '^packages/(copy|ui-tokens|api-client|feedback-whisper)/' },
+    },
+    {
+      name: 'pay-and-telemetry-import-contracts-as-types-only',
+      comment: 'ADR-S-T7-01: pay. (110 KB gate) and telemetry-core keep zod out of their bundles',
+      severity: 'error',
+      from: { path: '^(packages/telemetry-core/|apps/web-public/src/pay/)' },
+      to: { path: '^packages/contracts/', dependencyTypesNot: ['type-only'] },
+    },
+    {
+      name: 'backend-never-imports-web',
+      comment: 'server code never depends on a browser surface or frontend package',
+      severity: 'error',
+      from: {
+        path: '^(apps/(core|wiki-curator|doc-sandbox)|packages/(kernel|contracts|copy|db|ai|config|infra-ports|infra-adapters|claim-validator))/',
+      },
+      to: { path: '^(apps/web-|packages/(ui-tokens|telemetry-core|feedback-whisper|api-client)/)' },
+    },
+    {
+      name: 'web-prod-adapters-never-local',
+      comment:
+        'ADR-S-T7-12: a production browser adapter never reaches a local adapter (dist fitness repeats this on output)',
+      severity: 'error',
+      from: { path: '^apps/web-[a-z]+/src/(pay/)?adapters/prod/' },
+      to: { path: '^apps/web-[a-z]+/src/(pay/)?adapters/local/', reachable: true },
+    },
   ],
   options: {
     doNotFollow: { path: 'node_modules' },
     // workspace build output only: an unanchored `dist` would also drop every vendor package whose types resolve to
     // `node_modules/<sdk>/dist/*.d.ts`, silently erasing those edges from the vendor-confinement rules (T5 M-B HIGH-3)
-    exclude: { path: '^(packages|apps)/[^/]+/(dist|\\.turbo)/' },
+    exclude: { path: '^(packages|apps)/[^/]+/(dist|dist-probe|\\.turbo|\\.astro)/' },
     tsPreCompilationDeps: true,
     tsConfig: { fileName: 'tsconfig.base.json' },
     enhancedResolveOptions: {
       exportsFields: ['exports'],
       conditionNames: ['@prometheus/source', 'import', 'types', 'default'],
-      extensions: ['.ts', '.js', '.mjs', '.json'],
+      extensions: ['.ts', '.tsx', '.js', '.mjs', '.json'],
     },
     reporterOptions: { text: { highlightFocused: true } },
   },

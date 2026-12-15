@@ -2,7 +2,7 @@ import type { DB } from '@prometheus/db';
 import type { IdGen } from '@prometheus/kernel';
 import { sql, type Transaction } from 'kysely';
 import type { LineageHead } from '../domain/cfo-guards.js';
-import { guard1Violated } from '../domain/cfo-guards.js';
+import { guard1Violated, guardBasisOfPayout } from '../domain/cfo-guards.js';
 import { asTxScope } from '@prometheus/db';
 import { incidentKey, type IncidentSinkPort } from '../../ops/index.js';
 import { creditTransitionIn, transitionPayoutsIn } from './credit-ledger.js';
@@ -73,24 +73,39 @@ export async function enforceCfoGuard1In(
   lockedOwners: ReadonlySet<string>,
 ): Promise<number> {
   const heads = await lineageHeadsIn(trx, originOrderId);
-  if (heads.length === 0 || !guard1Violated(heads)) return 0;
+  if (heads.length === 0) return 0;
+  // U-6: a partner payout of at most EUR 15 stays earned while one lineage is not card-refunded; a larger one and every credit keep the Beta minimum
+  const pending = await trx
+    .selectFrom('commerce.cac_payout')
+    .select('amount_eur_cents')
+    .where('referee_order_id', '=', originOrderId)
+    .where('status', '=', 'PENDING_VEST')
+    .executeTakeFirst();
+  const creditsViolated = guard1Violated(heads);
+  const payoutViolated =
+    pending !== undefined && guard1Violated(heads, guardBasisOfPayout(Number(pending.amount_eur_cents)));
+  if (!creditsViolated && !payoutViolated) return 0;
   // M-1: a reward whose owner has no applicant row (never locked) is skipped, not clawed back: the lock-scope P1 reports it
   if (lockedOwners.size === 0) return 0;
-  const rewards = await trx
-    .selectFrom('commerce.credit_head')
-    .select('id')
-    .where('order_id', '=', originOrderId)
-    .where('applicant_id', 'in', [...lockedOwners])
-    .where('reason_code', 'in', ['REFERRAL_EARNED', 'VEST_RESULT'])
-    .where('status', 'in', ['PENDING_VEST', 'PENDING_PASSPORT_MRZ', 'HELD_SIBLING_REVIEW'])
-    .execute();
+  const rewards = !creditsViolated
+    ? []
+    : await trx
+        .selectFrom('commerce.credit_head')
+        .select('id')
+        .where('order_id', '=', originOrderId)
+        .where('applicant_id', 'in', [...lockedOwners])
+        .where('reason_code', 'in', ['REFERRAL_EARNED', 'VEST_RESULT'])
+        .where('status', 'in', ['PENDING_VEST', 'PENDING_PASSPORT_MRZ', 'HELD_SIBLING_REVIEW'])
+        .execute();
   let clawed = 0;
   for (const r of rewards) {
     if (r.id === null) continue;
     await creditTransitionIn(trx, ids, r.id, 'CLAWED_BACK', 'VEST_RESULT');
     clawed += 1;
   }
-  clawed += (await transitionPayoutsIn(trx, { refereeOrderId: originOrderId }, 'PENDING_VEST', 'CLAWED_BACK'))
-    .length;
+  if (payoutViolated)
+    clawed += (
+      await transitionPayoutsIn(trx, { refereeOrderId: originOrderId }, 'PENDING_VEST', 'CLAWED_BACK')
+    ).length;
   return clawed;
 }

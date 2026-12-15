@@ -1,0 +1,106 @@
+---
+// The SEO wiki hub (T7 M-A2): destinations, then their universities. Server-rendered on request (ADR-S-T7-03); content is API data only.
+// Design (no mockup): the landing hero ground and type (hero-tag kicker, section heading, hero-sub lead) with the destination chips, then
+// one hairline-headed group per destination of upright `.match-card` cards on the Stone band, and the landing's closing band with the
+// page's one Ember action.
+import { APP_ORIGIN } from '../../../config';
+import { appHref, localePath } from '../../../routing';
+import { WIKI } from '../../../wiki/copy';
+import Breadcrumbs from '../../../wiki/components/Breadcrumbs.astro';
+import CtaBand from '../../../wiki/components/CtaBand.astro';
+import UniversityCard from '../../../wiki/components/UniversityCard.astro';
+import WikiState from '../../../wiki/components/WikiState.astro';
+import { groupByCountry, hubData } from '../../../wiki/hub';
+import { load, respond } from '../../../wiki/page';
+import { isLocale, universityListLd, WIKI_PATHS } from '../../../wiki/seo';
+import { wikiApi } from '../../../wiki/server';
+import WikiLayout from '../../../wiki/WikiLayout.astro';
+
+export const prerender = false;
+
+const locale = Astro.params.locale;
+if (!isLocale(locale)) return new Response('Not found', { status: 404, headers: { 'Content-Type': 'text/plain' } });
+
+const t = WIKI[locale];
+const site = Astro.site ?? new URL('https://prometheusedu.eu');
+const loaded = await load(() => hubData(wikiApi(Astro.request)));
+respond(Astro.response, loaded);
+
+const page = { path: WIKI_PATHS.hub };
+const url = new URL(`/${locale}${WIKI_PATHS.hub}`, site).href;
+const crumbs = [
+  { name: 'Prometheus', href: localePath(locale, 'home') },
+  { name: t.wiki, href: `/${locale}${WIKI_PATHS.hub}` },
+];
+const groups = loaded.kind === 'ok' ? groupByCountry(locale, loaded.data.countries, loaded.data.universities) : [];
+const all = groups.flatMap((g) => g.universities);
+const jsonLd = loaded.kind === 'ok' ? universityListLd(t.hub.title, url, all, crumbs, locale, site) : undefined;
+---
+
+<WikiLayout
+  locale={locale}
+  page={page}
+  title={loaded.kind === 'ok' ? `${t.hub.title} · Prometheus` : `${t[loaded.kind].title} · Prometheus`}
+  description={loaded.kind === 'ok' ? t.hub.metaDescription : undefined}
+  noindex={loaded.kind !== 'ok' || groups.length === 0}
+  jsonLd={jsonLd}
+>
+  {loaded.kind !== 'ok' && <WikiState locale={locale} t={t} kind={loaded.kind} />}
+  {
+    loaded.kind === 'ok' && (
+      <>
+        <section class="band band-hero wiki-hero">
+          <div class="container">
+            <Breadcrumbs label={t.breadcrumb} crumbs={crumbs} />
+            <p class="hero-tag wiki-kicker">{t.hub.kicker}</p>
+            <h1 class="section-h2 wiki-title">{t.hub.title}</h1>
+            <p class="hero-sub wiki-sub">{t.hub.lead}</p>
+            {groups.length > 0 && (
+              <nav class="wiki-chips" aria-label={t.hub.countriesNav}>
+                <ul>
+                  {groups.map((g) => (
+                    <li>
+                      <a class="wiki-chip" href={`#country-${g.iso2.toLowerCase()}`}>
+                        <span>{g.name}</span>
+                        <span class="wiki-chip-count">{t.count.universities(g.universities.length)}</span>
+                      </a>
+                    </li>
+                  ))}
+                </ul>
+              </nav>
+            )}
+          </div>
+        </section>
+
+        <section class="band band-blush wiki-band">
+          <div class="container wiki-stack">
+            {groups.length === 0 && <p class="wiki-lead">{t.hub.empty}</p>}
+            {groups.map((g) => (
+              <section class="wiki-group" id={`country-${g.iso2.toLowerCase()}`} aria-labelledby={`country-${g.iso2.toLowerCase()}-title`}>
+                <div class="wiki-section-head">
+                  <h2 class="wiki-h2" id={`country-${g.iso2.toLowerCase()}-title`}>
+                    {g.name}
+                  </h2>
+                  {g.country !== undefined && (
+                    <a class="hero-text-link" href={`/${locale}${WIKI_PATHS.destination(g.iso2)}`}>
+                      {t.hub.allIn(g.name)}
+                    </a>
+                  )}
+                </div>
+                <ul class="wiki-grid">
+                  {g.universities.map((u) => (
+                    <li>
+                      <UniversityCard locale={locale} t={t} university={u} headingLevel={3} />
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            ))}
+          </div>
+        </section>
+
+        <CtaBand t={t} locale={locale} href={appHref(APP_ORIGIN, locale, 'start')} />
+      </>
+    )
+  }
+</WikiLayout>

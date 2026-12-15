@@ -1,0 +1,97 @@
+/* Prometheus Design Tokens — Modern Academic Flame (v2.1)
+ * Pure Warm-Neutral + WCAG 2.1 AA Accessible Ember System
+ * Verified for Latin (EN), Azerbaijani (Ə ə Ğ ğ Ş ş Ç ç Ö ö Ü ü İ ı), and Cyrillic (RU).
+ *
+ * Script-Switching Rule (Mandatory):
+ *   html[lang="en"] -> Plus Jakarta Sans (display & UI)
+ *   html[lang="az"], html[lang="ru"] -> Inter (cv02, cv03, cv04, cv11) for zero glyph drift
+ */
+
+:root {
+  /* === Light Editorial Surfaces (Pure Warm Neutrals — Zero Cool Slate) === */
+  --color-parchment: #FAF8F5;         /* Primary editorial & product ground */
+  --color-alabaster: #FFFFFF;         /* Elevated card / modal surface */
+  --color-stone-100: #F2EEE8;         /* Subtle tonal band / flat card (replaces borders) */
+  --color-hairline: #E5DFD6;          /* 1px structural divider only */
+
+  /* === Light-Mode Typography Ink (WCAG AA/AAA on #FAF8F5) === */
+  --color-ink-primary: #161412;       /* Warm Charcoal — 17.8:1 AAA */
+  --color-ink-secondary: #57514A;     /* Warm Stone — 7.3:1 AAA */
+  --color-ink-muted: #7A736B;         /* Warm Muted — 4.6:1 AA */
+
+  /* === Dark Surfaces (Obsidian Night — Authority & Focus) === */
+  --color-obsidian-950: #0B1120;      /* Primary dark ground (Social Proof, Closing CTA) */
+  --color-obsidian-900: #131929;      /* Secondary dark ground / elevated dark card (Pricing) */
+  --color-obsidian-800: #232B3E;      /* Dark hairline divider */
+  --color-dark-ink: #F7F4EF;          /* Warm Bone primary dark text — 17.6:1 AAA */
+  --color-dark-muted: #A9A49C;        /* Warm Slate secondary dark text — 7.4:1 AAA */
+
+  /* === Prometheus Ember Accent Scale (WCAG-Verified Roles) === */
+  --color-ember-cta: #C94408;         /* Accessible CTA fill & light text — 5.25:1 AA on #FFF */
+  --color-ember-hover: #B03905;       /* Hover / pressed CTA state — 6.4:1 AA+ */
+  --color-ember-dot: #D44B0D;         /* Wordmark dot & UI accent — 4.57:1 AA on #FFF */
+  --color-ember-mark: #E85A17;        /* Decorative Beacon mark (light ground) — 3.4:1 UI AA */
+  --color-ember-vivid: #F26522;       /* Outer Beacon star (dark Obsidian ground) */
+  --color-torchlight: #FF8A3D;        /* Dark-mode highlights & solid 16px favicon — 7.8:1 AAA */
+  --color-core-light: #FFBA70;        /* Concentric inner Beacon core (light ground) */
+  --color-core-dark: #FFF2E2;         /* Concentric inner Beacon core (Obsidian ground) */
+  --color-ember-tint: #FDF2EB;        /* Warm subtle highlight tint */
+
+  /* === Semantic Status Palette (Strictly Reserved for Admissions Workflows) === */
+  --color-emerald-600: #047857;       /* Eligible Now / Validated / Accepted — 5.3:1 AA */
+  --color-emerald-50: #ECFDF5;
+  --color-amber-700: #B45309;         /* Conditional / Portal Sync Required — 5.0:1 AA */
+  --color-amber-50: #FFFBEB;
+  --color-crimson-600: #C81E1E;       /* Document Rejected / Deadline <72h — 5.4:1 AA */
+  --color-crimson-50: #FEF2F2;
+  --color-cobalt-600: #1D4ED8;        /* Deep Verified / Official Citation — 6.7:1 AA+ */
+  --color-cobalt-50: #EFF6FF;
+
+  /* === Typography (Full EN / AZ / RU Support) === */
+  --font-display: "Plus Jakarta Sans", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-body: "Plus Jakarta Sans", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-multilingual: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; /* Mandatory for html[lang="az"] & html[lang="ru"] */
+  --font-editorial: "Source Serif 4", Cambria, Georgia, serif;           /* Brand Book & editorial essays only */
+  --font-mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;   /* In-app IDs, citations, timers, tabular codes */
+
+  /* === Editorial & Product Type Scale === */
+  --text-hero: clamp(2.9rem, 5.4vw, 5.25rem);        /* 46px–84px EN uppercase display (800, lh 0.92, ls -0.045em) */
+  --text-hero-intl: clamp(2.35rem, 4.35vw, 4.25rem); /* 38px–68px AZ/RU Inter display (800, lh 1.04, ls -0.03em) */
+  --text-display: 3rem;                              /* 48px product hero */
+  --text-section: clamp(2rem, 4vw, 2.75rem);         /* 32px–44px editorial section H2 (800, lh 1.02, ls -0.04em) */
+  --text-h1: 2.25rem;                                /* 36px */
+  --text-h2: 1.5rem;                                 /* 24px */
+  --text-h3: 1.125rem;                               /* 18px */
+  --text-body: 1rem;                                 /* 16px */
+  --text-sm: 0.875rem;                               /* 14px */
+  --text-xs: 0.75rem;                                /* 12px */
+
+  /* === Layout Rhythm === */
+  --container-max: 1184px;            /* Primary editorial & marketing container */
+  --footer-max: 1240px;               /* Full-width minimal footer container */
+  --gutter: 32px;                     /* Desktop horizontal padding */
+  --gutter-mobile: 20px;              /* Mobile horizontal padding (<= 760px) */
+  --band-pad: 96px;                   /* Desktop section vertical padding */
+  --band-pad-mobile: 56px;            /* Mobile section vertical padding */
+
+  /* === Concentric Border Radii (Single-Layer Cards — No Nested Boxes) === */
+  --radius-sm: 6px;                   /* Chat tail corner, micro chips */
+  --radius-md: 10px;                  /* Form inputs, extension controls */
+  --radius-card: 12px;                /* Match cards, pricing cards, feature tiles */
+  --radius-lg: 14px;                  /* Large panels */
+  --radius-xl: 20px;                  /* Modals, landscape photography frames */
+  --radius-bubble: 20px;              /* Live agent & student chat bubbles */
+  --radius-arch: 210px 210px 26px 26px; /* Signature European Arch portrait frame */
+  --radius-pill: 9999px;              /* Primary CTA buttons, state toggles, semantic status pills */
+
+  /* === Subtle Warm Elevation (Restrained — Flat by Default) === */
+  --shadow-card: 0 1px 2px rgba(22, 20, 18, 0.05), 0 1px 1px rgba(22, 20, 18, 0.03);
+  --shadow-elevated: 0 12px 28px -8px rgba(11, 17, 32, 0.14), 0 4px 10px -4px rgba(11, 17, 32, 0.06);
+  --shadow-float: 0 18px 40px -16px rgba(11, 17, 32, 0.14), 0 4px 12px -4px rgba(11, 17, 32, 0.06);
+  --shadow-modal: 0 28px 64px -18px rgba(11, 17, 32, 0.36), 0 8px 20px -6px rgba(11, 17, 32, 0.14);
+
+  /* === Motion === */
+  --ease-standard: cubic-bezier(0.22, 1, 0.36, 1);
+  --duration-fast: 150ms;
+  --duration-base: 240ms;
+}

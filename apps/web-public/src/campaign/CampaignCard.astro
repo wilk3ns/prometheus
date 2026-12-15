@@ -1,0 +1,24 @@
+---
+// The generic campaign landing card (campaign.ts). Prerendered with the fallback (the Smart Bundle wording, `campaign: null`), in the
+// pricing band's card grammar (`price-card`, `price-bundle-title`, `price-pill-mint`); `applyCampaignCard` fills it from the server's
+// answer from `GET /api/v1/public/campaign` (apps/core commerce/http/routes.ts). NOT placed on any page yet: placing it is a founder
+// decision, wiring is a T8 entry condition.
+import type { UiLocale } from '@prometheus/ui-tokens/locale';
+import { campaignCard } from './campaign';
+import './campaign.css';
+
+interface Props {
+  readonly locale: UiLocale;
+}
+const { locale } = Astro.props;
+const view = campaignCard(locale, { campaign: null }, new Date());
+---
+
+<aside class="price-card campaign-card" data-campaign-card data-campaign-kind={view.kind} aria-labelledby="campaignCardTitle">
+  <div class="campaign-card-head">
+    <h3 class="price-bundle-title" id="campaignCardTitle" data-campaign-slot="title">{view.title}</h3>
+    <span class="price-pill-mint" data-campaign-slot="limited" hidden></span>
+  </div>
+  <p class="campaign-card-offer" data-campaign-slot="offer">{view.offer}</p>
+  <p class="campaign-card-ends mono" data-campaign-slot="ends" hidden></p>
+</aside>

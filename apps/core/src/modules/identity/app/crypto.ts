@@ -33,19 +33,36 @@ export function hexEquals(a: string, b: string): boolean {
   return x.length === y.length && x.length > 0 && timingSafeEqual(x, y);
 }
 
+const MIN_PEPPER_LENGTH = 32;
+
+function assertPepper(name: string, pepper: string): void {
+  if (pepper.length < MIN_PEPPER_LENGTH) throw new RangeError(`identity pepper '${name}' is too short`);
+}
+
+function hmacHex(pepper: string, value: string): string {
+  return createHmac('sha256', pepper).update(value, 'utf8').digest('hex');
+}
+
+/**
+ * The ONE derivation of `identity.applicant.email_canonical_hmac`: HMAC-SHA256 (hex) of the canonical e-mail under the e-mail pepper, which must be at least 32 characters. The identity module writes it
+ * (`IdentityCrypto.emailHmac`) and the back-office directory search reads by it; both go through this function, so they cannot drift apart.
+ */
+export function emailCanonicalHmac(pepper: string, canonicalEmail: string): string {
+  assertPepper('email', pepper);
+  return hmacHex(pepper, canonicalEmail);
+}
+
 export class IdentityCrypto {
   constructor(private readonly peppers: IdentityPeppers) {
-    for (const name of ['email', 'anchor', 'ip'] as const) {
-      if (peppers[name].length < 32) throw new RangeError(`identity pepper '${name}' is too short`);
-    }
+    for (const name of ['email', 'anchor', 'ip'] as const) assertPepper(name, peppers[name]);
   }
 
   private hmac(pepper: string, value: string): string {
-    return createHmac('sha256', pepper).update(value, 'utf8').digest('hex');
+    return hmacHex(pepper, value);
   }
 
   emailHmac(canonicalEmail: string): string {
-    return this.hmac(this.peppers.email, canonicalEmail);
+    return emailCanonicalHmac(this.peppers.email, canonicalEmail);
   }
 
   /** Anchor of the FIRST verified identity: `g:<sub>`, `a:<sub>` or `e:<canonical email>` (immutable). */

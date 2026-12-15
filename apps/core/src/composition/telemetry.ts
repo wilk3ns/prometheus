@@ -1,5 +1,6 @@
 import type { CoreConfig } from '@prometheus/config';
 import { connectAsTelemetryWriter, type Database } from '@prometheus/db';
+import type { ServerEventPort } from '@prometheus/infra-ports';
 import type { ClockPort, IdGen } from '@prometheus/kernel';
 import type { CounselorEventsPort } from '../modules/counselor/index.js';
 import {
@@ -31,6 +32,8 @@ export interface TelemetryWiring {
   readonly upkeep: TelemetryUpkeep;
   /** Server-authoritative events of the counselor (enums only). */
   readonly counselorEvents: CounselorEventsPort;
+  /** The funnel's server-authoritative steps (account registered ... portal submitted), told by the modules after their commits. */
+  readonly serverEvents: ServerEventPort;
   /** The sign-in hook of the identity routes: stitches the browser's pre-auth analytics session to the applicant. */
   readonly onSignedIn: SignedInHook;
   routes(): readonly RouteSpec[];
@@ -87,6 +90,11 @@ export function wireTelemetry(deps: {
     counselorEvents: {
       emit: (applicantId, name, props, signals) => {
         void service.emitServerEvent(applicantId, name, props, signals);
+      },
+    },
+    serverEvents: {
+      emit: (applicantId, name, props = {}) => {
+        void service.emitServerEvent(applicantId, name, props);
       },
     },
     onSignedIn: async (applicantId, analyticsSessionId) => {

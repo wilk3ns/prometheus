@@ -15,3 +15,9 @@ packages/copy/src/generated
 # Q6 eval corpus vendored byte for byte from the vault (sha256 pinned in test/support/intake-eval.ts)
 apps/core/test/fixtures
 packages/kernel/src/psl/psl-data.ts
+# Brand files vendored byte for byte from the vault pin (pnpm tokens:check), and the CSP-pinned build output of the probes
+packages/ui-tokens/src/vendor
+dist-probe
+.astro
+test-results
+playwright-report

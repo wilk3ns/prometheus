@@ -10,6 +10,13 @@ export const OPS_BASE = `http://127.0.0.1:${OPS_PORT}`;
 export const OPS_ENTRY = `${ROOT}apps/core/dist/ops-server.js`;
 export const OPS_ADMIN_CLI = `${ROOT}apps/core/dist/cli/ops-admin.js`;
 /** The relying party and origin of the local profile (the defaults of `loadOpsApiConfig`): the soft authenticator signs for them. */
+/** The `__Host-ops_session` value a login response set. */
+export function opsSessionOf(headers: Headers): string {
+  const line = headers.getSetCookie().find((c) => c.startsWith('__Host-ops_session='));
+  if (line === undefined) throw new StepFailed('login set no __Host-ops_session cookie');
+  return line.slice('__Host-ops_session='.length).split(';')[0] ?? '';
+}
+
 export const OPS_ORIGIN = process.env['OPS_ORIGIN'] ?? 'https://ops.prometheusedu.eu';
 
 function password(name: string, fallback: string): string {
@@ -119,7 +126,9 @@ export async function opsApi(
         // DIAGNOSED (s7.4 / s8 `fetch failed`, cause ECONNRESET): the ops-api's keep-alive socket idles out after 5 s, and this process blocks its event loop in
         // `spawnSync` (docker psql) between requests, so undici cannot see the close and reuses the dead socket. One connection per request avoids the race.
         connection: 'close',
-        ...(init.token === undefined ? {} : { authorization: `Bearer ${init.token}` }),
+        // ADR-S-T7-08: the session is the `__Host-ops_session` cookie and a state change carries the exact ops origin
+        ...(init.token === undefined ? {} : { cookie: `__Host-ops_session=${init.token}` }),
+        ...(method === 'GET' ? {} : { origin: OPS_ORIGIN }),
       },
       ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
     });

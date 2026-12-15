@@ -1,6 +1,7 @@
 import { createHmac } from 'node:crypto';
 import type { CoreConfig } from '@prometheus/config';
 import type { Database } from '@prometheus/db';
+import type { ServerEventPort } from '@prometheus/infra-ports';
 import type { ClockPort, IdGen } from '@prometheus/kernel';
 import {
   DueTimerRunner,
@@ -14,10 +15,13 @@ import {
   ACCOUNT_DELETE_CLOSE_WAIT_MS,
   AccountErasureService,
   CheckoutService,
+  KyselyPublicPricing,
+  PublicQuoteService,
   CommerceRunner,
   KyselyErasureStore,
   KyselyMaterialBaselineReader,
   KyselyMrzReferralReconciler,
+  KyselyOrderReads,
   KyselyOrderStore,
   KyselyPostPaymentStore,
   KyselyResolutionEvents,
@@ -27,6 +31,8 @@ import {
   KyselySwapStore,
   ObligationQueue,
   ObligationWriter,
+  IntentConfirmationSweep,
+  IntentMinter,
   OrphanIntentSweep,
   DEFAULT_ORPHAN_SWEEP,
   PaidCommitter,
@@ -62,6 +68,12 @@ import type { CoreAdapters } from './adapters.js';
  */
 export interface CommerceWiring {
   readonly checkout: CheckoutService;
+  /** The one place an order gets its PaymentIntent. */
+  readonly intents: IntentMinter;
+  /** Retries the PaymentIntent creates whose outcome was unknown (run by the 60 s settlement audit). */
+  readonly intentConfirmation: IntentConfirmationSweep;
+  /** The landing's anonymous price card (same waterfall as the cart). */
+  readonly publicQuote: PublicQuoteService;
   readonly pay: PayService;
   readonly post: PostPaymentService;
   /** The WF-02 -> money transition for an INELIGIBLE verdict (the compiler workflow calls it). */
@@ -109,6 +121,8 @@ export async function wireCommerce(deps: {
   readonly incidents: IncidentSinkPort;
   readonly ipRef: (ip: string) => string;
   readonly log: (event: Record<string, unknown>) => void;
+  /** The funnel's server-authoritative events (told after the paying commit). Optional: a composition without analytics wires none. */
+  readonly events?: ServerEventPort;
   /**
    * Builds the apps wiring around the money port this function owns (apps never imports commerce): the WF-02 workflow
    * calls `IneligibilityPort`, and the settlement handlers call the resulting `BlueprintResolutionPort` after payment.
@@ -124,7 +138,7 @@ export async function wireCommerce(deps: {
   const config: CommerceConfig = {
     catalog: settings.catalog,
     azVatRegime: settings.azVatRegime,
-    foundingBetaEnabled: settings.foundingBetaEnabled,
+    campaignsEnabled: settings.campaignsEnabled,
     vatTin: settings.vatTin,
     seasonCode: settings.seasonCode,
     payPublicOrigin: settings.payPublicOrigin,
@@ -168,6 +182,7 @@ export async function wireCommerce(deps: {
     blueprint,
     vendor: payments,
     log,
+    ...(deps.events === undefined ? {} : { events: deps.events }),
   });
   const driver = new SettlementDriver(queue, handlers, log, {
     workers: settings.driveWorkers,
@@ -181,10 +196,23 @@ export async function wireCommerce(deps: {
 
   const orders = new KyselyOrderStore(db, runner, writer, ids, clock, config, digester, log);
   const postStore = new KyselyPostPaymentStore(runner, ids, clock, deps.incidents, log);
+  const reads = new KyselyOrderReads(db);
+  const stores = createSettlementStores({ db, writer, runner, ids, log });
+  const intents = new IntentMinter({
+    orders,
+    payments,
+    confirmations: stores.intentConfirmation,
+    settle: kick,
+    clock,
+    log,
+  });
   const checkout = new CheckoutService({
     orders,
+    reads,
     settle: kick,
     payments,
+    rateLimit: adapters.rateLimit,
+    intents,
     evidence: {
       appendRejected: async (e): Promise<RejectedWrite> => {
         if (!(await withinRejectedBudget(adapters, deps.ipRef, e.applicantId, e.clientIp, log)))
@@ -224,7 +252,6 @@ export async function wireCommerce(deps: {
     ipRef: deps.ipRef,
     log,
   });
-  const stores = createSettlementStores({ db, writer, runner, ids, log });
   const webhooks = new StripeWebhooks({
     store: stores.webhook,
     vendor: payments,
@@ -251,6 +278,12 @@ export async function wireCommerce(deps: {
     },
     log,
   );
+  const intentConfirmation = new IntentConfirmationSweep({
+    store: stores.intentConfirmation,
+    orders,
+    minter: intents,
+    log,
+  });
   const audit = new SettlementAudit({
     store: stores.audit,
     deletionStore: stores.deletionAudit,
@@ -260,6 +293,7 @@ export async function wireCommerce(deps: {
     claimStaleAfterMs: settings.claimStaleAfterHours * 3_600_000,
     healer: new ReservationHealer({ store: stores.reservationHeal, log }),
     refundWatch: new RefundApprovalWatch({ store: stores.refundWatch, incidents: deps.incidents }),
+    intentConfirmation,
     orphanIntents: new OrphanIntentSweep({
       store: stores.orphanIntent,
       vendor: payments,
@@ -271,6 +305,9 @@ export async function wireCommerce(deps: {
   });
   return {
     checkout,
+    intents,
+    intentConfirmation,
+    publicQuote: new PublicQuoteService({ pricing: new KyselyPublicPricing(db), config }),
     pay,
     post: new PostPaymentService(
       new KyselySwapStore(runner, ids, clock, writer, log),

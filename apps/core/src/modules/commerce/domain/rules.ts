@@ -1,4 +1,9 @@
-import type { OrderStatus, PricingTier } from '@prometheus/contracts';
+import {
+  checkoutLockOf,
+  DEADLINE_BUFFER_MS,
+  type OrderStatus,
+  type PricingTier,
+} from '@prometheus/contracts';
 import { isEu27 } from '@prometheus/kernel';
 
 /**
@@ -8,8 +13,8 @@ import { isEu27 } from '@prometheus/kernel';
 export const SELLABLE_COUNTRIES: readonly string[] = ['IT', 'DE', 'PL', 'HU', 'TR'];
 export const SELLABLE_DEGREES: readonly string[] = ['BACHELOR', 'MASTER'];
 export const SELLABLE_DEPTHS: readonly string[] = ['BASELINE', 'DEEP_VERIFIED'];
-/** `app_window_close_at` must be more than 72 h away (ENG-T4 §3.1 DEADLINE_BUFFER). */
-export const DEADLINE_BUFFER_MS = 72 * 3_600_000;
+/** `app_window_close_at` must be more than 72 h away (ENG-T4 §3.1 DEADLINE_BUFFER); defined once in the contracts, where the match list's `checkout_lock` reads it too. */
+export { DEADLINE_BUFFER_MS };
 export const QUOTE_TTL_MS = 15 * 60_000;
 export const STUDENT_PAYMENT_WINDOW_MS = 3_600_000;
 export const PARENT_LINK_TTL_MS = 24 * 3_600_000;
@@ -22,6 +27,14 @@ export const DISPUTE_REVIEW_MS = 20 * 3_600_000;
 export const REFERRAL_REWARD_CENTS = 2000n;
 export const REFERRAL_REWARD_3PLUS_CENTS = 2500n;
 export const PROMO_SEASON_CAP_CENTS = 15000n;
+
+/** ADR-S-T7-21: failed card confirmations an applicant may have in a 24 h window before the order closes (ATTEMPTS_EXHAUSTED) and new attempts are refused. */
+export const FAILED_CONFIRM_CAP = 10;
+export const FAILED_CONFIRM_WINDOW_MS = 24 * 3_600_000;
+/** R1b M-29: calls per applicant and minute to the routes that fan out to the payment vendor (order creation; payment-session makes two vendor reads per call). */
+export const PAYMENT_ROUTE_BUDGET_PER_MIN = 20;
+/** `GET /orders`: how many settled orders follow the open ones. */
+export const SETTLED_ORDERS_IN_LIST = 10;
 
 export const OPEN_ORDER_STATUSES: readonly OrderStatus[] = ['PENDING_PAYMENT', 'PENDING_PARENT'];
 
@@ -48,7 +61,7 @@ export function checkCartItem(facts: CatalogFacts | undefined, nowUtc: Date): Ca
   ) {
     return 'OUT_OF_CATALOG';
   }
-  return facts.appWindowCloseAt.getTime() > nowUtc.getTime() + DEADLINE_BUFFER_MS ? 'OK' : 'DEADLINE_BUFFER';
+  return checkoutLockOf(facts.appWindowCloseAt, nowUtc) ?? 'OK';
 }
 
 export function isPricingTier(v: string): v is PricingTier {

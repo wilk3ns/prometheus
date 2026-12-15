@@ -191,7 +191,7 @@ describe('[T6-M-C1] the canonical permission table', () => {
   it('every mutation of the table is a POST|PUT|PATCH|DELETE and every read a GET; the DENY_ALL row refuses all five roles', () => {
     for (const def of ADMIN_ROUTES) {
       if (def.kind === 'MUTATION') expect(def.method).not.toBe('GET');
-      if (def.kind === 'READ') expect(def.method).toBe('GET');
+      if (def.kind === 'READ') expect(def.method).toBe('readBody' in def ? 'POST' : 'GET');
     }
     const raw = ADMIN_ROUTES.find((r) => r.id === 'EXPORT_RAW');
     if (raw === undefined) throw new Error('no export-raw row');

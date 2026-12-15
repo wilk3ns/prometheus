@@ -74,7 +74,7 @@ describe('[T5-G3][S-3] SWAP_DELTA paid upgrades', () => {
       PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE',
       AZ_VAT_REGIME: 'POST_STS_INCLUSIVE',
       VAT_REGISTRATIONS_JSON: JSON.stringify({ AZ: 'AZ1234567890' }),
-      FOUNDING_BETA_ENABLED: 'false',
+      CAMPAIGNS_ENABLED: 'false',
       STRIPE_WEBHOOK_AWAIT_MS: '15000',
     });
     cat = await seedCatalog(randomUUID().slice(0, 6));
@@ -147,7 +147,7 @@ describe('[T5-G3][S-3] SWAP_DELTA paid upgrades', () => {
     expect(q.status, JSON.stringify(q.body)).toBe(201);
     expect(q.body).toMatchObject({
       gross_eur_cents: Number(delta),
-      founding_beta_applied: false,
+      campaign: null,
       promo_code: null,
       swap_credit_used_eur_cents: 0,
       promo_credit_used_eur_cents: 0,
@@ -161,7 +161,7 @@ describe('[T5-G3][S-3] SWAP_DELTA paid upgrades', () => {
       swap_target_application_id: app.id,
       gross_eur_cents: delta.toString(),
       promo_code: null,
-      founding_beta_applied: false,
+      campaign_id: null,
     });
     // Q1: the quote body (swap_quote_inputs) carries admission_season, and T-CREATE froze it next to the target programme
     expect(SwapPaymentRequiredResponse.parse(r.body).swap_quote_inputs).toMatchObject({
@@ -250,6 +250,36 @@ describe('[T5-G3][S-3] SWAP_DELTA paid upgrades', () => {
     ).toEqual([]);
     expect(originOrderId).not.toBe(deltaOrder.id);
   });
+
+  it('[ADR-S-T7-23b D-1] the upgrade price N is frozen with the ORIGIN order: its own campaign percent (20, 30) or none, never a hard-coded 30', async () => {
+    const SEED = '5eed0000-0000-4000-8000-00000000be7a';
+    for (const pct of [null, 20, 30] as const) {
+      const s = await c.buyer(`sd-pct-${String(pct)}-${randomUUID().slice(0, 4)}`);
+      const q = await c.quoteOk(s, [cat.t1, cat.t2]);
+      const o = await c.order(s, q['quote_id']);
+      expect(o.status, JSON.stringify(o.body)).toBe(201);
+      const row = await c.orderRow(String(o.body['order_id']));
+      expect(await c.payStatus(row.provider_payment_intent_id ?? '')).toBe('PAID');
+      if (pct !== null)
+        // the freeze trigger is switched off by name for this one setup statement (test database admin SQL; the roles keep it)
+        adminSql(`ALTER TABLE commerce."order" DISABLE TRIGGER trg_order_campaign_freeze;
+          UPDATE commerce."order" SET campaign_id = '${SEED}', campaign_pct = ${String(pct)} WHERE id = '${row.id}';
+          ALTER TABLE commerce."order" ENABLE TRIGGER trg_order_campaign_freeze`);
+      const app = await db()
+        .selectFrom('apps.application')
+        .selectAll()
+        .where('applicant_id', '=', s.applicantId)
+        .where('program_id', '=', cat.t1.program_id)
+        .executeTakeFirstOrThrow();
+      const E = BigInt((await itemRow(app.order_item_id)).entitled_value_eur_cents);
+      await c.eligible(s.applicantId, [cat.t3]);
+      const r = await swapCall(s, app.id, cat.t3);
+      expect(r.status, JSON.stringify(r.body)).toBe(200);
+      const list = 9500n;
+      const N = list - (list * BigInt(pct ?? 0) + 50n) / 100n;
+      expect(r.body['delta_eur_cents'], `origin pct ${String(pct)}`).toBe(Number(N - E));
+    }
+  }, 300_000);
 
   it("multi-leg: upgrade then swap back down trims the legs OLDEST FIRST (72 -> 95 -> 49 shape): legs[0] stays at 0, sum <= E' - Pb', credit = the rest", async () => {
     const { s, app } = await referred('sd-trim');

@@ -10,6 +10,8 @@ import {
 import type { ClockPort, IdGen } from '@prometheus/kernel';
 import { sql, type Transaction } from 'kysely';
 import { cancelTimersIn, scheduleTimerIn } from '../../apps/index.js';
+import { holdConflicts } from '../domain/purchase-holds.js';
+import { insertHoldsIn, readHoldsIn } from './order-holds.js';
 import { baselineColumnsIn } from './material-baseline.js';
 import { appendAttestationIn, appendVatEvidenceIn, type FieldDigester } from '../../compliance/index.js';
 import {
@@ -39,14 +41,17 @@ import type {
   OrderView,
   PayCheckoutOutcome,
   PayLinkView,
+  ProgramFacts,
   PricingOutcome,
   QuoteInputs,
   QuoteRow,
+  ReferralLedgerView,
   RegenOutcome,
 } from '../app/ports.js';
 import type { CloseReason } from '@prometheus/contracts';
 import { requestClose } from '../settlement/close-requests.js';
 import type { CommerceRunner } from './commerce-runner.js';
+import { lockCampaignIfApplicable } from './campaign-seats.js';
 import { loadCatalogEntries, loadPricingState, type Executor } from './commerce-reads.js';
 import { reserveAllocationsIn } from './credit-ledger.js';
 import { lockScope } from './lock-scope.js';
@@ -103,7 +108,7 @@ export class KyselyOrderStore implements OrderStore {
       nowUtc: this.clock.now(),
       catalog: this.config.catalog,
       azVatRegime: this.config.azVatRegime,
-      foundingBetaEnabled: this.config.foundingBetaEnabled,
+      campaignsEnabled: this.config.campaignsEnabled,
       vatTin: this.config.vatTin,
     };
   }
@@ -149,7 +154,7 @@ export class KyselyOrderStore implements OrderStore {
     if (isRefusal(subject)) return refuse(subject.kind, 'detail' in subject ? subject.detail : undefined);
     const refused = await swapRefusalIn(ex, subject);
     if (refused !== undefined) return refuse(refused.kind, 'detail' in refused ? refused.detail : undefined);
-    const priced = await priceSwapIn(ex, subject, buyer.applicantId, target, this.clock.now());
+    const priced = await priceSwapIn(ex, subject, buyer.applicantId, target, this.clock.now(), reservedFor);
     if (!isPricing(priced)) return refuse(priced.kind, 'detail' in priced ? priced.detail : undefined);
     if (priced.plan.kind !== 'UPGRADE_PAID') return refuse('STATE_CONFLICT', 'not a paid upgrade');
     const facts: SwapFacts = {
@@ -289,7 +294,9 @@ export class KyselyOrderStore implements OrderStore {
     const t = cart.priced.totals;
     return {
       catalog_used: cart.priced.catalog,
-      founding_beta_applied: cart.priced.foundingBetaApplied,
+      // the terms the order was priced under, frozen (ADR-S-T7-23b R2): both columns or neither (chk_order_campaign_pair)
+      campaign_id: cart.priced.campaign?.id ?? null,
+      campaign_pct: cart.priced.campaign?.pct ?? null,
       promo_code: cart.priced.promoCode,
       priced_sha256: cart.pricedSha256,
       tax_jurisdiction: cart.priced.taxJurisdiction,
@@ -370,7 +377,18 @@ export class KyselyOrderStore implements OrderStore {
               )?.owner_applicant_id ?? null);
         if (!(await this.lockBuyerIn(trx, request.buyer.applicantId, promoOwner)))
           return { kind: 'APPLICANT_GONE' };
+        // ADR-S-T7-23b: the campaign's seat count is exact only under its lock, taken AFTER the buyer's (a leaf: no L1 / L2 follows) whenever the campaign applies to this order, whatever an unlocked read of its seats says (review M-1);
+        // the pricing below reads the count again under it. A SWAP_DELTA order (the branch above) never takes it.
+        await lockCampaignIfApplicable(trx, {
+          catalog: this.config.catalog,
+          isAddOn: request.buyer.status === 'ACTIVE_APPLICANT',
+          orderKind: 'CART',
+          campaignsEnabled: this.config.campaignsEnabled,
+        });
       }
+      // ENG-T7 M-Q: re-check the holds under the buyer's lock (the service's pre-check ran outside it); the replaced open orders were closed before this transaction, which released their holds
+      const held = holdConflicts(await readHoldsIn(trx, request.buyer.applicantId), inputs.items, new Set());
+      if (held.length > 0) return { kind: 'PROGRAM_HELD', conflicts: held };
       await sql`UPDATE identity.applicant SET first_deletion_requested_at = NULL
                  WHERE id = ${request.buyer.applicantId}::uuid AND first_deletion_requested_at IS NOT NULL`.execute(
         trx,
@@ -404,6 +422,7 @@ export class KyselyOrderStore implements OrderStore {
           order_ref: orderRef(this.config.seasonCode),
           applicant_id: request.buyer.applicantId,
           quote_id: request.quote.id,
+          price_set_id: priced.cart.priceSetId,
           season_code: this.config.seasonCode,
           priced_inputs_json: inputsToJson(frozenInputs, priced.cart.matchedProfileVersion),
           status: parent ? 'PENDING_PARENT' : 'PENDING_PAYMENT',
@@ -425,6 +444,7 @@ export class KyselyOrderStore implements OrderStore {
         .execute();
       // a SWAP_DELTA order has no items: the new item and application are created when it is PAID (T-PAID rule 10)
       if (swap === undefined) await this.insertItemsIn(trx, orderId, request.buyer.applicantId, priced.cart);
+      await insertHoldsIn(trx, orderId, request.buyer.applicantId, inputs.items);
       await reserveAllocationsIn(trx, this.ids, orderId, priced.cart.priced.allocations);
       if (parent) {
         if (request.linkTokenSha256 === null) throw new Error('a parent order needs a link token hash');
@@ -542,6 +562,16 @@ export class KyselyOrderStore implements OrderStore {
     return this.runner.http(undefined, (trx) => requestClose(trx, this.writer, orderId, reason));
   }
 
+  async intentAttemptNo(orderId: string): Promise<number> {
+    const r = await this.db
+      .selectFrom('commerce.settlement_obligation')
+      .select((eb) => eb.fn.countAll<string>().as('n'))
+      .where('order_id', '=', orderId)
+      .where('kind', '=', 'CANCEL_INTENT')
+      .executeTakeFirstOrThrow();
+    return Number(r.n);
+  }
+
   enqueueCancelIntent(orderId: string, intentId: string): Promise<string> {
     return this.runner.reserved(async (trx) => {
       const r = await this.writer.enqueueIn(trx, {
@@ -589,6 +619,22 @@ export class KyselyOrderStore implements OrderStore {
 
   async findLink(tokenSha256: string): Promise<PayLinkView | undefined> {
     return this.linkWhere('token_sha256', tokenSha256);
+  }
+
+  async programFacts(programIds: readonly string[]): Promise<ReadonlyMap<string, ProgramFacts>> {
+    if (programIds.length === 0) return new Map();
+    const rows = await this.db
+      .selectFrom('wiki.program as p')
+      .innerJoin('wiki.university as u', 'u.id', 'p.university_id')
+      .select(['p.id', 'p.name_en', 'p.official_program_url', 'u.name_en as university_name'])
+      .where('p.id', 'in', [...programIds])
+      .execute();
+    return new Map(
+      rows.map((r) => [
+        r.id,
+        { programName: r.name_en, universityName: r.university_name, sourceUrl: r.official_program_url },
+      ]),
+    );
   }
 
   async findLinkById(linkId: string): Promise<PayLinkView | undefined> {
@@ -764,6 +810,40 @@ export class KyselyOrderStore implements OrderStore {
           preferredLanguage: r.preferred_language as Locale,
           deletionRequested: r.deletion_requested_at !== null,
         };
+  }
+
+  async referralLedger(applicantId: string): Promise<ReferralLedgerView> {
+    const code = await this.db
+      .selectFrom('commerce.promo_code')
+      .select('code')
+      .where('kind', '=', 'PEER_REFERRAL')
+      .where('owner_applicant_id', '=', applicantId)
+      .executeTakeFirst();
+    const rows = await sql<{
+      id: string;
+      amount_eur_cents: string;
+      season_code: string;
+      created_at: Date;
+      expires_at: Date;
+      status: string | null;
+    }>`
+      SELECT r.id, r.amount_eur_cents, r.season_code, r.created_at, r.expires_at,
+             (SELECT h.status FROM commerce.credit_head h WHERE h.root_id = r.id ORDER BY h.created_at DESC, h.id DESC LIMIT 1) AS status
+        FROM commerce.credit_ledger r
+       WHERE r.applicant_id = ${applicantId}::uuid AND r.reason_code = 'REFERRAL_EARNED' AND r.id = r.root_id
+       ORDER BY r.created_at DESC, r.id DESC
+       LIMIT 100`.execute(this.db);
+    return {
+      code: code?.code ?? null,
+      rewards: rows.rows.map((r) => ({
+        id: r.id,
+        amountCents: BigInt(r.amount_eur_cents),
+        status: r.status ?? 'PENDING_VEST',
+        seasonCode: r.season_code,
+        earnedAt: r.created_at,
+        expiresAt: r.expires_at,
+      })),
+    };
   }
 
   async credits(applicantId: string): Promise<CreditHeadView[]> {

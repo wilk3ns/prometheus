@@ -1,0 +1,19 @@
+---
+// A verified-citation pill (vault mockup/dashboard.* `.official-source-link`: Cobalt on the Cobalt wash): the official page's host, a
+// new tab, `rel="noopener noreferrer"` (ENG-T7 1.1). The URL passed `safeHttpsHref` in decode.ts.
+import type { WikiText } from '../copy';
+import type { Citation } from '../decode';
+
+interface Props {
+  readonly citation: Pick<Citation, 'url' | 'host'>;
+  readonly t: WikiText;
+}
+
+const { citation, t } = Astro.props;
+---
+
+<a class="wiki-source" href={citation.url} target="_blank" rel="noopener noreferrer"
+  ><span>{t.sources.source(citation.host)}</span><span aria-hidden="true">↗</span><span class="visually-hidden"
+    >{t.sources.opensNewTab}</span
+  ></a
+>

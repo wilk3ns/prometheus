@@ -70,3 +70,31 @@ export type TelemetryBatch = z.infer<typeof TelemetryBatch>;
 /** `POST /api/v1/telemetry/parent-session`: a parent's pay-link capability token buys an opaque nonce for their page's events. */
 export const ParentSessionRequest = z.strictObject({ token: z.string().min(16).max(256) });
 export type ParentSessionRequest = z.infer<typeof ParentSessionRequest>;
+
+/**
+ * The nine steps of the Observatory waterfall (docs/08 Module 8 Zone 2, docs/12 Zone 2), with the event name that counts an actor as having reached each (COMM-ARCH-T7-RULINGS section 2).
+ * `CLIENT` steps are stated by the browser's telemetry core; `SERVER_AUTHORITATIVE` steps only the server may state (a client that sends one is refused 400 SERVER_AUTHORITY_CLAIMED).
+ * One list, so the backend's funnel and the web's emitter can never disagree on a name.
+ */
+export const FUNNEL_STEPS = [
+  { ordinal: 1, eventName: 'landing_engaged_10s', authority: 'CLIENT' },
+  { ordinal: 2, eventName: 'account_registered', authority: 'SERVER_AUTHORITATIVE' },
+  { ordinal: 3, eventName: 'intake_started', authority: 'CLIENT' },
+  { ordinal: 4, eventName: 'intake_completed', authority: 'SERVER_AUTHORITATIVE' },
+  { ordinal: 5, eventName: 'match_shortlisted', authority: 'SERVER_AUTHORITATIVE' },
+  { ordinal: 6, eventName: 'checkout_started', authority: 'CLIENT' },
+  { ordinal: 7, eventName: 'order_paid', authority: 'SERVER_AUTHORITATIVE' },
+  { ordinal: 8, eventName: 'stage6_pack_ready', authority: 'SERVER_AUTHORITATIVE' },
+  { ordinal: 9, eventName: 'portal_submitted', authority: 'SERVER_AUTHORITATIVE' },
+] as const;
+
+export type FunnelStep = (typeof FUNNEL_STEPS)[number];
+export type FunnelClientEventName = Extract<FunnelStep, { authority: 'CLIENT' }>['eventName'];
+export type FunnelServerEventName = Extract<FunnelStep, { authority: 'SERVER_AUTHORITATIVE' }>['eventName'];
+
+export const FUNNEL_CLIENT_EVENT_NAMES: readonly FunnelClientEventName[] = FUNNEL_STEPS.flatMap((s) =>
+  s.authority === 'CLIENT' ? [s.eventName] : [],
+);
+export const FUNNEL_SERVER_EVENT_NAMES: readonly FunnelServerEventName[] = FUNNEL_STEPS.flatMap((s) =>
+  s.authority === 'SERVER_AUTHORITATIVE' ? [s.eventName] : [],
+);

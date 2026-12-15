@@ -211,6 +211,36 @@ describe('[T6-M-A2] Telegram bot channel', () => {
   });
 
   describe('account link: /start <token>', () => {
+    it('[T7 M-B5 (4)] the link state is readable and the link can be removed: GET shows linked + when, DELETE unlinks (idempotent, token voided), another account is untouched, no session is 401', async () => {
+      const { s, chat } = await linked('tg-unlink');
+      const other = await linked('tg-unlink-other');
+      const read = (t: Session) => call(h, 'GET', '/api/v1/account/telegram-link', { token: t.accessToken });
+      const before = await read(s);
+      expect(before.status).toBe(200);
+      expect(before.body).toMatchObject({ linked: true });
+      expect(Date.parse(String(before.body['linked_at']))).toBeGreaterThan(0);
+      expect(JSON.stringify(before.body)).not.toContain(String(chat));
+      const minted = await call(h, 'POST', '/api/v1/account/telegram-link', {
+        token: s.accessToken,
+        idem: true,
+      });
+      expect(minted.status).toBe(201);
+      for (let i = 0; i < 2; i++) {
+        const gone = await call(h, 'DELETE', '/api/v1/account/telegram-link', { token: s.accessToken });
+        expect([gone.status, gone.body]).toEqual([200, { linked: false, linked_at: null }]);
+      }
+      expect((await read(s)).body).toEqual({ linked: false, linked_at: null });
+      expect(
+        adminSql(
+          `SELECT telegram_chat_id IS NULL AND telegram_link_token_sha256 IS NULL FROM identity.applicant WHERE id = '${s.applicantId}'`,
+        ),
+      ).toBe('t');
+      // CONTROL: the other account keeps its chat
+      expect((await read(other.s)).body).toMatchObject({ linked: true });
+      expect((await call(h, 'GET', '/api/v1/account/telegram-link', {})).status).toBe(401);
+      expect((await call(h, 'DELETE', '/api/v1/account/telegram-link', {})).status).toBe(401);
+    });
+
     it('CONTROL: a live token binds the chat in one CAS, consumes the token, and the first turn is welcome + AI disclosure, verbatim, in the stored locale', async () => {
       const s = await completedAccount(h, 'tg-link');
       const minted = await call(h, 'POST', '/api/v1/account/telegram-link', {
@@ -267,21 +297,32 @@ describe('[T6-M-A2] Telegram bot channel', () => {
       ];
       const [ta, tb, tc] = [await linkToken(a), await linkToken(b), await linkToken(c)];
       const chatA = 5_000_000_000 + newChat();
-      // a probe index that only rows with a chat id above 5e9 can violate: the second redemption collides on IT, not on telegram_chat_id
-      adminSql(
-        `CREATE UNIQUE INDEX probe_tg_other_unique ON identity.applicant ((telegram_link_token_sha256 IS NULL)) WHERE telegram_chat_id >= 5000000000`,
-      );
+      // a probe index that only rows of THIS test can violate: the second redemption collides on IT, not on telegram_chat_id. Its predicate is the exact range this test draws from (5e9 + newChat(), so [6e9, 7e9)); other files
+      // link chats from 7e9 up (t6-mc3-p4-resolution) and 8e9 up (t6-msg-outbox) and leave their rows in the shared database, which a bare `>= 5e9` predicate would have swept in
       try {
-        expect(await accounts.redeemLinkToken(sha(ta), BigInt(chatA))).toMatchObject({
-          applicantId: a.applicantId,
-        });
-        await expect(accounts.redeemLinkToken(sha(tb), BigInt(5_000_000_000 + newChat()))).rejects.toSatisfy(
-          (e: unknown) => pgErrorCode(e) === '23505' && pgErrorConstraint(e) === 'probe_tg_other_unique',
+        adminSql(
+          `CREATE UNIQUE INDEX probe_tg_other_unique ON identity.applicant ((telegram_link_token_sha256 IS NULL)) WHERE telegram_chat_id >= 6000000000 AND telegram_chat_id < 7000000000`,
         );
+        try {
+          expect(await accounts.redeemLinkToken(sha(ta), BigInt(chatA))).toMatchObject({
+            applicantId: a.applicantId,
+          });
+          await expect(
+            accounts.redeemLinkToken(sha(tb), BigInt(5_000_000_000 + newChat())),
+          ).rejects.toSatisfy(
+            (e: unknown) => pgErrorCode(e) === '23505' && pgErrorConstraint(e) === 'probe_tg_other_unique',
+          );
+        } finally {
+          adminSql('DROP INDEX identity.probe_tg_other_unique');
+        }
+        expect(await accounts.redeemLinkToken(sha(tc), BigInt(chatA))).toBe('CHAT_TAKEN'); // the chat of `a`
       } finally {
-        adminSql('DROP INDEX identity.probe_tg_other_unique');
+        // a rerun on a persistent database must not meet this run's linked chats (the probe index is keyed on them)
+        adminSql('DROP INDEX IF EXISTS identity.probe_tg_other_unique');
+        adminSql(
+          `UPDATE identity.applicant SET telegram_chat_id = NULL, telegram_linked_at = NULL WHERE id IN ('${a.applicantId}', '${b.applicantId}', '${c.applicantId}')`,
+        );
       }
-      expect(await accounts.redeemLinkToken(sha(tc), BigInt(chatA))).toBe('CHAT_TAKEN'); // the chat of `a`
     });
 
     it('an expired token is refused and an unknown one too (the static text, 0 rows changed)', async () => {

@@ -8,6 +8,7 @@ import {
   applyCrawlTargetUpsert,
   applySeasonalBuild,
 } from './apply/crawler-controls.js';
+import { applyPaidFlagReaudit } from './apply/paid-flag-reaudit.js';
 import type { ApplyContext, ApplyResult } from './apply/result.js';
 import {
   applyDisplayNames,
@@ -42,6 +43,7 @@ const APPLY: Record<WikiRequestKind, (c: ApplyContext) => Promise<ApplyResult>> 
   CRAWL_TARGET_UPSERT: applyCrawlTargetUpsert,
   CRAWL_RUN_TRIGGER: applyCrawlRunTrigger,
   SEASONAL_BUILD_TRIGGER: applySeasonalBuild,
+  PAID_FLAG_REAUDIT: applyPaidFlagReaudit,
 };
 
 export interface InboxProcessorDeps {

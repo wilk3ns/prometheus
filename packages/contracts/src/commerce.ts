@@ -37,7 +37,15 @@ export const OrderStatus = z.enum([
 ]);
 export type OrderStatus = z.infer<typeof OrderStatus>;
 
-export const CloseReason = z.enum(['WINDOW_EXPIRED', 'LINK_EXPIRED', 'CART_EDIT', 'PI_CANCELED', 'OPS']);
+export const CloseReason = z.enum([
+  'WINDOW_EXPIRED',
+  'LINK_EXPIRED',
+  'CART_EDIT',
+  'PI_CANCELED',
+  'OPS',
+  /** ENG-T7 M-Q (ADR-S-T7-21): the vendor reported the capped number of failed confirmations of the order's PaymentIntent in 24 h; the intent was cancelled. */
+  'ATTEMPTS_EXHAUSTED',
+]);
 export type CloseReason = z.infer<typeof CloseReason>;
 
 export const CartItem = z.strictObject({ program_id: ProgramId, admission_season: AdmissionSeason });
@@ -103,6 +111,11 @@ export const ParentLinkRequest = z.strictObject({
   /** Optional: the invite (`email.parent_pay_invite.*`) is sent to this address; it is never stored. */
   parent_email: z.email().max(254).optional(),
   locale: Locale.optional(),
+  /**
+   * ENG-T7 M-Q (R4c M-18): without it, a cart that already has a live parent link answers "link exists" (nothing is minted, the link already sent keeps working). With `replace: true` the earlier
+   * open order and its link are closed and a new order and link are minted. A `parent_email` is only used when a link is minted (the mail carries the token the server never keeps).
+   */
+  replace: z.boolean().optional(),
 });
 export type ParentLinkRequest = z.infer<typeof ParentLinkRequest>;
 
@@ -110,6 +123,18 @@ export type ParentLinkRequest = z.infer<typeof ParentLinkRequest>;
 export const PayToken = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 
 export const PayResolveRequest = z.strictObject({ token: PayToken });
+
+/**
+ * Why a parent link answers 410 LINK_GONE (T7 M-0.2, M-A3 gap b): `PAID` = the order this link paid is settled (the payer may be told it is done), `EXPIRED` = anything else (window
+ * over, link revoked or consumed without a payment, order closed, unknown token). It is the `detail` of the problem and says nothing about a person.
+ */
+export const PAY_LINK_GONE_REASONS = ['PAID', 'EXPIRED'] as const;
+export type PayLinkGoneReason = (typeof PAY_LINK_GONE_REASONS)[number];
+
+/** `POST /pay/status` (T7 M-0.2, M-A3 gap c): the parent's own paid-status read, by the same capability token; the answer is one of these and nothing else. */
+export const PayStatusRequest = z.strictObject({ token: PayToken });
+export const PAY_STATUS_STATES = ['OPEN', 'PAID', 'EXPIRED'] as const;
+export type PayStatusState = (typeof PAY_STATUS_STATES)[number];
 
 export const PayCheckoutRequest = z.strictObject({
   token: PayToken,
@@ -153,3 +178,17 @@ export const OrderTotals = z.strictObject({
     .nullable(),
 });
 export type OrderTotals = z.infer<typeof OrderTotals>;
+
+/**
+ * `GET /api/v1/public/price-quote?tiers=T1,T2,T3&residence=AZ` (ENG-T7 M-0.2b): the landing page's Smart Bundle / price card. Anonymous, no personal data, cacheable: the SAME pricing waterfall
+ * as the cart (`priceCart`) over the catalog price table, for 1..10 applications of the named university tiers. A cart below the initial-order minimum is the cart's own refusal
+ * (`MIN_CART_2_APPS_115_EUR`), so the landing and the checkout can never disagree.
+ */
+export const PublicPriceQuoteQuery = z.strictObject({
+  tiers: z.string().regex(/^T[123](,T[123]){0,9}$/),
+  residence: z
+    .string()
+    .regex(/^[A-Z]{2}$/)
+    .optional(),
+});
+export type PublicPriceQuoteQuery = z.infer<typeof PublicPriceQuoteQuery>;

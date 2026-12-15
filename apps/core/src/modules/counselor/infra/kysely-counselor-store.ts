@@ -9,6 +9,8 @@ import {
   type AdmissionOutcome,
   type AdmissionTicket,
   type ClaimResult,
+  type CounselorHistoryReader,
+  type HistoryRow,
   type CounselorStore,
   type InboundClaim,
   type ReplyRecord,
@@ -43,11 +45,50 @@ type Trx = Transaction<DB>;
  * The counselor's persistence over `msg.conversation_*` and `econ.counselor_usage` (app_core grants only). The quota admission is ONE
  * transaction under an advisory lock per applicant, so two concurrent turns can never both pass the same cap.
  */
-export class KyselyCounselorStore implements CounselorStore {
+export class KyselyCounselorStore implements CounselorStore, CounselorHistoryReader {
   constructor(
     private readonly db: Database,
     private readonly ids: IdGen,
   ) {}
+
+  async takeoverActive(applicantId: string): Promise<boolean> {
+    const { rows } = await sql<{ active: boolean }>`
+      SELECT human_takeover_active AS active FROM msg.conversation_thread WHERE applicant_id = ${applicantId}::uuid`.execute(
+      this.db,
+    );
+    return rows[0]?.active === true;
+  }
+
+  async readHistory(
+    applicantId: string,
+    limit: number,
+    before: string | undefined,
+  ): Promise<readonly HistoryRow[]> {
+    const { rows } = await sql<{
+      id: string;
+      direction: string;
+      channel: string;
+      content_scrubbed: string;
+      is_ai_generated: boolean;
+      claim_validator_result: string;
+      grounded_sources_json: unknown;
+      created_at: Date;
+    }>`SELECT id, direction, channel, content_scrubbed, is_ai_generated, claim_validator_result, grounded_sources_json, created_at
+         FROM msg.conversation_message
+        WHERE applicant_id = ${applicantId}::uuid AND (${before ?? null}::uuid IS NULL OR id < ${before ?? null}::uuid)
+        ORDER BY id DESC
+        LIMIT ${limit}`.execute(this.db);
+    return rows.map((r) => ({
+      id: r.id,
+      direction: r.direction,
+      channel: r.channel,
+      text: r.content_scrubbed,
+      isAiGenerated: r.is_ai_generated,
+      claimValidatorResult: r.claim_validator_result,
+      grounded: r.grounded_sources_json,
+      createdAt: r.created_at,
+    }));
+  }
 
   async readState(applicantId: string, inboundKey: string): Promise<ThreadState> {
     const thread = (

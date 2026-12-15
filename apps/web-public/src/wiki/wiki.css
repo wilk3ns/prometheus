@@ -1,0 +1,620 @@
+/* DERIVED (T7 M-A2, founder directive 2026-12-14): the SEO wiki has no mockup. It is built only from the mockups' own vocabulary so it
+   reads as the same product:
+     - chrome, bands, type scale, buttons, pills, the `.match-card` anatomy (kicker / identity / pills / hairline foot) and the FAQ's
+       hairline rows: the landing port (mockup/landing.css, vault mockup/index.* + styles.css), used as-is by class;
+     - the verified-citation pill (Cobalt on the Cobalt wash) and the Cobalt verified tag: vault mockup/dashboard.css
+       `.official-source-link` / `.mono-tag-cobalt`; the Stone fact slabs: dashboard `.dual-fee-strip` (flat recessed #F2EEE8, no nested
+       border, mono label, tabular value), which ENG-T7 M-A names for the wiki ("#F2EEE8 tabular tuition/deadline/language slabs").
+   Colours are the landing sheet's custom properties plus brand/tokens.css (--color-cobalt-*); radii and fonts are tokens only (stylelint).
+   Cards are flat and upright (the landing tilts its one showcase card; a list of twenty tilted cards is noise), zero Beacon, zero Ember
+   except the page's one primary action. */
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ---------- hero ---------- */
+.wiki-hero {
+  padding-top: 32px;
+  padding-bottom: 72px;
+}
+
+.wiki-crumbs {
+  margin-bottom: 40px;
+}
+
+.wiki-crumbs ol {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.wiki-crumbs li {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.wiki-crumbs li + li::before {
+  content: '/';
+  margin-inline: 10px;
+  color: var(--stone);
+}
+
+.wiki-crumbs a {
+  overflow-wrap: anywhere;
+  transition: color 0.2s var(--ease);
+}
+
+.wiki-crumbs a:hover {
+  color: var(--ink-primary);
+}
+
+.wiki-crumbs a[aria-current='page'] {
+  color: var(--ink-primary);
+}
+
+.wiki-kicker {
+  margin-bottom: 18px;
+}
+
+.wiki-title {
+  max-width: 22ch;
+  margin-bottom: 20px;
+  overflow-wrap: anywhere;
+  hyphens: auto;
+}
+
+.wiki-sub {
+  max-width: 60ch;
+  margin-bottom: 28px;
+}
+
+.wiki-local-name {
+  margin: -8px 0 20px;
+  font-size: 18px;
+  font-weight: 500;
+  color: var(--ink-muted);
+}
+
+.wiki-pills {
+  margin-bottom: 28px;
+}
+
+.wiki-pills .match-pill {
+  font-size: 12.5px;
+  padding: 6px 12px;
+  line-height: 1.2;
+}
+
+.wiki-hero-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 360px);
+  gap: 56px;
+  align-items: start;
+}
+
+.wiki-hero-text .hero-actions {
+  gap: 20px 24px;
+}
+
+.wiki-hero-text .btn {
+  white-space: normal;
+  text-align: center;
+  line-height: 1.2;
+}
+
+/* destination chips: the hero's quick links to each country group */
+.wiki-chips ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.wiki-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  min-height: 44px;
+  padding: 12px 18px;
+  border: 1px solid var(--divider);
+  border-radius: var(--radius-pill);
+  background: var(--bg-paper);
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink-primary);
+  transition: border-color 0.2s var(--ease);
+}
+
+.wiki-chip:hover {
+  border-color: var(--ink-primary);
+}
+
+.wiki-chip-count {
+  font-weight: 500;
+  color: var(--ink-muted);
+}
+
+/* ---------- bands and sections ---------- */
+.wiki-band {
+  padding-block: 72px;
+}
+
+.wiki-stack {
+  display: grid;
+  gap: 56px;
+}
+
+.wiki-group {
+  display: grid;
+  gap: 24px;
+  scroll-margin-top: 24px;
+}
+
+.wiki-section {
+  display: grid;
+  gap: 20px;
+}
+
+.wiki-section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px 24px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--divider);
+}
+
+.wiki-h2 {
+  font-size: clamp(1.5rem, 2.6vw, 2rem);
+  font-weight: 800;
+  line-height: 1.1;
+  letter-spacing: -0.03em;
+  color: var(--ink-primary);
+  overflow-wrap: anywhere;
+}
+
+.wiki-h3 {
+  font-size: 18px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: var(--ink-primary);
+}
+
+.wiki-lead {
+  max-width: 68ch;
+  font-size: 15.5px;
+  line-height: 1.6;
+  color: var(--ink-muted);
+}
+
+.wiki-verified {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+/* ---------- cards (the landing's .match-card anatomy, upright and flat) ---------- */
+.wiki-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
+  gap: 20px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.wiki-grid > li {
+  display: flex;
+}
+
+.wiki-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  padding: 22px 24px 18px;
+  border: 1px solid var(--divider);
+  border-radius: var(--radius-card);
+  background: var(--bg-paper);
+  transition:
+    border-color 0.2s var(--ease),
+    transform 0.2s var(--ease);
+}
+
+.wiki-card:hover {
+  border-color: var(--ink-primary);
+  transform: translateY(-1px);
+}
+
+.wiki-card:focus-within {
+  border-color: var(--ink-primary);
+}
+
+.wiki-card-title {
+  margin-bottom: 2px;
+  overflow-wrap: anywhere;
+}
+
+/* the name is the link; its ::after makes the whole card the hit area (one link, one accessible name) */
+.wiki-card-link::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: var(--radius-card);
+}
+
+.wiki-card-link:focus-visible {
+  outline: none;
+}
+
+.wiki-card-link:focus-visible::after {
+  outline: 2px solid var(--ember);
+  outline-offset: 3px;
+}
+
+.wiki-card .match-uni {
+  overflow-wrap: anywhere;
+}
+
+.wiki-card .wiki-pills {
+  margin-top: 14px;
+  margin-bottom: 0;
+}
+
+.wiki-card-foot {
+  margin-top: auto;
+  padding-top: 13px;
+}
+
+.wiki-card .wiki-pills + .wiki-card-foot {
+  margin-top: 16px;
+}
+
+.wiki-card-arrow {
+  font-weight: 800;
+  color: var(--ink-primary);
+  transition: transform 0.2s var(--ease);
+}
+
+.wiki-card:hover .wiki-card-arrow {
+  transform: translateX(3px);
+}
+
+/* the hero's side card: the same anatomy, as an aside */
+.wiki-fact-card {
+  display: grid;
+  gap: 6px;
+  padding: 22px 24px;
+  border: 1px solid var(--divider);
+  border-radius: var(--radius-card);
+  background: var(--bg-paper);
+}
+
+.wiki-fact-card .match-kicker {
+  margin-bottom: 0;
+}
+
+.wiki-facts {
+  display: grid;
+  margin: 10px 0 0;
+}
+
+.wiki-fact {
+  display: grid;
+  gap: 6px;
+  padding-block: 12px;
+  border-top: 1px solid var(--divider);
+}
+
+.wiki-fact dt {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink-muted);
+}
+
+.wiki-fact dd {
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+  margin: 0;
+}
+
+.wiki-num {
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-primary);
+}
+
+.wiki-unit {
+  font-size: 13px;
+  color: var(--ink-muted);
+}
+
+/* ---------- Stone fact slabs (dashboard .dual-fee-strip: flat recessed, mono label, tabular value) ---------- */
+.wiki-slabs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 12px;
+  margin: 0;
+}
+
+.wiki-slab {
+  display: grid;
+  align-content: start;
+  gap: 10px;
+  padding: 18px 20px;
+  border-radius: var(--radius-card);
+  background: var(--blush);
+}
+
+.wiki-slab dt {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+}
+
+.wiki-slab dd {
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+  margin: 0;
+}
+
+.wiki-slab-value {
+  font-size: 24px;
+  font-weight: 800;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-primary);
+}
+
+.wiki-slab-sub {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.45;
+  color: var(--ink-muted);
+}
+
+.wiki-slab .wiki-source {
+  margin-top: 4px;
+}
+
+/* ---------- requirements: the landing FAQ's hairline rows ---------- */
+.wiki-subsection {
+  display: grid;
+  gap: 16px;
+}
+
+.wiki-subhead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 20px;
+}
+
+.wiki-rows {
+  margin: 0;
+  border-top: 1px solid var(--divider);
+}
+
+.wiki-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 24px;
+  padding-block: 14px;
+  border-bottom: 1px solid var(--divider);
+}
+
+.wiki-row dt {
+  display: grid;
+  gap: 2px;
+  font-size: 15.5px;
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.wiki-row-note {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-muted);
+}
+
+.wiki-row dd {
+  margin: 0;
+  font-size: 15.5px;
+  color: var(--ink-primary);
+}
+
+.wiki-also .match-kicker {
+  margin-bottom: 10px;
+}
+
+/* ---------- verification tag + citation pills (vault mockup/dashboard.css) ---------- */
+.wiki-depth {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.wiki-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: var(--radius-sm);
+  background: var(--blush);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.wiki-tag.is-deep {
+  background: var(--color-cobalt-50);
+  color: var(--color-cobalt-600);
+}
+
+.wiki-source {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  min-height: 28px;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  background: var(--color-cobalt-50);
+  color: var(--color-cobalt-600);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.wiki-source:hover {
+  text-decoration: underline;
+}
+
+/* ---------- sources list ---------- */
+.wiki-source-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--divider);
+}
+
+.wiki-source-row {
+  display: grid;
+  grid-template-columns: minmax(0, auto) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px 20px;
+  padding-block: 14px;
+  border-bottom: 1px solid var(--divider);
+}
+
+.wiki-source-what {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.wiki-source-path {
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wiki-source-date {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+
+/* ---------- closing band (the landing's final CTA band, without its animated Beacon) ---------- */
+.wiki-cta-inner {
+  display: grid;
+  justify-items: center;
+  gap: 20px;
+  text-align: center;
+}
+
+.wiki-cta-title {
+  margin-bottom: 0;
+}
+
+.wiki-cta-lead {
+  max-width: 52ch;
+  font-size: 17px;
+  line-height: 1.55;
+  color: var(--dark-muted);
+}
+
+.wiki-cta .btn {
+  white-space: normal;
+  line-height: 1.2;
+}
+
+/* ---------- responsive (the landing's breakpoints) ---------- */
+@media (max-width: 960px) {
+  .wiki-hero-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 36px;
+  }
+
+  .wiki-fact-card {
+    max-width: 480px;
+  }
+}
+
+@media (max-width: 760px) {
+  .wiki-hero {
+    padding-bottom: 56px;
+  }
+
+  .wiki-crumbs {
+    margin-bottom: 28px;
+  }
+
+  .wiki-band {
+    padding-block: 56px;
+  }
+
+  .wiki-stack {
+    gap: 44px;
+  }
+
+  .wiki-source-row {
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: start;
+    gap: 6px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wiki-card,
+  .wiki-card-arrow,
+  .wiki-chip {
+    transition: none;
+  }
+
+  .wiki-card:hover {
+    transform: none;
+  }
+
+  .wiki-card:hover .wiki-card-arrow {
+    transform: none;
+  }
+}

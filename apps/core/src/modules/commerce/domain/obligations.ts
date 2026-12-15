@@ -68,7 +68,6 @@ export const REFUND_FIRST_SEND_CUTOFF_MS = (22 * 60 + 55) * 60_000;
 export const REFUND_RECHECK_DAYS = 35;
 
 export const PAID_LIKE_STATUSES = ['PAID', 'PARTIALLY_REFUNDED', 'REFUNDED', 'DISPUTED'] as const;
-export const BETA_SEAT_CAP = 50;
 
 /**
  * The `apps.due_timer` row that wakes the settlement driver for one obligation. ONE definition: `ObligationWriter.armIn` writes it and the

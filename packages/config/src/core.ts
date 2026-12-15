@@ -2,6 +2,7 @@ import { isAbsolute } from 'node:path';
 import { z } from 'zod';
 import { ConfigError } from './env.js';
 import { PublicBaseDomain, resolvePublicBaseDomain } from './public-base-domain.js';
+import { OriginUrl, resolveOpsOrigin, resolvePublicOrigins } from './public-origins.js';
 
 /**
  * apps/core configuration. The core connects to Postgres ONLY as `app_core` (password from SecretsPort).
@@ -53,8 +54,10 @@ const CoreEnv = z.object({
   VAULT_QUARANTINE_BUCKET: z.string().min(3).default('quarantine'),
   VAULT_CLEAN_BUCKET: z.string().min(3).default('clean-vault'),
   VAULT_EXPORTS_BUCKET: z.string().min(3).default('exports'),
-  /** Public origin of the student app (magic links point at `${origin}/auth/magic#token=...`). */
-  APP_PUBLIC_ORIGIN: z.url({ protocol: /^https?$/ }).default('http://localhost:5173'),
+  /** Public origin of the student app (magic links point at `${origin}/auth/magic#token=...`). Defaults to the dev server for the local profile only (`resolvePublicOrigins`). */
+  APP_PUBLIC_ORIGIN: OriginUrl.optional(),
+  /** Public origin of the marketing site (the apex): mailbox pages `/{locale}/unsubscribe/#u=` and `/{locale}/reminders/mute/#m=`, the one-click unsubscribe endpoint. Defaults to `https://<PUBLIC_BASE_DOMAIN>`. */
+  PUBLIC_SITE_ORIGIN: OriginUrl.optional(),
   /** Username of the student bot (no `@`): the `/cmd@bot` suffix Telegram appends in groups and the `t.me` deep link are derived from it. */
   TELEGRAM_BOT_USERNAME: z
     .string()
@@ -116,7 +119,10 @@ const CoreEnv = z.object({
   PRICING_CATALOG: z.enum(['BETA_PRE_VAT', 'OPTION_C_VAT_INCLUSIVE']).default('BETA_PRE_VAT'),
   /** AZ VAT regime: before the STS registration (0 VAT, bank-withholding notice) or 18% inclusive. */
   AZ_VAT_REGIME: z.enum(['PRE_STS_BETA', 'POST_STS_INCLUSIVE']).default('PRE_STS_BETA'),
-  FOUNDING_BETA_ENABLED: z.enum(['true', 'false']).default('true'),
+  /** The operator's campaign kill switch (ADR-S-T7-23b). Unset (and no deprecated alias): campaigns are on. */
+  CAMPAIGNS_ENABLED: z.enum(['true', 'false']).optional(),
+  /** DEPRECATED alias of `CAMPAIGNS_ENABLED` (its name before ADR-S-T7-23b). Either name set to `false` turns campaigns off (fail closed). Remove once every environment carries the new name. */
+  FOUNDING_BETA_ENABLED: z.enum(['true', 'false']).optional(),
   /**
    * VAT registration numbers per jurisdiction, e.g. `{"AZ":"1234567890","KZ":"123456789012"}` (TIN strings only).
    * Absent KZ / GE / UZ: checkouts are refused with 422 VAT_REGISTRATION_PENDING (fail closed); AZ is mandatory
@@ -164,7 +170,7 @@ export type VatJurisdiction = 'AZ' | 'KZ' | 'GE' | 'UZ' | 'UA';
 export interface CommerceSettings {
   readonly catalog: 'BETA_PRE_VAT' | 'OPTION_C_VAT_INCLUSIVE';
   readonly azVatRegime: 'PRE_STS_BETA' | 'POST_STS_INCLUSIVE';
-  readonly foundingBetaEnabled: boolean;
+  readonly campaignsEnabled: boolean;
   /** VAT registration numbers (TIN strings only; the rates are code constants of the pricing domain). */
   readonly vatTin: Readonly<Partial<Record<VatJurisdiction, string>>>;
   readonly seasonCode: string;
@@ -213,6 +219,8 @@ export interface CoreConfig {
   readonly features: { readonly essayReview: boolean };
   readonly publicBaseDomain: string;
   readonly appPublicOrigin: string;
+  /** The apex: where mailbox links (unsubscribe, reminder mute) and the one-click unsubscribe endpoint live. */
+  readonly publicSiteOrigin: string;
   readonly telegramBotUsername: string;
   readonly clientIpHeader: string | undefined;
   readonly mockOidcUrl: string;
@@ -262,6 +270,14 @@ export function loadCoreConfig(env: Readonly<Record<string, string | undefined>>
   const domain = resolvePublicBaseDomain(e.INFRA_PROFILE, e.PUBLIC_BASE_DOMAIN);
   if (!domain.ok) throw new ConfigError([domain.issue]);
   assertBreakerFxConfigured(e.INFRA_PROFILE, e.BREAKER_UAH_PER_EUR);
+  const origins = resolvePublicOrigins(
+    e.INFRA_PROFILE,
+    { appPublicOrigin: e.APP_PUBLIC_ORIGIN, publicSiteOrigin: e.PUBLIC_SITE_ORIGIN },
+    domain.domain,
+  );
+  if (!origins.ok) throw new ConfigError(origins.issues);
+  const opsOrigin = resolveOpsOrigin(e.INFRA_PROFILE, e.OPS_ORIGIN, domain.domain);
+  if (!opsOrigin.ok) throw new ConfigError([opsOrigin.issue]);
   if ((e.S3_ENDPOINT === undefined) !== (e.S3_ACCESS_KEY_ID === undefined))
     throw new ConfigError(['S3_ENDPOINT / S3_ACCESS_KEY_ID: set both (local MinIO) or neither']);
   return {
@@ -293,7 +309,8 @@ export function loadCoreConfig(env: Readonly<Record<string, string | undefined>>
     sandboxConcurrency: e.SANDBOX_CONCURRENCY,
     features: { essayReview: e.FEATURE_ESSAY_REVIEW === 'on' },
     publicBaseDomain: domain.domain,
-    appPublicOrigin: e.APP_PUBLIC_ORIGIN.replace(/\/$/, ''),
+    appPublicOrigin: origins.origins.appPublicOrigin,
+    publicSiteOrigin: origins.origins.publicSiteOrigin,
     telegramBotUsername: e.TELEGRAM_BOT_USERNAME,
     clientIpHeader: e.CLIENT_IP_HEADER,
     mockOidcUrl: e.MOCK_OIDC_URL,
@@ -323,12 +340,13 @@ export function loadCoreConfig(env: Readonly<Record<string, string | undefined>>
     telemetryDrainIntervalMs: e.CORE_TELEMETRY_DRAIN_INTERVAL_MS,
     opsWebAuthn: {
       rpId: `ops.${domain.domain}`,
-      origin: (e.OPS_ORIGIN ?? `https://ops.${domain.domain}`).replace(/\/$/, ''),
+      origin: opsOrigin.origin,
     },
     commerce: {
       catalog: e.PRICING_CATALOG,
       azVatRegime: e.AZ_VAT_REGIME,
-      foundingBetaEnabled: e.FOUNDING_BETA_ENABLED === 'true',
+      // fail closed: the switch is off when EITHER name says so (an operator following an old runbook must still be able to stop a discount)
+      campaignsEnabled: e.CAMPAIGNS_ENABLED !== 'false' && e.FOUNDING_BETA_ENABLED !== 'false',
       vatTin: parseVatTin(e.VAT_REGISTRATIONS_JSON, e.AZ_VAT_REGIME),
       seasonCode: e.ACTIVE_SEASON,
       payPublicOrigin: (e.PAY_PUBLIC_ORIGIN ?? `https://pay.${domain.domain}`).replace(/\/$/, ''),

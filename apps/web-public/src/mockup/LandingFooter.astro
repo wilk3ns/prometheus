@@ -1,0 +1,76 @@
+---
+// The landing's footer (vault mockup/index.html @ 48798e0, BAND 10), shared by the landing and the pages ported onto its chrome (T7 M-A3R).
+import { copyString } from '@prometheus/copy/strings';
+import type { UiLocale } from '@prometheus/ui-tokens/primitives';
+import { SUPPORT_EMAIL } from '../config';
+import { UI } from '../content/ui';
+import { localePath, type PageRef } from '../routing';
+import { landingText } from './content';
+import Wordmark from './Wordmark.astro';
+
+interface Props {
+  readonly locale: UiLocale;
+  /** The page this chrome sits on: its language links name the same page in each locale. */
+  readonly page: PageRef;
+}
+
+const { locale, page } = Astro.props;
+const t = landingText(locale);
+const ui = UI[locale];
+const labels = ui.landing;
+const home = localePath(locale, 'home');
+// on the landing the section links are in-page anchors (the mockup's); elsewhere they point at the landing's sections
+const anchor = (id: string): string => (page === 'home' ? `#${id}` : `${home}#${id}`);
+---
+
+{/* BAND 10 — ULTRA-CLEAN MINIMAL FOOTER. PORT: real targets; the legal line carries all four legal pages (legal/01 §3.5: imprint on every page) and the COPY-U1 disclaimer. */}
+<footer class="site-footer">
+  <div class="footer-container">
+    <div class="footer-top">
+      <a href={home} class="brand-logo" aria-label={labels.home}>
+        <Wordmark class="wordmark-svg" />
+      </a>
+
+      <div class="footer-cols">
+        <div class="footer-col">
+          <h3 class="footer-heading">{t.footer.product}</h3>
+          <ul>
+            <li><a href={anchor('how-it-works')}>{t.nav.how}</a></li>
+            <li><a href={anchor('pricing')}>{t.nav.pricing}</a></li>
+            <li><a href={anchor('faq')}>{t.nav.faq}</a></li>
+          </ul>
+        </div>
+
+        <div class="footer-col">
+          <h3 class="footer-heading">{t.footer.company}</h3>
+          <ul>
+            <li><a href={anchor('how-it-works')}>{t.footer.about}</a></li>
+            <li><a href={anchor('pricing')}>{t.footer.parents}</a></li>
+            <li><a href={`mailto:${SUPPORT_EMAIL}`}>{t.footer.contact}</a></li>
+          </ul>
+        </div>
+
+        {/* PORT: no social profile URLs exist yet (UPSTREAM marketing): the names stay as designed, as text, never a dead link */}
+        <div class="footer-col">
+          <h3 class="footer-heading">{t.footer.follow}</h3>
+          <ul>
+            <li><span class="footer-col-text">Instagram</span></li>
+            <li><span class="footer-col-text">TikTok</span></li>
+            <li><span class="footer-col-text">LinkedIn</span></li>
+          </ul>
+        </div>
+      </div>
+    </div>
+
+    <div class="footer-bottom">
+      <p>{t.footer.copy}</p>
+      <nav class="footer-legal" aria-label={ui.legalNav}>
+        <a href={localePath(locale, 'privacy')} aria-current={page === 'privacy' ? 'page' : undefined}>{t.footer.privacy}</a>
+        <a href={localePath(locale, 'terms')} aria-current={page === 'terms' ? 'page' : undefined}>{t.footer.terms}</a>
+        <a href={localePath(locale, 'refundPolicy')} aria-current={page === 'refundPolicy' ? 'page' : undefined}>{ui.pages.refundPolicy}</a>
+        <a href={localePath(locale, 'imprint')} aria-current={page === 'imprint' ? 'page' : undefined}>{ui.pages.imprint}</a>
+      </nav>
+    </div>
+    <p class="footer-disclaimer">{copyString(locale, 'footer.legal.disclaimer')}</p>
+  </div>
+</footer>

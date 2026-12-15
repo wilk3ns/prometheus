@@ -135,6 +135,19 @@ export function stageBreakerQuarantine(payloadIn: Record<string, unknown>): stri
   return requestId;
 }
 
+/** The breaker's own paid-flag re-audit (CB-04, T7 M-0.2): no proof, `source = CB04_BREAKER`, kind `PAID_FLAG_REAUDIT`. */
+export function stageBreakerPaidFlag(payloadIn: Record<string, unknown>): string {
+  const requestId = randomUUID();
+  const payload: Record<string, unknown> = { ...payloadIn, request_id: requestId, kind: 'PAID_FLAG_REAUDIT' };
+  asMigrator(
+    `INSERT INTO apps.wiki_curator_request (id, kind, source, layer, node_key, season, payload_json, payload_sha256, reason, dedupe_key)
+     VALUES (${lit(requestId)}::uuid, 'PAID_FLAG_REAUDIT', 'CB04_BREAKER', ${column(payload['layer'])}, ${column(payload['node_key'])},
+       ${column(payload['season'])}, ${lit(JSON.stringify(payload))}::jsonb, ${lit(payloadSha256(payload))}, ${lit(String(payload['reason']))},
+       ${lit(`cb04-paid-flag:${requestId}`)})`,
+  );
+  return requestId;
+}
+
 export const outcomeOf = (requestId: string): string =>
   adminSql(
     `SELECT outcome || ':' || coalesce(detail_code, '-') FROM wiki.curator_request_outcome WHERE request_id = '${requestId}'`,

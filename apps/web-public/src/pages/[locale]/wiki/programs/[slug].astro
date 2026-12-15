@@ -1,0 +1,320 @@
+---
+// A programme of the SEO wiki (T7 M-A2): per-season facts (tuition, application window and deadlines, portal fee, entry requirements,
+// verification depth), each fact beside the Cobalt pill of the official page that states it, and every source with its retrieval date.
+// Design (no mockup): the landing hero (kicker, section heading, pills, ONE Ember action + text link) beside the university's card
+// (`.match-card` anatomy); each season as Stone fact slabs (ENG-T7 M-A "#F2EEE8 tabular tuition/deadline/language slabs"; the
+// dashboard's flat recessed fee strip), requirements as hairline rows (the landing FAQ's rhythm), the dashboard's Cobalt verified tag.
+import { APP_ORIGIN } from '../../../../config';
+import { appHref, localePath } from '../../../../routing';
+import { WIKI } from '../../../../wiki/copy';
+import Breadcrumbs from '../../../../wiki/components/Breadcrumbs.astro';
+import Source from '../../../../wiki/components/Source.astro';
+import SourcesList from '../../../../wiki/components/SourcesList.astro';
+import WikiState from '../../../../wiki/components/WikiState.astro';
+import {
+  citedFact,
+  countryName,
+  date,
+  deadline,
+  eur,
+  eurCents,
+  labelOf,
+  languageName,
+  number,
+  seasonLabel,
+  sourceRows,
+  sourcesFor,
+  type CitedFact,
+} from '../../../../wiki/format';
+import { load, respond } from '../../../../wiki/page';
+import { isLocale, programLd, WIKI_PATHS } from '../../../../wiki/seo';
+import { wikiApi } from '../../../../wiki/server';
+import WikiLayout from '../../../../wiki/WikiLayout.astro';
+
+export const prerender = false;
+
+const locale = Astro.params.locale;
+if (!isLocale(locale)) return new Response('Not found', { status: 404, headers: { 'Content-Type': 'text/plain' } });
+
+const t = WIKI[locale];
+const site = Astro.site ?? new URL('https://prometheusedu.eu');
+const slug = Astro.params.slug ?? '';
+const loaded = await load(() => wikiApi(Astro.request).program(slug));
+respond(Astro.response, loaded);
+// a request by key (`polimi:msc-cse`) answers with the one canonical URL (no duplicate pages)
+if (loaded.kind === 'ok' && loaded.data.slug !== slug)
+  return Astro.redirect(`/${locale}${WIKI_PATHS.program(loaded.data.slug)}`, 301);
+
+const p = loaded.kind === 'ok' ? loaded.data : undefined;
+const page = { path: WIKI_PATHS.program(p?.slug ?? slug) };
+const url = new URL(`/${locale}${page.path}`, site).href;
+const universityPath = p === undefined ? '' : `/${locale}${WIKI_PATHS.university(p.university.slug)}`;
+const country = p === undefined ? '' : countryName(locale, p.university.countryIso2);
+const crumbs = [
+  { name: 'Prometheus', href: localePath(locale, 'home') },
+  { name: t.wiki, href: `/${locale}${WIKI_PATHS.hub}` },
+  ...(p === undefined
+    ? []
+    : [
+        { name: country, href: `/${locale}${WIKI_PATHS.destination(p.university.countryIso2)}` },
+        { name: p.university.nameEn, href: universityPath },
+        { name: p.nameEn, href: `/${locale}${page.path}` },
+      ]),
+];
+const factLabel: Record<CitedFact, string> = {
+  tuition: t.sources.field.tuition,
+  window: t.sources.field.window,
+  english: t.sources.field.english,
+  docs: t.sources.field.docs,
+  fee: t.sources.field.fee,
+  classes: t.sources.field.classes,
+  entrance: t.sources.field.entrance,
+  scholarships: t.sources.field.scholarships,
+  other: t.sources.other,
+};
+const multiSeason = (p?.seasons.length ?? 0) > 1;
+const rows =
+  p === undefined
+    ? []
+    : sourceRows(
+        p.seasons.map((s) => ({
+          label: (c: { fieldPath: string }) =>
+            multiSeason ? `${factLabel[citedFact(c.fieldPath)]} (${seasonLabel(t, s.season)})` : factLabel[citedFact(c.fieldPath)],
+          citations: s.citations,
+        })),
+      );
+const verifiedAt = p?.seasons.map((s) => s.verifiedAt).filter((v) => v !== undefined).sort().at(-1);
+const iso2 = p?.university.countryIso2 ?? '';
+---
+
+<WikiLayout
+  locale={locale}
+  page={page}
+  title={p !== undefined ? `${p.nameEn} · ${p.university.nameEn} · Prometheus` : `${t[loaded.kind === 'ok' ? 'notFound' : loaded.kind].title} · Prometheus`}
+  description={p !== undefined ? t.program.metaDescription(p.nameEn, p.university.nameEn) : undefined}
+  noindex={p === undefined}
+  jsonLd={p !== undefined ? programLd(p, url, new URL(universityPath, site).href, crumbs, site) : undefined}
+>
+  {loaded.kind !== 'ok' && <WikiState locale={locale} t={t} kind={loaded.kind} />}
+  {
+    p !== undefined && (
+      <>
+        <section class="band band-hero wiki-hero">
+          <div class="container">
+            <Breadcrumbs label={t.breadcrumb} crumbs={crumbs} />
+            <div class="wiki-hero-grid">
+              <div class="wiki-hero-text">
+                {p.degreeLevel !== undefined && <p class="hero-tag wiki-kicker">{labelOf(t.program.degree, p.degreeLevel)}</p>}
+                <h1 class="section-h2 wiki-title">{p.nameEn}</h1>
+                {p.nameLocal !== undefined && p.nameLocal !== p.nameEn && <p class="wiki-local-name">{p.nameLocal}</p>}
+                <ul class="match-pills wiki-pills">
+                  {p.instructionLanguage !== undefined && (
+                    <li class="match-pill pill-blush">{t.program.taughtIn(languageName(locale, p.instructionLanguage))}</li>
+                  )}
+                  {p.durationSemesters !== undefined && <li class="match-pill pill-blush">{t.program.semesters(p.durationSemesters)}</li>}
+                  {p.ectsTotal !== undefined && <li class="match-pill pill-blush">{t.program.ects(p.ectsTotal)}</li>}
+                </ul>
+                <div class="hero-actions">
+                  <a class="btn btn-ember" href={appHref(APP_ORIGIN, locale, 'start')} data-cta="primary">
+                    <span>{t.cta.action}</span>
+                    <span class="btn-arrow" aria-hidden="true">↗</span>
+                  </a>
+                  {p.officialProgramUrl !== undefined && (
+                    <a class="hero-text-link" href={p.officialProgramUrl} target="_blank" rel="noopener noreferrer">
+                      {t.program.officialPage}
+                      <span aria-hidden="true"> ↗</span>
+                      <span class="visually-hidden">{t.sources.opensNewTab}</span>
+                    </a>
+                  )}
+                </div>
+              </div>
+              <aside class="wiki-fact-card wiki-card" aria-label={p.university.nameEn}>
+                <p class="match-kicker">{[p.university.cityName, country].filter((x) => x !== undefined).join(', ')}</p>
+                <p class="match-degree wiki-card-title">
+                  <a class="wiki-card-link" href={universityPath}>
+                    {p.university.nameEn}
+                  </a>
+                </p>
+                <p class="match-card-foot wiki-card-foot">
+                  <span class="match-intake">{t.program.aboutUniversity}</span>
+                  <span class="wiki-card-arrow" aria-hidden="true">→</span>
+                </p>
+              </aside>
+            </div>
+          </div>
+        </section>
+
+        {p.seasons.map((s) => {
+          const open = s.windowOpenAt === undefined ? undefined : deadline(locale, s.windowOpenAt, iso2);
+          const close = s.windowCloseAt === undefined ? undefined : deadline(locale, s.windowCloseAt, iso2);
+          const docs = s.docsDeadlineAt === undefined ? undefined : deadline(locale, s.docsDeadlineAt, iso2);
+          const id = `season-${s.season.toLowerCase()}`;
+          return (
+            <section class="band band-paper wiki-band wiki-season" aria-labelledby={`${id}-title`}>
+              <div class="container wiki-stack">
+                <div class="wiki-section-head">
+                  <h2 class="wiki-h2" id={`${id}-title`}>
+                    {t.program.seasonTitle(seasonLabel(t, s.season))}
+                  </h2>
+                  {s.verificationDepth !== undefined && (
+                    <p class="wiki-depth">
+                      <span class="visually-hidden">{t.depthNote}: </span>
+                      <span class:list={['wiki-tag', { 'is-deep': s.verificationDepth === 'DEEP_VERIFIED' }]}>
+                        {labelOf(t.depth, s.verificationDepth)}
+                      </span>
+                      {s.verifiedAt !== undefined && <span class="wiki-verified">{t.sources.verified(date(locale, s.verifiedAt))}</span>}
+                    </p>
+                  )}
+                </div>
+
+                <dl class="wiki-slabs">
+                  {s.tuitionAnnualEur !== undefined && (
+                    <div class="wiki-slab">
+                      <dt>{t.program.tuition}</dt>
+                      <dd>
+                        <span class="wiki-slab-value">{eur(locale, s.tuitionAnnualEur)}</span>
+                        <span class="wiki-slab-sub">{t.program.perYear}</span>
+                        {sourcesFor(s.citations, 'tuition').map((c) => <Source citation={c} t={t} />)}
+                      </dd>
+                    </div>
+                  )}
+                  {close !== undefined && (
+                    <div class="wiki-slab">
+                      <dt>{t.program.deadline}</dt>
+                      <dd>
+                        <span class="wiki-slab-value">{close.date}</span>
+                        <span class="wiki-slab-sub">
+                          {close.time}
+                          {open !== undefined && <> · {t.program.window}: {open.date} – {close.date}</>}
+                        </span>
+                        {sourcesFor(s.citations, 'window').map((c) => <Source citation={c} t={t} />)}
+                      </dd>
+                    </div>
+                  )}
+                  {docs !== undefined && (
+                    <div class="wiki-slab">
+                      <dt>{t.program.docsDeadline}</dt>
+                      <dd>
+                        <span class="wiki-slab-value">{docs.date}</span>
+                        <span class="wiki-slab-sub">{docs.time}</span>
+                        {sourcesFor(s.citations, 'docs').map((c) => <Source citation={c} t={t} />)}
+                      </dd>
+                    </div>
+                  )}
+                  {s.classesStart !== undefined && (
+                    <div class="wiki-slab">
+                      <dt>{t.program.classesStart}</dt>
+                      <dd>
+                        <span class="wiki-slab-value">{date(locale, s.classesStart)}</span>
+                        {sourcesFor(s.citations, 'classes').map((c) => <Source citation={c} t={t} />)}
+                      </dd>
+                    </div>
+                  )}
+                  {s.portalFeeEurCents !== undefined && (
+                    <div class="wiki-slab">
+                      <dt>{t.program.portalFee}</dt>
+                      <dd>
+                        <span class="wiki-slab-value">{eurCents(locale, s.portalFeeEurCents)}</span>
+                        {sourcesFor(s.citations, 'fee').map((c) => <Source citation={c} t={t} />)}
+                      </dd>
+                    </div>
+                  )}
+                </dl>
+
+                {s.english !== undefined && (
+                  <section class="wiki-subsection" aria-labelledby={`${id}-english`}>
+                    <div class="wiki-subhead">
+                      <h3 class="wiki-h3" id={`${id}-english`}>
+                        {t.program.english}
+                      </h3>
+                      {sourcesFor(s.citations, 'english').map((c) => <Source citation={c} t={t} />)}
+                    </div>
+                    <dl class="wiki-rows">
+                      {s.english.minCefr !== undefined && (
+                        <div class="wiki-row">
+                          <dt>{t.program.minLevel}</dt>
+                          <dd class="wiki-num">CEFR {s.english.minCefr}</dd>
+                        </div>
+                      )}
+                      {s.english.tests.map((test) => (
+                        <div class="wiki-row">
+                          <dt>
+                            {labelOf(t.program.exams, test.exam)}
+                            {(test.validFrom !== undefined || test.validUntil !== undefined) && (
+                              <span class="wiki-row-note">
+                                {[
+                                  test.validFrom === undefined ? undefined : t.program.validFrom(date(locale, test.validFrom)),
+                                  test.validUntil === undefined ? undefined : t.program.validUntil(date(locale, test.validUntil)),
+                                ]
+                                  .filter((x) => x !== undefined)
+                                  .join(' · ')}
+                              </span>
+                            )}
+                          </dt>
+                          <dd class="wiki-num">≥ {number(locale, test.minScore)}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                    {s.english.other.length > 0 && (
+                      <div class="wiki-also">
+                        <p class="match-kicker">{t.program.alsoAccepted}</p>
+                        <ul class="match-pills wiki-pills">
+                          {s.english.other.map((o) => (
+                            <li class="match-pill pill-blush">{o}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </section>
+                )}
+
+                {s.entranceExams.length > 0 && (
+                  <section class="wiki-subsection" aria-labelledby={`${id}-entrance`}>
+                    <div class="wiki-subhead">
+                      <h3 class="wiki-h3" id={`${id}-entrance`}>
+                        {t.program.entrance}
+                      </h3>
+                      {sourcesFor(s.citations, 'entrance').map((c) => <Source citation={c} t={t} />)}
+                    </div>
+                    <dl class="wiki-rows">
+                      {s.entranceExams.map((e) => (
+                        <div class="wiki-row">
+                          <dt>{t.program.exams[e.code] ?? (e.kind !== undefined ? labelOf(t.program.examKind, e.kind) : labelOf(t.program.exams, e.code))}</dt>
+                          {e.mandatory !== undefined && <dd>{e.mandatory ? t.program.mandatory : t.program.optional}</dd>}
+                        </div>
+                      ))}
+                    </dl>
+                  </section>
+                )}
+
+                {s.scholarshipCodes.length > 0 && (
+                  <section class="wiki-subsection" aria-labelledby={`${id}-scholarships`}>
+                    <div class="wiki-subhead">
+                      <h3 class="wiki-h3" id={`${id}-scholarships`}>
+                        {t.program.scholarships}
+                      </h3>
+                      {sourcesFor(s.citations, 'scholarships').map((c) => <Source citation={c} t={t} />)}
+                    </div>
+                    <ul class="match-pills wiki-pills">
+                      {s.scholarshipCodes.map((code) => (
+                        <li class="match-pill pill-blush">{labelOf({}, code)}</li>
+                      ))}
+                    </ul>
+                  </section>
+                )}
+              </div>
+            </section>
+          );
+        })}
+
+        {rows.length > 0 && (
+          <section class="band band-blush wiki-band">
+            <div class="container wiki-stack">
+              <SourcesList locale={locale} t={t} rows={rows} verifiedAt={verifiedAt} />
+            </div>
+          </section>
+        )}
+      </>
+    )
+  }
+</WikiLayout>

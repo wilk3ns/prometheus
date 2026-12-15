@@ -126,6 +126,54 @@ describe('[T6-M-C3][M2/M6] GET /breakers, /telemetry/ai, /payouts, /audit-log', 
     expect((await get('STUDENT_SUPPORT', '/api/v1/admin/audit-log')).status).toBe(403);
   });
 
+  it('[C-13] GET /audit-log searches by exact action, target type, admin id and time window; every filter narrows, a free-text or malformed filter is 400, the address hash is still never returned', async () => {
+    const a = await it$.admin('SUPER_ADMIN');
+    const token = await it$.login(a);
+    const get$ = (q: string) => it$.request('GET', `/api/v1/admin/audit-log?${q}`, { token });
+    const all = (await get$('limit=200')).body['entries'] as {
+      action: string;
+      target_type: string;
+      admin_user_id: string | null;
+      created_at: string;
+    }[];
+    expect(all.length).toBeGreaterThan(1);
+    const sample = all[0]!;
+    const onlyAction = (await get$(`limit=200&action=${sample.action}`)).body['entries'] as {
+      action: string;
+    }[];
+    expect(onlyAction.length).toBeGreaterThan(0);
+    expect(onlyAction.every((e) => e.action === sample.action)).toBe(true);
+    const onlyType = (await get$(`limit=200&target_type=${sample.target_type}`)).body['entries'] as {
+      target_type: string;
+    }[];
+    expect(onlyType.every((e) => e.target_type === sample.target_type)).toBe(true);
+    // control: an action that never happened finds nothing; a window in the future finds nothing; a window around now finds the row
+    expect(((await get$('action=NO_SUCH_ACTION_AT_ALL')).body['entries'] as unknown[]).length).toBe(0);
+    expect(((await get$('from=2999-01-01T00:00:00Z')).body['entries'] as unknown[]).length).toBe(0);
+    expect(
+      (
+        (await get$(`limit=200&from=2000-01-01T00:00:00Z&to=2999-01-01T00:00:00Z`)).body[
+          'entries'
+        ] as unknown[]
+      ).length,
+    ).toBeGreaterThan(0);
+    if (sample.admin_user_id !== null) {
+      const mine = (await get$(`limit=200&admin_user_id=${sample.admin_user_id}`)).body['entries'] as {
+        admin_user_id: string;
+      }[];
+      expect(mine.every((e) => e.admin_user_id === sample.admin_user_id)).toBe(true);
+    }
+    for (const bad of [
+      'action=lower',
+      'action=A',
+      'admin_user_id=nope',
+      'from=yesterday',
+      'q=ada@example.com',
+    ])
+      expect((await get$(bad)).status, bad).toBe(400);
+    expect(JSON.stringify((await get$('limit=5')).body)).not.toContain('ip_hmac');
+  });
+
   // ---- H-1: what each role sees of the audit log, the AI telemetry and the breakers (docs/08 section 2; RBAC-MATRIX 2c AUDIT_LOG_BY_ROLE / TELEMETRY_BY_ROLE) ----------------------
   const auditRow = (n: number, action: string, reason: string): string =>
     `INSERT INTO ops.admin_audit_log (event_uuid, admin_role, action, target_type, target_id, reason, ip_hmac)
@@ -136,6 +184,66 @@ describe('[T6-M-C3][M2/M6] GET /breakers, /telemetry/ai, /payouts, /audit-log', 
     (body['entries'] as { action: string; reason: string; target_id: string }[]).filter((e) =>
       e.target_id.startsWith(`${tag}-`),
     );
+
+  /**
+   * Every page of the log newest-first until this file's rows are found (or the log ends): the integration files share ONE database and write audit rows beside this one, so the 7 rows
+   * can sit past the first 200 of a busy moment. A page is cheap; the bound is 40 pages.
+   */
+  const pagesUntilMine = async (
+    role: Parameters<OpsApiIt['admin']>[0],
+    wanted: number,
+  ): Promise<Record<string, unknown>> => {
+    const entries: unknown[] = [];
+    let before: number | undefined;
+    for (let page = 0; page < 40; page += 1) {
+      const res = await get(
+        role,
+        `/api/v1/admin/audit-log?limit=200${before === undefined ? '' : `&before_id=${before}`}`,
+      );
+      entries.push(...(res.body['entries'] as unknown[]));
+      before = (res.body['next_before_id'] as number | null) ?? undefined;
+      if (before === undefined || entriesOf({ entries }).length >= wanted) return { ...res.body, entries };
+    }
+    return { entries };
+  };
+  /** Every page newest-first down to (and including) the row id `floor`: a role with a narrower scope is read over the SAME id range the full-scope control was, so a negative check cannot pass on a shorter read. */
+  const pagesDownTo = async (
+    role: Parameters<OpsApiIt['admin']>[0],
+    floor: number,
+  ): Promise<Record<string, unknown>> => {
+    const entries: { id: number }[] = [];
+    let before: number | undefined;
+    for (let page = 0; page < 200; page += 1) {
+      const res = await get(
+        role,
+        `/api/v1/admin/audit-log?limit=200${before === undefined ? '' : `&before_id=${before}`}`,
+      );
+      entries.push(...(res.body['entries'] as { id: number }[]));
+      before = (res.body['next_before_id'] as number | null) ?? undefined;
+      if (before === undefined || before <= floor) break;
+    }
+    return { entries };
+  };
+  const lowestId = (body: Record<string, unknown>): number =>
+    Math.min(...(body['entries'] as { id: number }[]).map((e) => e.id));
+
+  it('[ORDER] GET /audit-log is newest-first by the NUMERIC id: a log whose ids cross a digit boundary (999 -> 1000, the full-run state) still lists the highest id first (control: a text sort would put 9... first)', async () => {
+    // two rows whose ids differ in digit count, far above the sequence: a lexicographic ORDER BY (the output column `id::text` shadowing the bigint) lists 9000000000 BEFORE 10000000001
+    const low = 9_000_000_000;
+    const high = 10_000_000_001;
+    const row = (id: number): string =>
+      `INSERT INTO ops.admin_audit_log (id, event_uuid, admin_role, action, target_type, target_id, reason, ip_hmac)
+        VALUES (${id}, '${randomUUID()}', 'OPS_MANAGER', 'PROMO_MINT', 'APPLICANT', '${tag}-order-${id}', 'order control', '${'b'.repeat(64)}')`;
+    adminCleanupTx([row(low), row(high)]);
+    try {
+      const res = await get('OPS_MANAGER', '/api/v1/admin/audit-log?limit=5');
+      const ids = (res.body['entries'] as { id: number }[]).map((e) => e.id);
+      expect(ids.slice(0, 2)).toEqual([high, low]);
+      expect(ids).toEqual([...ids].sort((a, b) => b - a));
+    } finally {
+      adminCleanupTx([`DELETE FROM ops.admin_audit_log WHERE id IN (${low}, ${high})`]);
+    }
+  });
 
   it('[H-1] GET /audit-log: FINANCE_ANALYST reads the money actions and NOTHING else (the settlement steps are proved through the real route in t6-mc3-finance-audit-scope.it) (a break-glass row and its reason are absent), SUPER_ADMIN and OPS_MANAGER read all; a Wiki editor or Student Support who is granted the capability reads no row', async () => {
     const secret = `${tag} break glass reason`;
@@ -148,21 +256,23 @@ describe('[T6-M-C3][M2/M6] GET /breakers, /telemetry/ai, /payouts, /audit-log', 
       auditRow(6, 'OPS_MAIL_RESEND', 'a mail resent'),
       auditRow(7, 'HUMAN_TAKEOVER', 'a takeover'),
     ]);
-    const f = await get('FINANCE_ANALYST', '/api/v1/admin/audit-log?limit=200');
-    expect(f.status).toBe(200);
+    // failing control first: the roles with the full scope DO carry the rows Finance must not see; the lowest id they had to read down to is the range Finance is read over too
+    let floor = Number.POSITIVE_INFINITY;
+    for (const role of ['OPS_MANAGER', 'SUPER_ADMIN'] as const) {
+      const all = await pagesUntilMine(role, 7);
+      expect(entriesOf(all), role).toHaveLength(7);
+      expect(JSON.stringify(all), role).toContain(secret);
+      floor = Math.min(floor, lowestId(all));
+    }
+    // Finance sees the four money rows among its own, and in the WHOLE range the full-scope roles read nothing else of this file
+    const f = await pagesDownTo('FINANCE_ANALYST', floor);
     expect(
-      entriesOf(f.body)
+      entriesOf(f)
         .map((e) => e.action)
         .sort(),
     ).toEqual(['MANUAL_REFUND_REQUEST', 'OPS_MAIL_RESEND', 'PROMO_MINT', 'REFUND_APPROVE'].sort());
-    // failing control: the same page read by the roles with the full scope DOES carry the rows Finance must not see
-    for (const role of ['OPS_MANAGER', 'SUPER_ADMIN'] as const) {
-      const all = await get(role, '/api/v1/admin/audit-log?limit=200');
-      expect(entriesOf(all.body), role).toHaveLength(7);
-      expect(JSON.stringify(all.body), role).toContain(secret);
-    }
-    expect(JSON.stringify(f.body)).not.toContain(secret);
-    expect(JSON.stringify(f.body)).not.toContain('BREAK_GLASS');
+    expect(JSON.stringify(f)).not.toContain(secret);
+    expect(JSON.stringify(f)).not.toContain('BREAK_GLASS');
     const su = it$.admin('SUPER_ADMIN');
     await setRolePermission(it$, await su, 'AUDIT_LOG_READ', [
       'FINANCE_ANALYST',

@@ -66,6 +66,9 @@ describe('[T6-M-C3][0023] the down: guarded, exact, and re-appliable', () => {
     dirs.push(dir);
     return dir;
   };
+  /** The migrations up to and including the one this file is about: a LATER migration must never become the one `rollback` reverses here. */
+  let ownDir: string | undefined;
+  const own = (): string => (ownDir ??= migrationsBefore('2026121200024'));
   const through0022 = (): string => migrationsBefore('2026121200023');
   /** 0023 is the newest migration of THIS scenario; 0024 comes after it. */
   const through0023 = (): string => migrationsBefore('2026121200024');
@@ -109,7 +112,7 @@ describe('[T6-M-C3][0023] the down: guarded, exact, and re-appliable', () => {
     psql(
       `SET session_replication_role = replica; INSERT INTO ops.webauthn_assertion_verdict (challenge_sha256, verdict, reason_code) VALUES (repeat('a', 64), 'PASS', 'SIGNATURE_VALID')`,
     );
-    const refused = dbmate(MIGRATIONS, 'rollback');
+    const refused = dbmate(own(), 'rollback');
     expect(refused.status, refused.out).not.toBe(0);
     expect(refused.out).toMatch(/0023_DOWN_BLOCKED_ASSERTION_VERDICTS/);
     const check = preflight();
@@ -121,7 +124,7 @@ describe('[T6-M-C3][0023] the down: guarded, exact, and re-appliable', () => {
     // CONTROL: with the verdict gone the preflight passes and the down runs; every object is back to its 0022 form
     psql('SET session_replication_role = replica; DELETE FROM ops.webauthn_assertion_verdict');
     expect(preflight().status, preflight().out).toBe(0);
-    const down = dbmate(MIGRATIONS, 'rollback');
+    const down = dbmate(own(), 'rollback');
     expect(down.status, down.out).toBe(0);
     expect(snapshot()).toBe(s0022);
     expect(psql("SELECT count(*) FROM schema_migrations WHERE version = '2026121200023'")).toBe('0');

@@ -54,6 +54,7 @@ export interface AppsApplication {
   program_season_spec_id: string;
   ready_notified_at: Timestamp | null;
   receipt_document_id: string | null;
+  resolve_requested_at: Timestamp | null;
   sends_email_notifications: Generated<boolean>;
   state_version: Generated<number>;
   status: Generated<string>;
@@ -218,6 +219,13 @@ export interface CommerceFraudIdentitySignal {
   updated_at: Generated<Timestamp>;
 }
 
+export interface CommerceIntentConfirmation {
+  attempts: Generated<number>;
+  first_unknown_at: Timestamp;
+  next_try_at: Timestamp;
+  order_id: string;
+}
+
 export interface CommerceIntentSweep {
   examined_at: Generated<Timestamp>;
   intents_cancelled: number;
@@ -245,13 +253,14 @@ export interface CommerceQuote {
 export interface CommerceOrder {
   applicant_id: string | null;
   az_vat_regime: string;
+  campaign_id: string | null;
+  campaign_pct: number | null;
   card_bin_country: string | null;
   catalog_used: string;
   close_reason: string | null;
   closed_at: Timestamp | null;
   created_at: Generated<Timestamp>;
   currency: Generated<string>;
-  founding_beta_applied: Generated<boolean>;
   gross_eur_cents: Int8;
   guardian_email: string | null;
   guardian_name: string | null;
@@ -265,6 +274,7 @@ export interface CommerceOrder {
   paid_by_role: string | null;
   payer_email: string | null;
   payment_window_expires_at: Timestamp;
+  price_set_id: string;
   priced_inputs_json: Json;
   priced_sha256: string;
   processing_rearm_count: Generated<number>;
@@ -284,6 +294,14 @@ export interface CommerceOrder {
   vat_credit_note_eur_cents: Generated<Int8>;
   vat_eur_cents: Generated<Int8>;
   vos_55_email_delivered_at: Timestamp | null;
+}
+
+export interface CommerceOrderHold {
+  admission_season: string;
+  applicant_id: string;
+  created_at: Generated<Timestamp>;
+  order_id: string;
+  program_id: string;
 }
 
 export interface CommerceOrderItem {
@@ -338,6 +356,49 @@ export interface CommercePaymentAttemptLog {
   stripe_event_id: string;
 }
 
+export interface CommercePriceCampaign {
+  catalog: string;
+  close_challenge_sha256: string | null;
+  closed_at: Timestamp | null;
+  closed_by_admin_id: string | null;
+  code: string;
+  decided_at: Timestamp | null;
+  decided_by_admin_id: string | null;
+  decision_challenge_sha256: string | null;
+  ended_at: Timestamp | null;
+  ends_at: Timestamp | null;
+  id: string;
+  label_key: string;
+  payload_sha256: string;
+  pct: number;
+  proposed_at: Generated<Timestamp>;
+  proposed_by_admin_id: string | null;
+  reason_code: string;
+  seat_cap: number | null;
+  source: string;
+  starts_at: Timestamp;
+  status: string;
+}
+
+export interface CommercePriceSet {
+  based_on_id: string | null;
+  catalog: string;
+  decided_at: Timestamp | null;
+  decided_by_admin_id: string | null;
+  decision_challenge_sha256: string | null;
+  effective_from: Timestamp;
+  id: string;
+  payload_sha256: string;
+  proposed_at: Generated<Timestamp>;
+  proposed_by_admin_id: string | null;
+  reason_code: string;
+  source: string;
+  status: string;
+  t1_eur_cents: Int8;
+  t2_eur_cents: Int8;
+  t3_eur_cents: Int8;
+}
+
 export interface CommercePromoCode {
   active: Generated<boolean>;
   beneficiary_ref: string | null;
@@ -358,6 +419,7 @@ export interface CommerceRefundApprovalRequest {
   approver_role: string | null;
   category: string;
   created_at: Generated<Timestamp>;
+  created_by_admin_id: string | null;
   group_key: string;
   id: string;
   order_id: string;
@@ -666,9 +728,11 @@ export interface IdentityAuthSession {
   created_at: Generated<Timestamp>;
   expires_at: Timestamp;
   family_id: string;
+  grace_used_at: Timestamp | null;
   id: string;
   ip_hash: string | null;
   refresh_token_sha256: string;
+  replaced_at: Timestamp | null;
   replaced_by_session_id: string | null;
   revoke_reason: string | null;
   revoked_at: Timestamp | null;
@@ -681,9 +745,11 @@ export interface IdentityConsentRecord {
   copy_key: string;
   copy_sha256: string;
   created_at: Generated<Timestamp>;
+  document_id: string | null;
   granted: boolean;
   id: string;
   locale: string;
+  slot_group_id: string | null;
 }
 
 export interface IdentityEmailOtpChallenge {
@@ -1665,14 +1731,18 @@ export interface DB {
   "commerce.credit_head": CommerceCreditHead;
   "commerce.credit_ledger": CommerceCreditLedger;
   "commerce.fraud_identity_signal": CommerceFraudIdentitySignal;
+  "commerce.intent_confirmation": CommerceIntentConfirmation;
   "commerce.intent_sweep": CommerceIntentSweep;
   "commerce.intent_sweep_claim": CommerceIntentSweepClaim;
   "commerce.quote": CommerceQuote;
   "commerce.order": CommerceOrder;
+  "commerce.order_hold": CommerceOrderHold;
   "commerce.order_item": CommerceOrderItem;
   "commerce.orphan_intent_alert": CommerceOrphanIntentAlert;
   "commerce.parent_pay_link": CommerceParentPayLink;
   "commerce.payment_attempt_log": CommercePaymentAttemptLog;
+  "commerce.price_campaign": CommercePriceCampaign;
+  "commerce.price_set": CommercePriceSet;
   "commerce.promo_code": CommercePromoCode;
   "commerce.refund_approval_request": CommerceRefundApprovalRequest;
   "commerce.settlement_mutex": CommerceSettlementMutex;

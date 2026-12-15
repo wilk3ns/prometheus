@@ -17,6 +17,8 @@ export interface NewFeedbackEvent {
   readonly route: string | null;
 }
 
+export type EnrichOutcome = 'UPDATED' | 'NOT_FOUND' | 'WINDOW_CLOSED' | 'COMMENT_LOCKED';
+
 export interface StoredFeedback {
   readonly id: string;
   readonly subjectType: FeedbackSubjectType;
@@ -42,6 +44,15 @@ export interface FeedbackStore {
   insertEvent(event: NewFeedbackEvent): Promise<{ readonly id: string; readonly created: boolean }>;
   /** The applicant's own event, or `undefined` (the same for "not yours" and "not there"). */
   findEvent(applicantId: string, id: string): Promise<StoredFeedback | undefined>;
+  /**
+   * Layer-2 enrichment of the applicant's OWN answer through `fb.fn_enrich_feedback` (a definer: app_core cannot UPDATE the table). `undefined` leaves a field alone; `null` clears the comment.
+   * NOT_FOUND is the same for "not yours" and "not there"; the window is 15 minutes of the database clock; a comment a moderator removed is never restored.
+   */
+  enrichEvent(
+    applicantId: string,
+    id: string,
+    patch: { readonly reasonCodes?: readonly string[]; readonly comment?: string | null },
+  ): Promise<EnrichOutcome>;
   insertImplicit(signal: {
     readonly id: string;
     readonly applicantId: string;

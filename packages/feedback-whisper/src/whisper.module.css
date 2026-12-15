@@ -1,0 +1,345 @@
+/* <FeedbackWhisper /> (mockup intelligence.html Mode 2 lab, docs/11 §3): a flush Stone band under the AI output it asks about. Zero
+ * Ember on every feedback control (ADR-11.1); same-height in-place swaps (CLS 0); 44 px hit areas on touch. */
+@layer components {
+  .bar {
+    background-color: var(--color-stone-100);
+    border-block-start: 1px solid var(--color-hairline);
+    color: var(--color-ink-primary);
+  }
+
+  .reserve {
+    min-block-size: 48px;
+  }
+
+  .row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 12px;
+    min-block-size: 48px;
+    padding: 6px 8px 6px 18px;
+  }
+
+  .prompt {
+    font-size: 0.8125rem;
+    font-weight: 600;
+    line-height: 1.4;
+    color: var(--color-ink-secondary);
+  }
+
+  .buttons {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .choice {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-block-size: 36px;
+    padding: 6px 12px;
+    background-color: var(--color-alabaster);
+    border: 1px solid var(--color-hairline);
+    border-radius: var(--radius-pill);
+    font-size: 0.8125rem;
+    font-weight: 600;
+    color: var(--color-ink-primary);
+    cursor: pointer;
+    transition:
+      background-color var(--duration-fast) var(--ease-standard),
+      border-color var(--duration-fast) var(--ease-standard),
+      color var(--duration-fast) var(--ease-standard);
+  }
+
+  .choice:hover {
+    border-color: var(--color-ink-primary);
+  }
+
+  .negative:hover {
+    background-color: var(--color-amber-50);
+    border-color: var(--color-amber-700);
+    color: var(--color-amber-700);
+  }
+
+  .icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    inline-size: 36px;
+    block-size: 36px;
+    padding: 0;
+    background-color: transparent;
+    border: 0;
+    border-radius: var(--radius-pill);
+    color: var(--color-ink-muted);
+    cursor: pointer;
+  }
+
+  .icon:hover {
+    background-color: var(--color-alabaster);
+    color: var(--color-ink-primary);
+  }
+
+  .choice:focus-visible,
+  .icon:focus-visible,
+  .chip:focus-visible {
+    outline: 2px solid var(--color-ink-primary);
+    outline-offset: 2px;
+  }
+
+  .ack {
+    display: flex;
+    align-items: center;
+    min-block-size: 48px;
+    padding: 8px 18px;
+    background-color: var(--color-emerald-50);
+    font-size: 0.8125rem;
+    font-weight: 600;
+    color: var(--color-emerald-600);
+    animation: swap var(--duration-fast) var(--ease-standard);
+  }
+
+  .ack:focus {
+    outline: none;
+  }
+
+  .ack:focus-visible {
+    outline: 2px solid var(--color-ink-primary);
+    outline-offset: -2px;
+  }
+
+  .tray {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 14px 18px;
+    background-color: var(--color-amber-50);
+    border-block-start: 1px solid var(--color-amber-700);
+    animation: tray var(--duration-base) var(--ease-standard);
+  }
+
+  .legend {
+    margin-block-end: 8px;
+    font-size: var(--text-sm);
+    font-weight: 700;
+    color: var(--color-ink-primary);
+  }
+
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 0;
+    margin: 0;
+    border: 0;
+  }
+
+  .chip {
+    min-block-size: 36px;
+    padding: 6px 12px;
+    background-color: var(--color-alabaster);
+    border: 1px solid var(--color-hairline);
+    border-radius: var(--radius-pill);
+    font-size: 0.8125rem;
+    font-weight: 600;
+    color: var(--color-ink-primary);
+    cursor: pointer;
+  }
+
+  .chip:hover {
+    border-color: var(--color-ink-primary);
+  }
+
+  /* ADR-11.1 light selected: Warm Charcoal fill, Parchment ink (never Ember) */
+  .chip[aria-pressed='true'] {
+    background-color: var(--color-ink-primary);
+    border-color: var(--color-ink-primary);
+    color: var(--color-parchment);
+  }
+
+  /* Warm Charcoal submit (docs/11 §1 Layer 2), never Ember */
+  .submit {
+    min-block-size: 36px;
+    padding: 6px 16px;
+    background-color: var(--color-ink-primary);
+    border: 1px solid var(--color-ink-primary);
+    border-radius: var(--radius-pill);
+    font-size: 0.8125rem;
+    font-weight: 700;
+    color: var(--color-parchment);
+    cursor: pointer;
+  }
+
+  .submit:hover {
+    background-color: var(--color-ink-secondary);
+    border-color: var(--color-ink-secondary);
+  }
+
+  .submit[aria-busy='true'] {
+    cursor: progress;
+  }
+
+  .quiet {
+    min-block-size: 36px;
+    padding: 6px 8px;
+    background-color: transparent;
+    border: 0;
+    font-size: 0.8125rem;
+    font-weight: 600;
+    color: var(--color-ink-secondary);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    cursor: pointer;
+  }
+
+  .quiet:hover {
+    color: var(--color-ink-primary);
+  }
+
+  .submit:focus-visible,
+  .quiet:focus-visible {
+    outline: 2px solid var(--color-ink-primary);
+    outline-offset: 2px;
+  }
+
+  .footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px 12px;
+  }
+
+  .error {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 12px;
+    min-block-size: 48px;
+    padding: 6px 8px 6px 18px;
+    background-color: var(--color-crimson-50);
+    font-size: 0.8125rem;
+    font-weight: 600;
+    color: var(--color-crimson-600);
+  }
+
+  @media (pointer: coarse) {
+    .choice,
+    .chip,
+    .icon,
+    .submit,
+    .quiet {
+      min-block-size: 44px;
+    }
+
+    .icon {
+      inline-size: 44px;
+      block-size: 44px;
+    }
+  }
+
+  /* Obsidian Night focus surfaces (voice wrap-up): docs/11 §3.1 */
+  .obsidian {
+    background-color: var(--color-obsidian-900);
+    border-block-start-color: var(--color-obsidian-800);
+    color: var(--color-dark-ink);
+  }
+
+  .obsidian .prompt {
+    color: var(--color-dark-ink);
+  }
+
+  .obsidian .choice,
+  .obsidian .chip {
+    background-color: transparent;
+    border-color: var(--color-obsidian-800);
+    color: var(--color-dark-ink);
+  }
+
+  .obsidian .choice:hover,
+  .obsidian .chip:hover {
+    border-color: var(--color-dark-muted);
+  }
+
+  .obsidian .chip[aria-pressed='true'] {
+    background-color: var(--color-obsidian-950);
+    border-color: var(--color-torchlight);
+    color: var(--color-dark-ink);
+  }
+
+  .obsidian .icon {
+    color: var(--color-dark-muted);
+  }
+
+  .obsidian .icon:hover {
+    background-color: var(--color-obsidian-800);
+    color: var(--color-dark-ink);
+  }
+
+  .obsidian .choice:focus-visible,
+  .obsidian .icon:focus-visible,
+  .obsidian .chip:focus-visible,
+  .obsidian .ack:focus-visible {
+    outline-color: var(--color-torchlight);
+  }
+
+  .obsidian .ack {
+    background-color: var(--color-obsidian-950);
+    color: var(--color-dark-ink);
+  }
+
+  .obsidian .tray {
+    background-color: var(--color-obsidian-950);
+    border-block-start-color: var(--color-obsidian-800);
+  }
+
+  .obsidian .legend {
+    color: var(--color-dark-ink);
+  }
+
+  .obsidian .submit {
+    background-color: var(--color-dark-ink);
+    border-color: var(--color-dark-ink);
+    color: var(--color-obsidian-950);
+  }
+
+  .obsidian .submit:hover {
+    background-color: var(--color-dark-muted);
+    border-color: var(--color-dark-muted);
+  }
+
+  .obsidian .quiet {
+    color: var(--color-dark-muted);
+  }
+
+  .obsidian .quiet:hover {
+    color: var(--color-dark-ink);
+  }
+
+  .obsidian .submit:focus-visible,
+  .obsidian .quiet:focus-visible {
+    outline-color: var(--color-torchlight);
+  }
+
+  .obsidian .error {
+    background-color: var(--color-obsidian-950);
+    color: var(--color-dark-ink);
+  }
+
+  @keyframes swap {
+    from {
+      opacity: 0;
+    }
+  }
+
+  @keyframes tray {
+    from {
+      opacity: 0;
+      transform: translateY(-4px);
+    }
+  }
+}

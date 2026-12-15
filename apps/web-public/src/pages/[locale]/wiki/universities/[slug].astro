@@ -1,0 +1,192 @@
+---
+// A university of the SEO wiki (T7 M-A2). Design (no mockup): the landing hero (hero-tag place line, section heading, pills, ONE Ember
+// action + a hero text link) beside a fact card in the `.match-card` anatomy; its programmes as upright cards on the Stone band; city and
+// housing as Stone slabs (ENG-T7 M-A "tabular slabs", "housing/city cards"); the official sources as hairline rows with Cobalt pills.
+import { APP_ORIGIN } from '../../../../config';
+import { appHref, localePath } from '../../../../routing';
+import { WIKI } from '../../../../wiki/copy';
+import Breadcrumbs from '../../../../wiki/components/Breadcrumbs.astro';
+import ProgramCard from '../../../../wiki/components/ProgramCard.astro';
+import Source from '../../../../wiki/components/Source.astro';
+import SourcesList from '../../../../wiki/components/SourcesList.astro';
+import WikiState from '../../../../wiki/components/WikiState.astro';
+import { countryName, eur, labelOf, number, sourceRows } from '../../../../wiki/format';
+import { load, respond } from '../../../../wiki/page';
+import { isLocale, universityLd, WIKI_PATHS } from '../../../../wiki/seo';
+import { wikiApi } from '../../../../wiki/server';
+import WikiLayout from '../../../../wiki/WikiLayout.astro';
+
+export const prerender = false;
+
+const locale = Astro.params.locale;
+if (!isLocale(locale)) return new Response('Not found', { status: 404, headers: { 'Content-Type': 'text/plain' } });
+
+const t = WIKI[locale];
+const site = Astro.site ?? new URL('https://prometheusedu.eu');
+const slug = Astro.params.slug ?? '';
+const loaded = await load(() => wikiApi(Astro.request).university(slug));
+respond(Astro.response, loaded);
+// a request by key or by another spelling answers with the one canonical URL (no duplicate pages)
+if (loaded.kind === 'ok' && loaded.data.slug !== slug)
+  return Astro.redirect(`/${locale}${WIKI_PATHS.university(loaded.data.slug)}`, 301);
+
+const u = loaded.kind === 'ok' ? loaded.data : undefined;
+// the canonical path is the API's slug (a request by key, `/universities/polimi/`, canonicalises to `/universities/politecnico-di-milano/`)
+const page = { path: WIKI_PATHS.university(u?.slug ?? slug) };
+const url = new URL(`/${locale}${page.path}`, site).href;
+const country = u === undefined ? '' : countryName(locale, u.countryIso2);
+const crumbs = [
+  { name: 'Prometheus', href: localePath(locale, 'home') },
+  { name: t.wiki, href: `/${locale}${WIKI_PATHS.hub}` },
+  ...(u === undefined
+    ? []
+    : [
+        { name: country, href: `/${locale}${WIKI_PATHS.destination(u.countryIso2)}` },
+        { name: u.nameEn, href: `/${locale}${page.path}` },
+      ]),
+];
+const range = (min: number | undefined, max: number | undefined): string | undefined =>
+  min !== undefined && max !== undefined
+    ? min === max
+      ? eur(locale, min)
+      : `${eur(locale, min)} – ${eur(locale, max)}`
+    : min !== undefined
+      ? eur(locale, min)
+      : max !== undefined
+        ? eur(locale, max)
+        : undefined;
+const living = u?.city === undefined ? undefined : range(u.city.livingMinEur, u.city.livingMaxEur);
+const officialSite =
+  u?.officialDomain !== undefined && /^[a-z0-9.-]+\.[a-z]{2,}$/i.test(u.officialDomain)
+    ? `https://${u.officialDomain}/`
+    : undefined;
+const rows =
+  u === undefined
+    ? []
+    : sourceRows([
+        { label: () => t.sources.field.university, citations: u.citations },
+        { label: () => t.sources.field.housing, citations: u.housing.flatMap((h) => h.citations) },
+      ]);
+const housing = u?.housing.filter(
+  (h) => h.officialInfoUrl !== undefined || h.totalPlaces !== undefined || range(h.monthlyMinEur, h.monthlyMaxEur) !== undefined,
+);
+const collator = new Intl.Collator(locale);
+const programs = u === undefined ? [] : [...u.programs].sort((a, b) => collator.compare(a.nameEn, b.nameEn));
+---
+
+<WikiLayout
+  locale={locale}
+  page={page}
+  title={u !== undefined ? `${u.nameEn} · ${t.wiki} · Prometheus` : `${t[loaded.kind === 'ok' ? 'notFound' : loaded.kind].title} · Prometheus`}
+  description={u !== undefined ? t.university.metaDescription(u.nameEn, u.cityName) : undefined}
+  noindex={u === undefined}
+  jsonLd={u !== undefined ? universityLd(u, url, crumbs, site) : undefined}
+>
+  {loaded.kind !== 'ok' && <WikiState locale={locale} t={t} kind={loaded.kind} />}
+  {
+    u !== undefined && (
+      <>
+        <section class="band band-hero wiki-hero">
+          <div class="container">
+            <Breadcrumbs label={t.breadcrumb} crumbs={crumbs} />
+            <div class="wiki-hero-grid">
+              <div class="wiki-hero-text">
+                <p class="hero-tag wiki-kicker">{[u.cityName, country].filter((p) => p !== undefined).join(', ')}</p>
+                <h1 class="section-h2 wiki-title">{u.nameEn}</h1>
+                {u.nameLocal !== undefined && u.nameLocal !== u.nameEn && <p class="wiki-local-name">{u.nameLocal}</p>}
+                <ul class="match-pills wiki-pills">
+                  {u.institutionType !== undefined && (
+                    <li class="match-pill pill-blush">{labelOf(t.university.institution, u.institutionType)}</li>
+                  )}
+                  {u.programsCount !== undefined && <li class="match-pill pill-blush">{t.count.programs(u.programsCount)}</li>}
+                </ul>
+                <div class="hero-actions">
+                  <a class="btn btn-ember" href={appHref(APP_ORIGIN, locale, 'start')} data-cta="primary">
+                    <span>{t.cta.action}</span>
+                    <span class="btn-arrow" aria-hidden="true">↗</span>
+                  </a>
+                  {officialSite !== undefined && (
+                    <a class="hero-text-link" href={officialSite} target="_blank" rel="noopener noreferrer">
+                      {t.university.officialSite}
+                      <span aria-hidden="true"> ↗</span>
+                      <span class="visually-hidden">{t.sources.opensNewTab}</span>
+                    </a>
+                  )}
+                </div>
+              </div>
+              {(living !== undefined || (housing !== undefined && housing.length > 0)) && (
+                <aside class="wiki-fact-card" aria-labelledby="wiki-city">
+                  <h2 class="match-kicker" id="wiki-city">
+                    {t.university.cityAndHousing}
+                  </h2>
+                  {u.city?.name !== undefined && <p class="match-degree">{u.city.name}</p>}
+                  <dl class="wiki-facts">
+                    {living !== undefined && (
+                      <div class="wiki-fact">
+                        <dt>{t.university.livingCosts}</dt>
+                        <dd>
+                          <span class="wiki-num">{living}</span> <span class="wiki-unit">{t.university.perMonth}</span>
+                        </dd>
+                      </div>
+                    )}
+                    {housing?.map((h) => (
+                      <div class="wiki-fact">
+                        <dt>{t.university.housing(h.ratesSeason)}</dt>
+                        <dd>
+                          {range(h.monthlyMinEur, h.monthlyMaxEur) !== undefined && (
+                            <span class="wiki-line">
+                              <span class="wiki-num">{range(h.monthlyMinEur, h.monthlyMaxEur)}</span>{' '}
+                              <span class="wiki-unit">{t.university.perMonth}</span>
+                            </span>
+                          )}
+                          {h.totalPlaces !== undefined && (
+                            <span class="wiki-line">
+                              <span class="wiki-num">{number(locale, h.totalPlaces)}</span>{' '}
+                              <span class="wiki-unit">{t.university.places}</span>
+                            </span>
+                          )}
+                          {h.officialInfoUrl !== undefined && (
+                            <span class="wiki-line">
+                              <Source citation={{ url: h.officialInfoUrl, host: new URL(h.officialInfoUrl).hostname }} t={t} />
+                            </span>
+                          )}
+                        </dd>
+                      </div>
+                    ))}
+                  </dl>
+                </aside>
+              )}
+            </div>
+          </div>
+        </section>
+
+        {programs.length > 0 && (
+          <section class="band band-blush wiki-band" aria-labelledby="wiki-programs">
+            <div class="container wiki-stack">
+              <div class="wiki-section-head">
+                <h2 class="wiki-h2" id="wiki-programs">
+                  {t.university.programs}
+                </h2>
+              </div>
+              <ul class="wiki-grid">
+                {programs.map((p) => (
+                  <li>
+                    <ProgramCard locale={locale} t={t} program={p} />
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </section>
+        )}
+
+        {rows.length > 0 && (
+          <section class="band band-paper wiki-band">
+            <div class="container wiki-stack">
+              <SourcesList locale={locale} t={t} rows={rows} verifiedAt={u.verifiedAt} />
+            </div>
+          </section>
+        )}
+      </>
+    )
+  }
+</WikiLayout>

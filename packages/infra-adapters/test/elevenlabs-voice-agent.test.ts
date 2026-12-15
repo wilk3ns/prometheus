@@ -15,7 +15,7 @@ const AGENTS = {
 function agent(maxListPages?: number): ElevenLabsVoiceAgent {
   return new ElevenLabsVoiceAgent({
     apiKey: 'k',
-    baseUrl: 'https://api.elevenlabs.test',
+    baseUrl: 'https://api.elevenlabs.io',
     agentIds: AGENTS,
     webhookSecret: 's',
     ...(maxListPages === undefined ? {} : { maxListPages }),
@@ -215,5 +215,15 @@ describe('[T3-G6][MEDIUM-2-cycle2] conversation listing follows the cursor to th
       { ids: [], more: false },
     ]);
     await expect(agent(2).listConversations(window)).rejects.toThrow(/exceeds 2 pages/);
+  });
+});
+
+describe('[T7-M-P][ADR-S-T7-24] voice region of the workspace', () => {
+  it('derives GLOBAL / EU from the base URL and refuses any other host', async () => {
+    const { voiceRegionOf } = await import('../elevenlabs/elevenlabs-voice-agent.js');
+    expect(voiceRegionOf('https://api.elevenlabs.io')).toBe('GLOBAL');
+    expect(voiceRegionOf('https://api.eu.residency.elevenlabs.io')).toBe('EU');
+    expect(() => voiceRegionOf('https://api.us.residency.elevenlabs.io')).toThrow(/neither/);
+    expect(() => voiceRegionOf('https://evil.example')).toThrow(/neither/);
   });
 });

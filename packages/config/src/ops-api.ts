@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { ConfigError } from './env.js';
 import { PublicBaseDomain, resolvePublicBaseDomain } from './public-base-domain.js';
+import { resolveOpsOrigin } from './public-origins.js';
 import { loadOpsConfig, type OpsConfig } from './ops.js';
 
 /**
@@ -60,6 +61,8 @@ export function loadOpsApiConfig(env: Readonly<Record<string, string | undefined
     throw new ConfigError([
       'CLIENT_IP_HEADER: required when INFRA_PROFILE=azure (the header the trusted edge writes)',
     ]);
+  const origin = resolveOpsOrigin(e.INFRA_PROFILE, e.OPS_ORIGIN, domain);
+  if (!origin.ok) throw new ConfigError([origin.issue]);
   const ops = loadOpsConfig({ ...env, OPS_DATABASE_URL: e.OPS_API_SERVER_DATABASE_URL });
   if (['ops_local', 'ops_admin', 'ops_api_login'].includes(ops.postgres.user))
     throw new ConfigError([
@@ -73,7 +76,7 @@ export function loadOpsApiConfig(env: Readonly<Record<string, string | undefined
     valkeyUrl: e.VALKEY_URL,
     publicBaseDomain: domain,
     rpId: `ops.${domain}`,
-    origin: (e.OPS_ORIGIN ?? `https://ops.${domain}`).replace(/\/$/, ''),
+    origin: origin.origin,
     clientIpHeader: e.CLIENT_IP_HEADER,
     fixtureHosts:
       e.INFRA_PROFILE === 'local' && e.ALLOW_LOCAL_FIXTURE_HOSTS === 'true'
@@ -107,6 +110,8 @@ export function loadOpsAdminCliConfig(env: Readonly<Record<string, string | unde
     throw new ConfigError(parsed.error.issues.map((i) => `${i.path.join('.') || 'env'}: ${i.message}`));
   const e = parsed.data;
   const domain = resolvedDomain(e.INFRA_PROFILE, e.PUBLIC_BASE_DOMAIN);
+  const origin = resolveOpsOrigin(e.INFRA_PROFILE, e.OPS_ORIGIN, domain);
+  if (!origin.ok) throw new ConfigError([origin.issue]);
   const ops = loadOpsConfig({
     ...env,
     OPS_DATABASE_URL: e.OPS_ADMIN_DATABASE_URL,
@@ -115,6 +120,6 @@ export function loadOpsAdminCliConfig(env: Readonly<Record<string, string | unde
   return {
     postgres: ops.postgres,
     rpId: `ops.${domain}`,
-    origin: (e.OPS_ORIGIN ?? `https://ops.${domain}`).replace(/\/$/, ''),
+    origin: origin.origin,
   };
 }

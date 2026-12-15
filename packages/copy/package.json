@@ -4,6 +4,11 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./strings": {
+      "@prometheus/source": "./src/strings.ts",
+      "types": "./dist/strings.d.ts",
+      "default": "./dist/strings.js"
+    },
     ".": {
       "@prometheus/source": "./src/index.ts",
       "types": "./dist/index.d.ts",

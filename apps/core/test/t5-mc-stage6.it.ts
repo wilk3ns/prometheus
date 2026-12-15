@@ -13,6 +13,7 @@ import {
   waitFor,
   type BlueprintCatalog,
 } from './support/blueprint-it.js';
+import { submitConfirmation } from './support/submit-confirmation.js';
 
 /**
  * [T5-M-C][gate 8][ENG-T5 5.4][TECH_CONSULT-13 carry 3, 5] the Stage 6 pack APIs against the real stack: GET never locks the
@@ -30,7 +31,7 @@ describe('[T5-M-C][gate 8] Stage 6 guided self-submission', () => {
 
   beforeAll(async () => {
     h = await openHarness(
-      { PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE', FOUNDING_BETA_ENABLED: 'false' },
+      { PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE', CAMPAIGNS_ENABLED: 'false' },
       undefined,
       {
         blueprint: 'REAL',
@@ -163,11 +164,16 @@ describe('[T5-M-C][gate 8] Stage 6 guided self-submission', () => {
     const { s, app } = await buyer('submit');
     await ready(app.id);
     expect(
-      (await api(s, 'POST', `/applications/${app.id}/mark-submitted`, { receipt_document_id: randomUUID() }))
-        .status,
+      (
+        await api(s, 'POST', `/applications/${app.id}/mark-submitted`, {
+          confirmation: submitConfirmation(),
+          receipt_document_id: randomUUID(),
+        })
+      ).status,
     ).toBe(404);
     const ref = 'PORTAL-REF-8841-SECRET';
     const res = await api(s, 'POST', `/applications/${app.id}/mark-submitted`, {
+      confirmation: submitConfirmation(),
       external_application_ref: ref,
     });
     expect(res.status, JSON.stringify(res.body)).toBe(200);
@@ -198,13 +204,19 @@ describe('[T5-M-C][gate 8] Stage 6 guided self-submission', () => {
       {
         application_id: app.id,
         snapshot_digest: digester().digest('matched_profile_snapshot', a.matched_profile_snapshot_json),
+        // the legal checkbox as ticked: the key and the hash of the verbatim text shown (the text itself is in @prometheus/copy)
+        confirmation_copy_key: submitConfirmation().copy_key,
+        confirmation_text_sha256: submitConfirmation().copy_sha256,
         external_application_ref_digest: digester().digest('external_application_ref', ref),
       },
     ]);
     for (const report of await verifyComplianceChains(h.runtime.commerce.compliance, digester()))
       expect(report.ok, JSON.stringify(report)).toBe(true);
     // a second mark-submitted is a conflict, not a second WORM row
-    expect((await api(s, 'POST', `/applications/${app.id}/mark-submitted`, {})).status).toBe(409);
+    expect(
+      (await api(s, 'POST', `/applications/${app.id}/mark-submitted`, { confirmation: submitConfirmation() }))
+        .status,
+    ).toBe(409);
     const rows = await db()
       .selectFrom('compliance.checkout_attestation_log')
       .select('id')
@@ -216,14 +228,18 @@ describe('[T5-M-C][gate 8] Stage 6 guided self-submission', () => {
 
   it('mark-submitted from COLLECTING_DOCS needs every mandatory item validated (409 otherwise); a university that e-mails its applicants gets NO portal reminder', async () => {
     const { s, app } = await buyer('open');
-    const open = await api(s, 'POST', `/applications/${app.id}/mark-submitted`, {});
+    const open = await api(s, 'POST', `/applications/${app.id}/mark-submitted`, {
+      confirmation: submitConfirmation(),
+    });
     expect([open.status, open.body['code']]).toEqual([409, 'STATE_CONFLICT']);
     expect((await row(app.id)).status).toBe('COLLECTING_DOCS');
     const mail = await buyer('mail', { sendsEmail: true });
     await sql`UPDATE apps.checklist_item SET status = 'VALIDATED' WHERE application_id = ${mail.app.id}::uuid AND is_mandatory`.execute(
       db(),
     );
-    const done = await api(mail.s, 'POST', `/applications/${mail.app.id}/mark-submitted`, {});
+    const done = await api(mail.s, 'POST', `/applications/${mail.app.id}/mark-submitted`, {
+      confirmation: submitConfirmation(),
+    });
     expect(done.body).toMatchObject({ status: 'SUBMITTED', portal_check_scheduled: false });
     expect((await timers(mail.app.id)).filter((x) => x.kind === 'PORTAL_CHECK_7D')).toEqual([]);
   }, 120_000);
@@ -240,7 +256,10 @@ describe('[T5-M-C][gate 8] Stage 6 guided self-submission', () => {
       db(),
     );
     expect((await api(s, 'POST', `/applications/${app.id}/submission-pack`)).status).toBe(409);
-    expect((await api(s, 'POST', `/applications/${app.id}/mark-submitted`, {})).status).toBe(409);
+    expect(
+      (await api(s, 'POST', `/applications/${app.id}/mark-submitted`, { confirmation: submitConfirmation() }))
+        .status,
+    ).toBe(409);
     expect((await row(app.id)).swap_locked_at).toBeNull();
     await sql`UPDATE commerce."order" SET status = 'CANCELLED' WHERE id = ${delta}::uuid`.execute(db());
     expect((await api(s, 'POST', `/applications/${app.id}/submission-pack`)).status).toBe(200);
@@ -249,7 +268,7 @@ describe('[T5-M-C][gate 8] Stage 6 guided self-submission', () => {
   it('reminders PATCH: off cancels PORTAL_CHECK_7D, on re-arms exactly one; the timer fires ONE notice and re-arms the next week; muted fires into nothing', async () => {
     const { s, app } = await buyer('remind');
     await ready(app.id);
-    await api(s, 'POST', `/applications/${app.id}/mark-submitted`, {});
+    await api(s, 'POST', `/applications/${app.id}/mark-submitted`, { confirmation: submitConfirmation() });
     const live = async () =>
       (await timers(app.id)).filter(
         (x) => x.kind === 'PORTAL_CHECK_7D' && x.cancelled_at === null && x.fired_at === null,
@@ -288,7 +307,7 @@ describe('[T5-M-C][gate 8] Stage 6 guided self-submission', () => {
     await sql`UPDATE apps.application SET status = 'COLLECTING_DOCS' WHERE id = ${other.id}::uuid`.execute(
       db(),
     ); // an active sibling
-    await api(s, 'POST', `/applications/${app.id}/mark-submitted`, {});
+    await api(s, 'POST', `/applications/${app.id}/mark-submitted`, { confirmation: submitConfirmation() });
     const slot = await db()
       .insertInto('apps.slot_group')
       .values({ id: randomUUID(), applicant_id: s.applicantId, requirement_code: 'TRANSCRIPT_RET' })
@@ -357,7 +376,7 @@ describe('[T5-M-C][gate 8] Stage 6 guided self-submission', () => {
   it('[TC-14 MEDIUM-3] WAITLISTED -> ACCEPTED: a waitlisted application is decided again and, with every active application final, the sweep starts the +180 d clock; WAITLISTED alone starts none (control)', async () => {
     const { s, app } = await buyer('waitlist');
     await ready(app.id);
-    await api(s, 'POST', `/applications/${app.id}/mark-submitted`, {});
+    await api(s, 'POST', `/applications/${app.id}/mark-submitted`, { confirmation: submitConfirmation() });
     const slot = await db()
       .insertInto('apps.slot_group')
       .values({ id: randomUUID(), applicant_id: s.applicantId, requirement_code: 'TRANSCRIPT_WL' })

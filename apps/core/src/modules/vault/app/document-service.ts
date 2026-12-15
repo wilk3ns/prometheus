@@ -1,4 +1,6 @@
+import { copySha256 } from '@prometheus/copy';
 import {
+  ART9_CONSENT_COPY_KEY,
   ApiError,
   type ConfirmRequest,
   type DocumentMime,
@@ -7,7 +9,7 @@ import {
 } from '@prometheus/contracts';
 import type { RateLimitPort, VaultBlobStorePort } from '@prometheus/infra-ports';
 import type { IdGen } from '@prometheus/kernel';
-import { handlingOf, isInPersonOnly } from '../domain/requirement-handling.js';
+import { handlingOf, isHealthLike, isInPersonOnly } from '../domain/requirement-handling.js';
 
 /** `<= 5 min` for every link the vault hands out (ENG-T5 5.2). */
 export const LINK_TTL_SECONDS = 300;
@@ -49,6 +51,8 @@ export interface DocumentStore {
     readonly slotGroupId: string;
     readonly mime: DocumentMime;
     readonly sizeBytes: number;
+    /** A health slot: the Art. 9 consent bound to the upload, recorded in the same transaction as the document row. */
+    readonly art9Consent?: { readonly copyKey: string; readonly copySha256: string; readonly locale: string };
   }): Promise<{ readonly documentType: string; readonly quarantineKey: string } | undefined>;
   find(applicantId: string, documentId: string): Promise<DocumentRow | undefined>;
   /**
@@ -73,6 +77,18 @@ const frozenSlot = (): ApiError =>
     'STATE_CONFLICT',
     'every application this document serves is submitted or locked for submission',
   );
+
+/**
+ * ENG-T7 M-Q A: a health document is uploaded only under the explicit Art. 9 consent, bound to the exact text the student saw. Absent: 422 ART9_CONSENT_REQUIRED; present but not the registered
+ * COPY-U1 text (hash recomputed here from `@prometheus/copy` for the stated locale): 422 CONSENT_INVALID. Nothing is trusted from the client but its claim of WHICH text it showed.
+ */
+function art9Consent(body: UploadUrlRequest): { copyKey: string; copySha256: string; locale: string } {
+  const c = body.art9_consent;
+  if (c === undefined) throw new ApiError('ART9_CONSENT_REQUIRED');
+  if (c.copy_key !== ART9_CONSENT_COPY_KEY || c.copy_sha256 !== copySha256(c.locale, ART9_CONSENT_COPY_KEY))
+    throw new ApiError('CONSENT_INVALID', `${ART9_CONSENT_COPY_KEY} must bind the shown text (${c.locale})`);
+  return { copyKey: c.copy_key, copySha256: c.copy_sha256, locale: c.locale };
+}
 
 export interface DocumentValidationPort {
   start(documentId: string): Promise<void>;
@@ -110,8 +126,10 @@ export class DocumentService {
     const profile = await this.d.store.slotProfile(applicantId, body.slot_group_id);
     if (profile === undefined) throw new ApiError('NOT_FOUND');
     // health data presented in person is never uploaded (TC-18 7)
-    if (isInPersonOnly(handlingOf(profile.requirementCode), profile.phases))
+    const handling = handlingOf(profile.requirementCode);
+    if (isInPersonOnly(handling, profile.phases))
       throw new ApiError('STATE_CONFLICT', 'this document is presented in person on arrival');
+    const consent = isHealthLike(handling) ? art9Consent(body) : undefined;
     const id = this.d.ids.next();
     const slot = await this.d.store.createUpload({
       id,
@@ -119,6 +137,7 @@ export class DocumentService {
       slotGroupId: body.slot_group_id,
       mime: body.mime,
       sizeBytes: body.size_bytes,
+      ...(consent === undefined ? {} : { art9Consent: consent }),
     });
     if (slot === undefined) throw new ApiError('NOT_FOUND');
     const url = await this.d.blobs.presign({

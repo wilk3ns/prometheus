@@ -3,17 +3,20 @@ import { isLocale } from '@prometheus/copy';
 import { runTx, type Database, type DB } from '@prometheus/db';
 import type { IdGen } from '@prometheus/kernel';
 import { sql, type Transaction } from 'kysely';
+import { lineHandlingClass } from '../../requirements/index.js';
 import { appendAttestationIn, type FieldDigester } from '../../compliance/index.js';
 import type {
   ApplicationRecord,
   ChecklistLine,
   DecisionResult,
+  LatestDocument,
   PackItem,
   PackResult,
   PortalCheckPort,
   RemindersResult,
   Stage6Store,
   SubmitEvidence,
+  SubmitInput,
   SubmitResult,
 } from '../app/stage6-ports.js';
 import { countOpenMandatoryIn, syncReadinessIn } from './checklist-store.js';
@@ -58,11 +61,15 @@ export class KyselyStage6Store implements Stage6Store, PortalCheckPort {
     const a = await this.db
       .selectFrom('apps.application as a')
       .leftJoin('apps.compiled_blueprint as b', 'b.id', 'a.compiled_blueprint_id')
+      .innerJoin('wiki.program as p', 'p.id', 'a.program_id')
+      .innerJoin('wiki.university as u', 'u.id', 'p.university_id')
       .select([
         'a.id',
         'a.status',
         'a.program_id',
         'a.program_season_spec_id',
+        'p.name_en as program_name',
+        'u.name_en as university_name',
         'a.admission_season',
         'a.eligibility_verdict',
         'a.eligibility_reasons_json',
@@ -90,6 +97,7 @@ export class KyselyStage6Store implements Stage6Store, PortalCheckPort {
         'c.status',
         'c.constraints_json',
         'c.due_at',
+        'c.phase',
         'd.id as document_id',
         'd.mime',
         'd.size_bytes',
@@ -101,6 +109,22 @@ export class KyselyStage6Store implements Stage6Store, PortalCheckPort {
       .where('c.application_id', '=', applicationId)
       .orderBy('c.requirement_code')
       .execute();
+    const latest = await this.latestDocuments(
+      applicantId,
+      items.map((i) => i.slot_group_id),
+    );
+    // R1b N-Z: a slot group spans applications, and the upload gate (`slotProfile`) judges it over EVERY checklist item bound to it: the read does the same, never over this application's lines alone
+    const slotPhases = new Map<string, string[]>();
+    const slotIds = [...new Set(items.map((i) => i.slot_group_id))];
+    if (slotIds.length > 0) {
+      const bound = await this.db
+        .selectFrom('apps.checklist_item')
+        .select(['slot_group_id', 'phase'])
+        .where('slot_group_id', 'in', slotIds)
+        .execute();
+      for (const b of bound)
+        slotPhases.set(b.slot_group_id, [...(slotPhases.get(b.slot_group_id) ?? []), b.phase]);
+    }
     const spec = await this.db
       .selectFrom('wiki.program_season_spec')
       .select('citations_json')
@@ -112,6 +136,8 @@ export class KyselyStage6Store implements Stage6Store, PortalCheckPort {
       id: a.id,
       status: a.status,
       program_id: a.program_id,
+      program_name: a.program_name,
+      university_name: a.university_name,
       admission_season: a.admission_season,
       eligibility_verdict: a.eligibility_verdict,
       eligibility_reasons: Array.isArray(reasons)
@@ -132,6 +158,10 @@ export class KyselyStage6Store implements Stage6Store, PortalCheckPort {
             ? (i.constraints_json as Record<string, unknown>)
             : {},
         due_at: i.due_at?.toISOString() ?? null,
+        phase: i.phase,
+        // the class is decided over EVERY line of the slot (a health slot is in-person only when all of its items are ON_ARRIVAL), exactly as the upload gate decides it
+        handling: lineHandlingClass(i.requirement_code, slotPhases.get(i.slot_group_id) ?? []),
+        latest_document: latest.get(i.slot_group_id) ?? null,
         document:
           i.document_id === null
             ? null
@@ -152,6 +182,41 @@ export class KyselyStage6Store implements Stage6Store, PortalCheckPort {
       official_deadline_at: a.official_deadline_at?.toISOString() ?? null,
       decision_outcome: a.decision_outcome,
     };
+  }
+
+  /** The newest document of each slot group, whatever its state (scoped to the applicant). */
+  private async latestDocuments(
+    applicantId: string,
+    slotGroupIds: readonly string[],
+  ): Promise<ReadonlyMap<string, LatestDocument>> {
+    if (slotGroupIds.length === 0) return new Map();
+    const { rows } = await sql<{
+      slot_group_id: string;
+      id: string;
+      validation_status: string;
+      reason_codes: string[];
+      mime: string;
+      size_bytes: string;
+      created_at: Date;
+    }>`SELECT DISTINCT ON (d.slot_group_id) d.slot_group_id, d.id, d.validation_status, f.reason_codes, d.mime, d.size_bytes::text AS size_bytes, d.created_at
+         FROM vault.document d
+         -- the reason codes are the vault's own view of its report: no other module names the report column
+         JOIN vault.document_issue_facts_v f ON f.document_id = d.id
+        WHERE d.applicant_id = ${applicantId}::uuid AND d.slot_group_id = ANY (${[...new Set(slotGroupIds)]}::uuid[])
+        ORDER BY d.slot_group_id, d.created_at DESC, d.id DESC`.execute(this.db);
+    return new Map(
+      rows.map((r) => [
+        r.slot_group_id,
+        {
+          id: r.id,
+          validation_status: r.validation_status,
+          reason_codes: r.reason_codes,
+          mime: r.mime,
+          size_bytes: Number(r.size_bytes),
+          created_at: r.created_at.toISOString(),
+        },
+      ]),
+    );
   }
 
   lockForPack(applicantId: string, applicationId: string): Promise<PackResult> {
@@ -181,6 +246,7 @@ export class KyselyStage6Store implements Stage6Store, PortalCheckPort {
         return {
           kind: 'LOCKED',
           swapLockedAt: locked.swap_locked_at ?? this.now(),
+          firstLock: lock.swapLockedAt === null,
           items: await this.packItemsIn(trx, applicationId),
         };
       },
@@ -226,10 +292,7 @@ export class KyselyStage6Store implements Stage6Store, PortalCheckPort {
   markSubmitted(
     applicantId: string,
     applicationId: string,
-    input: {
-      readonly externalApplicationRef: string | undefined;
-      readonly receiptDocumentId: string | undefined;
-    },
+    input: SubmitInput,
     evidence: SubmitEvidence,
   ): Promise<SubmitResult> {
     return runTx(
@@ -248,10 +311,7 @@ export class KyselyStage6Store implements Stage6Store, PortalCheckPort {
     trx: Trx,
     applicantId: string,
     applicationId: string,
-    input: {
-      readonly externalApplicationRef: string | undefined;
-      readonly receiptDocumentId: string | undefined;
-    },
+    input: SubmitInput,
     evidence: SubmitEvidence,
   ): Promise<SubmitResult> {
     const lock = await lockApplicationForPackIn(trx, applicationId);
@@ -276,8 +336,10 @@ export class KyselyStage6Store implements Stage6Store, PortalCheckPort {
       .select('preferred_language')
       .where('id', '=', applicantId)
       .executeTakeFirst();
+    // the locale of the text the student saw, when they ticked it; otherwise their profile language
     const locale: Locale =
-      person !== undefined && isLocale(person.preferred_language) ? person.preferred_language : 'en';
+      input.confirmation?.locale ??
+      (person !== undefined && isLocale(person.preferred_language) ? person.preferred_language : 'en');
     const app = await trx
       .updateTable('apps.application')
       .set({
@@ -311,6 +373,8 @@ export class KyselyStage6Store implements Stage6Store, PortalCheckPort {
             'matched_profile_snapshot',
             app.matched_profile_snapshot_json ?? null,
           ),
+          confirmation_copy_key: input.confirmation?.copyKey ?? null,
+          confirmation_text_sha256: input.confirmation?.copySha256 ?? null,
           external_application_ref_digest:
             input.externalApplicationRef === undefined
               ? null

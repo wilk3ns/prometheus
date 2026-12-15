@@ -153,6 +153,30 @@ not correctness; the step keeps a restored database from serving blueprints comp
 - **Rejection watch isolation (N-6).** Each source (step-up rejections, APPLY_ERROR closures, stuck urgent quarantines) and each row is isolated: a failing source logs `WIKI_REJECTION_WATCH_FAILED` (P2, with the source name), a poison row logs `WIKI_REJECTION_WATCH_ROW_FAILED`, and the others still run.
 - **Scrub-text scaling (N-7):** the linear-time guarantee of `scrubText` is a scaling ratio (4x input costs at most 8x time, best of 5), not a millisecond bound.
 
+## T7 M-D1: the local 4-origin edge (Caddy) and the e2e seed
+
+One Caddy container (`edge` service, compose profile `edge`, image pinned by digest) serves the four isolated origins over plain HTTP on
+`{,pay.,app.,ops.}prometheusedu.localhost:${EDGE_PORT:-7080}` (Chromium treats `*.localhost` as loopback and a secure context: probe E-1,
+`tests/e2e-web/specs/edge/e1-secure-context.spec.ts`). Nothing about the edge is hand-written Caddy: `deploy/edge/matrix.mjs` is the ONE file with the
+per-origin headers, CSP, API path allow-list and static roots; `deploy/edge/render-caddyfile.mjs` renders it to `deploy/edge/Caddyfile.local`
+(committed; a unit test fails when it drifts). T8's production edge renders the same matrix with `profile: 'prod'` (vendor CSP origins, HSTS, https).
+
+```text
+pnpm build                  # the edge mounts apps/web-public/dist/client, apps/web-app/dist, apps/web-ops/dist read-only
+pnpm edge:render            # after editing deploy/edge/matrix.mjs (pnpm edge:render --check verifies)
+pnpm edge:up / edge:down    # only the `edge` service of project prometheus; refuses a port something else holds
+pnpm e2e:edge               # 150 specs against throwaway upstream stubs (18787 / 18788 / 17111), then removes the edge
+pnpm e2e:seed               # scenario `student-matched` into a running local core (see scripts/edge/seed.ts)
+```
+
+Each mounted tree is overridable (`EDGE_WEB_PUBLIC_DIST`, `EDGE_WEB_APP_DIST`, `EDGE_WEB_OPS_DIST`; an absolute path, or relative to `deploy/compose/`; the defaults are the prod `dist/` trees), so a journey can mount a local-adapter build without overwriting the prod build; `edge:up` checks the overridden paths.
+
+Upstreams are host processes reached as `host.docker.internal`: the core on `CORE_HTTP_PORT` (8787), the ops-api on `OPS_API_HTTP_PORT` (8788), the
+web-public SSR node server (`node apps/web-public/dist/server/entry.mjs`, `PORT=7111`) on `WEB_PUBLIC_SSR_PORT`, used for `/{az,ru,en}/wiki/*` only.
+`/api/v1/admin/*` exists on ops. alone (-> ops-api); `/api/v1/dev/*` and `/api/v1/webhooks/*` are on no origin (fixtures and Stripe/ElevenLabs hit the core
+directly). `pay.` rewrites `/p/*` to the static shell `/pay/index.html` of web-public inside the edge: the token never reaches an upstream, and the
+access log writes `/p/[REDACTED]`.
+
 ## T6 M-C2b at a glance (migration 0022: crawler admin, `crawler.paused`, the step-up `clear_breaker`)
 
 - **Run once after pulling M-C2b:** `pnpm db:reset` (local profile), then `pnpm db:dev-roles`. `pnpm db:verify` also asserts (p) nobody holds DELETE / TRUNCATE on `wiki.crawl_run` and `ops_api_server` only reads it, (q) the 0017 `econ.clear_breaker(text,uuid)` is gone and the step-up form `clear_breaker(text,text,uuid,char)` is EXECUTE for `ops_api` alone, (r) `econ.wiki_spend_gate()` is EXECUTE for `wiki_writer` alone and the call-budget index and the crawl-run state trigger exist; the 0022 down restores 0021 byte for byte.
@@ -371,7 +395,7 @@ path to CANCELLED / credit release) releases nothing before Stripe confirmed the
 re-reads the secret; tokens are SHA-256 at rest, body-only).
 
 T4 environment (local defaults in `packages/config`): `PRICING_CATALOG` (`BETA_PRE_VAT` | `OPTION_C_VAT_INCLUSIVE`),
-`AZ_VAT_REGIME` (`PRE_STS_BETA` | `POST_STS_INCLUSIVE`), `FOUNDING_BETA_ENABLED` (`true`), `VAT_REGISTRATIONS_JSON`
+`AZ_VAT_REGIME` (`PRE_STS_BETA` | `POST_STS_INCLUSIVE`), `CAMPAIGNS_ENABLED` (`true`), `VAT_REGISTRATIONS_JSON`
 (`{}`: KZ / GE / UZ refused with 422 VAT_REGISTRATION_PENDING), `PUBLIC_BASE_DOMAIN` (`prometheusedu.eu`; `PAY_PUBLIC_ORIGIN` defaults to `https://pay.${PUBLIC_BASE_DOMAIN}`),
 `STRIPE_WEBHOOK_AWAIT_MS` (5000), `VOICE_SWEEP_ESCALATE_AFTER_DEFERRALS` (10). New local secrets (`pnpm
 secrets:init-local`): `stripe_webhook_secret`, `compliance_digest_key`, `commerce_signal_pepper`; prod additionally
@@ -420,6 +444,14 @@ pnpm --filter @prometheus/core ops:resolve-obligation -- --obligation <id> --ope
 
 The audit row also records the database login (`login_role`, default `session_user`; `ops_admin` has no INSERT privilege on that column), next to the operator name the CLI is given. A usage error never echoes the offending argument. `PAID_MANUALLY` is only accepted for `FULL_REFUND` / `PARTIAL_REFUND`; external references carry no separators (`lhv:` is alphanumeric) and an IBAN-shaped payload is refused after stripping `[-. ]`.
 
+Re-resolve CLI (T7 M-0.2; the same statement as `POST /api/v1/admin/applications/:id/re-resolve`): re-drives WF-02 on an application stuck `PAID_RESOLVING_REQ` (older than 40 min) or parked in `OPS_REVIEW_REQ`, once its Wiki nodes are servable. It runs as `OPS_ADMIN_DATABASE_URL` (`migrator_local` locally), takes `blueprint_attempt + 1` and writes one `ops.admin_audit_log` row (role `PROVISIONING_CLI`, no admin). The WF-21 restart sweep of the core starts the new attempt (about 2 minutes later).
+
+```sh
+pnpm --filter @prometheus/core ops:re-resolve --application <uuid> --note STUDENT_REQUEST|STUDENT_CONFIRMED_ON_PORTAL|INELIGIBLE_CONFIRMED|DISPUTE_WON_CONFIRMED|OTHER_SEE_TICKET
+```
+
+Exit codes: 0 re-driven, 2 usage, 3 refused (not found, wrong status, still resolving, Wiki not active), 1 failure.
+
 Exit codes: 0 applied, 2 usage, 3 refused (vendor block, stale snapshot, wrong state), 1 failure. Local setup: `pnpm db:dev-roles`
 (local profile only, idempotent) sets the dev password of `dbos_sys` from `.secrets/dbos_sys_db_password` and creates the
 LOGIN role `ops_local` with `GRANT ops_admin TO ops_local WITH INHERIT FALSE, SET TRUE` (the CLI uses an explicit
@@ -449,7 +481,7 @@ proves schema / validators / language / safety screens, not model extraction qua
 
 | Path                                   | Purpose                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `packages/copy`                        | COPY-U1 v1.1 imported VERBATIM (`pnpm copy:import` / drift check `pnpm copy:check`, both need `PROMETHEUS_VAULT_DIR`): source path, section and SHA-256 per locale string; `copySha256()`, `renderCopy()`; `i18n-lint` runs in `pnpm lint`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `packages/copy`                        | COPY-U1 v1.6 (117 keys) imported VERBATIM (`pnpm copy:import` / drift check `pnpm copy:check`, both need `PROMETHEUS_VAULT_DIR`): source path, section and SHA-256 per locale string; `copySha256()`, `renderCopy()`; `i18n-lint` runs in `pnpm lint`. `@prometheus/copy/strings` is the browser-safe entry (the catalogue and `copyString` / `renderCopyString`; no kernel, no `node:*`, proved by an import-graph test)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `apps/core/src/modules/identity`       | Google / Apple OIDC (single-use server nonces), email OTP + magic link (Mailpit locally), ES256 access JWT + rotated refresh families, 15s Profile Gate (`http/profile-gate-exemptions.ts`), consents, Telegram link, U-2 delete via `identity.delete_account_cascade` (S1)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `apps/core/src/modules/commerce` (U-2) | `DELETE /api/v1/account` (5 / 15 min): `ProfileService` owns the sequence `AccountEraser.prepare` (D1 flag, quote cleanup outside L0, D2 closes, D3a predicate) -> cleanup hooks -> `AccountEraser.finalize` (D3b: `L0 -> L1 FOR UPDATE -> every order FOR UPDATE`, then separate statements: flag + predicate, credits ended, `compliance.redact_for_account_delete`, order anonymised, identity cascade); refusals are `409 ACCOUNT_DELETE_PAYMENT_IN_FLIGHT` with the typed member `blocked_reason` (`SETTLEMENT_IN_FLIGHT` / `MANUAL_REFUND_PENDING` / `OPEN_PAYMENT_DISPUTE`; `detail` is a hint only); the DSR clock starts whenever a refund is owed (P0 only when it newly starts) and `D-CLEAR`, the day-20 escalation and the P1 `ACCOUNT_DELETE_BLOCK_RESOLVED` run in `settlementAudit` (`DeletionAudit`). Proof: `apps/core/test/erasure-gate-race.it.ts`, `erasure-premerge.it.ts`, `erasure-problem.test.ts` |
 | `apps/core/src/modules/intake`         | intent router, SERIALIZABLE voice slot / quota (B5 caps), ElevenLabs mint + tool / post-call webhooks, durable WF-11 on DBOS `dbos_core`, chat intake (`RTE-intake.chat`), USER_EDITED precedence, `/complete` -> persisted matches                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
@@ -467,7 +499,7 @@ pnpm --filter @prometheus/wiki-curator eval:wiki-live   # manual AI_MODE=live be
 ```
 
 T3 environment (local defaults in `scripts/env.mjs`): `MOCK_OIDC_URL`, `GOOGLE_OIDC_CLIENT_IDS`, `APPLE_OIDC_CLIENT_IDS`,
-`MAILPIT_SMTP_HOST` / `MAILPIT_SMTP_PORT` / `MAILPIT_HTTP_URL`, `APP_PUBLIC_ORIGIN` (magic links), `CLIENT_IP_HEADER`
+`MAILPIT_SMTP_HOST` / `MAILPIT_SMTP_PORT` / `MAILPIT_HTTP_URL`, `APP_PUBLIC_ORIGIN` (magic links; the student app), `PUBLIC_SITE_ORIGIN` (the apex: mailbox pages `/{locale}/unsubscribe/#u=` and `/{locale}/reminders/mute/#m=`, the one-click unsubscribe endpoint; defaults to `https://<PUBLIC_BASE_DOMAIN>`; outside the local profile `APP_PUBLIC_ORIGIN` is required and a loopback origin on either is a boot refusal), `CLIENT_IP_HEADER`
 (trusted proxy IP header, e.g. `cf-connecting-ip`), `VOICE_MAX_CONCURRENT` / `VOICE_PLAN_CONCURRENCY` (25),
 `VOICE_COLD_TRAFFIC_MODE` (`ALLOW`, enforced at session start too), `ACTIVE_SEASON` (`2027-FALL`), voice
 reconciliation (review cycle 2): `VOICE_RECONCILE_GRACE_SECONDS` (300), `VOICE_REDRIVE_AFTER_SECONDS` (90000),

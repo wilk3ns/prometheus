@@ -11,6 +11,7 @@ import { isSlotGroupFrozenIn, uploadTargetIn, verifyCorrectionsIn } from '../src
 import { KyselyValidationStore } from '../src/modules/vault/infra/kysely-validation-store.js';
 import { KyselyDocumentStore } from '../src/modules/vault/infra/kysely-document-store.js';
 import { testIds } from './support/ids.js';
+import { submitConfirmation } from './support/submit-confirmation.js';
 
 /**
  * [T6-M-A3][FO-T6-2][TC-20 3][TC-21 B-8, B-9] the student's corrected-document path on a real database: open, decline, list (IDOR, rate
@@ -26,7 +27,7 @@ describe('[T6-M-A3][FO-T6-2] corrected documents after submission', () => {
   beforeAll(async () => {
     startedAt = fileClock();
     h = await openHarness(
-      { PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE', FOUNDING_BETA_ENABLED: 'false' },
+      { PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE', CAMPAIGNS_ENABLED: 'false' },
       undefined,
       {
         blueprint: 'REAL',
@@ -81,7 +82,10 @@ describe('[T6-M-A3][FO-T6-2] corrected documents after submission', () => {
     await sql`UPDATE apps.application SET status = 'READY_TO_SUBMIT' WHERE id = ${app.id}::uuid`.execute(
       db(),
     );
-    expect((await api(s, 'POST', `/applications/${app.id}/mark-submitted`, {})).status).toBe(200);
+    expect(
+      (await api(s, 'POST', `/applications/${app.id}/mark-submitted`, { confirmation: submitConfirmation() }))
+        .status,
+    ).toBe(200);
     const item = await db()
       .selectFrom('apps.checklist_item')
       .selectAll()

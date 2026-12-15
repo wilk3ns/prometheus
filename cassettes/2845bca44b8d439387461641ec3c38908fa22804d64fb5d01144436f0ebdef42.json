@@ -1,0 +1,17 @@
+{
+  "key": "2845bca44b8d439387461641ec3c38908fa22804d64fb5d01144436f0ebdef42",
+  "material": {
+    "route": "RTE-essay.review",
+    "promptHash": "c78b164834c87c0e899878d846d52fe74edccb030f31357738d760b48f25008b",
+    "tier": "gg.flash",
+    "excludeFamily": null,
+    "inputHash": "5e41bf64a302b011ce09cb774ee2cd80f82ff7a76a6f22bcab1f1cdf057b98dd"
+  },
+  "note": "journey essay.review: Aerospace Engineering (2027-FALL)",
+  "response": {
+    "kind": "GENERATE",
+    "text": "{\"comments\":[{\"start\":0,\"end\":24,\"quote\":\"I am applying to study c\",\"category\":\"SPECIFICITY\",\"comment\":\"Which network did you build first, and what did it connect?\"}],\"overall\":[\"A concrete opening.\"]}",
+    "inputTokens": 900,
+    "outputTokens": 420
+  }
+}

@@ -13,6 +13,7 @@ import {
   type RateLimitPort,
   type VoiceAgentPort,
 } from '@prometheus/infra-ports';
+import type { ServerEventPort } from '@prometheus/infra-ports';
 import type { ClockPort, IdGen } from '@prometheus/kernel';
 import {
   completeness,
@@ -22,6 +23,7 @@ import {
   type SlotMap,
 } from '../domain/slots.js';
 import {
+  AGENT_VARIANT_SECONDS,
   SLOT_TTL_SECONDS,
   coldTrafficBlocksVoice,
   decideDisclosure,
@@ -73,6 +75,8 @@ export const CHAT_LIMITS = {
 } as const;
 
 export interface IntakeServiceDeps {
+  /** Funnel step 4 (`intake_completed`): told AFTER the completion commits. Absent in compositions that run no analytics. */
+  readonly events?: ServerEventPort;
   readonly store: IntakeStore;
   readonly chat: IntakeChatPort;
   readonly matcher: Matcher;
@@ -272,6 +276,9 @@ export class IntakeService {
         conversation_token: token,
         voice_agent_profile: acquired.storedProfile,
         slot_expires_at: acquired.slotExpiresAt.toISOString(),
+        voice_region: this.deps.voice.voiceRegion,
+        // the cap of the fixed-duration agent this call runs on (480 / 435 / 465 s): the browser's timer never assumes 480
+        max_duration_seconds: AGENT_VARIANT_SECONDS[acquired.callKind],
       },
     };
   }
@@ -373,6 +380,7 @@ export class IntakeService {
       completenessPct: done.pct,
       matches: result.matches,
     });
+    this.deps.events?.emit(applicantId, 'intake_completed', { modality: session.modality.toLowerCase() });
     return {
       profile_status: 'PROFILE_READY',
       profile_version: written.profileVersion,

@@ -1,0 +1,47 @@
+---
+// The pay. static shell (ADR-S-T7-03/13, ENG-T7 M-A3): emitted as /pay/index.html; the edge answers every `/p/*` on pay. with this file and
+// never proxies it, so the parent's capability (`/p/#<token>`) reaches no server, log or Referer. No canonical, no hreflang, noindex: a
+// payment page is never a search result. The one script is the entry module (src/pay/entry.ts), external under `script-src 'self'`; its
+// first statement scrubs the address bar.
+// T7 M-A3R (founder directive 2026-12-14): the page is a 1:1 port of vault mockup/pay.html + pay.css + pay.js @ 48798e0. Like the
+// mockup it loads brand/tokens.css (vendored byte-identical in ui-tokens) and its own sheet (mockup/pay.css); the fonts are the
+// self-hosted faces (no Google Fonts). The header below is the app's own PayHeader rendered at build time, so the swap causes no shift.
+import '@prometheus/ui-tokens/tokens.css';
+import '@prometheus/ui-tokens/fonts';
+import '../../mockup/pay.css';
+import { FONT_PRELOADS } from '@prometheus/ui-tokens/font-preloads';
+import favicon from '@prometheus/ui-tokens/logos/prometheus-favicon.svg?url';
+import { MOCKUP_PAY } from '../../mockup/pay-copy';
+import { PayHeader } from '../../pay/PayHeader';
+import { PAY_UI } from '../../pay/copy';
+import { localePath } from '../../routing';
+
+// az is the default market (ux/01 §2.2 Block 1); the app switches html[lang] to the order's language after resolve
+const home = new URL(localePath('az', 'home'), Astro.site).href;
+---
+
+<!doctype html>
+<html lang="az">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex, nofollow" />
+    <meta name="referrer" content="no-referrer" />
+    <title>{MOCKUP_PAY.az.pageTitle}</title>
+    {FONT_PRELOADS.az.map((href) => <link rel="preload" href={href} as="font" type="font/woff2" crossorigin />)}
+    <link rel="icon" type="image/svg+xml" href={favicon} />
+  </head>
+  <body>
+    <div id="pay-root">
+      <PayHeader locale="az" homeHref={home} />
+      <main class="pay-main" id="payMain" tabindex="-1">
+        <section class="surface-card order-card" aria-busy="true">
+          <p class="kicker-mono">{PAY_UI.az.loading}</p>
+        </section>
+      </main>
+    </div>
+    <script>
+      import '../../pay/entry';
+    </script>
+  </body>
+</html>

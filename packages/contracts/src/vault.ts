@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { Locale } from './identity.js';
 
 /**
  * Vault contracts (ENG-T5 M-C): document upload / status DTOs, the doc-sandbox job envelope, the VLM output and the
@@ -36,10 +37,25 @@ export const ValidationStatus = z.enum([
 ]);
 export type ValidationStatus = z.infer<typeof ValidationStatus>;
 
+/** The COPY-U1 key of the explicit GDPR Art. 9(2)(a) consent a health document is uploaded under (verbatim text in `@prometheus/copy`). */
+export const ART9_CONSENT_COPY_KEY = 'vault.consent.art9_health_upload';
+
+/**
+ * The consent the student ticked, bound to the exact text shown: the key, the SHA-256 of that text in `locale` (the server recomputes it from `@prometheus/copy` and refuses a mismatch with 422
+ * `CONSENT_INVALID`) and the locale. Required on `POST /documents/upload-url` for a slot whose `handling` is `HEALTH` (422 `ART9_CONSENT_REQUIRED` without it); ignored for any other slot.
+ */
+export const Art9Consent = z.strictObject({
+  copy_key: z.literal(ART9_CONSENT_COPY_KEY),
+  copy_sha256: Sha256Hex,
+  locale: Locale,
+});
+export type Art9Consent = z.infer<typeof Art9Consent>;
+
 export const UploadUrlRequest = z.strictObject({
   slot_group_id: z.uuid(),
   size_bytes: z.int().min(1).max(MAX_UPLOAD_BYTES),
   mime: DocumentMime,
+  art9_consent: Art9Consent.optional(),
 });
 export type UploadUrlRequest = z.infer<typeof UploadUrlRequest>;
 
