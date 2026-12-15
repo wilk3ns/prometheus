@@ -318,28 +318,31 @@ for (const locale of LOCALES) {
   }
 }
 
-test('docs/12 consent: after the student opts out of analytics, no server funnel event is emitted for them (control: the sign-up before the opt-out is)', async () => {
+/** The Profile Gate's PUT for an API-seeded student (the two required consents, hashed from COPY-U1 en). */
+async function completeProfileApi(token: string): Promise<number> {
+  return (
+    await api('PUT', '/api/v1/profile/completion', {
+      token,
+      body: {
+        full_name_latin: 'Aysel Mammadova',
+        dob: '2000-01-01',
+        citizenship_country: 'AZ',
+        residence_country: 'AZ',
+        preferred_language: 'en',
+        consents: (['auth.signup.terms', 'auth.signup.non_eu_confirm'] as const).map((key, i) => ({
+          kind: i === 0 ? 'TERMS_PRIVACY' : 'NON_EU_CONFIRM',
+          copy_key: key,
+          copy_sha256: copySha256('en', key),
+        })),
+      },
+    })
+  ).status;
+}
+
+test('docs/12 consent: after the student opts out of analytics, no server funnel event is emitted for them (controls: their sign-up before the opt-out is, and an opted-in student completing later is)', async () => {
   const student = await signInApi(`apps.${randomUUID().slice(0, 12)}@example.test`);
   await expect.poll(() => serverEventsOf(student.applicantId).includes('account_registered')).toBe(true);
-  expect(
-    (
-      await api('PUT', '/api/v1/profile/completion', {
-        token: student.token,
-        body: {
-          full_name_latin: 'Aysel Mammadova',
-          dob: '2000-01-01',
-          citizenship_country: 'AZ',
-          residence_country: 'AZ',
-          preferred_language: 'en',
-          consents: (['auth.signup.terms', 'auth.signup.non_eu_confirm'] as const).map((key, i) => ({
-            kind: i === 0 ? 'TERMS_PRIVACY' : 'NON_EU_CONFIRM',
-            copy_key: key,
-            copy_sha256: copySha256('en', key),
-          })),
-        },
-      })
-    ).status,
-  ).toBe(200);
+  expect(await completeProfileApi(student.token)).toBe(200);
   expect(
     (
       await api('PATCH', '/api/v1/me/privacy', {
@@ -350,7 +353,14 @@ test('docs/12 consent: after the student opts out of analytics, no server funnel
   ).toBe(200);
   // the intake completes on the server (its matches are persisted), but an opted-out student's step is never written
   expect((await voiceIntake(student, 'BACHELOR_ATTESTAT')).length).toBeGreaterThan(0);
-  await new Promise((r) => setTimeout(r, 2000));
+  // the positive control on the same path, AFTER it: an opted-in student's intake_completed is seen in the stream, so an event the
+  // opted-out intake had emitted would have been there too (not a bare wait)
+  const control = await signInApi(`apps.${randomUUID().slice(0, 12)}@example.test`);
+  expect(await completeProfileApi(control.token)).toBe(200);
+  expect((await voiceIntake(control, 'BACHELOR_ATTESTAT')).length).toBeGreaterThan(0);
+  await expect
+    .poll(() => serverEventsOf(control.applicantId).includes('intake_completed'), { timeout: 20_000 })
+    .toBe(true);
   const events = serverEventsOf(student.applicantId);
   expect(events).toContain('account_registered');
   expect(events).not.toContain('intake_completed');
