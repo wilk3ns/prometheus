@@ -1,7 +1,8 @@
 ---
 // The generic campaign landing card (campaign.ts). Prerendered with the fallback (the Smart Bundle wording, `campaign: null`), in the
 // pricing band's card grammar (`price-card`, `price-bundle-title`, `price-pill-mint`); `applyCampaignCard` fills it from the server's
-// answer once `GET /api/v1/public/campaign` exists. NOT placed on any page yet (the route does not exist; coordinator brief).
+// answer from `GET /api/v1/public/campaign` (apps/core commerce/http/routes.ts). NOT placed on any page yet: placing it is a founder
+// decision, wiring is a T8 entry condition.
 import type { UiLocale } from '@prometheus/ui-tokens/locale';
 import { campaignCard } from './campaign';
 import './campaign.css';

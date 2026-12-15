@@ -1,5 +1,6 @@
 // The generic campaign landing card (coordinator brief 2026-12-14, contracts 7b033ab `PublicCampaignResponse`). NOT wired live: the route
-// `GET /api/v1/public/campaign` does not exist yet, so the card is fixture-backed (test/campaign.test.ts) and no page fetches it.
+// `GET /api/v1/public/campaign` exists (apps/core commerce/http/routes.ts), but placing the card is a founder decision (wiring is a T8
+// entry condition), so the card is fixture-backed (test/campaign.test.ts) and no page fetches it.
 //
 // What it may say (binding on this card): the campaign's label (a copy KEY, rendered in the page language), its percent, its end date, and
 // whether places are limited, as one flag. Never a seat count, never a "was" price or a strikethrough (legal has not ruled), never a figure
