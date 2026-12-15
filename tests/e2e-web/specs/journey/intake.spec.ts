@@ -14,6 +14,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { HOST, originUrl } from '../../support/edge.ts';
 import { serverEventsOf } from '../../support/telemetry-stream.ts';
+import { seedPaidStudent } from '../../support/apps-seed.ts';
 import { expect, test } from '../../support/guard.ts';
 import { countPrimaryCtasPerViewport, overflowX } from '../../support/layout.ts';
 import { OUT, keep, mockupPage, pixelDiff, serveMockup, settle } from '../../support/mockup-compare.ts';
@@ -60,12 +61,16 @@ test.beforeEach(async ({ context }) => {
 
 const app = (path: string): string => originUrl('app', path);
 
-async function otpFor(email: string): Promise<string> {
+/** The newest sign-in code mailed to `email` (only mail sent at or after `after`: a seeded student already has an older one). */
+async function otpFor(email: string, after = 0): Promise<string> {
   for (let i = 0; i < 100; i += 1) {
     const found = (await (
       await fetch(`${MAILPIT}/api/v1/search?query=${encodeURIComponent(`to:"${email}"`)}`)
-    ).json()) as { messages: { Subject: string }[] };
-    const otp = found.messages.map((m) => /(\d{6})/.exec(m.Subject)?.[1]).find((x) => x !== undefined);
+    ).json()) as { messages: { Subject: string; Created: string }[] };
+    const otp = found.messages
+      .filter((m) => Date.parse(m.Created) >= after)
+      .map((m) => /(\d{6})/.exec(m.Subject)?.[1])
+      .find((x) => x !== undefined);
     if (otp !== undefined) return otp;
     await new Promise((r) => setTimeout(r, 150));
   }
@@ -224,6 +229,9 @@ for (const locale of LOCALES) {
       await expect
         .poll(() => serverEventsOf(applicantId).includes('intake_completed'), { timeout: 20_000 })
         .toBe(true);
+      // the summary's <FeedbackWhisper /> is NOT offered here: the server's sacred path suppresses every rating before a first payment
+      // (fb/domain/sacred-path.ts PRE_PAID); the paid student's test below proves it
+      await expect(page.locator('#feedbackWhisper')).toHaveCount(0);
       await expectLayout(page);
       await axe(page);
       await page.screenshot({
@@ -246,6 +254,68 @@ for (const locale of LOCALES) {
 
 test.describe('voice (local VoiceClientPort + signed post-call)', () => {
   test.use({ permissions: ['microphone'] });
+
+  test('docs/11 the summary <FeedbackWhisper /> for a PAID student (before a payment the sacred path suppresses it: PRE_PAID), negative path: one code-only POST /feedback, 201, no free text', async ({
+    page,
+    axe,
+  }) => {
+    test.setTimeout(180_000);
+    const student = await seedPaidStudent({ locale: 'en', programs: 2, resolved: 1 });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(app('/sign-in?lang=en'));
+    const after = Date.now() - 1000;
+    await page.locator('#signInEmail').fill(student.email);
+    await page.locator('.pm-email-form button[type="submit"]').click();
+    await expect(page.locator('#signInCode')).toBeVisible();
+    await page.locator('#signInCode').fill(await otpFor(student.email, after));
+    await page.locator('.pm-email-form button[type="submit"]').click();
+    await expect(page).not.toHaveURL(/\/sign-in/, { timeout: 15_000 });
+    // a new intake of the paid student (the server allows it: only the daily session cap applies), by voice: the local VoiceClientPort
+    // and the vendor's signed post-call need no model answer (the recorded chat assistant has none for this student's conversation)
+    const minted = page.waitForResponse(
+      (r) => r.request().method() === 'POST' && new URL(r.url()).pathname === '/api/v1/intake/sessions',
+    );
+    await page.goto(app('/intake'));
+    await expect(page.locator('.pm-call')).toHaveAttribute('data-channel', 'voice');
+    await page.getByRole('button', { name: new RegExp(START.en) }).click();
+    const token = ((await (await minted).json()) as { conversation_token: string }).conversation_token;
+    await expect(page.locator('.live-status-pill')).toContainText('LISTENING', { timeout: 10_000 });
+    execFileSync(
+      process.execPath,
+      ['--conditions=@prometheus/source', '--import', 'tsx', 'support/voice-post-call.ts', token],
+      { stdio: 'pipe', env: process.env },
+    );
+    const eligibility = page.waitForResponse(
+      (r) => r.request().method() === 'POST' && new URL(r.url()).pathname === '/api/v1/feedback/eligibility',
+    );
+    await page.locator('#voiceDock .dock-btn-end').click();
+    await expect(page.locator('.pm-call')).toHaveAttribute('data-phase', 'summary');
+    expect(((await (await eligibility).json()) as { eligible: unknown }).eligible).toBe(true);
+    // docs/11 the summary's <FeedbackWhisper /> (offered by the server's eligibility answer), negative path: "something was off", one
+    // reason chip, Send: exactly ONE POST /feedback, 201, carrying the signed prompt, DOWN and reason CODES only (no free text, no comment)
+    const whisper = page.locator('#feedbackWhisper');
+    await expect(whisper).toBeVisible({ timeout: 10_000 });
+    const feedbackPosts: string[] = [];
+    page.on('request', (r) => {
+      if (r.method() === 'POST' && new URL(r.url()).pathname === '/api/v1/feedback')
+        feedbackPosts.push(r.postData() ?? '');
+    });
+    await whisper.locator('.fw-pill').nth(1).click();
+    await whisper.locator('.fw-chip').first().click();
+    const feedbackAnswer = page.waitForResponse(
+      (r) => r.request().method() === 'POST' && new URL(r.url()).pathname === '/api/v1/feedback',
+    );
+    await whisper.locator('.fw-submit-btn').click();
+    expect((await feedbackAnswer).status()).toBe(201);
+    await expect(whisper.locator('.fw-saved')).toBeVisible();
+    expect(feedbackPosts).toHaveLength(1);
+    const feedback = JSON.parse(feedbackPosts[0] ?? '{}') as Record<string, unknown>;
+    expect(Object.keys(feedback).sort()).toEqual(['prompt', 'reason_codes', 'route', 'sentiment']);
+    expect(feedback['sentiment']).toBe('DOWN');
+    expect(feedback['reason_codes']).toEqual([expect.stringMatching(/^[A-Z0-9_]+$/)]);
+    expect(feedback['route']).toEqual(expect.stringMatching(/^\/[^?#]*$/));
+    await axe(page);
+  });
 
   for (const width of [1440, 390] as const) {
     test(`voice en @ ${String(width)}: start, AI speaking -> listening, mute, end, post-call fills the review, complete`, async ({
@@ -536,6 +606,15 @@ test.describe('intake vs founder mockup (call.html)', () => {
       await page.locator('#topbarModeToggle').click();
       await mock.locator('#topbarModeToggle').click();
       await expect(page.locator('.pm-call')).toHaveAttribute('data-channel', 'chat');
+      // N-2: the one turn reaches the server once (POST …/messages), whatever the DOM shows
+      const turnPosts: string[] = [];
+      page.on('request', (r) => {
+        if (
+          r.method() === 'POST' &&
+          /\/api\/v1\/intake\/sessions\/[^/]+\/messages$/.test(new URL(r.url()).pathname)
+        )
+          turnPosts.push(r.url());
+      });
       await page.locator('#chatInput').fill(firstTurn('en'));
       await page.locator('#chatInput').press('Enter');
       // the steady state, not a transient count (asserting "2 agent messages" matched only the moment between the chat opening and the
@@ -557,6 +636,7 @@ test.describe('intake vs founder mockup (call.html)', () => {
       // and it stays so (a late second answer to the one turn would be a double-send)
       await page.waitForTimeout(1500);
       expect(await turns()).toEqual({ agentsBefore: 2, students: 1, repliesAfter: 1 });
+      expect(turnPosts).toHaveLength(1);
       await pair('chat');
       // summary
       await page.locator('.chat-footer-bar .dock-btn-end').click();
