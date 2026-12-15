@@ -502,16 +502,12 @@ test('three tabs: a sign-in in one keeps all signed in; reloading all at once ke
 });
 
 // ADR-S-T7-24 item 7: a reload WHILE a refresh rotation is in flight. No browser lock survives a navigation, so the new page presents the
-// cookie the aborted request had already rotated; only builder's server-side 10 s single-use grace keeps the family alive. DEPENDENT on
-// that backend part: run with JOURNEY_REFRESH_GRACE=1 once it is on the branch (without it this case fails 3/3 by design, M-B2 hand-back).
-test('reload during a refresh keeps the tab signed in (needs the server-side grace, ADR-S-T7-24)', async ({
+// cookie the aborted request had already rotated; the server-side 10 s single-use grace (apps/core identity/domain/refresh-grace.ts)
+// keeps the family alive.
+test('reload during a refresh keeps the tab signed in (the server-side grace, ADR-S-T7-24)', async ({
   page,
   context,
 }) => {
-  test.skip(
-    process.env['JOURNEY_REFRESH_GRACE'] !== '1',
-    'depends on the refresh grace (builder, ADR-S-T7-24)',
-  );
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(app('/sign-in?lang=en'));
   await signInByEmail(page, journeyEmail());
