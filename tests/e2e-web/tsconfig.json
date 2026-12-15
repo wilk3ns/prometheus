@@ -6,6 +6,7 @@
     "noEmit": true
   },
   "include": [
+    "smoke-t7.ts",
     "specs",
     "support",
     "fitness",

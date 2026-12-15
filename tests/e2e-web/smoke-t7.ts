@@ -1,0 +1,201 @@
+// ENG-T7 M-D item 3 / gate G5: `smoke:t7`, the multi-origin browser smoke on the BUILT stack (core + ops-api from apps/core/dist, the
+// Caddy edge serving the four origins, real Chromium). It does not build the server: like smoke:t1..t6 it runs after `pnpm build`.
+// One ordered pass, on a FRESH scratch database it owns (dropped at the end):
+//   1. the local-adapter web builds the edge serves (web-app, web-public, web-ops; tests/e2e-web/dist/*, git-ignored);
+//   2. db reset + dev roles on PG_DATABASE (must be a prometheus_*_it scratch name), the core and the ops-api on loopback ports,
+//      `pnpm e2e:seed` (catalogue), the edge (`pnpm edge:up`);
+//   3. the journey projects of playwright.journey.config.ts in a fixed order: app first (its fresh-database Founding Beta case runs
+//      before any journey sells the 50 seats), then every student project (incl. pay.), then every ops. project. Each journey runs
+//      under the auto-guard (0 uncaught page / console errors, 0 pre-consent storage, nothing off-origin, axe WCAG 2.1 AA);
+//   4. everything it started is stopped and the scratch database dropped, pass or fail; the exit code is the pass/fail.
+// Usage (from src/): node scripts/init-local-secrets.mjs && PG_DATABASE=prometheus_<name>_it PROMETHEUS_VAULT_DIR=<vault>
+//   node scripts/with-local-env.mjs node --import tsx tests/e2e-web/smoke-t7.ts
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { opsApiEnv } from './support/ops-stack.ts';
+
+const ROOT = fileURLToPath(new URL('../../', import.meta.url));
+const DB = process.env['PG_DATABASE'] ?? '';
+const CORE_PORT = process.env['SMOKE_T7_CORE_PORT'] ?? '18787';
+const OPS_PORT = process.env['SMOKE_T7_OPS_PORT'] ?? '18788';
+const EDGE = 'http://prometheusedu.localhost:7080';
+const origin = (sub: string): string => `http://${sub}.prometheusedu.localhost:7080`;
+
+if (!/^prometheus_[a-z0-9_]+_it$/.test(DB) || DB === 'prometheus_it')
+  throw new Error(
+    'smoke:t7 needs PG_DATABASE = a scratch prometheus_<name>_it database (never prometheus / prometheus_it)',
+  );
+if (process.env['PROMETHEUS_VAULT_DIR'] === undefined)
+  throw new Error('smoke:t7 needs PROMETHEUS_VAULT_DIR (catalogue + mockups)');
+
+const STUDENT = [
+  'applications-journey',
+  'checkout-journey',
+  'intake-journey',
+  'matches-journey',
+  'mb5-journey',
+  'pay-journey',
+  'stage6-counselor-journey',
+];
+const OPS = ['ops-journey', 'ops-mc4-journey', 'ops-mc5-journey'];
+
+const children: ChildProcess[] = [];
+const log = (line: string): void => console.log(`[smoke:t7] ${line}`);
+
+function run(
+  label: string,
+  cmd: string,
+  args: readonly string[],
+  env: NodeJS.ProcessEnv = {},
+  cwd = ROOT,
+): number {
+  log(`STEP ${label}`);
+  const res = spawnSync(cmd, args, {
+    cwd,
+    env: { ...process.env, ...env },
+    stdio: 'inherit',
+    shell: process.platform === 'win32',
+  });
+  return res.status ?? 1;
+}
+
+function must(
+  label: string,
+  cmd: string,
+  args: readonly string[],
+  env: NodeJS.ProcessEnv = {},
+  cwd = ROOT,
+): void {
+  if (run(label, cmd, args, env, cwd) !== 0) throw new Error(`${label} failed`);
+}
+
+const CORE_ENV: NodeJS.ProcessEnv = {
+  PG_DATABASE: DB,
+  CORE_HTTP_PORT: CORE_PORT,
+  HTTP_PORT: CORE_PORT,
+  PORT: CORE_PORT,
+  APP_PUBLIC_ORIGIN: origin('app'),
+  PAY_PUBLIC_ORIGIN: origin('pay'),
+  OPS_ORIGIN: origin('ops'),
+  PUBLIC_SITE_ORIGIN: EDGE,
+  PUBLIC_BASE_DOMAIN: 'prometheusedu.localhost',
+  CLIENT_IP_HEADER: 'cf-connecting-ip',
+  // never drain the shared telemetry stream from a scratch run
+  CORE_TELEMETRY_DRAIN_INTERVAL_MS: '0',
+  FEATURE_ESSAY_REVIEW: 'on',
+};
+
+async function healthy(port: string): Promise<void> {
+  for (let i = 0; i < 60; i += 1) {
+    try {
+      if ((await fetch(`http://127.0.0.1:${port}/healthz`)).ok) return;
+    } catch {
+      // not up yet
+    }
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  throw new Error(`nothing healthy on ${port}`);
+}
+
+function journeys(projects: readonly string[]): number {
+  return run(
+    `journeys: ${projects.join(', ')}`,
+    'pnpm',
+    [
+      '--filter',
+      '@prometheus/e2e-web',
+      'exec',
+      'playwright',
+      'test',
+      '-c',
+      'playwright.journey.config.ts',
+      ...projects.flatMap((p) => ['--project', p]),
+    ],
+    { JOURNEY_PG_DATABASE: DB, PG_DATABASE: DB, CORE_HTTP_PORT: CORE_PORT, OPS_API_HTTP_PORT: OPS_PORT },
+  );
+}
+
+let failed: string[] = [];
+let edgeUp = false;
+try {
+  // 1. the local-adapter web builds
+  must(
+    'web-app build (local adapters)',
+    'pnpm',
+    ['exec', 'vite', 'build', '--outDir', '../../tests/e2e-web/dist/web-app-local-edge', '--emptyOutDir'],
+    { VITE_VENDOR_ADAPTERS: 'local', VITE_PUBLIC_SITE_ORIGIN: EDGE },
+    join(ROOT, 'apps/web-app'),
+  );
+  must(
+    'web-public build (local payment UI)',
+    'pnpm',
+    ['exec', 'astro', 'build', '--outDir', 'dist/local-edge'],
+    { PUBLIC_PAYMENT_UI: 'local', PUBLIC_SITE_ORIGIN: EDGE },
+    join(ROOT, 'apps/web-public'),
+  );
+  must(
+    'web-ops build (local document origin)',
+    'pnpm',
+    ['exec', 'vite', 'build', '--outDir', '../../tests/e2e-web/dist/web-ops-local-edge', '--emptyOutDir'],
+    { VITE_DOC_ORIGIN: 'http://localhost:9000' },
+    join(ROOT, 'apps/web-ops'),
+  );
+  // 2. a fresh scratch database, the servers, the catalogue, the edge
+  must('db reset', process.execPath, ['scripts/db.mjs', 'reset'], { PG_DATABASE: DB });
+  must('db dev roles', process.execPath, ['scripts/db.mjs', 'dev-roles'], { PG_DATABASE: DB });
+  log('START core + ops-api');
+  children.push(
+    spawn(process.execPath, ['apps/core/dist/server.js'], {
+      cwd: ROOT,
+      env: { ...process.env, ...CORE_ENV },
+      stdio: 'ignore',
+    }),
+  );
+  children.push(
+    spawn(process.execPath, ['apps/core/dist/ops-server.js'], {
+      cwd: ROOT,
+      env: { ...process.env, JOURNEY_PG_DATABASE: DB, ...opsApiEnv(OPS_PORT) },
+      stdio: 'ignore',
+    }),
+  );
+  await healthy(CORE_PORT);
+  await healthy(OPS_PORT);
+  must('catalogue seed', 'pnpm', ['e2e:seed'], { PG_DATABASE: DB, CORE_HTTP_PORT: CORE_PORT });
+  must('edge up', 'pnpm', ['edge:up'], {
+    EDGE_WEB_APP_DIST: join(ROOT, 'tests/e2e-web/dist/web-app-local-edge'),
+    EDGE_WEB_PUBLIC_DIST: join(ROOT, 'apps/web-public/dist/local-edge/client'),
+    EDGE_WEB_OPS_DIST: join(ROOT, 'tests/e2e-web/dist/web-ops-local-edge'),
+    CORE_HTTP_PORT: CORE_PORT,
+    OPS_API_HTTP_PORT: OPS_PORT,
+  });
+  edgeUp = true;
+  // 3. the journeys, in order (the fresh-database Founding Beta case first)
+  for (const [label, projects] of [
+    ['app', ['app-journey']],
+    ['student', STUDENT],
+    ['ops', OPS],
+  ] as const)
+    if (journeys(projects) !== 0) failed.push(label);
+} catch (error) {
+  failed = [...failed, error instanceof Error ? error.message : String(error)];
+} finally {
+  // 4. clean stop: everything started here, then the scratch database
+  if (edgeUp) run('edge down', 'pnpm', ['edge:down']);
+  for (const child of children) child.kill();
+  run('drop scratch database', 'docker', [
+    'compose',
+    '-f',
+    'deploy/compose/compose.yaml',
+    'exec',
+    '-T',
+    'postgres',
+    'psql',
+    '-U',
+    'postgres',
+    '-c',
+    `DROP DATABASE IF EXISTS ${DB} WITH (FORCE);`,
+  ]);
+}
+log(failed.length === 0 ? 'PASS' : `FAIL: ${failed.join('; ')}`);
+process.exit(failed.length === 0 ? 0 : 1);
