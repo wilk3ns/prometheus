@@ -22,6 +22,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { api } from '../../../e2e/support/smoke-kit.ts';
 import { seedPaidStudent, type AppsLocale } from '../../support/apps-seed.ts';
+import { zipEntryNames } from '../../support/zip-entries.ts';
 import { HOST, originUrl } from '../../support/edge.ts';
 import { expect, test } from '../../support/guard.ts';
 import { countPrimaryCtasPerViewport, overflowX } from '../../support/layout.ts';
@@ -356,7 +357,7 @@ test('R4c H-3 HEALTH upload (GDPR Art. 9): a pre-arrival MEDICAL_CERTIFICATE lin
 });
 
 /** Seeds a COLLECTING_DOCS application with a MOTIVATION_LETTER line (the core's LOCAL-only `essay-line` route, cbc45b1) and signs in. */
-async function essayLine(page: Page): Promise<{ readonly base: string }> {
+async function essayLine(page: Page): Promise<{ readonly base: string; readonly appId: string }> {
   await page.setViewportSize({ width: 1440, height: 900 });
   const student = await seedPaidStudent({ locale: 'en', programs: 2, resolved: 1 });
   const resolved = student.applications.find((a) => a['status'] === 'COLLECTING_DOCS');
@@ -367,7 +368,7 @@ async function essayLine(page: Page): Promise<{ readonly base: string }> {
   expect(line.requirement_code).toBe('MOTIVATION_LETTER');
   await signIn(page, student.email, 'en');
   await openApplications(page);
-  return { base: `item-${appId}-${line.checklist_item_id}` };
+  return { base: `item-${appId}-${line.checklist_item_id}`, appId };
 }
 
 /** The smoke suite's real letter (tests/e2e/fixtures/smoke-t5, manifest: MOTIVATION_LETTER) through the browser's file chooser. */
@@ -426,6 +427,57 @@ test('essay review 201: the server comments drawn as text; reopening the sheet a
   expect(second.request().headers()['idempotency-key']).toBe(
     (await first).request().headers()['idempotency-key'],
   );
+});
+
+test('G5 Stage 8 handover ZIP: after a real document and the submission, the student prepares the archive; the download is a ZIP whose entries are exactly what the server announced (names / count only)', async ({
+  page,
+  axe,
+}) => {
+  test.setTimeout(300_000);
+  const { base, appId } = await essayLine(page);
+  await uploadLetter(page, base);
+  await expect(page.locator(`#${base}-essay`)).toBeVisible({ timeout: 120_000 }); // the letter is VALIDATED (a real clean object)
+  // Stage 6 with the remaining lines validated (support/scratch-db.ts ready-to-submit), then the student's own submission
+  execFileSync(
+    process.execPath,
+    [
+      '--import',
+      'tsx',
+      'support/scratch-db.ts',
+      process.env['JOURNEY_PG_DATABASE'] ?? '',
+      'ready-to-submit',
+      appId,
+    ],
+    { stdio: 'pipe' },
+  );
+  await page.reload();
+  await openApplications(page);
+  const stage = `#stage-${appId}`;
+  await page.locator(`${stage}-pack`).click();
+  await page.locator(`${stage}-confirm-box`).check();
+  const marked = page.waitForResponse((r) => new URL(r.url()).pathname.endsWith('/mark-submitted'));
+  await page.locator(`${stage}-submitted`).click();
+  expect((await marked).status()).toBe(200);
+  // Stage 8: made only by the student's click
+  const card = page.locator('#handoverCard');
+  await expect(card).toBeVisible({ timeout: 15_000 });
+  const made = page.waitForResponse(
+    (r) => r.request().method() === 'POST' && new URL(r.url()).pathname === '/api/v1/handover/archive',
+  );
+  await page.locator('#handoverPrepare').click();
+  const answer = await made;
+  expect(answer.status()).toBeLessThan(300);
+  const archive = (await answer.json()) as { entries: number; download_url: string };
+  const link = page.locator('#handoverDownload');
+  await expect(link).toBeVisible();
+  expect(await link.getAttribute('href')).toBe(archive.download_url);
+  await axe(page);
+  // the file arrives from the store and is the archive announced: a ZIP of exactly `entries` files, the letter among them
+  const file = await page.request.get(archive.download_url);
+  expect(file.status()).toBe(200);
+  const names = zipEntryNames(new Uint8Array(await file.body()));
+  expect(names).toHaveLength(archive.entries);
+  expect(names.some((n) => n.includes('MOTIVATION_LETTER'))).toBe(true);
 });
 
 const MOCKUP_AVAILABLE = VAULT !== undefined && existsSync(join(VAULT, 'mockup', 'dashboard.html'));
