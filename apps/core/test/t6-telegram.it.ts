@@ -307,7 +307,9 @@ describe('[T6-M-A2] Telegram bot channel', () => {
           expect(await accounts.redeemLinkToken(sha(ta), BigInt(chatA))).toMatchObject({
             applicantId: a.applicantId,
           });
-          await expect(accounts.redeemLinkToken(sha(tb), BigInt(5_000_000_000 + newChat()))).rejects.toSatisfy(
+          await expect(
+            accounts.redeemLinkToken(sha(tb), BigInt(5_000_000_000 + newChat())),
+          ).rejects.toSatisfy(
             (e: unknown) => pgErrorCode(e) === '23505' && pgErrorConstraint(e) === 'probe_tg_other_unique',
           );
         } finally {

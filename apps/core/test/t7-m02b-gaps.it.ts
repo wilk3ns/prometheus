@@ -354,7 +354,8 @@ describe('[T7-M-0.2b] student and public gap routes', () => {
     it('CONTROL: it has a per-address budget like the price quote (a flood from one address is a 429 with Retry-After)', async () => {
       const ip = `203.0.113.${Math.floor(Math.random() * 100)}`;
       const statuses: number[] = [];
-      for (let i = 0; i < 121; i += 1) statuses.push((await call(h, 'GET', '/api/v1/public/campaign', { ip })).status);
+      for (let i = 0; i < 121; i += 1)
+        statuses.push((await call(h, 'GET', '/api/v1/public/campaign', { ip })).status);
       expect(statuses.slice(0, 120).every((s) => s === 200)).toBe(true);
       expect(statuses[120]).toBe(429);
     }, 60_000);

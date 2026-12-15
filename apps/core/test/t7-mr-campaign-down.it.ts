@@ -479,9 +479,9 @@ describe('[ADR-S-T7-23b R2][0032] the campaign schema: backfill, bridge, seed, c
     expect(refused(`UPDATE commerce."order" SET campaign_pct = 31 WHERE id = '${PAID}'`)).toContain(
       'ORDER_CAMPAIGN_FROZEN',
     );
-    expect(refused(`UPDATE commerce."order" SET campaign_id = NULL, campaign_pct = NULL WHERE id = '${PAID}'`)).toContain(
-      'ORDER_CAMPAIGN_FROZEN',
-    );
+    expect(
+      refused(`UPDATE commerce."order" SET campaign_id = NULL, campaign_pct = NULL WHERE id = '${PAID}'`),
+    ).toContain('ORDER_CAMPAIGN_FROZEN');
     psql(`UPDATE commerce."order" SET promo_code = NULL WHERE id = '${PAID}'`);
 
     // the down is refused over an order under another campaign (the down AND the preflight; counts only)
@@ -491,7 +491,11 @@ describe('[ADR-S-T7-23b R2][0032] the campaign schema: backfill, bridge, seed, c
        VALUES ('${OTHER}', 'SALE_LIVE', 'campaign.sale', 'OPTION_C_VAT_INCLUSIVE', 20, '2025-01-01', '2025-02-01', 'SCHEDULED', 'SEED', 'SEASONAL_SALE', repeat('0', 64))`,
     );
     psql(`ALTER TABLE commerce.price_campaign ENABLE TRIGGER trg_price_campaign_guard`);
-    psql(unfrozen(`UPDATE commerce."order" SET campaign_id = '${OTHER}', campaign_pct = 20 WHERE id = '${OPEN}'`));
+    psql(
+      unfrozen(
+        `UPDATE commerce."order" SET campaign_id = '${OTHER}', campaign_pct = 20 WHERE id = '${OPEN}'`,
+      ),
+    );
     const refusedDown = dbmate(MIGRATIONS, 'rollback');
     expect(refusedDown.status, refusedDown.out).not.toBe(0);
     expect(refusedDown.out).toMatch(/0033_DOWN_BLOCKED_CAMPAIGN_ORDERS/);
@@ -503,13 +507,17 @@ describe('[ADR-S-T7-23b R2][0032] the campaign schema: backfill, bridge, seed, c
     expect(objects(), 'the refused down changed nothing').toBe('0/0/0');
 
     // with only the seed on record the down restores the flag from the terms, and the up applies again to the same state
-    psql(unfrozen(`UPDATE commerce."order" SET campaign_id = '${SEED}', campaign_pct = 30 WHERE id = '${OPEN}'`));
+    psql(
+      unfrozen(`UPDATE commerce."order" SET campaign_id = '${SEED}', campaign_pct = 30 WHERE id = '${OPEN}'`),
+    );
     expect(preflight().status).toBe(0);
     const down = dbmate(MIGRATIONS, 'rollback');
     expect(down.status, down.out).toBe(0);
     expect(objects()).toBe('1/1/1');
     expect(flag()).toBe(
-      [PAID, OPEN, CANCELLED, PLAIN, REFUNDED].map((id) => `${id}|${id === PLAIN ? 'false' : 'true'}`).join('\n'),
+      [PAID, OPEN, CANCELLED, PLAIN, REFUNDED]
+        .map((id) => `${id}|${id === PLAIN ? 'false' : 'true'}`)
+        .join('\n'),
     );
     expect(bytes(), 'the down changed no order byte').toBe(bytes0);
     expect(dbmate(MIGRATIONS, 'up').status).toBe(0);

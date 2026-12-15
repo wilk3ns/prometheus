@@ -49,7 +49,9 @@ describe('[ADR-S-T7-23b R4] PublicQuoteService.campaign', () => {
 
   it('CONTROLS: a full campaign, the kill switch, another catalogue and no campaign all answer null (never a card the cart would not honour)', async () => {
     expect((await service(FOUNDING_BETA_SEED, 50).campaign()).campaign).toBeNull();
-    expect((await service(FOUNDING_BETA_SEED, 0, { campaignsEnabled: false }).campaign()).campaign).toBeNull();
+    expect(
+      (await service(FOUNDING_BETA_SEED, 0, { campaignsEnabled: false }).campaign()).campaign,
+    ).toBeNull();
     expect(
       (await service(FOUNDING_BETA_SEED, 0, { catalog: 'OPTION_C_VAT_INCLUSIVE' }).campaign()).campaign,
     ).toBeNull();
