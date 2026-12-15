@@ -16,6 +16,7 @@
 //   PAY_PUBLIC_ORIGIN = the edge's pay. origin), plus INFRA_PROFILE=local PG_DATABASE=<scratch> CORE_HTTP_PORT=<core> and
 //   PROMETHEUS_VAULT_DIR (the seed's catalogue fixtures and the mockup).
 import type { Browser, BrowserContext, Page, Response } from '@playwright/test';
+import { copySha256 } from '@prometheus/copy';
 import { copyString } from '@prometheus/copy/strings';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -35,8 +36,9 @@ import {
   settle,
   unionBox,
 } from '../../support/mockup-compare.ts';
-import { api } from '../../../e2e/support/smoke-kit.ts';
-import { settlePaid } from '../../support/pay-seed.ts';
+import { api, voiceIntake } from '../../../e2e/support/smoke-kit.ts';
+import { settlePaid, signIn as signInApi } from '../../support/pay-seed.ts';
+import { serverEventsOf } from '../../support/telemetry-stream.ts';
 
 type Locale = 'az' | 'ru' | 'en';
 const LOCALES: readonly Locale[] = ['az', 'ru', 'en'];
@@ -66,8 +68,13 @@ const app = (path: string): string => originUrl('app', path);
 
 /** A `student-matched` applicant through the real surfaces only (the seed never writes to the database). */
 function seedStudent(): string {
+  return seedStudentWithId().email;
+}
+
+/** The journey student (scripts/edge/seed.ts: e-mail OTP sign-up, Profile Gate, signed voice intake), with the applicant id it printed. */
+function seedStudentWithId(): { readonly email: string; readonly applicantId: string } {
   const email = `checkout.${randomUUID().slice(0, 12)}@example.test`;
-  execFileSync(
+  const out = execFileSync(
     process.execPath,
     [
       'scripts/with-local-env.mjs',
@@ -79,9 +86,16 @@ function seedStudent(): string {
       '--email',
       email,
     ],
-    { cwd: ROOT, stdio: 'pipe', env: process.env },
+    { cwd: ROOT, stdio: 'pipe', env: process.env, encoding: 'utf8' },
   );
-  return email;
+  const line = out
+    .trim()
+    .split('\n')
+    .reverse()
+    .find((l) => l.trim().startsWith('{'));
+  const applicantId = (JSON.parse(line ?? '{}') as { applicant_id?: string }).applicant_id ?? '';
+  expect(applicantId, 'the seed names its applicant').toMatch(/^[0-9a-f-]{36}$/);
+  return { email, applicantId };
 }
 
 async function otpFor(email: string, after: number): Promise<string> {
@@ -224,7 +238,8 @@ for (const locale of LOCALES) {
       page.on('request', (r) => {
         if (new URL(r.url()).pathname === '/api/v1/telemetry/events') sent.push(r.postData() ?? '');
       });
-      await signIn(page, seedStudent(), locale);
+      const seeded = seedStudentWithId();
+      await signIn(page, seeded.email, locale);
       await toCheckout(page, locale, 2, expectHttpError);
 
       // consent first paint: unticked, and unticked again after a reload (no restored tick); the reload re-quotes
@@ -287,9 +302,59 @@ for (const locale of LOCALES) {
       // funnel step 6 went out (the seeded account has analytics on) — once
       await page.evaluate(() => new Promise((r) => setTimeout(r, 300)));
       expect(sent.join('\n').match(/"checkout_started"/g)?.length ?? 0).toBe(1);
+      // G5 (M-D item 3): the SERVER-authoritative funnel events of this student, by their real names, in funnel order: the sign-up and
+      // the intake (the seed), the in-browser shortlist, the payment (the webhook); read from the server's own telemetry stream
+      await expect
+        .poll(() => serverEventsOf(seeded.applicantId).includes('order_paid'), { timeout: 20_000 })
+        .toBe(true);
+      const events = serverEventsOf(seeded.applicantId);
+      const first = (name: string): number => events.indexOf(name);
+      for (const name of ['account_registered', 'intake_completed', 'match_shortlisted', 'order_paid'])
+        expect(first(name), name).toBeGreaterThanOrEqual(0);
+      expect(first('account_registered')).toBeLessThan(first('intake_completed'));
+      expect(first('intake_completed')).toBeLessThan(first('match_shortlisted'));
+      expect(first('match_shortlisted')).toBeLessThan(first('order_paid'));
     });
   }
 }
+
+test('docs/12 consent: after the student opts out of analytics, no server funnel event is emitted for them (control: the sign-up before the opt-out is)', async () => {
+  const student = await signInApi(`apps.${randomUUID().slice(0, 12)}@example.test`);
+  await expect.poll(() => serverEventsOf(student.applicantId).includes('account_registered')).toBe(true);
+  expect(
+    (
+      await api('PUT', '/api/v1/profile/completion', {
+        token: student.token,
+        body: {
+          full_name_latin: 'Aysel Mammadova',
+          dob: '2000-01-01',
+          citizenship_country: 'AZ',
+          residence_country: 'AZ',
+          preferred_language: 'en',
+          consents: (['auth.signup.terms', 'auth.signup.non_eu_confirm'] as const).map((key, i) => ({
+            kind: i === 0 ? 'TERMS_PRIVACY' : 'NON_EU_CONFIRM',
+            copy_key: key,
+            copy_sha256: copySha256('en', key),
+          })),
+        },
+      })
+    ).status,
+  ).toBe(200);
+  expect(
+    (
+      await api('PATCH', '/api/v1/me/privacy', {
+        token: student.token,
+        body: { analytics_opt_out: true },
+      })
+    ).status,
+  ).toBe(200);
+  // the intake completes on the server (its matches are persisted), but an opted-out student's step is never written
+  expect((await voiceIntake(student, 'BACHELOR_ATTESTAT')).length).toBeGreaterThan(0);
+  await new Promise((r) => setTimeout(r, 2000));
+  const events = serverEventsOf(student.applicantId);
+  expect(events).toContain('account_registered');
+  expect(events).not.toContain('intake_completed');
+});
 
 test('AZ bank soft-decline: the verbatim drawer, keyboard trap + Escape, another card pays', async ({
   page,

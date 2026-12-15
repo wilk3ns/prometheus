@@ -20,6 +20,7 @@ import { copyString } from '@prometheus/copy/strings';
 import { execFileSync } from 'node:child_process';
 import { api } from '../../../e2e/support/smoke-kit.ts';
 import { seedPaidStudent, type PaidStudent } from '../../support/apps-seed.ts';
+import { serverEventsOf } from '../../support/telemetry-stream.ts';
 import { HOST, originUrl } from '../../support/edge.ts';
 import { expect, test } from '../../support/guard.ts';
 import { addAuthenticator, enrolAdmin, ops, signIn as opsSignIn } from '../../support/ops-journey.ts';
@@ -171,6 +172,13 @@ test.describe('student, Stage 6 and the counselor', () => {
     );
     await page.locator(`${base}-just-mute`).click();
     expect((await muted).status()).toBeLessThan(300);
+    // G5 (M-D item 3): the server-authoritative Stage 6 funnel steps of this student, by their real names, pack before submission
+    await expect
+      .poll(() => serverEventsOf(student.applicantId).includes('portal_submitted'), { timeout: 20_000 })
+      .toBe(true);
+    const events = serverEventsOf(student.applicantId);
+    expect(events.indexOf('stage6_pack_ready')).toBeGreaterThanOrEqual(0);
+    expect(events.indexOf('stage6_pack_ready')).toBeLessThan(events.indexOf('portal_submitted'));
     await axe(page);
 
     // one counselor question (the rail at 1440): text only, and it says who wrote it
