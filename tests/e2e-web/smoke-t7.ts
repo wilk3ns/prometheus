@@ -3,7 +3,7 @@
 // One ordered pass, on a FRESH scratch database it owns (dropped at the end):
 //   0. `pnpm test:e2e-web` over the production builds (landing, SEO wiki, pay. shell; no server);
 //   1. the local-adapter web builds the edge serves (web-app, web-public, web-ops; tests/e2e-web/dist/*, git-ignored);
-//   2. db reset + dev roles on PG_DATABASE (must be a prometheus_*_it scratch name), the core and the ops-api on loopback ports,
+//   2. db reset + dev roles on PG_DATABASE (then the SEO wiki specs once more, SSR-rendered from this core: WIKI_E2E_API_ORIGIN) (must be a prometheus_*_it scratch name), the core and the ops-api on loopback ports,
 //      `pnpm e2e:seed` (catalogue), the edge (`pnpm edge:up`);
 //   3. the journey projects of playwright.journey.config.ts in a fixed order: app first (its fresh-database Founding Beta case runs
 //      before any journey sells the 50 seats), then every student project (incl. pay.), then every ops. project. Each journey runs
@@ -178,6 +178,16 @@ try {
     OPS_API_HTTP_PORT: OPS_PORT,
   });
   edgeUp = true;
+  // the SEO wiki citation pages SSR-rendered from THIS core (its catalogue seed carries the golden Wiki records), not the recorded API
+  if (
+    run(
+      'SEO wiki pages against the live core',
+      'pnpm',
+      ['--filter', '@prometheus/e2e-web', 'exec', 'playwright', 'test', '--project', 'wiki'],
+      { WIKI_E2E_API_ORIGIN: `http://127.0.0.1:${CORE_PORT}` },
+    ) !== 0
+  )
+    failed.push('wiki-live');
   // 3. the journeys, in order (the fresh-database Founding Beta case first)
   for (const [label, projects] of [
     ['app', ['app-journey']],
