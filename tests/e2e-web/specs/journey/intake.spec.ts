@@ -5,6 +5,7 @@
 // auto-guard (console / page errors, CSP violations, off-origin requests, client storage incl. after unload; the one session cookie).
 //   needs: playwright.journey.config.ts header (edge up with EDGE_WEB_APP_DIST, core with the edge origins, the catalogue seeded by
 //   `pnpm e2e:seed`), CORE_HTTP_PORT = the scratch core's port; PROMETHEUS_VAULT_DIR for the mockup comparison.
+import { copySha256 } from '@prometheus/copy';
 import { copyString, renderCopyString } from '@prometheus/copy/strings';
 import type { Browser, Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
@@ -12,6 +13,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { HOST, originUrl } from '../../support/edge.ts';
+import { serverEventsOf } from '../../support/telemetry-stream.ts';
 import { expect, test } from '../../support/guard.ts';
 import { countPrimaryCtasPerViewport, overflowX } from '../../support/layout.ts';
 import { OUT, keep, mockupPage, pixelDiff, serveMockup, settle } from '../../support/mockup-compare.ts';
@@ -93,20 +95,30 @@ async function expectLayout(page: Page): Promise<void> {
  * A new student from the landing's intake entry: `/start` (voice) or `/start?intake=chat`, the e-mail code, the Profile Gate (adult,
  * AZ), and the gate lands in `/intake` in the mode the entry chose.
  */
-async function newStudent(page: Page, locale: Locale, mode: 'voice' | 'chat'): Promise<void> {
+/** A new student through the real sign-up and Profile Gate; returns the applicant id the e-mail verification answered. */
+async function newStudent(
+  page: Page,
+  locale: Locale,
+  mode: 'voice' | 'chat',
+  country = 'AZ',
+): Promise<string> {
   const email = `journey.${randomUUID().slice(0, 12)}@example.test`;
   await page.goto(app(`/start?lang=${locale}${mode === 'chat' ? '&intake=chat' : ''}`));
   await page.locator('#signInEmail').fill(email);
   await page.locator('.pm-email-form button[type="submit"]').click();
   await expect(page.locator('#signInCode')).toBeVisible();
   await page.locator('#signInCode').fill(await otpFor(email));
+  const verified = page.waitForResponse(
+    (r) => r.request().method() === 'POST' && new URL(r.url()).pathname === '/api/v1/auth/email/verify',
+  );
   await page.locator('.pm-email-form button[type="submit"]').click();
+  const applicantId = ((await (await verified).json()) as { applicant_id: string }).applicant_id;
   await expect(page).toHaveURL(app('/welcome'));
   await page.locator('#gateName').fill('Aysel Mammadova');
   await page.locator('#gateDob').fill('2000-01-01');
   await page.locator('#gateDob').press('Enter');
-  await page.locator('#gateCitizenship').selectOption('AZ');
-  await page.locator('#gateResidence').selectOption('AZ');
+  await page.locator('#gateCitizenship').selectOption(country);
+  await page.locator('#gateResidence').selectOption(country);
   await page.locator('#gateResidence').focus();
   await page.keyboard.press('Tab');
   await page.keyboard.press('Enter');
@@ -114,6 +126,14 @@ async function newStudent(page: Page, locale: Locale, mode: 'voice' | 'chat'): P
   await page.getByRole('button', { name: GATE_FINISH[locale] }).click();
   await expect(page).toHaveURL(app(mode === 'chat' ? '/intake?intake=chat' : '/intake'));
   await expect(page.locator('.pm-call')).toHaveAttribute('data-channel', mode);
+  return applicantId;
+}
+
+/** The voice intake start request of this page (`POST /intake/sessions`, modality VOICE), as sent. */
+function voiceStart(page: Page): Promise<Record<string, unknown>> {
+  return page
+    .waitForRequest((r) => r.method() === 'POST' && new URL(r.url()).pathname === '/api/v1/intake/sessions')
+    .then((r) => JSON.parse(r.postData() ?? '{}') as Record<string, unknown>);
 }
 
 /** Opens the stage's ledger row editor (keyboard), fills the empty fields of stage 05, saves (Enter). */
@@ -156,7 +176,7 @@ for (const locale of LOCALES) {
       page.on('request', (r) => {
         if (r.url().includes('/api/v1/telemetry/events')) telemetry.push(r.postData() ?? '');
       });
-      await newStudent(page, locale, 'chat');
+      const applicantId = await newStudent(page, locale, 'chat');
 
       // before any session: the COPY-U1 chat disclosure is in front of the person, verbatim
       await expect(page.locator('.meta-art50')).toHaveText(copyString(locale, 'intake.chat.ai_banner'));
@@ -200,6 +220,10 @@ for (const locale of LOCALES) {
       await page.keyboard.press('Enter');
       await expect(page.locator('#matchReadyPanel')).toBeVisible({ timeout: 15_000 });
       await expect(page.locator('#confirmProfileBtn')).toHaveAttribute('aria-disabled', 'true');
+      // G5 (M-D item 3): the browser intake's server-authoritative completion, by its real name
+      await expect
+        .poll(() => serverEventsOf(applicantId).includes('intake_completed'), { timeout: 20_000 })
+        .toBe(true);
       await expectLayout(page);
       await axe(page);
       await page.screenshot({
@@ -229,7 +253,7 @@ test.describe('voice (local VoiceClientPort + signed post-call)', () => {
       axe,
     }) => {
       await page.setViewportSize({ width, height: 900 });
-      await newStudent(page, 'en', 'voice');
+      const applicantId = await newStudent(page, 'en', 'voice');
       await expect(page.locator('.meta-art50')).toHaveText(copyString('en', 'intake.voice.ai_banner'));
       await expect(page.locator('.live-status-pill')).toContainText('READY');
       await expectLayout(page);
@@ -318,8 +342,41 @@ test.describe('voice (local VoiceClientPort + signed post-call)', () => {
       await expect(page.locator('#matchReadyPanel')).toBeVisible({ timeout: 15_000 });
       await expect(page.locator('.match-preview-row').first()).toBeVisible();
       await axe(page);
+      await expect
+        .poll(() => serverEventsOf(applicantId).includes('intake_completed'), { timeout: 20_000 })
+        .toBe(true);
     });
   }
+
+  test('G5 UZ: no audio-save switch is drawn, the AI banner is shown and the voice call starts with store_audio false (control: an AZ student is offered the switch)', async ({
+    page,
+    browser,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await newStudent(page, 'en', 'voice', 'UZ');
+    await expect(page.locator('.meta-art50')).toHaveText(copyString('en', 'intake.voice.ai_banner'));
+    await expect(page.locator('#storeAudioLabel')).toHaveCount(0);
+    await expect(page.getByRole('switch')).toHaveCount(0);
+    const started = voiceStart(page);
+    const start = page.getByRole('button', { name: new RegExp(START.en) });
+    await start.focus();
+    await page.keyboard.press('Enter');
+    const body = await started;
+    expect(body['store_audio']).toBe(false);
+    expect(body['disclosure_copy_sha256']).toBe(copySha256('en', 'intake.voice.ai_banner'));
+    await expect(page.locator('.live-status-pill')).toContainText('LISTENING', { timeout: 5000 });
+    // control: an AZ student (another tab) is offered the switch
+    const other = await browser.newContext();
+    try {
+      const az = await other.newPage();
+      await az.setViewportSize({ width: 1440, height: 900 });
+      await newStudent(az, 'en', 'voice', 'AZ');
+      await expect(az.locator('#storeAudioLabel')).toBeVisible();
+      await expect(az.getByRole('switch')).toHaveCount(1);
+    } finally {
+      await other.close();
+    }
+  });
 
   test('microphone refused: no session is minted; the designed fallback switches to silent chat', async ({
     page,
