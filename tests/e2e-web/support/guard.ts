@@ -267,6 +267,19 @@ export const test = base.extend<
   // eslint-disable-next-line no-empty-pattern
   axe: async ({}, use) => {
     await use(async (page) => {
+      // an element mid-entrance (a 200 ms fade) is measured half-transparent: let every FINITE running animation end first (the
+      // infinite ones, e.g. the voice orb, never end and are left running)
+      await page.evaluate(() =>
+        Promise.all(
+          document
+            .getAnimations()
+            .filter((a) => {
+              const end = a.effect?.getComputedTiming().endTime;
+              return typeof end === 'number' && Number.isFinite(end);
+            })
+            .map((a) => a.finished.catch(() => undefined)),
+        ),
+      );
       const results = await new AxeBuilder({ page })
         .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
         .analyze();

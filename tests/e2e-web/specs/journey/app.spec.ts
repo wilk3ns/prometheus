@@ -339,6 +339,19 @@ test('landing price slots come from GET /public/price-quote through the apex edg
     // an offer the landing has no wording for (a sale campaign, a mixed answer): nothing is rewritten, never two catalogues on one page
     await expect(page.locator('[data-price-source="server"]')).toHaveCount(0);
   }
+  // GET /api/v1/public/campaign carries no seat count, and none is drawn anywhere on the landing (seats left / places / мест / yer)
+  const campaign = await page.request.get(originUrl('public', '/api/v1/public/campaign'));
+  expect(campaign.status()).toBe(200);
+  const answer = (await campaign.json()) as { campaign: Record<string, unknown> | null };
+  if (answer.campaign !== null)
+    expect(Object.keys(answer.campaign).sort()).toEqual([
+      'code',
+      'ends_at',
+      'label_key',
+      'percent',
+      'seat_limited',
+    ]);
+  expect(await page.locator('body').innerText()).not.toMatch(/\b\d+\s*(seats?|places?|spots?|мест|yer)\b/i);
 });
 
 test('fresh database (the Founding Beta seats unsold): the landing shows the Founding Beta catalogue figures and wording', async ({

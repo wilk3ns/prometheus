@@ -173,6 +173,8 @@ interface Quote {
   readonly gross_eur_cents: number;
   readonly approx_azn: number;
   readonly vat_block_state: string | null;
+  readonly tier1_discount_eur_cents: number;
+  readonly campaign: { readonly label_key: string; readonly percent: number } | null;
 }
 
 const eur = (cents: number): string => `€${(cents / 100).toFixed(2)}`;
@@ -189,6 +191,18 @@ async function expectLedger(page: Page, quote: Quote): Promise<void> {
       page.locator('.checkout-item-price', { hasText: eur(line.unit_price_eur_cents) }).first(),
     ).toBeVisible();
   await expect(page.locator('#paySecurelyBtn')).toContainText(eur(quote.gross_eur_cents));
+  // ADR-S-T7-23b: the campaign line is the server's: its words for the campaign, its discount cents, and that discount IS the server's
+  // percent of the list subtotal (the client computes nothing; this checks the server's answer is one campaign, consistently)
+  if (quote.campaign !== null) {
+    const offerLine = page.getByTestId('ledger-offer-line');
+    await expect(offerLine).toContainText(`-${eur(quote.tier1_discount_eur_cents)}`);
+    if (quote.campaign.label_key === 'campaign.founding_beta')
+      await expect(offerLine.locator('[data-copy-pending="offer-founding-beta"]')).not.toHaveText('');
+    else await expect(offerLine).toContainText(`−${String(quote.campaign.percent)}%`);
+    expect(quote.tier1_discount_eur_cents).toBe(
+      Math.round((quote.list_subtotal_eur_cents * quote.campaign.percent) / 100),
+    );
+  }
 }
 
 async function fillCard(page: Page, number: string): Promise<void> {
