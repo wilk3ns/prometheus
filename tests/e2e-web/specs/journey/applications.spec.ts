@@ -477,7 +477,10 @@ test('G5 Stage 8 handover ZIP: after a real document and the submission, the stu
   expect(file.status()).toBe(200);
   const names = zipEntryNames(new Uint8Array(await file.body()));
   expect(names).toHaveLength(archive.entries);
-  expect(names.some((n) => n.includes('MOTIVATION_LETTER'))).toBe(true);
+  // the server's own path shape (apps/core vault/domain/handover-archive.ts documentPath): `prometheus-handover-<season>/` and the
+  // requirement code as a lowercase slug, never the student's file name
+  expect(names.every((n) => n.startsWith('prometheus-handover-'))).toBe(true);
+  expect(names.some((n) => /\/motivation-letter-[0-9a-f]{8}\.(pdf|jpg|png)$/.test(n))).toBe(true);
 });
 
 const MOCKUP_AVAILABLE = VAULT !== undefined && existsSync(join(VAULT, 'mockup', 'dashboard.html'));

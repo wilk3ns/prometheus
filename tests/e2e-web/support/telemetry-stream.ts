@@ -8,6 +8,8 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 export const TELEMETRY_STREAM = 'telemetry:ingest';
+/** the Valkey key the stream lives under: packages/infra-adapters/valkey/valkey-stream.ts prefixes every stream with `stream:` */
+const STREAM_KEY = `stream:${TELEMETRY_STREAM}`;
 
 export function serverEventsOf(applicantId: string, recent = 5000): string[] {
   const out = execFileSync(
@@ -21,7 +23,7 @@ export function serverEventsOf(applicantId: string, recent = 5000): string[] {
       'valkey',
       'valkey-cli',
       'XREVRANGE',
-      TELEMETRY_STREAM,
+      STREAM_KEY,
       '+',
       '-',
       'COUNT',
