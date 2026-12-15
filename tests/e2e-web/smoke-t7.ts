@@ -3,7 +3,8 @@
 // One ordered pass, on a FRESH scratch database it owns (dropped at the end):
 //   0. `pnpm test:e2e-web` over the production builds (landing, SEO wiki, pay. shell; no server);
 //   1. the local-adapter web builds the edge serves (web-app, web-public, web-ops; tests/e2e-web/dist/*, git-ignored);
-//   2. db reset + dev roles on PG_DATABASE (then the SEO wiki specs once more, SSR-rendered from this core: WIKI_E2E_API_ORIGIN) (must be a prometheus_*_it scratch name), the core and the ops-api on loopback ports,
+//   2. db reset + dev roles on PG_DATABASE (then the SEO wiki specs once more, SSR-rendered from this core: WIKI_E2E_API_ORIGIN, with
+//      the one programme they expect QUARANTINED quarantined for that step only) (must be a prometheus_*_it scratch name), the core and the ops-api on loopback ports,
 //      `pnpm e2e:seed` (catalogue), the edge (`pnpm edge:up`);
 //   3. the journey projects of playwright.journey.config.ts in a fixed order: app first (its fresh-database Founding Beta case runs
 //      before any journey sells the 50 seats), then every student project (incl. pay.), then every ops. project. Each journey runs
@@ -72,6 +73,22 @@ function must(
   cwd = ROOT,
 ): void {
   if (run(label, cmd, args, env, cwd) !== 0) throw new Error(`${label} failed`);
+}
+
+/** the programme wiki.spec.ts expects QUARANTINED (its slug `wut-bsc-power-eng`) */
+const QUARANTINED_PROGRAM = 'wut:bsc-power-eng';
+
+/** one support/scratch-db.ts action on the scratch database; its stdout (trimmed) is the result */
+function scratch(action: string, subject: string): string {
+  log(`STEP scratch-db ${action}`);
+  const res = spawnSync(process.execPath, ['--import', 'tsx', 'support/scratch-db.ts', DB, action, subject], {
+    cwd: join(ROOT, 'tests/e2e-web'),
+    env: process.env,
+    stdio: ['ignore', 'pipe', 'inherit'],
+    encoding: 'utf8',
+  });
+  if (res.status !== 0) throw new Error(`scratch-db ${action} failed`);
+  return res.stdout.trim();
 }
 
 const CORE_ENV: NodeJS.ProcessEnv = {
@@ -178,16 +195,19 @@ try {
     OPS_API_HTTP_PORT: OPS_PORT,
   });
   edgeUp = true;
-  // the SEO wiki citation pages SSR-rendered from THIS core (its catalogue seed carries the golden Wiki records), not the recorded API
-  if (
-    run(
-      'SEO wiki pages against the live core',
-      'pnpm',
-      ['--filter', '@prometheus/e2e-web', 'exec', 'playwright', 'test', '--project', 'wiki'],
-      { WIKI_E2E_API_ORIGIN: `http://127.0.0.1:${CORE_PORT}` },
-    ) !== 0
-  )
-    failed.push('wiki-live');
+  // the SEO wiki citation pages SSR-rendered from THIS core (its catalogue seed carries the golden Wiki records), not the recorded API.
+  // The specs' 404 / sitemap cases need one WUT programme QUARANTINED, as it was when the API was recorded (support/wiki-api-record.ts):
+  // quarantined here before the first wiki read (the core memoises its slug catalogue for 60 s from that read), restored right after,
+  // so the journeys match against the catalogue as seeded.
+  const quarantined = scratch('wiki-quarantine', QUARANTINED_PROGRAM);
+  const wikiStatus = run(
+    'SEO wiki pages against the live core',
+    'pnpm',
+    ['--filter', '@prometheus/e2e-web', 'exec', 'playwright', 'test', '--project', 'wiki'],
+    { WIKI_E2E_API_ORIGIN: `http://127.0.0.1:${CORE_PORT}` },
+  );
+  scratch('wiki-restore', quarantined);
+  if (wikiStatus !== 0) failed.push('wiki-live');
   // 3. the journeys, in order (the fresh-database Founding Beta case first)
   for (const [label, projects] of [
     ['app', ['app-journey']],
