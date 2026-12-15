@@ -3,7 +3,7 @@
 import type { Page } from '@playwright/test';
 import { originUrl } from './edge.ts';
 import { expect } from './guard.ts';
-import { countPrimaryCtasPerViewport, overflowX } from './layout.ts';
+import { countPrimaryCtasPerViewport, overflowCulprits, overflowX } from './layout.ts';
 import { createAdmin, enrollStart } from './ops-stack.ts';
 
 export type Role = 'SUPER_ADMIN' | 'OPS_MANAGER' | 'WIKI_EDITOR' | 'STUDENT_SUPPORT' | 'FINANCE_ANALYST';
@@ -70,7 +70,11 @@ export async function railNumbers(page: Page): Promise<string[]> {
 export async function gates(page: Page, axe: (page: Page) => Promise<void>): Promise<void> {
   for (const width of [1440, 1024]) {
     await page.setViewportSize({ width, height: 900 });
-    expect(await overflowX(page), `no horizontal overflow @${String(width)}`).toBeLessThanOrEqual(0);
+    const over = await overflowX(page);
+    expect(
+      over,
+      `no horizontal overflow @${String(width)}${over > 0 ? `: ${(await overflowCulprits(page)).join(', ')}` : ''}`,
+    ).toBeLessThanOrEqual(0);
     expect(
       Math.max(...(await countPrimaryCtasPerViewport(page))),
       `<= 1 Ember @${String(width)}`,
