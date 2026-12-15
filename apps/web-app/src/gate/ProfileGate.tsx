@@ -5,7 +5,7 @@ import { LOCALE_NATIVE_NAMES } from '@prometheus/ui-tokens/locale';
 import { ConsentCheckbox } from '@prometheus/ui-tokens/primitives';
 import { useQuery, useQueryClient } from '@tanstack/preact-query';
 import { useNavigate } from '@tanstack/react-router';
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { ageOn } from '../age';
 import { LandingHref, PmCard, PmError } from '../auth/card';
 import { SITE_ORIGIN } from '../config';
@@ -145,7 +145,9 @@ export function ProfileGate() {
     };
   }, [form.data, shown]);
 
-  useEffect(() => heading.current?.focus(), [step]);
+  // before paint (layout effect): a post-paint focus could land after the person has already focused the name field and started typing,
+  // and take the rest of their keystrokes to the heading
+  useLayoutEffect(() => heading.current?.focus(), [step]);
 
   const age = DATE.test(dob) ? ageOn(dob) : null;
   // R4a N-A: the server decides; when it says the notice is owed (a skewed device clock), the gate follows it for this date of birth
