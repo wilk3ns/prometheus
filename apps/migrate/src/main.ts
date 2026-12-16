@@ -17,6 +17,7 @@ import { setRehearsalMarker } from './marker.js';
 import {
   assertRoleSettings,
   assertSealed,
+  createMigrationLoginRoles,
   LOGIN_SECRETS,
   proveDevPasswordsFail,
   provisionRoles,
@@ -26,7 +27,7 @@ import {
 
 /**
  * The `migrate` one-shot (ADR-S-T8-07): the only process that holds the database administrator's password, and the only image that contains SQL. In order:
- * dbmate up, the DBOS system schemas, the deployment marker (rehearsal only, after N-4), role provisioning from files, the deploy gates (rolconfig, `ops_admin` sealed), then the negative login
+ * the migration logins with their real passwords (R1 M-7), dbmate up, the DBOS system schemas, the deployment marker (rehearsal only, after N-4), role provisioning from files, the deploy gates (rolconfig, `ops_admin` sealed), then the negative login
  * test with the public development passwords. It prints one JSON line per step (never a value) and exits 0, or 2 on a refusal and 1 on a crash, so compose's `service_completed_successfully`
  * starts nothing over a half-provisioned database.
  */
@@ -108,6 +109,14 @@ async function main(): Promise<void> {
     ),
   ) as LoginPasswords;
 
+  // R1 M-7: the logins the migrations would create with a development password exist, with the real one, before the first migration runs
+  const early = await openSession(sessionOptions(target, adminUser, adminPassword));
+  try {
+    await createMigrationLoginRoles(early, passwords);
+  } finally {
+    await early.end();
+  }
+  log('MIGRATION_LOGINS_CREATED');
   runDbmate(dbmateUrl(target, adminUser, adminPassword), env('MIGRATIONS_DIR', '/app/db/migrations'));
   log('MIGRATIONS_APPLIED');
   await runDbosMigrate(dbmateUrl(target, adminUser, adminPassword));

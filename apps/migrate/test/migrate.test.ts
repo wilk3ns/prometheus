@@ -1,13 +1,15 @@
 import type { SqlSession } from '@prometheus/db';
 import { describe, expect, it } from 'vitest';
 import { MigrateRefusal } from '../src/errors.js';
-import { assertMayEnterRehearsal, SMOKE_PROJECT } from '../src/marker.js';
+import { assertMayEnterRehearsal, SMOKE_PROJECT, STUDENT_DATA_TABLES } from '../src/marker.js';
 import {
   assertRoleSettings,
   assertSealed,
   DEV_LOGINS,
   DEV_PASSWORDS,
   proveDevPasswordsFail,
+  MIGRATION_LOGIN_ROLES,
+  preMigrationStatements,
   provisioningStatements,
   type LoginPasswords,
 } from '../src/roles.js';
@@ -39,7 +41,71 @@ describe('[N-4] REHEARSAL_ON_LIVE_DATA', () => {
     [false, true, SMOKE_PROJECT, undefined],
     [false, true, 'prometheus-selfhost', 'REHEARSAL_ON_LIVE_DATA'],
   ] as const)('marker %s, paid order %s, project %s -> %s', (markerSet, hasPaidOrder, project, code) => {
-    expect(refusal(() => assertMayEnterRehearsal({ markerSet, hasPaidOrder, project }))).toBe(code);
+    expect(
+      refusal(() => assertMayEnterRehearsal({ markerSet, hasPaidOrder, populatedTables: [], project })),
+    ).toBe(code);
+  });
+});
+
+describe('[R1 M-7][N-4 widened] REHEARSAL_ON_LIVE_DATA also for vault, identity and consent rows', () => {
+  it('names every table of student data that the rule watches (a fixed list: identity, consent and the vault)', () => {
+    expect(STUDENT_DATA_TABLES).toContain('identity.applicant');
+    expect(STUDENT_DATA_TABLES).toContain('identity.consent_record');
+    expect(STUDENT_DATA_TABLES).toContain('vault.document');
+    expect(STUDENT_DATA_TABLES.every((t) => /^(identity|vault)\.[a-z_]+$/.test(t))).toBe(true);
+  });
+
+  it.each(STUDENT_DATA_TABLES)(
+    'a row in %s with no marker refuses, and the message names the table',
+    (table) => {
+      let message = '';
+      try {
+        assertMayEnterRehearsal({
+          markerSet: false,
+          hasPaidOrder: false,
+          populatedTables: [table],
+          project: undefined,
+        });
+      } catch (error) {
+        message = error instanceof MigrateRefusal ? `${error.code} ${error.message}` : 'OTHER';
+      }
+      expect(message).toMatch(/^REHEARSAL_ON_LIVE_DATA /);
+      expect(message).toContain(table);
+    },
+  );
+
+  it('CONTROL: no row anywhere passes; the marker already true passes; the smoke project passes', () => {
+    const none = { hasPaidOrder: false, populatedTables: [] as string[] };
+    expect(
+      refusal(() => assertMayEnterRehearsal({ ...none, markerSet: false, project: undefined })),
+    ).toBeUndefined();
+    const some = { hasPaidOrder: true, populatedTables: ['identity.applicant'] };
+    expect(
+      refusal(() => assertMayEnterRehearsal({ ...some, markerSet: true, project: undefined })),
+    ).toBeUndefined();
+    expect(
+      refusal(() => assertMayEnterRehearsal({ ...some, markerSet: false, project: SMOKE_PROJECT })),
+    ).toBeUndefined();
+  });
+});
+
+describe('[R1 M-7] the migration logins are created with their real password before any migration runs', () => {
+  it('creates app_core, wiki_writer and dbos_sys (the roles migrations 0001 and 0007 create) with LOGIN and the given password, and never a development one', () => {
+    const statements = preMigrationStatements(GOOD);
+    expect(MIGRATION_LOGIN_ROLES).toEqual(['app_core', 'wiki_writer', 'dbos_sys']);
+    expect(statements).toHaveLength(3);
+    for (const role of MIGRATION_LOGIN_ROLES) {
+      const statement = statements.find((x) => x.includes(`CREATE ROLE ${role} LOGIN PASSWORD`));
+      expect(statement, role).toBeDefined();
+      expect(statement).toContain(`ALTER ROLE ${role} PASSWORD`);
+      expect(statement).not.toContain(DEV_PASSWORDS[role] ?? 'unreachable');
+    }
+  });
+
+  it('refuses a development password or a malformed one before any statement is built', () => {
+    expect(() => preMigrationStatements({ ...GOOD, app_core: DEV_PASSWORDS['app_core'] ?? '' })).toThrow(
+      /SECRET_FORMAT|dev placeholder|24 to 128/,
+    );
   });
 });
 

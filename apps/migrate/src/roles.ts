@@ -30,6 +30,17 @@ export const DEV_PASSWORDS: Readonly<Record<string, string>> = Object.fromEntrie
 /** Roles that exist only on a developer database (`db:dev-roles`): dropped here. */
 export const DEV_LOGINS = ['ops_local', 'migrator_local', 'fb_analyst_login'] as const;
 
+/**
+ * R1 early read M-7: the login roles the migrations create themselves. 0001 creates `wiki_writer` and `app_core` (`IF NOT EXISTS`, with the public development passwords) and 0007 creates `dbos_sys`
+ * (`IF NOT EXISTS`, no password). Every other login (`tel_ingest_login`, `ops_api_server`) is created only by {@link provisioningStatements}, after the migrations. Created HERE, before `dbmate up`, with
+ * the real password and the same attributes the migrations would give (`LOGIN`, nothing else), the migrations' guarded `CREATE ROLE` is skipped, and a development password never works at any moment.
+ */
+export const MIGRATION_LOGIN_ROLES = [
+  'app_core',
+  'wiki_writer',
+  'dbos_sys',
+] as const satisfies readonly LoginRole[];
+
 /** The three role-level bounds of the ops-api login (reviewer R3 M-4); the same values as `OPS_API_SERVER_TIMEOUTS_SQL` of `scripts/db.mjs`. They bound stuck code, not an attacker. */
 export const OPS_API_SERVER_SETTINGS = {
   statement_timeout: '10s',
@@ -79,6 +90,31 @@ export function provisioningStatements(passwords: LoginPasswords): readonly stri
        LOOP EXECUTE format('REVOKE ops_admin FROM %I', m.rolname); END LOOP;
      END $s$`,
   ];
+}
+
+/** The statements that run BEFORE the migrations (see {@link MIGRATION_LOGIN_ROLES}): create each role with its real password, or set the real password on one that already exists. Pure. */
+export function preMigrationStatements(passwords: LoginPasswords): readonly string[] {
+  for (const [role, password] of Object.entries(passwords)) assertPasswordFormat(role, password);
+  return MIGRATION_LOGIN_ROLES.map((role) => {
+    const password = lit(passwords[role]);
+    return `DO $c$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${role}') THEN CREATE ROLE ${role} LOGIN PASSWORD ${password}; ELSE ALTER ROLE ${role} PASSWORD ${password}; END IF; END $c$`;
+  });
+}
+
+/** Runs {@link preMigrationStatements} in one transaction, as the database administrator, before `dbmate up`. */
+export async function createMigrationLoginRoles(
+  client: SqlSession,
+  passwords: LoginPasswords,
+): Promise<void> {
+  const statements = preMigrationStatements(passwords);
+  await client.query('BEGIN');
+  try {
+    for (const statement of statements) await client.query(statement);
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  }
 }
 
 /** Applies {@link provisioningStatements} in one transaction. */
