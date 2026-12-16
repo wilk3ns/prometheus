@@ -1,0 +1,6 @@
+{
+  "extends": "../../tsconfig.base.json",
+  // @prometheus/runtime-config is one file for the browser banner AND the servers; its source (the '@prometheus/source' condition) names the DOM types of the banner. The SSR uses none of them.
+  "compilerOptions": { "lib": ["ES2023", "DOM"] },
+  "include": ["src", "test"]
+}

@@ -521,6 +521,24 @@ importers:
         specifier: 14.6.15
         version: 14.6.15(@testing-library/dom@10.4.2)
 
+  apps/web-ssr:
+    dependencies:
+      '@prometheus/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
+      '@prometheus/runtime-config':
+        specifier: workspace:*
+        version: link:../../packages/runtime-config
+      '@prometheus/secrets-file':
+        specifier: workspace:*
+        version: link:../../packages/secrets-file
+      '@prometheus/serve':
+        specifier: workspace:*
+        version: link:../../packages/serve
+      preact:
+        specifier: 11.3.0
+        version: 11.3.0(preact-render-to-string@6.8.4)
+
   apps/wiki-curator:
     dependencies:
       '@dbos-inc/dbos-sdk':
