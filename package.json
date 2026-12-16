@@ -52,6 +52,7 @@
     "edge:up": "node scripts/edge/edge.mjs up",
     "edge:down": "node scripts/edge/edge.mjs down",
     "e2e:edge": "node scripts/edge/edge.mjs test",
+    "smoke:selfhost": "node --conditions=@prometheus/source --import tsx tests/selfhost/smoke.mjs",
     "e2e:seed": "node scripts/with-local-env.mjs node --conditions=@prometheus/source --import tsx scripts/edge/seed.ts"
   },
   "devDependencies": {

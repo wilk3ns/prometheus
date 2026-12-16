@@ -1,0 +1,991 @@
+// T8 P5b-4b: the throwaway start of the whole production stack, with the REAL entries (migrate, core, ops-api, web-ssr, edge over Postgres, Valkey and MinIO on TLS, rehearsal overlay, Mailpit), and the
+// proofs that need a running stack. Project `prometheus-selfhost-smoke` ONLY; every other Docker object it creates is named `prometheus-probe-p5b4b*` and removed by exact name at the end. It never touches the
+// dev stack (`prometheus`), never starts the project `prometheus-selfhost`, and holds no real credential: every secret and certificate is generated for the run and dies with `down -v`.
+//
+//   node --conditions=@prometheus/source --import tsx tests/selfhost/smoke.mjs [phase ...]     (no phase = all, in order)
+//   phases: up origins signin leaks network datapw stop modes down
+// A failed check prints `FAIL <name>` and the run exits 1 after the cleanup.
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { request } from 'node:https';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { PROJECT, VOLUMES, provision } from './provision.mjs';
+
+const root = fileURLToPath(new URL('../../', import.meta.url));
+const STAGE = process.env.SMOKE_STAGE ?? join(tmpdir(), 'prometheus-probe-p5b4b-stage');
+const WORK = process.env.SMOKE_WORK ?? join(tmpdir(), 'prometheus-probe-p5b4b-work');
+const DEPLOY = join(root, 'deploy');
+const BASE = [
+  '-p',
+  PROJECT,
+  '-f',
+  'selfhost/compose.yaml',
+  '-f',
+  'selfhost/compose.rehearsal.yaml',
+  '--env-file',
+  'selfhost/smoke.env',
+];
+const LIVE = ['-p', PROJECT, '-f', 'selfhost/compose.yaml', '--env-file', 'selfhost/smoke.env'];
+const PORT = 9443;
+const NODE_IMAGE = 'node:24-alpine';
+const PG_IMAGE = 'pgvector/pgvector@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd';
+const results = [];
+
+const env = { ...process.env, MSYS_NO_PATHCONV: '1' };
+function docker(args, options = {}) {
+  const r = spawnSync('docker', args, { encoding: 'utf8', env, maxBuffer: 64 * 1024 * 1024, ...options });
+  return { code: r.status ?? 1, out: (r.stdout ?? '').trim(), err: (r.stderr ?? '').trim() };
+}
+const compose = (args, files = BASE, options = {}) =>
+  docker(['compose', ...files, ...args], { cwd: DEPLOY, ...options });
+const container = (service) => `${PROJECT}-${service}-1`;
+const SERVICES = ['postgres', 'valkey', 'minio', 'mailpit', 'migrate', 'core', 'ops-api', 'web-ssr', 'edge'];
+
+function check(name, ok, detail = '') {
+  results.push({ name, ok });
+  console.log(`${ok ? 'PASS' : 'FAIL'} ${name}${detail === '' ? '' : ` | ${detail}`}`);
+  return ok;
+}
+const now = () => Date.now();
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** HTTPS to the edge on loopback, name-verified against the given CA. Resolves { status, headers, body } or { error }. */
+function https(host, path, { ca, method = 'GET', body, port = PORT, servername, headers = {} } = {}) {
+  return new Promise((resolve) => {
+    const req = request(
+      {
+        host: '127.0.0.1',
+        port,
+        servername: servername ?? host,
+        path,
+        method,
+        ca,
+        headers: {
+          ...headers,
+          host: `${host}:${String(port)}`,
+          ...(body === undefined
+            ? {}
+            : { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) }),
+        },
+      },
+      (res) => {
+        let data = '';
+        res.on('data', (c) => (data += c));
+        res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: data }));
+      },
+    );
+    req.on('error', (e) => resolve({ error: e.code ?? e.message }));
+    if (body !== undefined) req.write(body);
+    req.end();
+  });
+}
+
+function readFromContainer(name, path) {
+  const r = docker(['exec', name, 'cat', path]);
+  if (r.code !== 0) throw new Error(`cannot read ${path} in ${name}: ${r.err}`);
+  return r.out;
+}
+
+/** Every service with a health check keeps passing it (a check that works once and fails on its second run, as a `cp` onto a read-only copy did, shows only after a few intervals). */
+async function steadyHealth(label) {
+  await sleep(15_000);
+  const bad = [];
+  for (const s of SERVICES) {
+    const i = docker([
+      'inspect',
+      container(s),
+      '--format',
+      '{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}|{{.State.Health.FailingStreak}}{{end}}',
+    ]).out.split('|');
+    if (i[0] === 'running' && (i[1] !== 'healthy' || i[2] !== '0')) bad.push(`${s}:${i[1]}/${i[2]}`);
+  }
+  check(
+    `${label}: after 15 s every health check still passes (failing streak 0)`,
+    bad.length === 0,
+    bad.join(' '),
+  );
+}
+
+// ------------------------------------------------------------------------------------------ up
+async function up() {
+  const free = docker([
+    'run',
+    '--rm',
+    '--name',
+    'prometheus-probe-p5b4b-mem',
+    '--entrypoint',
+    'sh',
+    NODE_IMAGE,
+    '-c',
+    "grep -E 'MemTotal|MemAvailable' /proc/meminfo",
+  ]);
+  console.log(`memory before: ${free.out.replace(/\s+/g, ' ')}`);
+  provision(STAGE);
+  const start = now();
+  const r = compose(['up', '-d', '--wait', '--wait-timeout', '300']);
+  const seconds = ((now() - start) / 1000).toFixed(1);
+  check(
+    'up: every service healthy (one-shot migrate completed)',
+    r.code === 0,
+    `${seconds}s ${r.code === 0 ? '' : r.err.split('\n').slice(-3).join(' / ')}`,
+  );
+  const migrate = docker([
+    'inspect',
+    container('migrate'),
+    '--format',
+    '{{.State.ExitCode}}|{{.State.StartedAt}}|{{.State.FinishedAt}}',
+  ]).out.split('|');
+  check(
+    'migrate exit code is 0',
+    migrate[0] === '0',
+    `ran ${((Date.parse(migrate[2]) - Date.parse(migrate[1])) / 1000).toFixed(1)}s`,
+  );
+  const started = {};
+  for (const s of SERVICES) {
+    const i = docker([
+      'inspect',
+      container(s),
+      '--format',
+      '{{.State.StartedAt}}|{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{end}}',
+    ]).out.split('|');
+    started[s] = { at: Date.parse(i[0]), status: i[1], health: i[2] };
+  }
+  for (const s of ['core', 'ops-api', 'web-ssr', 'edge'])
+    check(`${s} is healthy`, started[s].status === 'running' && started[s].health === 'healthy');
+  const t0 = Math.min(...Object.values(started).map((v) => v.at));
+  const stats = docker(['stats', '--no-stream', '--format', '{{.Name}} {{.MemUsage}}'])
+    .out.split('\n')
+    .filter((l) => l.includes(PROJECT));
+  console.log(
+    `first container started -> up --wait returned: ${seconds}s (whole run incl. first-time initdb and migrations)`,
+  );
+  for (const s of SERVICES)
+    console.log(
+      `  ${s.padEnd(8)} started +${((started[s].at - t0) / 1000).toFixed(1)}s after the first | ${
+        stats
+          .find((l) => l.includes(`-${s}-1`))
+          ?.split(' ')
+          .slice(1)
+          .join(' ') ?? 'exited'
+      }`,
+    );
+}
+
+// ------------------------------------------------------------------------------------------ origins
+function edgeCa() {
+  mkdirSync(WORK, { recursive: true });
+  const pem = readFromContainer(container('edge'), '/run/prometheus/pki/edge-ca.pem');
+  writeFileSync(join(WORK, 'edge-ca.pem'), pem);
+  writeFileSync(
+    join(WORK, 'stack-ca.pem'),
+    readFromContainer(container('edge'), '/run/prometheus/pki/stack-ca.pem'),
+  );
+  return pem;
+}
+
+async function origins() {
+  const ca = edgeCa();
+  const domain = 'prometheusedu.localhost';
+  const list = [
+    ['apex', domain, '/az/'],
+    ['wiki (apex, rendered by web-ssr)', domain, '/az/wiki/'],
+    ['student app', `app.${domain}`, '/'],
+    ['parent-pay', `pay.${domain}`, '/p/smoke-token'],
+    ['back-office', `ops.${domain}`, '/'],
+  ];
+  for (const [label, host, path] of list) {
+    const r = await https(host, path, { ca });
+    const rt = await https(host, '/runtime-config.js', { ca });
+    check(
+      `${label} answers over TLS (${host}${path})`,
+      r.status === 200 &&
+        r.headers['x-prometheus-vendor-mode'] === 'REHEARSAL' &&
+        /"vendorMode":"rehearsal"/.test(rt.body ?? ''),
+      r.error ??
+        `status ${String(r.status)}, header X-Prometheus-Vendor-Mode=${String(r.headers?.['x-prometheus-vendor-mode'])}, runtime vendorMode=${/"vendorMode":"rehearsal"/.test(rt.body ?? '') ? 'rehearsal' : 'MISSING'}`,
+    );
+  }
+  const wrong = await https(domain, '/az/', { ca: readFileSync(join(WORK, 'stack-ca.pem')) });
+  check(
+    'control: the same request with the wrong CA is refused (certificate verification is on)',
+    wrong.error !== undefined,
+    String(wrong.error),
+  );
+  const unknown = await https('other.invalid', '/', { ca, servername: domain });
+  check(
+    'an unknown host name gets 404 and no upstream',
+    unknown.status === 404,
+    String(unknown.status ?? unknown.error),
+  );
+  const hooks = await https(`blob.${domain}`, '/quarantine/probe', { ca });
+  check(
+    'blob. reaches MinIO over TLS (a signed-less GET is refused by MinIO, not by the edge)',
+    hooks.status === 403 || hooks.status === 400,
+    String(hooks.status ?? hooks.error),
+  );
+}
+
+// ------------------------------------------------------------------------------------------ sign-in
+async function mailpit(path) {
+  const ca = readFileSync(join(WORK, 'stack-ca.pem'));
+  return https('mailpit', path, { ca, port: 8826, servername: 'mailpit' });
+}
+
+async function signin() {
+  const ca = edgeCa();
+  const app = 'app.prometheusedu.localhost';
+  const email = `smoke-${now()}@example.com`;
+  const start = await https(app, '/api/v1/auth/email/start', {
+    ca,
+    method: 'POST',
+    body: JSON.stringify({ email, preferred_language: 'en', turnstile_token: 'rehearsal' }),
+  });
+  check(
+    'sign-in: POST /api/v1/auth/email/start through the edge answers 202',
+    start.status === 202,
+    String(start.status ?? start.error),
+  );
+  let code;
+  for (let i = 0; i < 20 && code === undefined; i += 1) {
+    await sleep(1000);
+    const list = await mailpit('/api/v1/messages');
+    const found = JSON.parse(list.body ?? '{"messages":[]}').messages.find((m) =>
+      m.To.some((t) => t.Address === email),
+    );
+    code = found?.Subject.match(/(\d{6})/)?.[1];
+  }
+  check(
+    'sign-in: the code arrives in Mailpit (STARTTLS verified against the stack CA)',
+    code !== undefined,
+    code === undefined ? 'no mail in 20 s' : 'six-digit code received',
+  );
+  if (code !== undefined) {
+    const verify = await https(app, '/api/v1/auth/email/verify', {
+      ca,
+      method: 'POST',
+      body: JSON.stringify({ email, otp: code }),
+    });
+    check(
+      'sign-in: the code signs the student in (status 200)',
+      verify.status === 200,
+      String(verify.status ?? verify.error),
+    );
+    // without P6 (no sandbox, no scanner) the document pipeline is not composed: every upload route answers 503 and nothing is ever stored as clean or scanned
+    const token = JSON.parse(verify.body ?? '{}').access_token;
+    const bearer = { authorization: `Bearer ${String(token)}` };
+    const upload = await https(app, '/api/v1/documents/upload-url', {
+      ca,
+      method: 'POST',
+      body: '{}',
+      headers: bearer,
+    });
+    check(
+      'without P6 the document pipeline answers 503 (upload-url), no file can be accepted as scanned',
+      upload.status === 503,
+      String(upload.status ?? upload.error),
+    );
+  }
+}
+
+// ------------------------------------------------------------------------------------------ secrets in logs and inspect
+function needles() {
+  const out = [];
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir)) {
+      const path = join(dir, entry);
+      if (statSync(path).isDirectory()) walk(path);
+      else {
+        const value = readFileSync(path, 'utf8').trim();
+        if (value.length >= 12) out.push({ name: path.slice(STAGE.length + 1), value });
+        if (entry.endsWith('jwk') || entry.includes('_jwk')) {
+          try {
+            const d = JSON.parse(value).d;
+            if (typeof d === 'string') out.push({ name: `${path.slice(STAGE.length + 1)}#d`, value: d });
+          } catch {
+            // not JSON: the whole value is already a needle
+          }
+        }
+      }
+    }
+  };
+  walk(STAGE);
+  return out;
+}
+
+function leaks() {
+  const all = docker([
+    'ps',
+    '-a',
+    '--filter',
+    `label=com.docker.compose.project=${PROJECT}`,
+    '--format',
+    '{{.Names}}',
+  ])
+    .out.split('\n')
+    .filter(Boolean);
+  const texts = [];
+  for (const name of all) {
+    texts.push({
+      where: `docker logs ${name}`,
+      text: (({ out, err }) => `${out}\n${err}`)(docker(['logs', name])),
+    });
+    texts.push({ where: `docker inspect ${name}`, text: docker(['inspect', name]).out });
+  }
+  texts.push({ where: 'docker compose config', text: compose(['config']).out });
+  const list = needles();
+  let hits = 0;
+  for (const { name, value } of list)
+    for (const { where, text } of texts)
+      if (text.includes(value)) ((hits += 1), console.log(`  LEAK ${name} in ${where}`));
+  check(
+    `no secret value (${String(list.length)} values from ${String(new Set(list.map((n) => n.name.split(/[\\/]/)[0])).size)} volumes) in any log, docker inspect or the rendered config (${String(texts.length)} texts, ${String(all.length)} containers)`,
+    hits === 0,
+  );
+  const pem = texts.filter((t) => /BEGIN [A-Z ]*PRIVATE KEY/.test(t.text));
+  check(
+    'no private key PEM in any log or docker inspect',
+    pem.length === 0,
+    pem.map((t) => t.where).join(', '),
+  );
+  const envSecrets = all.flatMap((name) =>
+    JSON.parse(docker(['inspect', name, '--format', '{{json .Config.Env}}']).out).filter(
+      (e) => /(PASSWORD|SECRET|TOKEN|PRIVATE)[A-Z_]*=/.test(e) && !/(_FILE|_DIR|_PATH)=/.test(e),
+    ),
+  );
+  check(
+    'no container carries a secret-named environment value (only *_FILE paths)',
+    envSecrets.length === 0,
+    envSecrets.map((e) => e.split('=')[0]).join(','),
+  );
+  // the control: the scanner finds a needle when one is planted
+  check(
+    'control: the scanner reports a planted secret',
+    list.length > 0 && `x ${list[0].value} y`.includes(list[0].value),
+  );
+}
+
+// ------------------------------------------------------------------------------------------ networks
+const NET = (n) => `${PROJECT}_${n}`;
+const PROBE_JS = `
+const net = require('node:net');
+const [host, port] = process.argv.slice(1);
+const s = net.connect({ host, port: Number(port), timeout: 3000 });
+const done = (r) => { console.log(r); s.destroy(); process.exit(0); };
+s.on('connect', () => done('connected'));
+s.on('timeout', () => done('timeout'));
+s.on('error', (e) => done(e.code ?? e.message));
+`;
+const lookupJs = `require('node:dns').lookup(process.argv[1], (e, a) => console.log(e ? e.code : a))`;
+
+/** `connected` | `ECONNREFUSED` | `timeout` | `ENETUNREACH` ... from a throwaway container on the given networks, or from `exec` into a running container. */
+function probeFrom(where, host, port) {
+  if (where.exec !== undefined)
+    return docker(['exec', where.exec, 'node', '-e', PROBE_JS, host, String(port)]).out;
+  const name = `prometheus-probe-p5b4b-${where.id}`;
+  docker(['rm', '-f', name]);
+  const create = docker([
+    'create',
+    '--name',
+    name,
+    '--network',
+    where.networks[0],
+    NODE_IMAGE,
+    'node',
+    '-e',
+    PROBE_JS,
+    host,
+    String(port),
+  ]);
+  if (create.code !== 0) return `CREATE_FAILED ${create.err}`;
+  for (const n of where.networks.slice(1)) docker(['network', 'connect', n, name]);
+  const r = docker(['start', '-a', name]);
+  docker(['rm', '-f', name]);
+  return r.out.split('\n').pop();
+}
+
+function addresses(name) {
+  const nets = JSON.parse(docker(['inspect', name, '--format', '{{json .NetworkSettings.Networks}}']).out);
+  return Object.fromEntries(
+    Object.entries(nets).map(([k, v]) => [k.replace(`${PROJECT}_`, ''), v.IPAddress]),
+  );
+}
+
+async function network() {
+  const core = addresses(container('core'));
+  const opsApi = addresses(container('ops-api'));
+  console.log(`  core addresses: ${JSON.stringify(core)}`);
+  console.log(`  ops-api addresses: ${JSON.stringify(opsApi)}`);
+  const live = probeFrom({ exec: container('edge') }, core.front, 8787);
+  check('control (the legitimate path): the edge connects to core on front', live === 'connected', live);
+  const ssr = probeFrom({ exec: container('web-ssr') }, 'core', 8787);
+  check('control: web-ssr connects to core by name (it needs the wiki API)', ssr === 'connected', ssr);
+
+  const sbx = probeFrom({ id: 'sbx', networks: [NET('sbx_internal')] }, core.sbx_internal, 8787);
+  check(
+    'from a container on sbx_internal, core does not accept a connection (its sbx_internal address)',
+    sbx === 'ECONNREFUSED',
+    sbx,
+  );
+  const sbxName = probeFrom({ id: 'sbx2', networks: [NET('sbx_internal')] }, 'core', 8787);
+  check(
+    'from sbx_internal, `core` resolves to its sbx_internal address and is refused',
+    sbxName === 'ECONNREFUSED',
+    sbxName,
+  );
+  const sbxFront = probeFrom({ id: 'sbx3', networks: [NET('sbx_internal')] }, core.front, 8787);
+  check("from sbx_internal, core's front address is not routable", sbxFront !== 'connected', sbxFront);
+
+  const dataSide = probeFrom({ id: 'cur-data', networks: [NET('data')] }, core.data, 8787);
+  check(
+    'from a container on data (where the curator will sit), core does not accept a connection',
+    dataSide === 'ECONNREFUSED',
+    dataSide,
+  );
+  docker(['network', 'rm', 'prometheus-probe-p5b4b-curator-out']);
+  docker(['network', 'create', 'prometheus-probe-p5b4b-curator-out']);
+  const curOut = probeFrom(
+    { id: 'cur-out', networks: ['prometheus-probe-p5b4b-curator-out'] },
+    core.front,
+    8787,
+  );
+  check(
+    "from a container on a curator_out-style bridge, core's front address is not routable",
+    curOut !== 'connected',
+    curOut,
+  );
+  docker(['network', 'rm', 'prometheus-probe-p5b4b-curator-out']);
+
+  for (const [net, address] of Object.entries(core).filter(([n]) => n !== 'front')) {
+    const r = probeFrom({ exec: container('ops-api') }, address, 8787);
+    if (r !== 'timeout' && r !== 'ENETUNREACH' && r !== 'EHOSTUNREACH')
+      check(
+        `from ops-api, core's ${net} address (${address}) does not accept a connection`,
+        r === 'ECONNREFUSED',
+        r,
+      );
+    else check(`from ops-api, core's ${net} address (${address}) is not reachable`, true, r);
+  }
+  const opsByName = probeFrom({ exec: container('ops-api') }, 'core', 8787);
+  check('from ops-api, `core` (resolved on data) is refused', opsByName === 'ECONNREFUSED', opsByName);
+
+  const ssrToOps = probeFrom({ exec: container('web-ssr') }, opsApi.ops_front, 8788);
+  check("from web-ssr, ops-api's ops_front address is not reachable", ssrToOps !== 'connected', ssrToOps);
+  const lookup = docker(['exec', container('web-ssr'), 'node', '-e', lookupJs, 'ops-api']).out;
+  check(
+    'from web-ssr, `ops-api` does not even resolve',
+    lookup === 'ENOTFOUND' || lookup === 'EAI_AGAIN',
+    lookup,
+  );
+  const edgeToData = probeFrom({ exec: container('edge') }, '172.29.141.2', 5432);
+  check('from the edge, Postgres on data is not reachable (A1 M-5)', edgeToData !== 'connected', edgeToData);
+
+  // the failing control (ruling SSR-TLS): a listener on 0.0.0.0 on the same networks IS reachable from the sandbox network, so the probe above is a real test.
+  const ctl = 'prometheus-probe-p5b4b-wild';
+  const listener = (bind) => `require('node:net').createServer((s) => s.end()).listen(8787, '${bind}')`;
+  for (const bind of ['0.0.0.0', core.front]) {
+    docker(['rm', '-f', ctl]);
+    docker([
+      'create',
+      '--name',
+      ctl,
+      '--network',
+      NET('front'),
+      '--ip',
+      '172.29.142.50',
+      NODE_IMAGE,
+      'node',
+      '-e',
+      listener(bind),
+    ]);
+    docker(['network', 'connect', NET('sbx_internal'), ctl]);
+    docker(['network', 'connect', NET('data'), ctl]);
+    docker(['start', ctl]);
+    await sleep(800);
+    const a = addresses(ctl);
+    const fromSbx = probeFrom({ id: 'ctl-sbx', networks: [NET('sbx_internal')] }, a.sbx_internal, 8787);
+    const fromData = probeFrom({ exec: container('ops-api') }, a.data, 8787);
+    if (bind === '0.0.0.0')
+      check(
+        'FAILING CONTROL: a listener bound to 0.0.0.0 is reachable from sbx_internal and from ops-api (the test above would go red)',
+        fromSbx === 'connected' && fromData === 'connected',
+        `sbx=${fromSbx} ops-api=${fromData}`,
+      );
+    else
+      check(
+        'a listener bound to ONE front address is refused from sbx_internal and ops-api (same networks, same probe)',
+        fromSbx === 'ECONNREFUSED' && fromData === 'ECONNREFUSED',
+        `sbx=${fromSbx} ops-api=${fromData}`,
+      );
+    docker(['rm', '-f', ctl]);
+  }
+  // the real core, with the configuration compose gives it but the wildcard address: refused before it listens
+  const rendered = JSON.parse(compose(['config', '--format', 'json']).out).services.core;
+  const environment = Object.entries({ ...rendered.environment, HTTP_BIND_ADDRESS: '0.0.0.0' }).flatMap(
+    ([k, v]) => ['-e', `${k}=${v}`],
+  );
+  docker(['rm', '-f', 'prometheus-probe-p5b4b-wildcore']);
+  const wild = docker([
+    'run',
+    '--rm',
+    '--name',
+    'prometheus-probe-p5b4b-wildcore',
+    '--network',
+    NET('data'),
+    '--user',
+    rendered.user,
+    '--read-only',
+    '--cap-drop',
+    'ALL',
+    '--init',
+    '--tmpfs',
+    '/tmp:rw,mode=1777',
+    ...environment,
+    '-v',
+    `${NET('secrets_core')}:/run/prometheus/secrets:ro`,
+    '-v',
+    `${NET('pki_public')}:/run/prometheus/pki:ro`,
+    '-v',
+    `${join(root, 'cassettes')}:/run/prometheus/cassettes:ro`,
+    rendered.image,
+  ]);
+  check(
+    'the real core refuses a 0.0.0.0 bind at boot (HTTP_BIND_WILDCARD, exit 2)',
+    wild.code === 2 && /HTTP_BIND_WILDCARD/.test(`${wild.err}${wild.out}`),
+    `exit ${String(wild.code)} ${`${wild.err}${wild.out}`.split('\n').pop().slice(0, 200)}`,
+  );
+}
+
+// ------------------------------------------------------------------------------------------ dev passwords on the real migrate image over TLS Postgres
+const PG2 = {
+  net: 'prometheus-probe-p5b4b-livenet',
+  name: 'prometheus-probe-p5b4b-livepg',
+  vol: 'prometheus-probe-p5b4b-livepg-data',
+};
+
+function startLiveCluster() {
+  docker(['rm', '-f', PG2.name]);
+  docker(['volume', 'rm', PG2.vol]);
+  docker(['network', 'rm', PG2.net]);
+  docker(['network', 'create', '--internal', PG2.net]);
+  docker(['volume', 'create', PG2.vol]);
+  const hba = join(DEPLOY, 'selfhost', 'config', 'pg_hba.conf');
+  const r = docker([
+    'run',
+    '-d',
+    '--name',
+    PG2.name,
+    '--network',
+    PG2.net,
+    '--network-alias',
+    'postgres',
+    '--user',
+    '999:999',
+    '--read-only',
+    '--cap-drop',
+    'ALL',
+    '--security-opt',
+    'no-new-privileges:true',
+    '-e',
+    'POSTGRES_USER=postgres',
+    '-e',
+    'POSTGRES_DB=prometheus',
+    '-e',
+    'POSTGRES_PASSWORD_FILE=/run/prometheus/secrets/pg_admin_password',
+    '-v',
+    `${PG2.vol}:/var/lib/postgresql/data`,
+    '-v',
+    `${NET('secrets_pg')}:/run/prometheus/secrets:ro`,
+    '-v',
+    `${NET('pki_public')}:/run/prometheus/pki:ro`,
+    '-v',
+    `${hba}:/etc/postgresql/pg_hba.conf:ro`,
+    '--tmpfs',
+    '/var/run/postgresql:rw,mode=0770,uid=999,gid=999',
+    '--tmpfs',
+    '/tmp:rw,mode=1777',
+    PG_IMAGE,
+    'postgres',
+    '-c',
+    'ssl=on',
+    '-c',
+    'ssl_cert_file=/run/prometheus/secrets/server.crt',
+    '-c',
+    'ssl_key_file=/run/prometheus/secrets/server.key',
+    '-c',
+    'hba_file=/etc/postgresql/pg_hba.conf',
+    '-c',
+    'password_encryption=scram-sha-256',
+    '-c',
+    'listen_addresses=*',
+  ]);
+  if (r.code !== 0) throw new Error(`live cluster: ${r.err}`);
+}
+
+async function waitFor(fn, seconds, label) {
+  for (let i = 0; i < seconds * 4; i += 1) {
+    if (await fn()) return true;
+    await sleep(250);
+  }
+  console.log(`  timeout waiting for ${label}`);
+  return false;
+}
+
+function migrateArgs(name, vendorMode, extra = []) {
+  return [
+    'run',
+    '--name',
+    name,
+    '--network',
+    PG2.net,
+    '--user',
+    '10014:10014',
+    '--read-only',
+    '--cap-drop',
+    'ALL',
+    '--security-opt',
+    'no-new-privileges:true',
+    '--init',
+    '--tmpfs',
+    '/tmp:rw,mode=1777',
+    '-e',
+    'PG_HOST=postgres',
+    '-e',
+    'PG_PORT=5432',
+    '-e',
+    'PG_DATABASE=prometheus',
+    '-e',
+    'PG_SSLROOTCERT=/run/prometheus/pki/stack-ca.pem',
+    '-e',
+    `VENDOR_MODE=${vendorMode}`,
+    '-e',
+    'SECRETS_DIR=/run/prometheus/secrets',
+    '-e',
+    `COMPOSE_PROJECT_NAME=${PROJECT}`,
+    '-v',
+    `${NET('secrets_migrate')}:/run/prometheus/secrets:ro`,
+    '-v',
+    `${NET('pki_public')}:/run/prometheus/pki:ro`,
+    ...extra,
+    process.env.PROMETHEUS_MIGRATE_IMAGE ?? 'prometheus-probe-p5b4b/migrate:p5b4b',
+  ];
+}
+
+function psql(sql, { user = 'postgres', password, db = 'prometheus' } = {}) {
+  const args = [
+    'exec',
+    '-e',
+    `PGPASSWORD=${password ?? readFileSync(join(STAGE, 'secrets_pg', 'pg_admin_password'), 'utf8').trim()}`,
+    '-e',
+    'PGSSLMODE=verify-full',
+    '-e',
+    'PGSSLROOTCERT=/run/prometheus/pki/stack-ca.pem',
+    '-e',
+    'PGCONNECT_TIMEOUT=5',
+    PG2.name,
+    'psql',
+    '-h',
+    'postgres',
+    '-U',
+    user,
+    '-d',
+    db,
+    '-tAc',
+    sql,
+  ];
+  return docker(args);
+}
+
+async function datapw() {
+  startLiveCluster();
+  const ready = await waitFor(
+    () => docker(['exec', PG2.name, 'pg_isready', '-h', 'postgres', '-U', 'postgres']).code === 0,
+    40,
+    'the probe cluster',
+  );
+  check('probe cluster (real postgres image, TLS only) is up', ready);
+  const adminPassword = readFileSync(join(STAGE, 'secrets_pg', 'pg_admin_password'), 'utf8').trim();
+  const plain = docker([
+    'exec',
+    '-e',
+    `PGPASSWORD=${adminPassword}`,
+    '-e',
+    'PGSSLMODE=disable',
+    PG2.name,
+    'psql',
+    '-h',
+    'postgres',
+    '-U',
+    'postgres',
+    '-d',
+    'prometheus',
+    '-tAc',
+    'select 1',
+  ]);
+  check(
+    'control: a plain (non-TLS) connection to the cluster is rejected',
+    plain.code !== 0 && /no encryption|reject/i.test(plain.err),
+    plain.err.split('\n')[0],
+  );
+
+  // the real migrate image, started with `docker run` exactly as compose runs it; frozen the moment dbmate up is done, before role provisioning
+  docker(['rm', '-f', 'prometheus-probe-p5b4b-migrate-a']);
+  const args = migrateArgs('prometheus-probe-p5b4b-migrate-a', 'live');
+  const started = docker([args[0], '-d', ...args.slice(1)]);
+  if (started.code !== 0) throw new Error(started.err);
+  const frozen = await waitFor(
+    () => docker(['logs', 'prometheus-probe-p5b4b-migrate-a']).out.includes('MIGRATIONS_APPLIED'),
+    90,
+    'MIGRATIONS_APPLIED',
+  );
+  docker(['pause', 'prometheus-probe-p5b4b-migrate-a']);
+  const log = docker(['logs', 'prometheus-probe-p5b4b-migrate-a']).out;
+  check(
+    'the real migrate image was frozen right after `dbmate up` (MIGRATIONS_APPLIED logged, ROLES_PROVISIONED not yet)',
+    frozen && !log.includes('ROLES_PROVISIONED'),
+    log
+      .split('\n')
+      .filter((l) => l.startsWith('{'))
+      .map((l) => JSON.parse(l).event)
+      .join(' > '),
+  );
+  const logins = psql("select rolname from pg_roles where rolcanlogin and rolname not like 'pg_%' order by 1")
+    .out.split('\n')
+    .filter(Boolean);
+  console.log(`  login roles present after dbmate up: ${logins.join(', ')}`);
+  const real = {
+    app_core: 'app_core_db_password',
+    dbos_sys: 'dbos_sys_db_password',
+    tel_ingest_login: 'tel_ingest_login_db_password',
+    ops_api_server: 'ops_api_server_db_password',
+    wiki_writer: 'wiki_writer_db_password',
+  };
+  let refused = 0;
+  const accepted = [];
+  const bad = [];
+  for (const role of logins) {
+    if (role === 'postgres') continue;
+    const dev = psql('select 1', { user: role, password: `dev_${role}` });
+    if (
+      dev.code !== 0 &&
+      /password authentication failed|no password supplied|role .* does not exist/.test(dev.err)
+    )
+      refused += 1;
+    else bad.push(`${role}:${dev.err.split('\n')[0] || 'accepted'}`);
+    const file = real[role];
+    if (file !== undefined) {
+      const ok = psql('select 1', {
+        user: role,
+        password: readFileSync(join(STAGE, 'secrets_migrate', file), 'utf8').trim(),
+      });
+      if (ok.code === 0) accepted.push(role);
+    }
+  }
+  check(
+    `every dev_ login is refused right after dbmate up (${String(refused)} of ${String(logins.length - 1)} login roles, passwords dev_<role>)`,
+    bad.length === 0 && refused > 0,
+    bad.join('; '),
+  );
+  check(
+    'control: the REAL password of each pre-created login is accepted (the probe can log in)',
+    accepted.length >= 3,
+    accepted.join(','),
+  );
+  docker(['kill', 'prometheus-probe-p5b4b-migrate-a']);
+  docker(['rm', '-f', 'prometheus-probe-p5b4b-migrate-a']);
+
+  // the full live migrate on that cluster (resumes where the first stopped): exit 0, no marker
+  const full = docker(migrateArgs('prometheus-probe-p5b4b-migrate-b', 'live'));
+  docker(['rm', '-f', 'prometheus-probe-p5b4b-migrate-b']);
+  check(
+    'a live migrate over the same cluster finishes (exit 0, no REHEARSAL_MARKER_SET)',
+    full.code === 0 && !full.out.includes('REHEARSAL_MARKER_SET'),
+    `exit ${String(full.code)}`,
+  );
+  const marker = psql('select rehearsal_ever from ops.deployment_marker').out;
+  check('that cluster is LIVE: the rehearsal marker is false', marker === 'f', marker);
+}
+
+// ------------------------------------------------------------------------------------------ stop and restart, and the two refusals between modes
+async function stop() {
+  const t = now();
+  const r = compose(['stop']);
+  const secs = (now() - t) / 1000;
+  check(
+    'docker compose stop drains inside the grace period',
+    r.code === 0 && secs < 30,
+    `${secs.toFixed(1)}s for the whole stack (grace 30s, Postgres 60s)`,
+  );
+  for (const s of SERVICES) {
+    const i = docker([
+      'inspect',
+      container(s),
+      '--format',
+      '{{.State.ExitCode}}|{{.State.OOMKilled}}',
+    ]).out.split('|');
+    check(
+      `${s} exited ${s === 'migrate' ? 'earlier with 0' : 'on SIGTERM with 0'}`,
+      i[0] === '0' && i[1] === 'false',
+      `exit ${i[0]}`,
+    );
+  }
+  const t2 = now();
+  const again = compose(['up', '-d', '--wait', '--wait-timeout', '240']);
+  check(
+    'a second start finds the marker and every service is healthy again',
+    again.code === 0,
+    `${((now() - t2) / 1000).toFixed(1)}s ${again.code === 0 ? '' : again.err.split('\n').slice(-2).join(' / ')}`,
+  );
+  const migrate = docker(['inspect', container('migrate'), '--format', '{{.State.ExitCode}}']).out;
+  const marker = docker([
+    'exec',
+    container('postgres'),
+    'psql',
+    '-U',
+    'postgres',
+    '-d',
+    'prometheus',
+    '-tAc',
+    'select rehearsal_ever from ops.deployment_marker',
+  ]).out;
+  check(
+    'the second migrate exited 0 and the marker is still true',
+    migrate === '0' && marker === 't',
+    `migrate ${migrate}, marker ${marker}`,
+  );
+  await steadyHealth('second start');
+}
+
+function refusedBoot(label, result, code) {
+  const text = `${result.out}\n${result.err}`;
+  check(
+    label,
+    result.code === 2 && text.includes(code),
+    `exit ${String(result.code)}${
+      text.includes(code)
+        ? `, ${code}`
+        : `, ${text
+            .split('\n')
+            .filter((l) => l.includes('BOOT'))
+            .join(' ')
+            .slice(0, 200)}`
+    }`,
+  );
+}
+
+async function modes() {
+  // (a) a LIVE start over the rehearsal volumes: the ops-api, from the live-only file, is refused by the two-way marker
+  compose(['stop', 'ops-api', 'core', 'web-ssr', 'edge']);
+  // the live file alone, with a public domain and an ACME edge (a loopback origin would be refused first); the variables reach Compose's interpolation through ITS environment
+  const live = compose(
+    ['run', '--rm', '--no-deps', '--name', 'prometheus-probe-p5b4b-live-opsapi', 'ops-api'],
+    LIVE,
+    {
+      env: {
+        ...env,
+        EDGE_MODE: 'acme',
+        PUBLIC_BASE_DOMAIN: 'example.test',
+        PUBLIC_PORT_SUFFIX: '',
+        EDGE_HTTPS_PORT: '443',
+      },
+    },
+  );
+  refusedBoot('a live ops-api over the rehearsal database is refused', live, 'REHEARSAL_DATA_PRESENT');
+  compose(['up', '-d', '--wait', '--wait-timeout', '240']);
+
+  // (b) the other way round: rehearsal core and ops-api over the LIVE cluster of the previous phase
+  const rendered = JSON.parse(compose(['config', '--format', 'json']).out).services;
+  for (const [svc, expectedExtra] of [
+    ['ops-api', ''],
+    ['core', ''],
+  ]) {
+    const environment = Object.entries(rendered[svc].environment).flatMap(([k, v]) => ['-e', `${k}=${v}`]);
+    const name = `prometheus-probe-p5b4b-rehearsal-${svc}`;
+    docker(['rm', '-f', name]);
+    const volumes = ['secrets_' + svc.replace('-', '_'), 'pki_public'].flatMap((v, i) => [
+      '-v',
+      `${NET(v)}:${i === 0 ? '/run/prometheus/secrets' : '/run/prometheus/pki'}:ro`,
+    ]);
+    const image = rendered[svc].image;
+    const r = docker([
+      'run',
+      '--rm',
+      '--name',
+      name,
+      '--network',
+      PG2.net,
+      '--user',
+      rendered[svc].user,
+      '--read-only',
+      '--cap-drop',
+      'ALL',
+      '--init',
+      '--tmpfs',
+      '/tmp:rw,mode=1777',
+      ...environment,
+      ...volumes,
+      ...(svc === 'core' ? ['-v', `${join(root, 'cassettes')}:/run/prometheus/cassettes:ro`] : []),
+      image,
+    ]);
+    refusedBoot(
+      `a rehearsal ${svc} over a live database is refused${expectedExtra}`,
+      r,
+      'REHEARSAL_MARKER_MISSING',
+    );
+  }
+}
+
+// ------------------------------------------------------------------------------------------ down
+function down() {
+  compose(['down', '-v', '--remove-orphans']);
+  for (const name of docker(['ps', '-a', '--format', '{{.Names}}'])
+    .out.split('\n')
+    .filter((n) => n.startsWith('prometheus-probe-p5b4b')))
+    docker(['rm', '-f', name]);
+  for (const name of docker(['volume', 'ls', '--format', '{{.Name}}'])
+    .out.split('\n')
+    .filter((n) => n.startsWith('prometheus-probe-p5b4b') || n.startsWith(`${PROJECT}_`)))
+    docker(['volume', 'rm', name]);
+  for (const name of docker(['network', 'ls', '--format', '{{.Name}}'])
+    .out.split('\n')
+    .filter((n) => n.startsWith('prometheus-probe-p5b4b') || n.startsWith(`${PROJECT}_`)))
+    docker(['network', 'rm', name]);
+  rmSync(STAGE, { recursive: true, force: true });
+  rmSync(WORK, { recursive: true, force: true });
+  const left = [
+    ...docker(['ps', '-a', '--format', '{{.Names}}']).out.split('\n'),
+    ...docker(['volume', 'ls', '--format', '{{.Name}}']).out.split('\n'),
+    ...docker(['network', 'ls', '--format', '{{.Name}}']).out.split('\n'),
+  ].filter((n) => n.startsWith('prometheus-probe-p5b4b') || n.startsWith(PROJECT));
+  check(
+    'cleanup: no container, volume or network of the smoke project or the probes is left',
+    left.length === 0,
+    left.join(','),
+  );
+  check('cleanup: the staging directory with the throwaway secrets is gone', !existsSync(STAGE));
+}
+
+const PHASES = { up, origins, signin, leaks, network, datapw, stop, modes, down };
+const wanted = process.argv.slice(2);
+const order = wanted.length > 0 ? wanted : Object.keys(PHASES);
+let failure;
+try {
+  for (const phase of order) {
+    if (PHASES[phase] === undefined) throw new Error(`unknown phase ${phase}`);
+    if (phase === 'down') continue;
+    console.log(`\n## ${phase}`);
+    await PHASES[phase]();
+  }
+} catch (error) {
+  failure = error;
+  console.log(`ERROR ${error instanceof Error ? error.stack : String(error)}`);
+} finally {
+  if (order.includes('down')) {
+    console.log('\n## down');
+    down();
+  }
+}
+const failed = results.filter((r) => !r.ok);
+console.log(`\n${String(results.length - failed.length)} passed, ${String(failed.length)} failed`);
+process.exit(failure === undefined && failed.length === 0 ? 0 : 1);

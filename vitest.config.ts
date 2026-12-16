@@ -68,7 +68,11 @@ export default defineConfig({
         ...workspaceSources,
         test: {
           name: 'unit',
-          include: ['{packages,apps}/**/test/**/*.test.ts', 'tests/e2e-web/fitness/**/*.test.ts'],
+          include: [
+            '{packages,apps}/**/test/**/*.test.ts',
+            'tests/e2e-web/fitness/**/*.test.ts',
+            'deploy/selfhost/test/**/*.test.ts',
+          ],
           exclude: ['**/*.golden.test.ts', '**/node_modules/**', ...WEB_SURFACES.map((dir) => `${dir}/**`)],
           environment: 'node',
           // pure tests finish in milliseconds; the margin absorbs a stalled worker on a loaded host (138 files in parallel) and still catches a real hang.

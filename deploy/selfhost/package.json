@@ -1,0 +1,22 @@
+{
+  "name": "@prometheus/selfhost-compose",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "The self-hosted Compose files (ADR-S-T8-07) and the rules their RENDERED form must satisfy (compose-rules.mjs): data in, violations out, no dependency.",
+  "files": [
+    "*.mjs",
+    "*.d.mts",
+    "compose*.yaml"
+  ],
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint test"
+  },
+  "exports": {
+    "./compose-rules.mjs": {
+      "types": "./compose-rules.d.mts",
+      "default": "./compose-rules.mjs"
+    }
+  }
+}
