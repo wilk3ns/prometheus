@@ -10,8 +10,8 @@
 
 FROM node:24-alpine@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5 AS build
 ENV CI=true
-# pnpm is pinned by the repository's `packageManager` field; corepack fetches exactly that version.
-RUN corepack enable && corepack prepare pnpm@12.21.0 --activate
+# pnpm is pinned by version AND by the sha512 of its npm tarball (the same string as `packageManager` in package.json; a unit test compares them): corepack refuses a tarball whose hash differs.
+RUN corepack enable && corepack prepare pnpm@12.21.0+sha512.66fd8278ee28935ce951792d34367ff3af5c432a2756445823029533835b8da529bbe0be5130afd56ed0713fb8789e47bad82d93bd5ae2fe54b15562d6276ef0 --activate
 WORKDIR /repo
 # 1. manifests only: the install layer changes when a dependency does, not when a source file does
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
@@ -19,13 +19,15 @@ COPY apps/ apps/
 COPY packages/ packages/
 COPY tests/ tests/
 COPY scripts/copy-assets.mjs scripts/copy-assets.mjs
+COPY deploy/images/image-allowlist.json deploy/images/prune-package-tree.mjs /prune/
 RUN pnpm install --frozen-lockfile --filter "@prometheus/core..."
 # 2. the packages the core depends on, then the production build of its two entries (only the files reachable from them are emitted)
 RUN pnpm --filter "@prometheus/core^..." build && pnpm --filter "@prometheus/core" build:prod
 # 3. the pruned production tree: `files` in each package.json lists dist only, so no source, test or fixture is copied
 RUN pnpm --filter "@prometheus/core" deploy --prod /out
-# the local adapters and the test adapters are compiled into the package builds: they are NOT in a deployable image, so an accidental import fails at start instead of silently using a fake
-RUN rm -rf /out/node_modules/@prometheus/infra-adapters/dist/local /out/node_modules/@prometheus/infra-adapters/dist/testing /out/node_modules/@prometheus/config/dist/dev-core.* \
+# the local adapters, the test adapters and the dev config loader are compiled into the package builds and exported by their manifests: the prune script keeps of each listed package only what
+# `image-allowlist.json` names and removes the `./dev`, `./local` and `./testing` exports, so an accidental import fails at start instead of silently using a fake (R1 early read M-11)
+RUN node /prune/prune-package-tree.mjs /out \
  && find /out -name '*.map' -delete \
  && find /out/node_modules/.pnpm -path '*/node_modules/@prometheus/*' -name '*.js' -exec sed -i '/^\/\/# sourceMappingURL=/d' {} +
 
@@ -59,17 +61,18 @@ CMD ["node", "dist-prod/ops-server-prod.js"]
 # provisioning and the deploy gates. Its own pruned tree: no core code, no web bundle.
 FROM node:24-alpine@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5 AS build-migrate
 ENV CI=true
-RUN corepack enable && corepack prepare pnpm@12.21.0 --activate
+RUN corepack enable && corepack prepare pnpm@12.21.0+sha512.66fd8278ee28935ce951792d34367ff3af5c432a2756445823029533835b8da529bbe0be5130afd56ed0713fb8789e47bad82d93bd5ae2fe54b15562d6276ef0 --activate
 WORKDIR /repo
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
 COPY apps/ apps/
 COPY packages/ packages/
 COPY tests/ tests/
 COPY scripts/copy-assets.mjs scripts/copy-assets.mjs
+COPY deploy/images/image-allowlist.json deploy/images/prune-package-tree.mjs /prune/
 RUN pnpm install --frozen-lockfile --filter "@prometheus/migrate..."
 RUN pnpm --filter "@prometheus/migrate^..." build && pnpm --filter "@prometheus/migrate" build
 RUN pnpm --filter "@prometheus/migrate" deploy --prod /out
-RUN rm -rf /out/node_modules/@prometheus/infra-adapters/dist/local /out/node_modules/@prometheus/infra-adapters/dist/testing /out/node_modules/@prometheus/config/dist/dev-core.* \
+RUN node /prune/prune-package-tree.mjs /out \
  && find /out -name '*.map' -delete \
  && find /out/node_modules/.pnpm -path '*/node_modules/@prometheus/*' -name '*.js' -exec sed -i '/^\/\/# sourceMappingURL=/d' {} +
 
@@ -90,7 +93,7 @@ FROM caddy@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836
 
 FROM node:24-alpine@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5 AS build-edge
 ENV CI=true
-RUN corepack enable && corepack prepare pnpm@12.21.0 --activate
+RUN corepack enable && corepack prepare pnpm@12.21.0+sha512.66fd8278ee28935ce951792d34367ff3af5c432a2756445823029533835b8da529bbe0be5130afd56ed0713fb8789e47bad82d93bd5ae2fe54b15562d6276ef0 --activate
 WORKDIR /repo
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json tsconfig.web.json ./
 COPY apps/ apps/
@@ -99,11 +102,12 @@ COPY tests/ tests/
 COPY deploy/edge/ deploy/edge/
 COPY scripts/copy-assets.mjs scripts/copy-assets.mjs
 COPY scripts/vite/ scripts/vite/
+COPY deploy/images/image-allowlist.json deploy/images/prune-package-tree.mjs /prune/
 RUN pnpm install --frozen-lockfile --filter "@prometheus/edge..." --filter "@prometheus/web-ssr..." --filter "@prometheus/web-public..." --filter "@prometheus/web-app..." --filter "@prometheus/web-ops..."
 RUN pnpm --filter "@prometheus/edge^..." --filter "@prometheus/web-ssr^..." --filter "@prometheus/web-public^..." --filter "@prometheus/web-app^..." --filter "@prometheus/web-ops^..." build
 RUN pnpm --filter "@prometheus/web-public" build && pnpm --filter "@prometheus/web-app" build && pnpm --filter "@prometheus/web-ops" build && pnpm --filter "@prometheus/edge" build && pnpm --filter "@prometheus/web-ssr" build
 RUN pnpm --filter "@prometheus/edge" deploy --prod /out && pnpm --filter "@prometheus/web-ssr" deploy --prod /out-ssr
-RUN rm -rf /out/node_modules/@prometheus/config/dist/dev-core.* /out-ssr/node_modules/@prometheus/config/dist/dev-core.* \
+RUN node /prune/prune-package-tree.mjs /out && node /prune/prune-package-tree.mjs /out-ssr \
  && find /out /out-ssr /repo/apps/web-public/dist /repo/apps/web-app/dist /repo/apps/web-ops/dist -name '*.map' -delete \
  && find /out/node_modules/.pnpm /out-ssr/node_modules/.pnpm -path '*/node_modules/@prometheus/*' -name '*.js' -exec sed -i '/^\/\/# sourceMappingURL=/d' {} +
 # the identity of the web-public build (its prerendered client AND its server bundle): the edge serves the client's hashed `/_astro` files and the SSR renders pages that link to them, so the two images

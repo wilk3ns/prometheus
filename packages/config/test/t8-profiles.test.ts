@@ -1171,3 +1171,19 @@ describe('[R1 early read M-13] the document pipeline is an explicit state, never
     expect(codesOf(without(rehearsalCorner(), 'DOCUMENT_CHECKING'))).toEqual(['SETTING_REQUIRED']);
   });
 });
+
+describe('[R1 early read M-8] a webhook await that could outlast the drain is refused on a production profile', () => {
+  it.each(['STRIPE_WEBHOOK_AWAIT_MS', 'VOICE_WEBHOOK_AWAIT_MS'])(
+    '%s above 10000 is refused, 10000 and the default are not',
+    (name) => {
+      for (const profile of ['self-hosted', 'azure'] as const) {
+        expect(() => loadProdCoreConfig({ ...live(profile), [name]: '10001' }), `${profile} 10001`).toThrow(
+          new RegExp(`${name}: at most 10000 ms`),
+        );
+        expect(() => loadProdCoreConfig({ ...live(profile), [name]: '30000' })).toThrow(ConfigError);
+        expect(codesOf({ ...live(profile), [name]: '10000' })).toEqual([]);
+      }
+      expect(codesOf(live('self-hosted'))).toEqual([]);
+    },
+  );
+});

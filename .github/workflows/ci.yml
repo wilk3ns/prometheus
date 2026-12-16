@@ -117,8 +117,19 @@ jobs:
         run: pnpm prod-image-check prometheus/migrate:ci --role core --codes IMAGE_DEV_PASSWORD --expect-violations 1
       - name: The edge role also pins the Caddy digest (another image under the edge role fails on the missing label)
         run: pnpm prod-image-check prometheus/core:ci --role edge --codes IMAGE_UNPINNED --expect-path com.prometheus.edge.caddy.digest
-      - name: prod-image-check fails on the bad image (every code reported, the web roots under srv/dist scanned)
+      - name: prod-image-check fails on the bad image (EVERY rule reported by its id, the web roots under srv/dist scanned)
         run: pnpm prod-image-check:control
+      # R1 early read M-12: WHICH five images this build produced (content ids, the pnpm pin, the two base pins) is a record, not a claim. The self-hosted stack starts the same five images by digest; Azure receives
+      # them by pushing exactly these (the registry manifest digest is added next to the id after the push, P16).
+      - name: Digest record of the five images
+        run: node scripts/image-digests.mjs core=prometheus/core:ci ops-api=prometheus/ops-api:ci migrate=prometheus/migrate:ci edge=prometheus/edge:ci web-ssr=prometheus/web-ssr:ci --out image-digests.json
+      - name: Upload the digest record
+        uses: actions/upload-artifact@v4
+        with:
+          name: image-digests
+          path: image-digests.json
+          if-no-files-found: error
+          retention-days: 30
       - name: Each image refuses an empty configuration (exit 2, BOOT_REFUSED)
         run: |
           for image in core ops-api migrate edge web-ssr; do
@@ -145,6 +156,16 @@ jobs:
           EDGE_IMAGE: prometheus/edge:ci
           WEB_SSR_IMAGE: prometheus/web-ssr:ci
         run: pnpm test:web-ssr-image
+      # R1 early read M-16(f): the images started with a VALID configuration, not only refused with an empty one. The throwaway smoke stack (project prometheus-selfhost-smoke, generated secrets and PKI,
+      # rehearsal overlay) runs the real entries of all five images over Postgres, Valkey and MinIO on TLS and proves origins, sign-in, leaks, network isolation, the migrate password rotation, stop and modes.
+      - name: Throwaway stack of the five images (smoke:selfhost)
+        run: |
+          docker tag prometheus/core:ci prometheus-probe-p5b4b/core:p5b4b
+          docker tag prometheus/ops-api:ci prometheus-probe-p5b4b/ops-api:p5b4b
+          docker tag prometheus/migrate:ci prometheus-probe-p5b4b/migrate:p5b4b
+          docker tag prometheus/edge:ci prometheus-probe-p5b4b/edge:p5b4b
+          docker tag prometheus/web-ssr:ci prometheus-probe-p5b4b/web-ssr:p5b4b
+          pnpm smoke:selfhost
 
   # Reviewer R3 M-1: the commerce transaction guard (lock order, no vendor call under L0, statement budget, hand-reviewed baselines in apps/core/test/sql-trace) runs on every push and pull request.
   # It needs Postgres, Valkey and MinIO only (the same pinned images as the compose file); nothing else of the stack is started. A baseline is never rewritten here:
@@ -180,8 +201,15 @@ jobs:
           pnpm db:dev-roles
       - name: Guard (unit controls, then the guard integration files)
         run: pnpm trace:check
-      - name: Baselines unchanged
-        run: git diff --exit-code -- apps/core/test/sql-trace
+      # R1 early read M-17: `git diff --exit-code` ignores an UNTRACKED baseline file, so a new or rewritten baseline could pass without review. The status of the directory must be empty: nothing modified, nothing added.
+      - name: Baselines unchanged (no modified, no untracked file)
+        run: |
+          status="$(git status --porcelain --untracked-files=all -- apps/core/test/sql-trace)"
+          if [ -n "$status" ]; then
+            echo "::error::the trace baselines changed or a file was added:"
+            echo "$status"
+            exit 1
+          fi
       - name: Stack logs on failure
         if: failure()
         run: docker compose -f deploy/compose/compose.yaml logs --tail=100 postgres valkey minio

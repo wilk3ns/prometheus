@@ -10,7 +10,7 @@ export const EXPLICIT_PRODUCTION_SETTINGS = Object.freeze({
   PRICING_CATALOG: 'BETA_PRE_VAT or OPTION_C_VAT_INCLUSIVE',
   AZ_VAT_REGIME: 'PRE_STS_BETA or POST_STS_INCLUSIVE',
   ACTIVE_SEASON: 'for example 2027-FALL',
-  CAMPAIGNS_ENABLED: 'true or false (it replaces the removed FOUNDING_BETA_ENABLED)',
+  CAMPAIGNS_ENABLED: 'true or false (the campaign kill switch)',
   DOCUMENT_CHECKING: 'enabled or disabled (disabled is legal in a rehearsal only)',
 } as const);
 

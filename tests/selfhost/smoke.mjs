@@ -290,8 +290,9 @@ async function signin() {
     const coreLog = docker(['logs', container('core')]);
     const composed = `${coreLog.out}\n${coreLog.err}`;
     check(
-      'without P6 the core says so at boot (VAULT_PIPELINE_NOT_COMPOSED) and never logs a scanner or sandbox as composed',
-      composed.includes('VAULT_PIPELINE_NOT_COMPOSED') &&
+      'without P6 the core says so at boot (the named state DOCUMENT_CHECKING_DISABLED, then VAULT_PIPELINE_NOT_COMPOSED) and never logs a scanner or sandbox as composed',
+      composed.includes('DOCUMENT_CHECKING_DISABLED') &&
+        composed.includes('VAULT_PIPELINE_NOT_COMPOSED') &&
         !/SANDBOX_COMPOSED|CLAMD_READY|SCAN_COMPLETED/.test(composed),
     );
   }

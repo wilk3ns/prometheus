@@ -7,9 +7,15 @@ import { describe, expect, it } from 'vitest';
 import {
   CODES,
   DEV_PASSWORD_EXEMPTION,
+  IMAGE_ALLOWLIST,
+  MAX_SCANNED_BYTES,
+  RULES,
+  RULE_IDS,
+  checkCaddyBinary,
   checkConfig,
   checkContent,
   checkPath,
+  checkSize,
   checkWebBuildPair,
   needsContent,
 } from '../../../../scripts/prod-image-rules.mjs';
@@ -26,34 +32,91 @@ const goodConfig = {
   Env: ['NODE_ENV=production', 'SECRETS_DIR=/run/prometheus/secrets', 'DB_PASSWORD_FILE=/run/x'],
   Labels: { 'org.opencontainers.image.base.digest': PINNED },
 };
-const content = (path: string, text: string, role = 'core') =>
+const contentViolations = (path: string, text: string, role = 'core') =>
   checkContent({
     role,
     path,
     sha256: createHash('sha256').update(text).digest('hex'),
     content: Buffer.from(text),
-  }).map((v) => v.code);
+  });
+const content = (path: string, text: string, role = 'core') =>
+  contentViolations(path, text, role).map((v) => v.code);
+/** assembled from two pieces so the test source never holds a key header as one token */
+const PRIVATE_KEY_HEADER = ['-----BEGIN PRIVATE ', 'KEY-----'].join('');
 
 describe('[ADR-S-T8-03] prod-image rules', () => {
-  it('every code has a rule that raises it', () => {
+  it("every RULE has a hand-made case that raises it (a rule nothing can raise is a defect), and every code is some rule's", () => {
+    const base = { layers: ['l1', 'l2'], entrypoint: ['docker-entrypoint.sh'], env: ['PATH=/bin'] };
+    const entry = { cmd: 'dist-prod/server-prod.js', env: {} };
     const raised = new Set<string>([
-      ...checkConfig({ config: { User: '', Env: ['API_KEY=x'], Labels: {} }, pinnedBase: PINNED }).map(
-        (v) => v.code,
-      ),
+      ...checkConfig({
+        config: {
+          User: '',
+          Env: ['API_KEY=x', 'FOO=sk_live_INERTCONTROL', 'MODE=rehearsal', 'NODE_ENV=development'],
+          Labels: { 'x.api_key': 'y' },
+          Entrypoint: null,
+          Cmd: ['other'],
+        },
+        pinnedBase: PINNED,
+        entry,
+        base,
+        layers: ['other'],
+      }).map((v) => v.rule),
+      ...checkConfig({
+        config: { ...goodConfig, Labels: {} },
+        pinnedBase: PINNED,
+        role: 'edge',
+        pinnedCaddy: 'sha256:c',
+      }).map((v) => v.rule),
+      ...checkCaddyBinary({ actual: 'a', expected: 'b' }).map((v) => v.rule),
       ...[
         'app/node_modules/@prometheus/infra-adapters/dist/local/x.js',
+        'app/node_modules/@prometheus/infra-adapters/dist/fakes/x.js',
+        'app/node_modules/@prometheus/config/dist/dev-core.js',
+        'app/dist-prod/composition/dev.js',
+        'app/dist-prod/dev-routes.js',
+        'app/dist-prod/mock-oidc.js',
         'app/a.js.map',
         'app/packages/runtime-config/dev/x.js',
         'app/cassettes/a.json',
-      ].flatMap((p) => checkPath(p).map((v) => v.code)),
-      ...checkPath('app/web/client/index.html', 'web-ssr').map((v) => v.code),
+        'app/dist-prod/a.cassette.json',
+        'app/dist-prod/server.pem',
+        'app/.env.production',
+      ].flatMap((p) => checkPath(p).map((v) => v.rule)),
+      ...checkPath('app/web/client/index.html', 'web-ssr').map((v) => v.rule),
+      ...checkSize({ path: 'app/dist-prod/big.js', size: MAX_SCANNED_BYTES + 1 }).map((v) => v.rule),
       ...checkWebBuildPair({
         edge: { label: 'a', id: 'x' },
-        ssr: { label: 'b', id: 'x' },
-      }).map((v) => v.code),
-      ...content('app/dist-prod/a.js', "'/api/v1/dev/x' dev_app_core stripe-fake"),
+        ssr: { label: 'b', id: 'y' },
+      }).map((v) => v.rule),
+      ...checkConfig({ config: { ...goodConfig, Labels: {} }, pinnedBase: PINNED, role: 'web-ssr' }).map(
+        (v) => v.rule,
+      ),
+      ...contentViolations(
+        'app/dist-prod/a.js',
+        "'/api/v1/dev/x' dev_app_core stripe-fake x-test- turnstile-fake MOCK_OIDC",
+      ).map((v) => v.rule),
+      ...checkContent({
+        role: 'core',
+        path: 'app/dist-prod/a.js',
+        sha256: 'x',
+        content: Buffer.from('//# sourceMappingURL=a.js.map\n' + PRIVATE_KEY_HEADER),
+      }).map((v) => v.rule),
+      ...checkContent({
+        role: 'core',
+        path: 'app/node_modules/@prometheus/config/package.json',
+        sha256: 'x',
+        content: Buffer.from('{"exports":{"./dev":"./x.js"}}'),
+      }).map((v) => v.rule),
     ]);
-    expect([...raised].sort()).toEqual([...CODES].sort());
+    expect([...raised].sort()).toEqual([...RULE_IDS].sort());
+    expect(new Set(RULES.map((r) => r.code))).toEqual(new Set(CODES));
+  });
+
+  it('the failing control plants one file per RULE: every rule id appears as a marker in bad.Dockerfile, and no marker names a rule that does not exist', () => {
+    const text = readFileSync(join(REPO, 'deploy/images/test/bad.Dockerfile'), 'utf8');
+    const markers = new Set([...text.matchAll(/RULE ([a-z][a-z-]*)/g)].map((m) => m[1] ?? ''));
+    expect([...markers].sort()).toEqual([...RULE_IDS].sort());
   });
 
   it('paths: local adapters, dev composition, dev routes, mock-oidc, maps, cassettes and runtime-config/dev are refused; the production tree is clean', () => {
@@ -69,9 +132,10 @@ describe('[ADR-S-T8-03] prod-image rules', () => {
       'app/node_modules/@prometheus/config/dist/dev-core.d.ts',
     ])
       expect(checkPath(bad).length, bad).toBeGreaterThan(0);
-    // the dev-core path rule alone (no MOCK_OIDC bytes needed): reported as IMAGE_LOCAL_FAKE
-    expect(checkPath('app/node_modules/@prometheus/config/dist/dev-core.js').map((v) => v.code)).toEqual([
-      'IMAGE_LOCAL_FAKE',
+    // the dev-core path rule alone (no MOCK_OIDC bytes needed): reported as IMAGE_LOCAL_FAKE, and, because config's allow-list does not name it, as an unlisted entry too
+    expect(checkPath('app/node_modules/@prometheus/config/dist/dev-core.js').map((v) => v.rule)).toEqual([
+      'dev-core-loader',
+      'package-entry-unlisted',
     ]);
     for (const good of [
       'app/dist-prod/server-prod.js',
@@ -263,5 +327,208 @@ describe('[ADR-S-T8-03, T8 P5b-4a] the web-ssr image and the web-build identity'
   it('the content id file is read for the pair check; the web-build label is no secret-like label', () => {
     expect(needsContent('app/web-build.id')).toBe(true);
     expect(config(ssrConfig, 'web-ssr')).toEqual([]);
+  });
+});
+
+describe('[R1 early read M-10] what the check no longer takes on trust', () => {
+  const BASE = {
+    layers: ['sha256:l1', 'sha256:l2'],
+    entrypoint: ['docker-entrypoint.sh'],
+    env: ['PATH=/usr/local/bin:/bin', 'NODE_VERSION=24.22.3', 'YARN_VERSION=1.22.22'],
+  };
+  const ENTRY = {
+    cmd: 'dist-prod/server-prod.js',
+    env: { PROMETHEUS_SERVICE: 'core', CORE_HTTP_PORT: '8787' },
+  };
+  const GOOD = {
+    User: '10010:10010',
+    Entrypoint: ['docker-entrypoint.sh'],
+    Cmd: ['node', 'dist-prod/server-prod.js'],
+    Env: [
+      'PATH=/usr/local/bin:/bin',
+      'NODE_VERSION=24.22.3',
+      'YARN_VERSION=1.22.22',
+      'NODE_ENV=production',
+      'CORE_HTTP_PORT=8787',
+      'PROMETHEUS_SERVICE=core',
+    ],
+    Labels: { 'org.opencontainers.image.base.digest': PINNED },
+  };
+  const rules = (config: object, layers: readonly string[] = [...BASE.layers, 'sha256:l3'], base = BASE) =>
+    checkConfig({ config, pinnedBase: PINNED, role: 'core', entry: ENTRY, base, layers }).map((v) => v.rule);
+
+  it('CONTROL: the real shape of a core image passes every config rule', () => {
+    expect(rules(GOOD)).toEqual([]);
+  });
+
+  it('files over the scan limit are refused, never skipped; only first-party files that need a scan are subject to it', () => {
+    expect(
+      checkSize({ path: 'app/dist-prod/big.js', size: MAX_SCANNED_BYTES + 1 }).map((v) => v.rule),
+    ).toEqual(['file-unscanned']);
+    expect(checkSize({ path: 'srv/dist/app/assets/big.json', size: MAX_SCANNED_BYTES + 1 })).toHaveLength(1);
+    expect(checkSize({ path: 'app/dist-prod/big.js', size: MAX_SCANNED_BYTES })).toEqual([]);
+    // third-party and binary files are not content-scanned, so their size is not a scan failure
+    expect(
+      checkSize({ path: 'app/node_modules/.pnpm/x/node_modules/y/big.js', size: MAX_SCANNED_BYTES * 3 }),
+    ).toEqual([]);
+    expect(checkSize({ path: 'usr/bin/caddy', size: MAX_SCANNED_BYTES * 3 })).toEqual([]);
+  });
+
+  it('the environment is an allow-list of names AND values: an unknown name, a changed value, a mode and a key-shaped value are each refused', () => {
+    const withEnv = (...extra: string[]) => ({ ...GOOD, Env: [...GOOD.Env, ...extra] });
+    expect(rules(withEnv('FEATURE_FLAG=on'))).toEqual(['env-name-not-allowed']);
+    expect(
+      rules({
+        ...GOOD,
+        Env: GOOD.Env.map((e) => (e === 'NODE_ENV=production' ? 'NODE_ENV=development' : e)),
+      }),
+    ).toEqual(['env-value-not-allowed']);
+    expect(
+      rules({ ...GOOD, Env: GOOD.Env.map((e) => (e === 'CORE_HTTP_PORT=8787' ? 'CORE_HTTP_PORT=9' : e)) }),
+    ).toEqual(['env-value-not-allowed']);
+    // a rehearsal mode or a vendor key under an innocent name (not on the allow-list either)
+    expect(rules(withEnv('VENDOR_MODE=rehearsal')).sort()).toEqual([
+      'env-mode-value',
+      'env-name-not-allowed',
+    ]);
+    expect(rules(withEnv('AI_MODE=replay')).sort()).toEqual(['env-mode-value', 'env-name-not-allowed']);
+    expect(rules(withEnv('INFRA_PROFILE=dev-test')).sort()).toEqual([
+      'env-mode-value',
+      'env-name-not-allowed',
+    ]);
+    expect(rules(withEnv('NOTE=sk_live_INERTCONTROL')).sort()).toEqual([
+      'env-name-not-allowed',
+      'env-secret-value',
+    ]);
+    // an allowed name may not carry a mode or key either
+    expect(
+      rules({
+        ...GOOD,
+        Env: GOOD.Env.map((e) => (e === 'PROMETHEUS_SERVICE=core' ? 'PROMETHEUS_SERVICE=replay' : e)),
+      }),
+    ).toEqual(expect.arrayContaining(['env-value-not-allowed', 'env-mode-value']));
+    // one role's variable is not another's: ops-api's port on a core image
+    expect(rules(withEnv('OPS_API_HTTP_PORT=8788'))).toEqual(['env-name-not-allowed']);
+  });
+
+  it("Cmd and Entrypoint are the role's: another entry file, a shell, or a different entrypoint is refused", () => {
+    expect(rules({ ...GOOD, Cmd: ['node', 'dist-prod/ops-server-prod.js'] })).toEqual(['cmd-mismatch']);
+    expect(rules({ ...GOOD, Cmd: ['sh'] })).toEqual(['cmd-mismatch']);
+    expect(rules({ ...GOOD, Cmd: null })).toEqual(['cmd-mismatch']);
+    expect(rules({ ...GOOD, Entrypoint: ['sh', '-c', 'node dist-prod/server-prod.js'] })).toEqual([
+      'entrypoint-mismatch',
+    ]);
+    expect(rules({ ...GOOD, Entrypoint: null })).toEqual(['entrypoint-mismatch']);
+  });
+
+  it('the base pin is checked against the REAL base: a correct-looking label over other layers is refused, an extension of the base passes', () => {
+    expect(rules(GOOD, ['sha256:other', 'sha256:l2'])).toEqual(['base-layers']);
+    expect(rules(GOOD, ['sha256:l1'])).toEqual(['base-layers']);
+    expect(rules(GOOD, [])).toEqual(['base-layers']);
+    expect(rules(GOOD, [...BASE.layers])).toEqual([]);
+    // an empty base is never "a prefix of everything"
+    expect(rules(GOOD, ['sha256:l1'], { ...BASE, layers: [] })).toEqual(['base-layers']);
+    // a lying label is still its own rule
+    expect(rules({ ...GOOD, Labels: { 'org.opencontainers.image.base.digest': 'sha256:0' } })).toEqual([
+      'base-label',
+    ]);
+  });
+
+  it("key and certificate files are refused by name anywhere except the base image's trust store, and private key bytes in first-party files", () => {
+    for (const bad of [
+      'app/dist-prod/server.pem',
+      'srv/dist/app/tls.key',
+      'app/node_modules/pkg/fixtures/client.p12',
+      'home/node/.ssh/id_ed25519',
+      'tmp/store.jks',
+    ])
+      expect(
+        checkPath(bad).map((v) => v.rule),
+        bad,
+      ).toContain('key-file-path');
+    for (const bad of ['app/.env', 'app/.env.production', 'srv/.env.local'])
+      expect(
+        checkPath(bad).map((v) => v.rule),
+        bad,
+      ).toEqual(['env-file-path']);
+    for (const good of [
+      'etc/ssl/cert.pem',
+      'etc/ssl1.1/cert.pem',
+      'etc/ssl/certs/ca-certificates.crt',
+      'usr/share/ca-certificates/mozilla/x.crt',
+      'app/dist-prod/server-prod.js',
+      'app/environment.js',
+    ])
+      expect(
+        checkPath(good).filter((v) => v.code === 'IMAGE_KEY_MATERIAL'),
+        good,
+      ).toEqual([]);
+    expect(
+      contentViolations('app/dist-prod/x.json', `${PRIVATE_KEY_HEADER}\nINERT\n`).map((v) => v.rule),
+    ).toEqual(['private-key-bytes']);
+    expect(
+      contentViolations('app/dist-prod/x.json', ['-----BEGIN RSA ', 'PRIVATE KEY-----'].join('')).map(
+        (v) => v.rule,
+      ),
+    ).toEqual(['private-key-bytes']);
+    expect(
+      contentViolations('app/dist-prod/x.json', '-----BEGIN CERTIFICATE-----').map((v) => v.rule),
+    ).toEqual([]);
+    expect(contentViolations('app/node_modules/.pnpm/x/node_modules/y/a.js', PRIVATE_KEY_HEADER)).toEqual([]);
+  });
+});
+
+describe('[R1 early read M-11] the allow-list of what an image carries (one list, three users)', () => {
+  const allow = IMAGE_ALLOWLIST;
+
+  it('a package with local code keeps only listed dist entries, and a new local directory is refused until it is named', () => {
+    const p = (entry: string) =>
+      `app/node_modules/.pnpm/x/node_modules/@prometheus/infra-adapters/dist/${entry}`;
+    expect(checkPath(p('valkey/index.js')).map((v) => v.rule)).toEqual([]);
+    expect(checkPath(p('valkey/index.d.ts.map')).map((v) => v.rule)).toEqual(['source-map-file']);
+    for (const entry of ['local/index.js', 'testing/index.js', 'fakes/index.js', 'replay.js'])
+      expect(
+        checkPath(p(entry)).map((v) => v.rule),
+        entry,
+      ).toContain('package-entry-unlisted');
+    const c = (entry: string) => `app/node_modules/@prometheus/config/dist/${entry}`;
+    expect(checkPath(c('core.js'))).toEqual([]);
+    expect(checkPath(c('core.d.ts'))).toEqual([]);
+    expect(checkPath(c('explicit-settings.js'))).toEqual([]);
+    expect(checkPath(c('dev-core.js')).map((v) => v.rule)).toContain('package-entry-unlisted');
+    expect(checkPath(c('dev-core.d.ts')).map((v) => v.rule)).toContain('package-entry-unlisted');
+    // a package the list does not name is not constrained (it has no local code)
+    expect(checkPath('app/node_modules/@prometheus/ai/dist/anything/x.js')).toEqual([]);
+  });
+
+  it('the allow-list names exactly what each package exports in production: every export it keeps points into a listed entry, and the three local keys are never exported', () => {
+    expect(allow.neverExported).toEqual(['./dev', './local', './testing']);
+    for (const pkg of ['config', 'infra-adapters']) {
+      const manifest = JSON.parse(readFileSync(join(REPO, 'packages', pkg, 'package.json'), 'utf8')) as {
+        name: string;
+        exports: Record<string, { default?: string }>;
+      };
+      const listed = allow.packages[manifest.name]?.dist ?? [];
+      expect(listed.length, pkg).toBeGreaterThan(0);
+      for (const [key, target] of Object.entries(manifest.exports)) {
+        if (allow.neverExported.includes(key)) continue;
+        const entry = /^\.\/dist\/([^/]+?)(?:\/|\.js$)/.exec(target.default ?? '')?.[1];
+        expect(listed, `${manifest.name} ${key} -> ${target.default}`).toContain(entry);
+      }
+    }
+  });
+
+  it('a package manifest that still exports a local key is refused', () => {
+    const manifest = (exportsMap: object) =>
+      contentViolations(
+        'app/node_modules/.pnpm/x/node_modules/@prometheus/infra-adapters/package.json',
+        JSON.stringify({ name: '@prometheus/infra-adapters', exports: exportsMap }),
+      ).map((v) => v.rule);
+    expect(manifest({ './local': './dist/local/index.js' })).toEqual(['manifest-local-export']);
+    expect(manifest({ './testing': './dist/testing/index.js', './dev': './x' })).toEqual([
+      'manifest-local-export',
+      'manifest-local-export',
+    ]);
+    expect(manifest({ './smtp': './dist/smtp/index.js' })).toEqual([]);
   });
 });

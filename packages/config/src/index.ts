@@ -68,6 +68,7 @@ export {
 export {
   assertBreakerFxConfigured,
   loadProdCoreConfig,
+  PRODUCTION_WEBHOOK_AWAIT_MAX_MS,
   type CoreConfig,
   type DevCoreConfig,
   type ProdCoreConfig,

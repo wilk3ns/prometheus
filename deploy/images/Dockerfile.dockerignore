@@ -8,6 +8,9 @@
 !/scripts/copy-assets.mjs
 # the one health script of the core, ops-api and web-ssr images
 !/deploy/images/healthcheck.mjs
+# the one list of what a production image may carry of the packages with local code, and the script that applies it to the deployed tree (M-11)
+!/deploy/images/image-allowlist.json
+!/deploy/images/prune-package-tree.mjs
 # the sources the core is built from
 !/apps/core
 !/packages/ai

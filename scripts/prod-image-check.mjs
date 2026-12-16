@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 /**
- * `pnpm prod-image-check <image> [--role core|ops-api|migrate|edge|web-ssr|curator|clamd-guard] [--edge-image <image>] [--expect-violations <n>] [--codes <A,B,...>] [--expect-path <substring,...>]`
+ * `pnpm prod-image-check <image> [--role core|ops-api|migrate|edge|web-ssr] [--edge-image <image>] [--expect-violations <n>] [--codes <A,B,...>] [--rules <a,b,...>|--all-rules] [--expect-path <substring,...>]`
  * (ADR-S-T8-03). For the image: `docker inspect` for its config, `docker create` + `docker export` for its files, then the rules of `prod-image-rules.mjs`.
  * Exit 0: no violation. Exit 1: violations (each printed as one JSON line with its code). Exit 3: the check itself failed (docker error, unreadable tar).
- * `--expect-violations <n>` / `--codes A,B` / `--all-codes` (every code a role-independent scan raises) / `--expect-path a,b` invert the check for the FAILING CONTROL: exit 0 only if at least n violations were found / EVERY listed code was reported / EVERY listed substring is in the path of some violation.
+ * `--expect-violations <n>` / `--codes A,B` / `--rules a,b` / `--all-rules` (EVERY rule of the role-independent scope) / `--expect-path a,b` invert the check for the FAILING CONTROL: exit 0 only if at least n violations were found / EVERY listed code was reported / EVERY listed RULE was reported (a rule that shares its code with another is not covered by it) / EVERY listed substring is in the path of some violation.
+ * What it compares with the real world, not with the Dockerfile's own claims: the base image's `RootFS.Layers`, `Entrypoint` and `Env` (`docker image inspect` of the pinned digest; pulled by digest when absent), the role's `Cmd` and environment from `deploy/images/image-entries.json`, and, for the edge, the sha256 of `/usr/bin/caddy` against the pinned caddy image's.
+ * A first-party file over the scan limit is a violation (`file-unscanned`), never skipped.
  * `--role web-ssr` needs `--edge-image <image>`: the label and the content id (`/app/web-build.id`) of the two web images must be equal (IMAGE_WEB_BUILD_MISMATCH).
  * The containers are named `<prefix>-<pid>` (prefix `prometheus-probe-imgcheck`, or `PROD_IMAGE_CHECK_PREFIX`) and removed by that exact name; nothing else on the host is touched.
  */
@@ -13,20 +15,22 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  CODES,
-  ROLE_ONLY_CODES,
+  MAX_SCANNED_BYTES,
+  RULE_IDS,
   WEB_BUILD_ID_PATH,
   WEB_BUILD_LABEL,
+  checkCaddyBinary,
   checkConfig,
   checkContent,
   checkPath,
+  checkSize,
   checkWebBuildPair,
   needsContent,
+  rulesOfScope,
 } from './prod-image-rules.mjs';
 import { readTar } from './tar-stream.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-const MAX_SCANNED_BYTES = 16 * 1024 * 1024;
 const PREFIX = process.env.PROD_IMAGE_CHECK_PREFIX ?? 'prometheus-probe-imgcheck';
 const docker = (args, options = {}) =>
   spawnSync('docker', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, ...options });
@@ -38,6 +42,7 @@ function parseArgs(argv) {
     edgeImage: undefined,
     expect: undefined,
     codes: undefined,
+    rules: undefined,
     paths: undefined,
   };
   for (let i = 0; i < argv.length; i += 1) {
@@ -45,7 +50,8 @@ function parseArgs(argv) {
     if (a === '--role') out.role = argv[++i];
     else if (a === '--edge-image') out.edgeImage = argv[++i];
     else if (a === '--expect-violations') out.expect = Number(argv[++i]);
-    else if (a === '--all-codes') out.codes = CODES.filter((code) => !ROLE_ONLY_CODES.includes(code));
+    else if (a === '--all-rules') out.rules = rulesOfScope('any');
+    else if (a === '--rules') out.rules = String(argv[++i]).split(',').filter(Boolean);
     else if (a === '--expect-path') out.paths = String(argv[++i]).split(',').filter(Boolean);
     else if (a === '--codes') out.codes = String(argv[++i]).split(',').filter(Boolean);
     else if (out.image === undefined && !a.startsWith('--')) out.image = a;
@@ -55,6 +61,8 @@ function parseArgs(argv) {
     throw new Error(
       '--role web-ssr needs --edge-image <image>: the web-build identity of the two images is compared',
     );
+  const unknown = (out.rules ?? []).filter((id) => !RULE_IDS.includes(id));
+  if (unknown.length > 0) throw new Error(`unknown rule(s): ${unknown.join(', ')}`);
   if (out.image === undefined)
     throw new Error(
       'usage: prod-image-check <image> [--role <role>] [--edge-image <image>] [--expect-violations <n>] [--codes A,B] [--expect-path a,b]',
@@ -84,14 +92,71 @@ export async function readWebBuild(image) {
   }
 }
 
+/** The real base image: pulled by its pinned digest when it is not on this machine (the one network access of the check; the digest makes it the same bytes everywhere). */
+function realImage(reference) {
+  let inspected = docker(['image', 'inspect', reference, '--format', '{{json .}}']);
+  if (inspected.status !== 0) {
+    const pulled = docker(['pull', '--quiet', reference]);
+    if (pulled.status !== 0) throw new Error(`docker pull ${reference}: ${pulled.stderr.trim()}`);
+    inspected = docker(['image', 'inspect', reference, '--format', '{{json .}}']);
+    if (inspected.status !== 0)
+      throw new Error(`docker image inspect ${reference}: ${inspected.stderr.trim()}`);
+  }
+  return JSON.parse(inspected.stdout);
+}
+
+/** sha256 of one file of an image, read with `docker cp` from a created (never started) container. */
+async function fileHashInImage(image, path) {
+  const name = `${PREFIX}-${process.pid}-hash`;
+  const created = docker(['create', '--name', name, image]);
+  if (created.status !== 0) throw new Error(`docker create ${image}: ${created.stderr.trim()}`);
+  try {
+    const child = spawn('docker', ['cp', `${name}:/${path}`, '-'], { stdio: ['ignore', 'pipe', 'ignore'] });
+    const exited = new Promise((resolve) => child.on('close', resolve));
+    let hash;
+    for await (const entry of readTar(child.stdout, () => true))
+      if (entry.content !== undefined) hash = createHash('sha256').update(entry.content).digest('hex');
+    await exited;
+    if (hash === undefined) throw new Error(`${path} is not in ${image}`);
+    return hash;
+  } finally {
+    docker(['rm', '-f', name]);
+  }
+}
+
 export async function scanImage({ image, role, edgeImage }) {
   const pins = JSON.parse(readFileSync(join(ROOT, 'deploy/images/base-digests.json'), 'utf8'));
+  const entries = JSON.parse(readFileSync(join(ROOT, 'deploy/images/image-entries.json'), 'utf8'));
+  const entry = entries[role];
+  if (entry === undefined) throw new Error(`role ${role} has no row in deploy/images/image-entries.json`);
   const pinnedBase = pins['node-alpine'];
-  const inspected = docker(['inspect', '--format', '{{json .Config}}', image]);
+  const baseImage = realImage(`node@${pinnedBase}`);
+  const base = {
+    layers: baseImage.RootFS.Layers,
+    entrypoint: baseImage.Config.Entrypoint,
+    env: baseImage.Config.Env,
+  };
+  const inspected = docker(['inspect', '--format', '{{json .}}', image]);
   if (inspected.status !== 0) throw new Error(`docker inspect ${image}: ${inspected.stderr.trim()}`);
+  const described = JSON.parse(inspected.stdout);
   const violations = [
-    ...checkConfig({ config: JSON.parse(inspected.stdout), pinnedBase, role, pinnedCaddy: pins['caddy'] }),
+    ...checkConfig({
+      config: described.Config,
+      pinnedBase,
+      role,
+      pinnedCaddy: pins['caddy'],
+      entry,
+      base,
+      layers: described.RootFS.Layers,
+    }),
   ];
+  if (role === 'edge') {
+    const [actual, expected] = [
+      await fileHashInImage(image, 'usr/bin/caddy'),
+      await fileHashInImage(`caddy@${pins['caddy']}`, 'usr/bin/caddy'),
+    ];
+    violations.push(...checkCaddyBinary({ actual, expected }));
+  }
   const name = `${PREFIX}-${process.pid}`;
   const created = docker(['create', '--name', name, image]);
   if (created.status !== 0) throw new Error(`docker create ${image}: ${created.stderr.trim()}`);
@@ -102,18 +167,19 @@ export async function scanImage({ image, role, edgeImage }) {
     let stderr = '';
     child.stderr.on('data', (c) => (stderr += c.toString()));
     const exited = new Promise((resolve) => child.on('close', resolve));
-    for await (const entry of readTar(
+    for await (const tarEntry of readTar(
       child.stdout,
       (path, _type, size) => needsContent(path) && size <= MAX_SCANNED_BYTES,
     )) {
-      if (entry.type === '5') continue;
+      if (tarEntry.type === '5') continue;
       files += 1;
-      violations.push(...checkPath(entry.path, role));
-      if (entry.path.replace(/^\.?\//, '') === WEB_BUILD_ID_PATH)
-        webBuildId = entry.content?.toString('utf8').trim();
-      if (entry.content !== undefined) {
-        const sha256 = createHash('sha256').update(entry.content).digest('hex');
-        violations.push(...checkContent({ role, path: entry.path, sha256, content: entry.content }));
+      violations.push(...checkPath(tarEntry.path, role));
+      violations.push(...checkSize({ path: tarEntry.path, size: tarEntry.size }));
+      if (tarEntry.path.replace(/^\.?\//, '') === WEB_BUILD_ID_PATH)
+        webBuildId = tarEntry.content?.toString('utf8').trim();
+      if (tarEntry.content !== undefined) {
+        const sha256 = createHash('sha256').update(tarEntry.content).digest('hex');
+        violations.push(...checkContent({ role, path: tarEntry.path, sha256, content: tarEntry.content }));
       }
     }
     const code = await exited;
@@ -122,7 +188,7 @@ export async function scanImage({ image, role, edgeImage }) {
     docker(['rm', '-f', name]);
   }
   if (role === 'web-ssr') {
-    const label = JSON.parse(inspected.stdout).Labels?.[WEB_BUILD_LABEL];
+    const label = described.Config.Labels?.[WEB_BUILD_LABEL];
     violations.push(
       ...checkWebBuildPair({ edge: await readWebBuild(edgeImage), ssr: { label, id: webBuildId } }),
     );
@@ -135,6 +201,7 @@ async function main() {
   const { violations, files } = await scanImage(args);
   for (const v of violations) console.log(JSON.stringify({ image: args.image, ...v }));
   const found = new Set(violations.map((v) => v.code));
+  const foundRules = new Set(violations.map((v) => v.rule));
   console.log(
     JSON.stringify({
       image: args.image,
@@ -142,17 +209,24 @@ async function main() {
       files,
       violations: violations.length,
       codes: [...found].sort(),
+      rules: [...foundRules].sort(),
     }),
   );
-  if (args.expect !== undefined || args.codes !== undefined || args.paths !== undefined) {
+  if (
+    args.expect !== undefined ||
+    args.codes !== undefined ||
+    args.rules !== undefined ||
+    args.paths !== undefined
+  ) {
     const missing = (args.codes ?? []).filter((c) => !found.has(c));
+    const missingRules = (args.rules ?? []).filter((r) => !foundRules.has(r));
     const missingPaths = (args.paths ?? []).filter(
       (needle) => !violations.some((v) => v.path.includes(needle)),
     );
     const enough = args.expect === undefined || violations.length >= args.expect;
-    if (missing.length > 0 || missingPaths.length > 0 || !enough) {
+    if (missing.length > 0 || missingRules.length > 0 || missingPaths.length > 0 || !enough) {
       console.error(
-        `FAILING CONTROL DID NOT FAIL: missing codes [${missing.join(',')}], missing paths [${missingPaths.join(',')}], violations ${violations.length} (expected >= ${args.expect ?? 0})`,
+        `FAILING CONTROL DID NOT FAIL: missing codes [${missing.join(',')}], missing rules [${missingRules.join(',')}], missing paths [${missingPaths.join(',')}], violations ${violations.length} (expected >= ${args.expect ?? 0})`,
       );
       process.exit(1);
     }

@@ -30,6 +30,13 @@ import { loadVendorCapabilities, type VendorCapabilities } from './vendors.js';
  * Both extend the same `CoreConfig`-shaped common part, so every composition module that only needs the common part takes it unchanged.
  */
 
+/**
+ * R1 early read M-8: a webhook handler may wait for the durable run that long before it acknowledges. A process drains inside 20 s (`DRAIN_DEADLINE_MS`) with the settlement driver told to stop
+ * at 14 s, so a production profile refuses an await that could outlast the drain and be cut at the hard exit (Stripe then retries, which the event-id dedupe absorbs, but the cut is avoidable).
+ * `apps/core/test/settlement-drain-nesting.test.ts` keeps this value below the drain budget it depends on.
+ */
+export const PRODUCTION_WEBHOOK_AWAIT_MAX_MS = 10_000;
+
 /** The variables both loaders read. The profile, the secrets location and the dev fakes are not in it. */
 /** Shared with `dev-core.ts` (the dev-test loader, which no production image contains); not re-exported by the package index. */
 export const CommonShape = {
@@ -420,6 +427,14 @@ export function loadProdCoreConfig(env: Readonly<Record<string, string | undefin
   const profile = e.INFRA_PROFILE;
   const refusals = new Refusals();
   removedKeyRefusals(env, refusals);
+  for (const [name, value] of [
+    ['STRIPE_WEBHOOK_AWAIT_MS', e.STRIPE_WEBHOOK_AWAIT_MS],
+    ['VOICE_WEBHOOK_AWAIT_MS', e.VOICE_WEBHOOK_AWAIT_MS],
+  ] as const)
+    if (value > PRODUCTION_WEBHOOK_AWAIT_MAX_MS)
+      refusals.addPlain(
+        `${name}: at most ${String(PRODUCTION_WEBHOOK_AWAIT_MAX_MS)} ms when INFRA_PROFILE=${profile} (a longer wait can outlast the 20 s drain)`,
+      );
   const secrets = resolveSecretsLocation(
     profile,
     { SECRETS_DIR: e.SECRETS_DIR, AZURE_KEY_VAULT_URL: e.AZURE_KEY_VAULT_URL },

@@ -2,26 +2,43 @@
   "core": {
     "cmd": "dist-prod/server-prod.js",
     "source": "apps/core/src/server-prod.ts",
-    "from": "^apps/core/src/server-prod[.]ts$"
+    "from": "^apps/core/src/server-prod[.]ts$",
+    "env": {
+      "PROMETHEUS_SERVICE": "core",
+      "CORE_HTTP_PORT": "8787"
+    }
   },
   "ops-api": {
     "cmd": "dist-prod/ops-server-prod.js",
     "source": "apps/core/src/ops-server-prod.ts",
-    "from": "^apps/core/src/ops-server-prod[.]ts$"
+    "from": "^apps/core/src/ops-server-prod[.]ts$",
+    "env": {
+      "PROMETHEUS_SERVICE": "ops-api",
+      "OPS_API_HTTP_PORT": "8788"
+    }
   },
   "migrate": {
     "cmd": "dist/main.js",
     "source": "apps/migrate/src/main.ts",
-    "from": "^apps/migrate/src/"
+    "from": "^apps/migrate/src/",
+    "env": {}
   },
   "edge": {
     "cmd": "dist/main.js",
     "source": "apps/edge/src/main.ts",
-    "from": "^apps/edge/src/"
+    "from": "^apps/edge/src/",
+    "env": {
+      "XDG_DATA_HOME": "/data",
+      "XDG_CONFIG_HOME": "/config"
+    }
   },
   "web-ssr": {
     "cmd": "dist/main.js",
     "source": "apps/web-ssr/src/main.ts",
-    "from": "^apps/web-ssr/src/"
+    "from": "^apps/web-ssr/src/",
+    "env": {
+      "PROMETHEUS_SERVICE": "web-ssr",
+      "WEB_SSR_HTTP_PORT": "7111"
+    }
   }
 }

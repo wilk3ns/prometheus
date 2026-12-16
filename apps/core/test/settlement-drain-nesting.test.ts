@@ -1,3 +1,4 @@
+import { PRODUCTION_WEBHOOK_AWAIT_MAX_MS } from '@prometheus/config';
 import { CLOSE_RESERVE_MS, DRAIN_DEADLINE_MS } from '@prometheus/serve';
 import { describe, expect, it } from 'vitest';
 import { SETTLEMENT_DRAIN_MS } from '../src/composition/commerce.js';
@@ -19,5 +20,11 @@ describe("[T8-P5c] the settlement driver's drain nests inside the process deadli
     const oldDrainMs = 20_000;
     expect(oldDrainMs).not.toBeLessThan(stopClaimingBudget);
     expect(oldDrainMs + oldDrainMs).toBeGreaterThan(DRAIN_DEADLINE_MS);
+  });
+
+  it('[M-8] a production webhook await ends before the budget the drain gives stopClaiming (so an in-flight webhook is not cut at the hard exit)', () => {
+    expect(PRODUCTION_WEBHOOK_AWAIT_MAX_MS).toBeLessThan(stopClaimingBudget);
+    // control: the dev ceiling (30 s) does not fit, which is why a production profile refuses it
+    expect(30_000).toBeGreaterThan(stopClaimingBudget);
   });
 });

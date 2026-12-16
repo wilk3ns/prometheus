@@ -1,7 +1,7 @@
 // T8 P5c: what `selfhost:up` decides from the RENDERED stack (needs the docker CLI, no daemon): the four deployment facts against each other and against init, and the COMPLETE list of what a live deployment
 // still lacks. Each rule has its failing control.
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,6 +16,7 @@ import {
 } from '../cli/compose.js';
 import { DockerCli } from '../cli/docker.js';
 import { type SelfhostError } from '../cli/errors.js';
+import { IMAGE_ROLES, settingKey } from '../cli/images.js';
 import { composeRequiredNames, liveSettingsMissing } from '../cli/live-settings.js';
 import { REHEARSAL_EXPLICIT_SETTINGS, Settings } from '../cli/settings.js';
 
@@ -164,5 +165,55 @@ describe('[T8-P5c] a live start with values missing is refused with the COMPLETE
     expect(composeRequiredNames()).toEqual(
       expect.arrayContaining(['BREAKER_UAH_PER_EUR', 'EDGE_MODE', 'PUBLIC_BASE_DOMAIN']),
     );
+  });
+});
+
+describe('[R1 early read M-12] rehearsal and live run the same image digests', () => {
+  const digests = Object.fromEntries(
+    IMAGE_ROLES.map((role, i) => [
+      settingKey(role),
+      `prometheus-selfhost/${role}@sha256:${String(i + 1).repeat(64)}`,
+    ]),
+  );
+  const imagesOf = (rendered: Rendered): Record<string, string> =>
+    Object.fromEntries(
+      Object.entries(rendered['services'] ?? {}).map(([name, service]) => [
+        name,
+        (service as { image?: string }).image ?? '',
+      ]),
+    );
+  const SERVICE_OF_ROLE: Record<(typeof IMAGE_ROLES)[number], string[]> = {
+    core: ['core'],
+    'ops-api': ['ops-api'],
+    migrate: ['migrate'],
+    edge: ['edge'],
+    'web-ssr': ['web-ssr'],
+  };
+
+  it('given one set of five digests, every first-party service runs exactly its digest in both modes, and the overlay adds only Mailpit', async () => {
+    const rehearsal = imagesOf(await render('rehearsal', { ...REHEARSAL, ...digests }));
+    const live = imagesOf(await render('live', { ...LIVE, BREAKER_UAH_PER_EUR: '45', ...digests }));
+    for (const role of IMAGE_ROLES)
+      for (const service of SERVICE_OF_ROLE[role]) {
+        expect(rehearsal[service], `rehearsal ${service}`).toBe(digests[settingKey(role)]);
+        expect(live[service], `live ${service}`).toBe(digests[settingKey(role)]);
+      }
+    const onlyInRehearsal = Object.keys(rehearsal).filter((name) => !(name in live));
+    expect(onlyInRehearsal).toEqual(['mailpit']);
+    expect(rehearsal['mailpit']).not.toContain('prometheus-selfhost/');
+  });
+
+  it('the overlay can neither build an image nor name a first-party one (it could not run anything else than the production digests)', () => {
+    const overlay = readFileSync(join(DIR, 'compose.rehearsal.yaml'), 'utf8');
+    expect(overlay).not.toMatch(/^\s*build:/m);
+    expect(overlay).not.toMatch(/PROMETHEUS_[A-Z_]+_IMAGE/);
+    expect(overlay).not.toMatch(/prometheus-selfhost\//);
+  });
+
+  it('CONTROL: a different digest for one role is what the render shows, so the equality above can fail', async () => {
+    const other = { ...digests, [settingKey('core')]: `prometheus-selfhost/core@sha256:${'f'.repeat(64)}` };
+    const rehearsal = imagesOf(await render('rehearsal', { ...REHEARSAL, ...other }));
+    const live = imagesOf(await render('live', { ...LIVE, BREAKER_UAH_PER_EUR: '45', ...digests }));
+    expect(rehearsal['core']).not.toBe(live['core']);
   });
 });
