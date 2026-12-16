@@ -702,3 +702,19 @@ Tests are tagged with the T1 exit gate they prove (`[T1-G3]` ... `[T1-G8]`).
 - **Every diff under `apps/core/test/sql-trace` must be named and explained** in the commit message and in the hand-back: which scenario, which statement, why the architect's plan wants it. A baseline is a statement of intent, never a fixture to regenerate. `pnpm trace:update` rewrites them; read `git diff apps/core/test/sql-trace` line by line afterwards.
 - **`UPDATE_TRACE_BASELINES=1` and `node scripts/sql-trace.mjs update` are refused when `CI` or `GITHUB_ACTIONS` is set** (`BaselineUpdateInCiError`, test `commerce-tx-guard-ci.test.ts`), and the CI job fails at its first step if the variable exists at all.
 - **A probe stack instead of the shared one.** Commands without `-p` run against the shared project `prometheus`. To run the guard on its own copy: `docker compose -f deploy/compose/compose.yaml -p prometheus-probe-ci up -d --wait postgres valkey minio` with `PG_PORT`, `VALKEY_PORT`, `MINIO_PORT`, `MINIO_CONSOLE_PORT` set to free ports, `docker compose ... -p prometheus-probe-ci run --rm minio-init`, then `PG_CONTAINER=prometheus-probe-ci-postgres-1 PG_DATABASE=prometheus_<x>_it` and the same four port variables around `pnpm trace:check`. `PG_CONTAINER` is required: without it `db.mjs` shells into the shared `postgres` container.
+
+### T8 P9b: role-level timeouts of the ops-api login (reviewer R3 M-4)
+
+`pnpm db:dev-roles` now sets three bounds on `ops_api_server` (`scripts/db.mjs`, `OPS_API_SERVER_TIMEOUTS_SQL`): `statement_timeout = 10s`, `lock_timeout = 5s`,
+`idle_in_transaction_session_timeout = 5s`. Each equals the largest bound a legitimate ops transaction already sets for itself in the `tx.ts` prelude (DEFAULT class: statement 10 s;
+COMMERCE: lock 3 s; every class: idle 5 s), so no legitimate route is cut earlier than its own prelude would cut it. The point is the raw session: any login in `ops_api` can take
+the L0 advisory lock `(7401, 1)` that every checkout waits on, and a session that goes quiet while holding it is now killed by the server after 5 s, which releases L0
+(`apps/core/test/ops-api-role-timeouts.it.ts`, with a control login without the bounds that keeps L0).
+
+Not set, on purpose: `transaction_timeout`. `connectAs*` refuses a login whose session value is not `0` (`assertNoSessionTransactionTimeout`; a running timer cannot be shortened by
+`SET LOCAL` on PG17). So a session that keeps issuing statements keeps L0 for as long as it does. The IT pins that as a KNOWN RESIDUAL; closing it needs an architect ruling
+(either allow a role-level `transaction_timeout` for this login only, or an external watchdog on `pg_locks`).
+
+What T8 P5 must do in production provisioning: apply the same three `ALTER ROLE <ops-api login> SET ...` statements to the production ops-api login (roles are cluster-wide, so they are
+provisioned with the roles, not by a migration), and run `ops-api-role-timeouts.it.ts`-equivalent verification (`SELECT rolconfig FROM pg_roles WHERE rolname = '<login>'`) as a deploy gate.
+Role changes are cluster-wide: test them on a `prometheus-probe-*` stack, never the shared one.
