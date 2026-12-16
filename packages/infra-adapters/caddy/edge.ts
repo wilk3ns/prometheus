@@ -1,3 +1,4 @@
+import { EDGE_CLIENT_IP_HEADER, EDGE_COUNTRY_HEADER } from '@prometheus/contracts';
 import type { EdgeContext, EdgeContextPort } from '@prometheus/infra-ports';
 
 /**
@@ -6,9 +7,6 @@ import type { EdgeContext, EdgeContextPort } from '@prometheus/infra-ports';
  * reached the core without passing the edge could forge both, so the core is never published: only the edge is.
  */
 const COUNTRY = /^[A-Z]{2}$/;
-
-export const EDGE_CLIENT_IP_HEADER = 'x-prom-client-ip';
-export const EDGE_COUNTRY_HEADER = 'x-prom-country';
 
 export class CaddyEdgeContext implements EdgeContextPort {
   read(header: (name: string) => string | undefined): EdgeContext {

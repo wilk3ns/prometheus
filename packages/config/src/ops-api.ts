@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { checkValkeyTls, ValkeyCaEnvShape } from './cache.js';
-import { EdgeModeEnv } from './edge.js';
+import { checkClientIpHeader, EdgeModeEnv } from './edge.js';
 import { HttpUrl, Port } from './env-types.js';
 import { ConfigError, Refusals } from './errors.js';
 import { removedKeyRefusals } from './removed-keys.js';
@@ -69,11 +69,7 @@ export function loadOpsApiConfig(env: Readonly<Record<string, string | undefined
   const refusals = new Refusals();
   removedKeyRefusals(env, refusals);
   checkValkeyTls(profile, { url: e.VALKEY_URL, caPath: e.VALKEY_CA_PATH }, refusals);
-  // without the header the address is the proxy's socket: every admin would share one rate-limit bucket and one audit ip_hmac (fail closed)
-  if (isProduction(profile) && e.CLIENT_IP_HEADER === undefined)
-    refusals.addPlain(
-      `CLIENT_IP_HEADER: required when INFRA_PROFILE=${profile} (the header the trusted edge writes)`,
-    );
+  checkClientIpHeader(profile, e.CLIENT_IP_HEADER, refusals);
   if (isProduction(profile) && e.ALLOW_LOCAL_FIXTURE_HOSTS !== 'false')
     refusals.add(
       'FIXTURE_HOSTS_FORBIDDEN',

@@ -28,7 +28,10 @@ export {
 export { loadCacheConfig, checkValkeyTls, valkeyUrlWithPassword, type CacheConfig } from './cache.js';
 export { resolveS3Endpoints, checkS3Transport, type S3Endpoints } from './storage.js';
 export {
+  EDGE_CLIENT_IP_HEADER,
+  EDGE_COUNTRY_HEADER,
   EDGE_MODES,
+  checkClientIpHeader,
   isLocalhostDomain,
   imprintProblems,
   resolveImprint,

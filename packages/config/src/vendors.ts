@@ -296,7 +296,7 @@ export function loadVendorCapabilities(
     refuseStray(env, 'VOICE', ELEVENLABS_KEYS, refusals);
   }
 
-  return {
+  const capabilities: VendorCapabilities = {
     google: oidc(env, 'GOOGLE_OIDC', 'GOOGLE_OIDC_CLIENT_IDS', refusals),
     apple: oidc(env, 'APPLE_OIDC', 'APPLE_OIDC_CLIENT_IDS', refusals),
     voice,
@@ -306,4 +306,29 @@ export function loadVendorCapabilities(
     mail: mail(env, deployment, refusals),
     turnstile: turnstile(env, deployment, refusals),
   };
+  if (!rehearsalOnlyAllowed(deployment)) requireOperableCapabilities(env, capabilities, refusals);
+  return capabilities;
+}
+
+/**
+ * H-3 (early read R1): which capabilities a LIVE stack must have, beyond "wholly configured or wholly absent". A live deployment that takes payments sends every receipt through the
+ * e-mail outbox, so `PAYMENTS=stripe` needs a mail provider (`MAIL_REQUIRED_FOR_PAYMENTS`); and a product nobody can sign in to is not a deployment, so at least one sign-in route (e-mail code
+ * or an OIDC provider) must be on (`SIGN_IN_UNAVAILABLE`). The mail toggle is read as the operator wrote it, so a half-set provider (already `VENDOR_HALF_CONFIGURED`) is not reported twice.
+ */
+function requireOperableCapabilities(
+  env: Readonly<Record<string, string | undefined>>,
+  capabilities: VendorCapabilities,
+  refusals: Refusals,
+): void {
+  const mailWritten = (clean(env['MAIL_PROVIDER']) ?? 'none') !== 'none';
+  if (capabilities.payments && !mailWritten)
+    refusals.add(
+      'MAIL_REQUIRED_FOR_PAYMENTS',
+      'MAIL_PROVIDER: PAYMENTS=stripe needs a mail provider (resend or smtp): receipts leave through the e-mail outbox',
+    );
+  if (!mailWritten && !capabilities.google.enabled && !capabilities.apple.enabled)
+    refusals.add(
+      'SIGN_IN_UNAVAILABLE',
+      'MAIL_PROVIDER / GOOGLE_OIDC / APPLE_OIDC: a live deployment needs at least one sign-in route (e-mail code or an OIDC provider)',
+    );
 }

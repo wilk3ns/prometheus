@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import {
   assertDeploymentMarker,
   ConfigError,
+  EDGE_CLIENT_IP_HEADER,
   imprintProblems,
   isPublicMailHost,
   loadOpsApiConfig,
@@ -58,6 +59,7 @@ const live = (profile: 'self-hosted' | 'azure'): Env => ({
     : {}),
   PUBLIC_BASE_DOMAIN: 'prometheusedu.eu',
   APP_PUBLIC_ORIGIN: 'https://app.prometheusedu.eu',
+  CLIENT_IP_HEADER: 'x-prom-client-ip',
   BREAKER_UAH_PER_EUR: '44.50',
   EDGE_MODE: 'acme',
   VENDOR_MODE: 'live',
@@ -236,6 +238,103 @@ describe('[ADR-S-T8-01][P4/P5 ruling c1] VALKEY_TLS_REQUIRED, VALKEY_PASSWORD_IN
       sandboxEndpoint: 'https://minio:9000',
       caPath: CA,
     });
+  });
+});
+
+describe('[P5b-2 H-2][GEO-AZURE s2] CLIENT_IP_HEADER is required on every production profile and is the edge header', () => {
+  const opsApi = (profile: string, header: string | undefined): Record<string, string | undefined> => ({
+    INFRA_PROFILE: profile,
+    OPS_API_SERVER_DATABASE_URL: 'postgres://ops_api_server@pg:5432/prometheus',
+    VALKEY_URL: 'rediss://valkey:6379',
+    VALKEY_CA_PATH: CA,
+    EDGE_MODE: 'acme',
+    PUBLIC_BASE_DOMAIN: 'prometheusedu.eu',
+    CLIENT_IP_HEADER: header,
+    SECRETS_DIR: abs('s'),
+    PG_SSLROOTCERT: CA,
+  });
+  const opsCodes = (env: Record<string, string | undefined>): readonly RefusalCode[] => {
+    try {
+      loadOpsApiConfig(env);
+      return [];
+    } catch (error) {
+      if (!(error instanceof ConfigError)) throw error;
+      return error.codes;
+    }
+  };
+
+  it.each(['self-hosted', 'azure'] as const)('core, %s: unset is CLIENT_IP_HEADER_REQUIRED', (profile) => {
+    expect(codesOf(without(live(profile), 'CLIENT_IP_HEADER'))).toEqual(['CLIENT_IP_HEADER_REQUIRED']);
+  });
+
+  it.each(['self-hosted', 'azure'] as const)(
+    'core, %s: any other header (cf-connecting-ip, x-forwarded-for, a vendor name) is CLIENT_IP_HEADER_INVALID',
+    (profile) => {
+      for (const header of ['cf-connecting-ip', 'x-forwarded-for', 'x-azure-clientip'])
+        expect(codesOf({ ...live(profile), CLIENT_IP_HEADER: header }), header).toEqual([
+          'CLIENT_IP_HEADER_INVALID',
+        ]);
+    },
+  );
+
+  it.each(['self-hosted', 'azure'] as const)(
+    'ops-api, %s: unset and any other header are refused',
+    (profile) => {
+      expect(opsCodes(opsApi(profile, undefined))).toEqual(['CLIENT_IP_HEADER_REQUIRED']);
+      expect(opsCodes(opsApi(profile, 'cf-connecting-ip'))).toEqual(['CLIENT_IP_HEADER_INVALID']);
+      expect(opsCodes(opsApi(profile, 'x-prom-client-ip'))).toEqual([]);
+    },
+  );
+
+  it('the one header is the constant the edge adapter and the edge renderer share (control: the live profiles parse with it)', () => {
+    expect(EDGE_CLIENT_IP_HEADER).toBe('x-prom-client-ip');
+    for (const profile of ['self-hosted', 'azure'] as const)
+      expect(loadProdCoreConfig(live(profile)).clientIpHeader).toBe(EDGE_CLIENT_IP_HEADER);
+  });
+});
+
+describe('[P5b-2 H-3] a live profile must be operable: MAIL_REQUIRED_FOR_PAYMENTS and SIGN_IN_UNAVAILABLE', () => {
+  const noMail = (profile: 'self-hosted' | 'azure', extra: Env = {}): Env => ({
+    ...without(live(profile), 'MAIL_PROVIDER', 'MAIL_FROM'),
+    ...extra,
+  });
+  const GOOGLE: Env = { GOOGLE_OIDC: 'enabled', GOOGLE_OIDC_CLIENT_IDS: 'g.apps.googleusercontent.com' };
+  const APPLE: Env = { APPLE_OIDC: 'enabled', APPLE_OIDC_CLIENT_IDS: 'app.prometheus.web' };
+
+  it.each(['self-hosted', 'azure'] as const)(
+    '%s: payments on with no mail is MAIL_REQUIRED_FOR_PAYMENTS (an OIDC route does not replace the receipt mail)',
+    (profile) => {
+      expect(codesOf(noMail(profile, { PAYMENTS: 'stripe', ...GOOGLE })).sort()).toEqual([
+        'MAIL_REQUIRED_FOR_PAYMENTS',
+      ]);
+      expect(codesOf(noMail(profile, { PAYMENTS: 'stripe' })).sort()).toEqual([
+        'MAIL_REQUIRED_FOR_PAYMENTS',
+        'SIGN_IN_UNAVAILABLE',
+      ]);
+      // controls: with mail, or with payments off and a sign-in route, the same profile parses
+      expect(codesOf({ ...live(profile), PAYMENTS: 'stripe' })).toEqual([]);
+      expect(codesOf(noMail(profile, { PAYMENTS: 'disabled', ...GOOGLE }))).toEqual([]);
+    },
+  );
+
+  it.each(['self-hosted', 'azure'] as const)(
+    '%s: no mail and no OIDC provider is SIGN_IN_UNAVAILABLE; each route alone satisfies it',
+    (profile) => {
+      expect(codesOf(noMail(profile))).toEqual(['SIGN_IN_UNAVAILABLE']);
+      expect(codesOf(noMail(profile, GOOGLE))).toEqual([]);
+      expect(codesOf(noMail(profile, APPLE))).toEqual([]);
+      expect(codesOf(live(profile))).toEqual([]);
+    },
+  );
+
+  it('a half-set mail provider is reported once, as VENDOR_HALF_CONFIGURED', () => {
+    expect(codesOf({ ...noMail('self-hosted', { PAYMENTS: 'stripe' }), MAIL_PROVIDER: 'smtp' })).toEqual([
+      'VENDOR_HALF_CONFIGURED',
+    ]);
+  });
+
+  it('rehearsal on a localhost edge keeps both legal (no mail, payments on)', () => {
+    expect(codesOf({ ...rehearsalEnv(undefined), PAYMENTS: 'stripe' })).toEqual([]);
   });
 });
 
@@ -425,6 +524,8 @@ describe('[A1 H-3] refusal table: profile x vendor mode x edge mode x AI mode x 
     if (ai === 'replay' && !rehearsalLegal) codes.push('AI_REPLAY_FORBIDDEN');
     if (mail === 'smtp-sink' && !rehearsalLegal) codes.push('MAIL_SINK_FORBIDDEN');
     if (turnstile === 'disabled' && !rehearsalLegal) codes.push('TURNSTILE_DISABLED_FORBIDDEN');
+    // H-3: no mail and no OIDC is a live stack nobody can sign in to (the table has no OIDC toggle on)
+    if (mail === 'none' && !rehearsalLegal) codes.push('SIGN_IN_UNAVAILABLE');
     return codes.sort();
   };
 
@@ -509,7 +610,7 @@ describe('[ADR-S-T8-01] LOCAL_FAKE_FORBIDDEN', () => {
 
 describe('[ADR-S-T8-01] capability toggles: wholly configured or wholly absent', () => {
   it('everything defaults to disabled (Turnstile to enabled), so a stack with no vendor key at all is describable', () => {
-    const cfg = loadProdCoreConfig(without(live('azure'), 'MAIL_PROVIDER', 'MAIL_FROM'));
+    const cfg = loadProdCoreConfig(rehearsalEnv(undefined));
     expect(cfg.vendors).toMatchObject({
       google: { enabled: false },
       apple: { enabled: false },

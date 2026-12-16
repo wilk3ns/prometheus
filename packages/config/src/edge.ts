@@ -1,5 +1,9 @@
+import { EDGE_CLIENT_IP_HEADER } from '@prometheus/contracts';
 import { z } from 'zod';
 import { type Refusals } from './errors.js';
+import { isProduction, type InfraProfile } from './profile.js';
+
+export { EDGE_CLIENT_IP_HEADER, EDGE_COUNTRY_HEADER } from '@prometheus/contracts';
 
 /**
  * ADR-S-T8-07: how the edge terminates TLS and learns the client address. `localhost` is the founder's workstation (the stack's own CA, `*.localhost` names, socket
@@ -73,4 +77,27 @@ export function resolveImprint(
         vatNumber: env['IMPRINT_VAT_NUMBER']?.trim() ?? '',
       }
     : undefined;
+}
+
+/**
+ * H-2 (early read R1): on every production profile the core and the ops-api name the header the edge writes, and it is the one header of the contract (`x-prom-client-ip`, ruling GEO-AZURE s2).
+ * Unset would mean the socket address: every student behind the edge would share one rate-limit bucket and one identity IP hash. Any other name is a header a client could send (the edge
+ * writes only its own two). The dev-test profile keeps its free choice (its ITs send `cf-connecting-ip`).
+ */
+export function checkClientIpHeader(
+  profile: InfraProfile,
+  header: string | undefined,
+  refusals: Refusals,
+): void {
+  if (!isProduction(profile)) return;
+  if (header === undefined)
+    refusals.add(
+      'CLIENT_IP_HEADER_REQUIRED',
+      `CLIENT_IP_HEADER: required when INFRA_PROFILE=${profile} (set it to ${EDGE_CLIENT_IP_HEADER})`,
+    );
+  else if (header.toLowerCase() !== EDGE_CLIENT_IP_HEADER)
+    refusals.add(
+      'CLIENT_IP_HEADER_INVALID',
+      `CLIENT_IP_HEADER: must be ${EDGE_CLIENT_IP_HEADER} when INFRA_PROFILE=${profile}`,
+    );
 }

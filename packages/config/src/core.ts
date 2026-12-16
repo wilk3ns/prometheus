@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { checkValkeyTls, ValkeyCaEnvShape } from './cache.js';
-import { EdgeModeEnv, resolveImprint, type EdgeMode, type Imprint } from './edge.js';
+import { checkClientIpHeader, EdgeModeEnv, resolveImprint, type EdgeMode, type Imprint } from './edge.js';
 import { AbsolutePath, HttpUrl, Port } from './env-types.js';
 import { ConfigError, Refusals } from './errors.js';
 import { loadDeploymentAiConfig, type AiConfig } from './ai.js';
@@ -58,7 +58,7 @@ export const CommonShape = {
     .string()
     .regex(/^[A-Za-z][A-Za-z0-9_]{4,31}$/)
     .default('PrometheusEduBot'),
-  /** Header carrying the client IP when behind a trusted proxy (Cloudflare: `cf-connecting-ip`); unset = socket. */
+  /** Header carrying the client IP. Production profiles require `x-prom-client-ip` (the edge's own header, `checkClientIpHeader`); dev-test: unset = socket. */
   CLIENT_IP_HEADER: z
     .string()
     .regex(/^[a-z0-9-]+$/)
@@ -304,6 +304,7 @@ export function buildCommon(
   if (!origins.ok) for (const issue of origins.issues) refusals.addPlain(issue);
   const opsOrigin = resolveOpsOrigin(profile, e.OPS_ORIGIN, domain.domain, edgeMode);
   if (!opsOrigin.ok) refusals.addPlain(opsOrigin.issue);
+  checkClientIpHeader(profile, e.CLIENT_IP_HEADER, refusals);
   const fx = breakerFxIssue(profile, e.BREAKER_UAH_PER_EUR);
   if (fx !== undefined) refusals.addPlain(fx);
   if ((e.S3_ENDPOINT === undefined) !== (e.S3_ACCESS_KEY_ID === undefined))

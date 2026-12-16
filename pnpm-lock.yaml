@@ -591,6 +591,9 @@ importers:
 
   packages/config:
     dependencies:
+      '@prometheus/contracts':
+        specifier: workspace:*
+        version: link:../contracts
       '@prometheus/kernel':
         specifier: workspace:*
         version: link:../kernel

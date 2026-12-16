@@ -119,6 +119,27 @@ describe('[ADR-S-T8-03] production entries refuse a missing or half-set configur
     }
   }, 60_000);
 
+  it('core: [P5b-2 H-2][P5b-2 H-3] no client-IP header, a wrong one, payments without mail and a live stack with no sign-in route are each refused with their own code', async () => {
+    const noMail = { MAIL_PROVIDER: undefined, MAIL_FROM: undefined };
+    const noOidc = {
+      GOOGLE_OIDC: 'disabled',
+      GOOGLE_OIDC_CLIENT_IDS: undefined,
+      APPLE_OIDC: 'disabled',
+      APPLE_OIDC_CLIENT_IDS: undefined,
+    };
+    const rows: readonly [string, Record<string, string | undefined>, string][] = [
+      ['unset header', { CLIENT_IP_HEADER: undefined }, 'CLIENT_IP_HEADER_REQUIRED'],
+      ['other header', { CLIENT_IP_HEADER: 'cf-connecting-ip' }, 'CLIENT_IP_HEADER_INVALID'],
+      ['payments, no mail', { ...noMail }, 'MAIL_REQUIRED_FOR_PAYMENTS'],
+      ['no sign-in route', { ...noMail, ...noOidc, PAYMENTS: 'disabled' }, 'SIGN_IN_UNAVAILABLE'],
+    ];
+    for (const [label, over, code] of rows) {
+      const r = await run('server-prod.ts', liveSelfHostedEnv(over));
+      expect(r.code, label).toBe(2);
+      expect(r.line['codes'], label).toContain(code);
+    }
+  }, 120_000);
+
   it('core: [P4/P5 s1] a rehearsal with OPS_ALERTS off logs OPS_ALERTS_DISABLED at boot; a live stack with alerts on does not (control)', async () => {
     const empty = mkdtempSync(join(tmpdir(), 'prom-no-secrets-'));
     const rehearsal = await run('server-prod.ts', rehearsalSelfHostedEnv({ SECRETS_DIR: empty }));

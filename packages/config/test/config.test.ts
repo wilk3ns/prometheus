@@ -220,8 +220,8 @@ describe('[M-3] CLIENT_IP_HEADER is required on the azure deploy target', () => 
   };
   it('the ops-api refuses an azure boot without it and accepts it with it', () => {
     expect(() => loadOpsApiConfig(opsApi)).toThrow(/CLIENT_IP_HEADER/);
-    expect(loadOpsApiConfig({ ...opsApi, CLIENT_IP_HEADER: 'x-azure-clientip' }).clientIpHeader).toBe(
-      'x-azure-clientip',
+    expect(loadOpsApiConfig({ ...opsApi, CLIENT_IP_HEADER: 'x-prom-client-ip' }).clientIpHeader).toBe(
+      'x-prom-client-ip',
     );
   });
   it('the local profile needs no header (control)', () => {
@@ -241,7 +241,7 @@ describe('[T6-M-C3] PUBLIC_BASE_DOMAIN defaults only in the local profile', () =
     OPS_API_SERVER_DATABASE_URL: 'postgres://ops_api_server:pw@pg.internal:5432/prometheus',
     VALKEY_URL: 'rediss://valkey.internal:6380',
     EDGE_MODE: 'acme',
-    CLIENT_IP_HEADER: 'x-azure-clientip',
+    CLIENT_IP_HEADER: 'x-prom-client-ip',
     SECRETS_DIR: abs,
   };
   const coreLocal = {
@@ -511,7 +511,7 @@ describe('[T7-R1] origin canonicalisation', () => {
       OPS_API_SERVER_DATABASE_URL: 'postgres://ops_api_server:pw@pg.internal:5432/prometheus',
       VALKEY_URL: 'rediss://valkey.internal:6380',
       EDGE_MODE: 'acme',
-      CLIENT_IP_HEADER: 'x-azure-clientip',
+      CLIENT_IP_HEADER: 'x-prom-client-ip',
       SECRETS_DIR: abs,
       PUBLIC_BASE_DOMAIN: 'prometheusedu.eu',
     };
