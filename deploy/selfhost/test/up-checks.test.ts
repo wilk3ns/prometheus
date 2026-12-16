@@ -7,7 +7,14 @@ import { serialiseInitState, type InitState } from '../cli/init-state.js';
 import { pathsFor } from '../cli/layout.js';
 import { buildManifest, parseInspect } from '../cli/manifest.js';
 import { Settings, writeSettings } from '../cli/settings.js';
-import { assertFilesIntact, judgeHealth, loadDeployment, originsFor, parsePs } from '../cli/up.js';
+import {
+  assertFilesIntact,
+  assertSettingsComplete,
+  judgeHealth,
+  loadDeployment,
+  originsFor,
+  parsePs,
+} from '../cli/up.js';
 import { dockerRunning, FakeDocker, when } from './support/fake-docker.js';
 
 const work = mkdtempSync(join(tmpdir(), 'selfhost-up-'));
@@ -218,5 +225,71 @@ describe('[T8-P5c] the addresses at the end of `up`', () => {
     expect(origins.app).toBe('https://app.prometheusedu.localhost:8443/');
     expect(origins.mail).toBe('https://127.0.0.1:8825/');
     expect(originsFor(settingsFor({ SELFHOST_MODE: 'live' })).mail).toBeUndefined();
+  });
+});
+
+describe('[R1 early read M-13, M-14] up on a settings file from before the explicit settings: a clear upgrade path, not a Compose error', () => {
+  const OLD = settingsFor({ BREAKER_UAH_PER_EUR: '45' });
+
+  it('control: a complete file passes (the explicit settings may be empty in a live file: that is LIVE_SETTINGS_MISSING territory, not this refusal)', () => {
+    const complete = settingsFor({
+      PRICING_CATALOG: 'BETA_PRE_VAT',
+      AZ_VAT_REGIME: 'PRE_STS_BETA',
+      ACTIVE_SEASON: '2027-FALL',
+      CAMPAIGNS_ENABLED: 'true',
+      DOCUMENT_CHECKING: 'disabled',
+    });
+    expect(() => assertSettingsComplete(complete, 'rehearsal')).not.toThrow();
+    const empty = settingsFor({
+      PRICING_CATALOG: '',
+      AZ_VAT_REGIME: '',
+      ACTIVE_SEASON: '',
+      CAMPAIGNS_ENABLED: '',
+      DOCUMENT_CHECKING: '',
+    });
+    expect(() => assertSettingsComplete(empty, 'live')).not.toThrow();
+  });
+
+  it('an older file is SETTINGS_OUTDATED (exit 3): it names every missing line and the one command that fixes it', () => {
+    const error = (() => {
+      try {
+        assertSettingsComplete(OLD, 'rehearsal');
+      } catch (caught) {
+        return caught as SelfhostError;
+      }
+      throw new Error('expected a SelfhostError');
+    })();
+    expect(error.code).toBe('SETTINGS_OUTDATED');
+    expect(error.status).toBe(3);
+    expect(error.details).toEqual([
+      'PRICING_CATALOG',
+      'AZ_VAT_REGIME',
+      'ACTIVE_SEASON',
+      'CAMPAIGNS_ENABLED',
+      'DOCUMENT_CHECKING',
+    ]);
+    expect(error.nextStep).toContain('pnpm selfhost:init');
+    expect(error.nextStep).toContain('Nothing was started');
+  });
+
+  it('a file that lacks only one of them names only that one', () => {
+    const error = (() => {
+      try {
+        assertSettingsComplete(
+          settingsFor({
+            PRICING_CATALOG: 'BETA_PRE_VAT',
+            AZ_VAT_REGIME: 'PRE_STS_BETA',
+            ACTIVE_SEASON: '2027-FALL',
+            DOCUMENT_CHECKING: 'disabled',
+          }),
+          'live',
+        );
+      } catch (caught) {
+        return caught as SelfhostError;
+      }
+      throw new Error('expected a SelfhostError');
+    })();
+    expect(error.details).toEqual(['CAMPAIGNS_ENABLED']);
+    expect(error.nextStep).toContain('empty, for you to fill in');
   });
 });

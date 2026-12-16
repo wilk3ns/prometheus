@@ -205,7 +205,8 @@ services:
       PAY_PUBLIC_ORIGIN: https://pay.${PUBLIC_BASE_DOMAIN}${PUBLIC_PORT_SUFFIX:-}
       OPS_ORIGIN: https://ops.${PUBLIC_BASE_DOMAIN}${PUBLIC_PORT_SUFFIX:-}
       BREAKER_UAH_PER_EUR: ${BREAKER_UAH_PER_EUR:?BREAKER_UAH_PER_EUR is required (CB-05, the UAH per EUR rate)}
-      TELEGRAM_BOT_USERNAME: ${TELEGRAM_BOT_USERNAME:-PrometheusEduBot}
+      # No default for the bot's name (it may not be ours) and none for the legal and money settings below: the core's own loader refuses a blank value (SETTING_REQUIRED), `init` writes them explicitly.
+      TELEGRAM_BOT_USERNAME: ${TELEGRAM_BOT_USERNAME:-}
       OPS_ALERTS: ${OPS_ALERTS:-telegram}
       MAIL_PROVIDER: ${MAIL_PROVIDER:-none}
       MAIL_FROM: ${MAIL_FROM:-}
@@ -233,7 +234,13 @@ services:
       ELEVENLABS_AGENT_ID_QA_AUDIO_30D_RETRY: ${ELEVENLABS_AGENT_ID_QA_AUDIO_30D_RETRY:-}
       ELEVENLABS_AGENT_ID_QA_AUDIO_30D_BONUS: ${ELEVENLABS_AGENT_ID_QA_AUDIO_30D_BONUS:-}
       VAT_REGISTRATIONS_JSON: ${VAT_REGISTRATIONS_JSON:-{}}
-      AZ_VAT_REGIME: ${AZ_VAT_REGIME:-PRE_STS_BETA}
+      AZ_VAT_REGIME: ${AZ_VAT_REGIME:-}
+      PRICING_CATALOG: ${PRICING_CATALOG:-}
+      ACTIVE_SEASON: ${ACTIVE_SEASON:-}
+      CAMPAIGNS_ENABLED: ${CAMPAIGNS_ENABLED:-}
+      # the document pipeline is an explicit state: `disabled` only in a rehearsal (no sandbox exists before P6), `enabled` needs SANDBOX_URL
+      DOCUMENT_CHECKING: ${DOCUMENT_CHECKING:-}
+      SANDBOX_URL: ${SANDBOX_URL:-}
     volumes:
       - secrets_core:/run/prometheus/secrets:ro
       - pki_public:/run/prometheus/pki:ro

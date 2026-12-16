@@ -62,6 +62,11 @@ export function resolveS3Endpoints(
   const production = profile !== 'dev-test';
   if (production && e.S3_INTERNAL_ENDPOINT === undefined)
     refusals.addPlain(`S3_INTERNAL_ENDPOINT: required when INFRA_PROFILE=${profile}`);
+  // R1 early read M-13: the sandbox's own endpoint is never the public one by fallback (a host the air-gapped sandbox cannot reach)
+  if (production && e.S3_SANDBOX_ENDPOINT === undefined)
+    refusals.addPlain(
+      `S3_SANDBOX_ENDPOINT: required when INFRA_PROFILE=${profile} (the endpoint the document sandbox reaches the store at)`,
+    );
   const endpoints = {
     publicEndpoint: e.S3_ENDPOINT,
     internalEndpoint: e.S3_INTERNAL_ENDPOINT ?? e.S3_ENDPOINT,

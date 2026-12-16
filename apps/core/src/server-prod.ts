@@ -21,7 +21,8 @@ import { endProcessOnSignals, fetchApp, productionListener, startManagedServer }
 async function main(): Promise<void> {
   const config = loadProdCoreConfig(process.env);
   const secrets = openSecrets(config.secrets, coreSecretNames(config));
-  for (const notice of capabilityNotices('core', config.vendors)) console.log(JSON.stringify(notice));
+  for (const notice of capabilityNotices('core', config.vendors, config.documents))
+    console.log(JSON.stringify(notice));
   const credentialed = await withValkeyPassword(config, secrets);
   // the listener rules need no connection, so they refuse before anything is opened: a wildcard bind, a missing, expired or wrong certificate
   const listener = await productionListener({

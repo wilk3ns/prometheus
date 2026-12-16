@@ -1,3 +1,4 @@
+import { generateKeyPairSync } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { ConfigError, loadProdCoreConfig } from '@prometheus/config';
 import { SecretNotFoundError, type SecretsPort } from '@prometheus/infra-ports';
@@ -38,7 +39,10 @@ const VENDOR_VALUES: Readonly<Record<string, string>> = {
   stripe_webhook_secret: 'whsec_test_not_a_real_secret',
   stripe_secret_key: 'sk_test_never_used_offline',
   s3_secret_access_key: 'minio-test-secret-not-real',
-  sandbox_job_signing_private_jwk: '{}',
+  // the live environment composes the sandbox client (DOCUMENT_CHECKING=enabled), which needs a usable private JWK; a throwaway key made for this process
+  sandbox_job_signing_private_jwk: JSON.stringify(
+    generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ format: 'jwk' }),
+  ),
 };
 
 /** A port that answers the msg secrets and the vendor values, and records every name asked for. */
@@ -239,7 +243,11 @@ describe('[P4/P5 s1] production composition: OPS_ALERTS is independent of TELEGR
 
   it('student bot on and alerts off (rehearsal): the student bot exists, no ops secret is named or read', async () => {
     const config = loadProdCoreConfig(
-      rehearsalSelfHostedEnv({ TELEGRAM: 'enabled', OPS_ALERTS: 'disabled' }),
+      rehearsalSelfHostedEnv({
+        TELEGRAM: 'enabled',
+        TELEGRAM_BOT_USERNAME: 'ExampleAdmissionsBot',
+        OPS_ALERTS: 'disabled',
+      }),
     );
     const secrets = recordingSecrets();
     const adapters = await buildProdAdapters(config, secrets);

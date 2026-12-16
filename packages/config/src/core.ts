@@ -10,6 +10,13 @@ import { isDevTestProfile, type InfraProfile, type ProductionProfile } from './p
 import { PublicBaseDomain, resolvePublicBaseDomain } from './public-base-domain.js';
 import { OriginUrl, resolveOpsOrigin, resolvePublicOrigins } from './public-origins.js';
 import { loadDeployment, type DeploymentFacts } from './rehearsal.js';
+import {
+  BLANK_AS_UNSET_KEYS,
+  requireExplicitSettings,
+  resolveDocumentChecking,
+  withoutBlank,
+  type DocumentChecking,
+} from './explicit-settings.js';
 import { removedKeyRefusals } from './removed-keys.js';
 import { resolveS3Endpoints, S3EndpointEnvShape } from './storage.js';
 import { loadVendorCapabilities, type VendorCapabilities } from './vendors.js';
@@ -260,6 +267,8 @@ export interface ProdCoreConfig extends CoreConfig {
   readonly vendors: VendorCapabilities;
   readonly ai: AiConfig;
   readonly imprint: Imprint | undefined;
+  /** M-13: the explicit state of the document pipeline; `enabled: false` is legal in a rehearsal only. */
+  readonly documents: DocumentChecking;
 }
 
 export function issues(error: z.ZodError, fallback: string): ConfigError {
@@ -405,7 +414,7 @@ const ProdEnv = z.object({
  * does not start on any of them. The marker check `REHEARSAL_DATA_PRESENT` needs the database and is made at boot by the entry (`assertDeploymentMarker`).
  */
 export function loadProdCoreConfig(env: Readonly<Record<string, string | undefined>>): ProdCoreConfig {
-  const parsed = ProdEnv.safeParse(env);
+  const parsed = ProdEnv.safeParse(withoutBlank(env, BLANK_AS_UNSET_KEYS));
   if (!parsed.success) throw issues(parsed.error, 'INFRA_PROFILE');
   const e = parsed.data;
   const profile = e.INFRA_PROFILE;
@@ -420,6 +429,8 @@ export function loadProdCoreConfig(env: Readonly<Record<string, string | undefin
   const deployment = loadDeployment(env, profile, refusals, { edgeModeRequired: true });
   const vendors = loadVendorCapabilities(env, deployment, refusals);
   const ai = loadDeploymentAiConfig(env, deployment, refusals);
+  requireExplicitSettings(env, profile, vendors.telegram, refusals);
+  const documents = resolveDocumentChecking(env, deployment, refusals);
   const common = buildCommon(e, profile, tls, e.EDGE_MODE, refusals);
   const imprint = resolveImprint(
     env,
@@ -439,6 +450,7 @@ export function loadProdCoreConfig(env: Readonly<Record<string, string | undefin
     vendors,
     ai,
     imprint,
+    documents,
   };
 }
 

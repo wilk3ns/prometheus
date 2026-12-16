@@ -74,6 +74,12 @@ export {
   type CommerceSettings,
   type VatJurisdiction,
 } from './core.js';
+export {
+  EXPLICIT_PRODUCTION_SETTINGS,
+  EXPLICIT_SETTING_NAMES,
+  type DocumentChecking,
+  type ExplicitSettingName,
+} from './explicit-settings.js';
 export { loadOpsConfig, type OpsConfig } from './ops.js';
 export {
   loadOpsApiConfig,

@@ -17,7 +17,7 @@ import {
 import { DockerCli } from '../cli/docker.js';
 import { type SelfhostError } from '../cli/errors.js';
 import { composeRequiredNames, liveSettingsMissing } from '../cli/live-settings.js';
-import { Settings } from '../cli/settings.js';
+import { REHEARSAL_EXPLICIT_SETTINGS, Settings } from '../cli/settings.js';
 
 const DIR = fileURLToPath(new URL('..', import.meta.url));
 const work = mkdtempSync(join(tmpdir(), 'selfhost-compose-'));
@@ -32,6 +32,7 @@ const REHEARSAL = {
   PUBLIC_PORT_SUFFIX: '',
   MAILPIT_PORT: '8825',
   BREAKER_UAH_PER_EUR: '45',
+  ...REHEARSAL_EXPLICIT_SETTINGS,
 };
 const LIVE = {
   SELFHOST_MODE: 'live',
@@ -125,7 +126,10 @@ describe('[T8-P5c] a live start with values missing is refused with the COMPLETE
     expect(text).toContain('VERTEX_PII_ALLOWED_HOSTS');
     expect(text).toContain('TURNSTILE_HOSTNAMES');
     expect(text).toContain('SIGN_IN_UNAVAILABLE');
-    expect(missing.length).toBeGreaterThanOrEqual(5);
+    // R1 early read M-13 / M-14: the explicit settings are on the list too, each under its own code, and a live deployment is refused for document checking until the sandbox exists
+    for (const name of Object.keys(REHEARSAL_EXPLICIT_SETTINGS))
+      expect(text, name).toContain(`SETTING_REQUIRED: ${name}:`);
+    expect(missing.length).toBeGreaterThanOrEqual(10);
   });
 
   it('the live-only variables pass through compose: setting them in the settings changes what the core receives, and each one that is set leaves the list', async () => {

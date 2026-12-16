@@ -127,6 +127,25 @@ export const DEFAULT_MAILPIT_PORT = 8825;
 /** The rehearsal's circuit-breaker rate (CB-05, UAH per EUR): a placeholder that only has to exist. A live deployment states its own and has no default. */
 export const REHEARSAL_BREAKER_UAH_PER_EUR = '45';
 
+/**
+ * R1 early read M-13 and M-14: settings a production profile never takes from a default. A rehearsal states the choices the first versions applied silently (so nothing changes for the founder);
+ * a LIVE deployment gets the names with EMPTY values for the operator to decide (`up` then lists them as missing). `init` adds only the names that are absent from the file, so an
+ * existing deployment's own values are never touched and a deployment written before these settings existed is upgraded by running `pnpm selfhost:init` again.
+ */
+export const REHEARSAL_EXPLICIT_SETTINGS: Readonly<Record<string, string>> = Object.freeze({
+  PRICING_CATALOG: 'BETA_PRE_VAT',
+  AZ_VAT_REGIME: 'PRE_STS_BETA',
+  ACTIVE_SEASON: '2027-FALL',
+  CAMPAIGNS_ENABLED: 'true',
+  // no sandbox exists before P6: the rehearsal says so instead of starting with a silently absent pipeline
+  DOCUMENT_CHECKING: 'disabled',
+});
+
+/** The explicit settings the file does not mention at all (an empty value is a decision still to be made, not a missing line). */
+export function missingExplicitSettings(settings: Settings): string[] {
+  return Object.keys(REHEARSAL_EXPLICIT_SETTINGS).filter((name) => !settings.has(name));
+}
+
 /** The part of the settings that `init` owns, from a request. The image pins and the founder's live values are not touched here. */
 export function initSettings(existing: Settings | undefined, request: InitRequest): Settings {
   const settings = new Settings(existing?.entries() ?? []);
@@ -142,5 +161,7 @@ export function initSettings(existing: Settings | undefined, request: InitReques
     if (!settings.has('BREAKER_UAH_PER_EUR'))
       settings.set('BREAKER_UAH_PER_EUR', REHEARSAL_BREAKER_UAH_PER_EUR);
   }
+  for (const [name, rehearsalValue] of Object.entries(REHEARSAL_EXPLICIT_SETTINGS))
+    if (!settings.has(name)) settings.set(name, request.mode === 'rehearsal' ? rehearsalValue : '');
   return settings;
 }

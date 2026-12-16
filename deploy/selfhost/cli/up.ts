@@ -10,7 +10,14 @@ import { assertDockerUsable, type Docker } from './docker.js';
 import { SelfhostError } from './errors.js';
 import { IMAGE_ROLES, resolveImages, settingKey } from './images.js';
 import type { InitState } from './init-state.js';
-import { MANIFEST_VOLUMES, composeHead, nodeBaseImage, postgresImage, type Paths } from './layout.js';
+import {
+  MANIFEST_VOLUMES,
+  composeHead,
+  nodeBaseImage,
+  postgresImage,
+  type Mode,
+  type Paths,
+} from './layout.js';
 import { liveSettingsMissing } from './live-settings.js';
 import { EXPIRY_WARNING_DAYS, judgeManifest, reportExpiry, type Inspected } from './manifest.js';
 import { assertPortsFree, type PortCheck, type PortOwner, type PortProbe } from './ports.js';
@@ -22,7 +29,7 @@ import {
   requestedSubnets,
 } from './preflight.js';
 import { lastLines } from './redact.js';
-import { readSettings, writeSettings, type Settings } from './settings.js';
+import { missingExplicitSettings, readSettings, writeSettings, type Settings } from './settings.js';
 import { StackVolumes } from './volumes.js';
 
 export interface UpOptions {
@@ -227,6 +234,21 @@ async function ownPorts(docker: Docker, project: string): Promise<Set<number>> {
   return ports;
 }
 
+/**
+ * R1 early read M-13 / M-14: a settings file written before the explicit settings existed lacks their names. That is not a dead end: `init` adds exactly those lines (a rehearsal with the choices it has
+ * always used, a live deployment empty) and nothing else, so `up` says so instead of letting Compose fail on a missing variable.
+ */
+export function assertSettingsComplete(settings: Settings, mode: Mode): void {
+  const outdated = missingExplicitSettings(settings);
+  if (outdated.length > 0)
+    throw new SelfhostError(
+      'SETTINGS_OUTDATED',
+      `The settings file was written by an earlier version and lacks ${String(outdated.length)} setting${outdated.length === 1 ? '' : 's'}: ${outdated.join(', ')}.`,
+      `Run pnpm selfhost:init: it adds only the missing lines (${mode === 'rehearsal' ? 'with the choices a rehearsal has always used' : 'empty, for you to fill in'}) and changes nothing else. Nothing was started.`,
+      outdated,
+    );
+}
+
 export async function runUp(ctx: UpContext, options: UpOptions): Promise<void> {
   const now = ctx.now ?? ((): Date => new Date());
   await assertDockerUsable(ctx.docker);
@@ -246,7 +268,8 @@ export async function runUp(ctx: UpContext, options: UpOptions): Promise<void> {
   // ---- 1. what is on disk: files, owners, modes, certificates
   assertFilesIntact(state, await volumes.inspect(MANIFEST_VOLUMES), now().getTime(), ctx.say);
 
-  // ---- 2. the definition, before anything is built: the live values, the safety rules, the four facts
+  // ---- 2. the definition, before anything is built: the settings written by an earlier version, the live values, the safety rules, the four facts
+  assertSettingsComplete(settings, mode);
   const placeholder = await render(PLACEHOLDER_IMAGES);
   if (mode === 'live') {
     const missing = liveSettingsMissing(settings, coreEnvironment(placeholder));

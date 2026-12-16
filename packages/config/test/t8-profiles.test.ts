@@ -71,6 +71,13 @@ const live = (profile: 'self-hosted' | 'azure'): Env => ({
   MAIL_PROVIDER: 'resend',
   MAIL_FROM: 'Prometheus <no-reply@prometheusedu.eu>',
   OPS_ALERTS: 'telegram',
+  // M-13 / M-14: the explicit settings of a production profile (no default exists)
+  PRICING_CATALOG: 'BETA_PRE_VAT',
+  AZ_VAT_REGIME: 'PRE_STS_BETA',
+  ACTIVE_SEASON: '2027-FALL',
+  CAMPAIGNS_ENABLED: 'true',
+  DOCUMENT_CHECKING: 'enabled',
+  SANDBOX_URL: 'https://doc-sandbox:7100',
   ...IMPRINT,
 });
 
@@ -775,7 +782,12 @@ describe('[ADR-S-T8-01] capability toggles: wholly configured or wholly absent',
   it('an unknown toggle value names the toggle; the enabled values carry through', () => {
     expect(() => loadProdCoreConfig({ ...live('azure'), PAYMENTS: 'paypal' })).toThrow(/PAYMENTS/);
     expect(
-      loadProdCoreConfig({ ...live('azure'), PAYMENTS: 'stripe', TELEGRAM: 'enabled' }).vendors,
+      loadProdCoreConfig({
+        ...live('azure'),
+        PAYMENTS: 'stripe',
+        TELEGRAM: 'enabled',
+        TELEGRAM_BOT_USERNAME: 'ExampleAdmissionsBot',
+      }).vendors,
     ).toMatchObject({
       payments: true,
       telegram: true,
@@ -803,6 +815,30 @@ describe('[A1 H-3] MAIL_SINK_FORBIDDEN: outside rehearsal the relay is a public 
     ['smtp.eu.mailgun.org', true],
     ['mail.example.com.', true],
     ['172.32.0.1', true],
+    // R1 early read M-15: every numeric spelling of a non-public address, and the IPv6 forms that carry one
+    ['127.1', false],
+    ['10.1', false],
+    ['0177.0.0.1', false],
+    ['2130706433', false],
+    ['0x7f.1', false],
+    ['0x7f000001', false],
+    ['017700000001', false],
+    ['1.2.3.4.5', false],
+    ['smtp.example.eu.123', false],
+    ['::ffff:127.0.0.1', false],
+    ['::ffff:7f00:1', false],
+    ['[::ffff:10.0.0.1]', false],
+    ['::127.0.0.1', false],
+    ['64:ff9b::7f00:1', false],
+    ['2002:7f00:1::', false],
+    ['fe80::1%eth0', false],
+    ['::', false],
+    ['0.0.0.0', false],
+    ['224.0.0.1', false],
+    // CONTROL: public literals in the same spellings stay public
+    ['93.184.216.34', true],
+    ['::ffff:93.184.216.34', true],
+    ['2606:2800:220:1:248:1893:25c8:1946', true],
   ])('%s -> public=%s', (host, expected) => {
     expect(isPublicMailHost(host)).toBe(expected);
   });
@@ -968,7 +1004,11 @@ describe('[P4/P5 ruling s1] OPS_ALERTS=telegram|disabled, independent of TELEGRA
     const cfg = loadProdCoreConfig({ ...live('self-hosted'), TELEGRAM: 'disabled' });
     expect(cfg.vendors.telegram).toBe(false);
     expect(cfg.vendors.opsAlerts).toBe(true);
-    const both = loadProdCoreConfig({ ...live('self-hosted'), TELEGRAM: 'enabled' });
+    const both = loadProdCoreConfig({
+      ...live('self-hosted'),
+      TELEGRAM: 'enabled',
+      TELEGRAM_BOT_USERNAME: 'ExampleAdmissionsBot',
+    });
     expect([both.vendors.telegram, both.vendors.opsAlerts]).toEqual([true, true]);
   });
 
@@ -1027,5 +1067,107 @@ describe('[P4/P5 ruling s2] the ops-api states its edge mode, and a rehearsal ne
       }),
     );
     expect(ok.deployment?.vendorMode).toBe('rehearsal');
+  });
+});
+
+/** The rehearsal corner (the one place a document pipeline may be absent): the explicit settings the CLI writes for a rehearsal. */
+const rehearsalCorner = (): Env => ({
+  ...without(rehearsalEnv(undefined), 'SANDBOX_URL'),
+  DOCUMENT_CHECKING: 'disabled',
+});
+
+describe('[R1 early read M-14] no silent default with a legal or money effect on a production profile', () => {
+  it.each(['PRICING_CATALOG', 'AZ_VAT_REGIME', 'ACTIVE_SEASON', 'CAMPAIGNS_ENABLED', 'DOCUMENT_CHECKING'])(
+    '%s: unset or blank is refused with SETTING_REQUIRED naming it (both profiles); the complete environment parses (control)',
+    (name) => {
+      for (const profile of ['self-hosted', 'azure'] as const) {
+        expect(codesOf(live(profile)), `${profile} control`).toEqual([]);
+        for (const env of [without(live(profile), name), { ...live(profile), [name]: '' }]) {
+          expect(codesOf(env), `${profile} ${name}`).toEqual(['SETTING_REQUIRED']);
+          expect(() => loadProdCoreConfig(env)).toThrow(new RegExp(`SETTING_REQUIRED: ${name}:`));
+        }
+      }
+    },
+  );
+
+  it('all five missing are reported together, once each', () => {
+    const bare = without(
+      live('self-hosted'),
+      'PRICING_CATALOG',
+      'AZ_VAT_REGIME',
+      'ACTIVE_SEASON',
+      'CAMPAIGNS_ENABLED',
+      'DOCUMENT_CHECKING',
+    );
+    try {
+      loadProdCoreConfig(bare);
+      expect.unreachable('a production profile without the explicit settings must be refused');
+    } catch (error) {
+      expect(error).toBeInstanceOf(ConfigError);
+      expect((error as ConfigError).issues.filter((i) => i.startsWith('SETTING_REQUIRED'))).toHaveLength(5);
+    }
+  });
+
+  it('the campaign state is explicit: removing FOUNDING_BETA_ENABLED without CAMPAIGNS_ENABLED is refused (it no longer flips campaigns on), and the message names the replacement', () => {
+    const stale = { ...without(live('self-hosted'), 'CAMPAIGNS_ENABLED'), FOUNDING_BETA_ENABLED: 'true' };
+    expect([...codesOf(stale)].sort()).toEqual(['CONFIG_KEY_REMOVED', 'SETTING_REQUIRED']);
+    expect(() => loadProdCoreConfig(stale)).toThrow(/FOUNDING_BETA_ENABLED: removed, use CAMPAIGNS_ENABLED/);
+    // the operator deletes the old line and says nothing: still refused, never "on"
+    expect(codesOf(without(live('self-hosted'), 'CAMPAIGNS_ENABLED'))).toEqual(['SETTING_REQUIRED']);
+    // CONTROL: stating the replacement parses, with the state that was stated
+    expect(
+      loadProdCoreConfig({ ...live('self-hosted'), CAMPAIGNS_ENABLED: 'false' }).commerce.campaignsEnabled,
+    ).toBe(false);
+  });
+
+  it('TELEGRAM_BOT_USERNAME is required when the student bot is on, and only then; Compose passes a blank, which is "not set"', () => {
+    const telegram = { ...live('self-hosted'), TELEGRAM: 'enabled' };
+    expect(codesOf(telegram)).toEqual(['SETTING_REQUIRED']);
+    expect(codesOf({ ...telegram, TELEGRAM_BOT_USERNAME: '' })).toEqual(['SETTING_REQUIRED']);
+    expect(
+      loadProdCoreConfig({ ...telegram, TELEGRAM_BOT_USERNAME: 'ExampleAdmissionsBot' }).telegramBotUsername,
+    ).toBe('ExampleAdmissionsBot');
+    // off: a blank value is no refusal
+    expect(codesOf({ ...live('self-hosted'), TELEGRAM_BOT_USERNAME: '' })).toEqual([]);
+  });
+
+  it('a wrong value is still a plain error (not "required"), and dev-test keeps its defaults', () => {
+    expect(() => loadProdCoreConfig({ ...live('self-hosted'), PRICING_CATALOG: 'MAYBE' })).toThrow(
+      /PRICING_CATALOG/,
+    );
+  });
+});
+
+describe('[R1 early read M-13] the document pipeline is an explicit state, never a silent absence', () => {
+  it('live: DOCUMENT_CHECKING=disabled is refused on both profiles, and enabled without SANDBOX_URL is refused', () => {
+    for (const profile of ['self-hosted', 'azure'] as const) {
+      expect(codesOf({ ...live(profile), DOCUMENT_CHECKING: 'disabled' }), `${profile} disabled`).toEqual([
+        'DOCUMENT_CHECKING_DISABLED_FORBIDDEN',
+      ]);
+      expect(codesOf(without(live(profile), 'SANDBOX_URL')), `${profile} no sandbox`).toEqual([
+        'DOCUMENT_CHECKING_UNCOMPOSED',
+      ]);
+      expect(codesOf({ ...live(profile), SANDBOX_URL: '' }), `${profile} blank sandbox`).toEqual([
+        'DOCUMENT_CHECKING_UNCOMPOSED',
+      ]);
+      expect(loadProdCoreConfig(live(profile)).documents).toEqual({ enabled: true });
+    }
+  });
+
+  it('live without S3_SANDBOX_ENDPOINT is refused instead of falling back to the public endpoint', () => {
+    expect(() => loadProdCoreConfig(without(live('self-hosted'), 'S3_SANDBOX_ENDPOINT'))).toThrow(
+      /S3_SANDBOX_ENDPOINT: required when INFRA_PROFILE=self-hosted/,
+    );
+  });
+
+  it('the rehearsal corner may say disabled: it parses and the config carries the named state; a sandbox URL beside disabled is refused', () => {
+    const cfg = loadProdCoreConfig(rehearsalCorner());
+    expect(cfg.documents).toEqual({ enabled: false });
+    expect(cfg.sandboxUrl).toBeUndefined();
+    expect(() =>
+      loadProdCoreConfig({ ...rehearsalCorner(), SANDBOX_URL: 'https://doc-sandbox:7100' }),
+    ).toThrow(/SANDBOX_URL: set while DOCUMENT_CHECKING=disabled/);
+    // the rehearsal must say it: unset is SETTING_REQUIRED there too
+    expect(codesOf(without(rehearsalCorner(), 'DOCUMENT_CHECKING'))).toEqual(['SETTING_REQUIRED']);
   });
 });

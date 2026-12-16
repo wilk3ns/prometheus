@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { SelfhostError } from '../cli/errors.js';
-import { initSettings, parseSettings, Settings } from '../cli/settings.js';
+import {
+  initSettings,
+  missingExplicitSettings,
+  parseSettings,
+  REHEARSAL_EXPLICIT_SETTINGS,
+  Settings,
+} from '../cli/settings.js';
 
 const request = {
   mode: 'rehearsal' as const,
@@ -72,5 +78,81 @@ describe('[T8-P5c] the settings file holds no secret and round-trips', () => {
     expect(() =>
       new Settings().set('TURNSTILE_SITE_KEY', '0x4AAAA').set('STRIPE_PUBLISHABLE_KEY', 'pk_test_x'),
     ).not.toThrow();
+  });
+});
+
+describe('[R1 early read M-13, M-14] the explicit settings: init writes them, and a deployment from before them is upgraded, not stranded', () => {
+  const NAMES = [
+    'PRICING_CATALOG',
+    'AZ_VAT_REGIME',
+    'ACTIVE_SEASON',
+    'CAMPAIGNS_ENABLED',
+    'DOCUMENT_CHECKING',
+  ];
+
+  it('a rehearsal states the choices the first versions applied silently (so the founder sees no change), and says documents are off', () => {
+    const settings = initSettings(undefined, request);
+    expect(NAMES.map((name) => settings.get(name))).toEqual([
+      'BETA_PRE_VAT',
+      'PRE_STS_BETA',
+      '2027-FALL',
+      'true',
+      'disabled',
+    ]);
+    expect(Object.keys(REHEARSAL_EXPLICIT_SETTINGS)).toEqual(NAMES);
+    expect(missingExplicitSettings(settings)).toEqual([]);
+  });
+
+  it('a live deployment gets the names with EMPTY values (a decision for the operator), never a default', () => {
+    const live = initSettings(undefined, {
+      ...request,
+      mode: 'live',
+      edgeMode: 'acme',
+      domain: 'prometheusedu.com',
+    });
+    for (const name of NAMES) {
+      expect(live.has(name), name).toBe(true);
+      expect(live.get(name), name).toBe('');
+    }
+  });
+
+  it("upgrade: a settings file written at fb4873d lacks them; init adds exactly those and keeps every other value, including the founder's own", () => {
+    const before = new Settings([
+      ['SELFHOST_MODE', 'rehearsal'],
+      ['PUBLIC_BASE_DOMAIN', 'prometheusedu.localhost'],
+      ['EDGE_MODE', 'localhost'],
+      ['EDGE_HTTPS_PORT', '443'],
+      ['EDGE_HTTP_PORT', '80'],
+      ['PUBLIC_PORT_SUFFIX', ''],
+      ['MAILPIT_PORT', '8825'],
+      ['BREAKER_UAH_PER_EUR', '45'],
+      ['PROMETHEUS_CORE_IMAGE', 'prometheus-selfhost/core@sha256:abc'],
+    ]);
+    expect(missingExplicitSettings(before)).toEqual(NAMES);
+    const after = initSettings(before, request);
+    expect(missingExplicitSettings(after)).toEqual([]);
+    expect(after.equals(before)).toBe(false);
+    expect(after.get('PROMETHEUS_CORE_IMAGE')).toBe('prometheus-selfhost/core@sha256:abc');
+    // and it is stable: a second run changes nothing
+    expect(initSettings(after, request).equals(after)).toBe(true);
+  });
+
+  it("a value the operator already chose is never overwritten, not even with the rehearsal's choice", () => {
+    const chosen = initSettings(undefined, request)
+      .set('PRICING_CATALOG', 'OPTION_C_VAT_INCLUSIVE')
+      .set('CAMPAIGNS_ENABLED', 'false');
+    const again = initSettings(chosen, request);
+    expect(again.get('PRICING_CATALOG')).toBe('OPTION_C_VAT_INCLUSIVE');
+    expect(again.get('CAMPAIGNS_ENABLED')).toBe('false');
+  });
+
+  it('an empty value is a decision still to be made, not a missing line (up lists it as missing instead of sending the founder to init)', () => {
+    const live = initSettings(undefined, {
+      ...request,
+      mode: 'live',
+      edgeMode: 'acme',
+      domain: 'prometheusedu.com',
+    });
+    expect(missingExplicitSettings(live)).toEqual([]);
   });
 });

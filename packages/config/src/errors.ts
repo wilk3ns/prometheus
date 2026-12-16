@@ -29,7 +29,10 @@ export type RefusalCode =
   | 'MAIL_REQUIRED_FOR_PAYMENTS'
   | 'SIGN_IN_UNAVAILABLE'
   | 'CLIENT_IP_HEADER_REQUIRED'
-  | 'CLIENT_IP_HEADER_INVALID';
+  | 'CLIENT_IP_HEADER_INVALID'
+  | 'SETTING_REQUIRED'
+  | 'DOCUMENT_CHECKING_DISABLED_FORBIDDEN'
+  | 'DOCUMENT_CHECKING_UNCOMPOSED';
 
 export class ConfigError extends Error {
   override readonly name = 'ConfigError';

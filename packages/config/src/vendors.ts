@@ -136,34 +136,90 @@ const RESERVED_SUFFIXES = [
   'invalid',
 ];
 
+/** An IPv4 address (four octets) that is not a public unicast address: unspecified, private, loopback, shared (CGNAT), link-local, multicast, reserved or broadcast. */
+function nonPublicIpv4([a = 0, b = 0]: readonly number[]): boolean {
+  return (
+    a === 0 ||
+    a === 10 ||
+    a === 127 ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    a >= 224
+  );
+}
+
+/** The eight 16-bit groups of an IPv6 literal (a dotted-quad tail is read as two groups), or `undefined` when it is not well formed. */
+function ipv6Groups(literal: string): number[] | undefined {
+  let text = literal;
+  const dotted = /(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(text);
+  if (dotted !== null) {
+    const [a = 0, b = 0, c = 0, d = 0] = dotted.slice(1).map(Number);
+    text = `${text.slice(0, dotted.index)}${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
+  }
+  const halves = text.split('::');
+  if (halves.length > 2) return undefined;
+  const head = halves[0] === '' || halves[0] === undefined ? [] : halves[0].split(':');
+  const tail = halves[1] === '' || halves[1] === undefined ? [] : halves[1].split(':');
+  const fill = halves.length === 2 ? 8 - head.length - tail.length : 0;
+  if (fill < 0 || (halves.length === 1 && head.length !== 8)) return undefined;
+  const groups = [...head, ...Array<string>(fill).fill('0'), ...tail].map((g) => Number.parseInt(g, 16));
+  return groups.length === 8 && groups.every((g) => Number.isInteger(g) && g >= 0 && g <= 0xffff)
+    ? groups
+    : undefined;
+}
+
+/** The IPv4 address an IPv6 literal carries inside it (mapped `::ffff:a.b.c.d`, compatible `::a.b.c.d`, NAT64 `64:ff9b::a.b.c.d`, 6to4 `2002:aabb:ccdd::`), as four octets. */
+function embeddedIpv4(g: readonly number[]): number[] | undefined {
+  const octets = (hi: number, lo: number): number[] => [hi >> 8, hi & 255, lo >> 8, lo & 255];
+  const zeros = (from: number, to: number): boolean => g.slice(from, to).every((x) => x === 0);
+  if (zeros(0, 5) && (g[5] === 0xffff || g[5] === 0)) return octets(g[6] ?? 0, g[7] ?? 0);
+  if (g[0] === 0x64 && g[1] === 0xff9b && zeros(2, 6)) return octets(g[6] ?? 0, g[7] ?? 0);
+  if (g[0] === 0x2002) return octets(g[1] ?? 0, g[2] ?? 0);
+  return undefined;
+}
+
+/** A loopback, private, link-local, unspecified, multicast or otherwise non-public address literal, including an IPv6 literal that carries one of them (R1 early read M-15). */
 function privateAddressLiteral(host: string): boolean {
   const h = host.replace(/^\[|\]$/g, '').toLowerCase();
-  if (isIP(h) === 4) {
-    const [a = 0, b = 0] = h.split('.').map(Number);
+  if (isIP(h) === 4) return nonPublicIpv4(h.split('.').map(Number));
+  if (isIP(h) === 6) {
+    // a zone id (`fe80::1%eth0`) only exists for a local interface
+    if (h.includes('%')) return true;
+    const groups = ipv6Groups(h);
+    if (groups === undefined) return true;
+    const embedded = embeddedIpv4(groups);
+    if (embedded !== undefined && nonPublicIpv4(embedded)) return true;
+    const first = groups[0] ?? 0;
     return (
-      a === 0 ||
-      a === 10 ||
-      a === 127 ||
-      (a === 100 && b >= 64 && b <= 127) ||
-      (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168)
+      groups.every((x) => x === 0) ||
+      (groups.slice(0, 7).every((x) => x === 0) && groups[7] === 1) ||
+      (first & 0xfe00) === 0xfc00 ||
+      (first & 0xffc0) === 0xfe80 ||
+      (first & 0xff00) === 0xff00
     );
   }
-  if (isIP(h) === 6) return h === '::' || h === '::1' || /^f[cd]/.test(h) || /^fe[89ab]/.test(h);
   return false;
 }
 
+/** A label that a numeric parser (inet_aton and friends) reads as a number: decimal, octal or `0x` hexadecimal digits only. */
+const NUMERIC_LABEL = /^(?:0x[0-9a-f]*|\d+)$/i;
+
 /**
  * A1 H-3: outside rehearsal the mail relay must be a public FQDN, so a live stack can never "deliver" to a sink on its own machine: no single label (`mailpit`),
- * no loopback or private address literal, no `*.localhost` and no reserved suffix (`.local`, `.internal`, ...).
+ * no loopback, private or link-local address literal in any spelling, no `*.localhost` and no reserved suffix (`.local`, `.internal`, ...).
+ * R1 early read M-15: a name whose LAST label is numeric (`127.1`, `0177.0.0.1`, `2130706433`, `0x7f.1`) is never a public FQDN, because a resolver that accepts the old inet_aton spellings reads it as an address;
+ * only a canonical dotted-quad or an IPv6 literal is judged as an address.
  */
 export function isPublicMailHost(host: string): boolean {
   const h = host.trim().toLowerCase().replace(/\.$/, '');
-  if (privateAddressLiteral(h)) return false;
-  if (isIP(h.replace(/^\[|\]$/g, '')) !== 0) return true;
+  const bare = h.replace(/^\[|\]$/g, '');
+  if (isIP(bare) !== 0) return !privateAddressLiteral(bare);
   const labels = h.split('.');
-  return labels.length >= 2 && !RESERVED_SUFFIXES.includes(labels.at(-1) ?? '');
+  const last = labels.at(-1) ?? '';
+  if (NUMERIC_LABEL.test(last)) return false;
+  return labels.length >= 2 && !RESERVED_SUFFIXES.includes(last);
 }
 
 const MAIL_SMTP_KEYS = ['SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_CA_PATH'] as const;

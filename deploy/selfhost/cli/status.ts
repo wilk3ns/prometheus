@@ -25,6 +25,12 @@ export async function runStatus(ctx: StatusContext): Promise<ExitStatus> {
     `Mode         ${state.mode}${state.mode === 'rehearsal' ? ' (practice run on this computer: no vendor, no real money, no real email)' : ''}`,
   );
   say(`Domain       ${state.domain} (edge: ${state.edgeMode})`);
+  // R1 early read M-13: the state of the document pipeline is a named fact, never a silent absence
+  say(
+    settings.get('DOCUMENT_CHECKING') === 'enabled'
+      ? 'Documents    checking is on (a sandbox is configured)'
+      : `Documents    checking is ${settings.get('DOCUMENT_CHECKING') === 'disabled' ? 'OFF (a rehearsal setting: uploads answer 503 until the document sandbox arrives with P6)' : 'NOT DECIDED (run pnpm selfhost:init, then set DOCUMENT_CHECKING)'}`,
+  );
   say(`Set up       ${state.completedAt ?? state.createdAt} (generation ${state.generation})`);
 
   const head = composeHead(ctx.project, state.mode, ctx.paths.settings);

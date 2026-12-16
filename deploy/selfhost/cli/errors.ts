@@ -27,6 +27,7 @@ export type SelfhostErrorCode =
   | 'DEPLOYMENT_FACTS_MISMATCH'
   | 'COMPOSE_RULES_VIOLATED'
   | 'LIVE_SETTINGS_MISSING'
+  | 'SETTINGS_OUTDATED'
   | 'IMAGE_DIGEST_CHANGED'
   | 'IMAGE_MISSING_LOCALLY'
   | 'IMAGE_BUILD_FAILED'
@@ -52,6 +53,7 @@ const STATUS: Readonly<Record<SelfhostErrorCode, ExitStatus>> = {
   DEPLOYMENT_FACTS_MISMATCH: EXIT.precondition,
   COMPOSE_RULES_VIOLATED: EXIT.precondition,
   LIVE_SETTINGS_MISSING: EXIT.precondition,
+  SETTINGS_OUTDATED: EXIT.precondition,
   IMAGE_DIGEST_CHANGED: EXIT.precondition,
   IMAGE_MISSING_LOCALLY: EXIT.precondition,
   IMAGE_BUILD_FAILED: EXIT.precondition,
