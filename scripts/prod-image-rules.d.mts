@@ -19,5 +19,8 @@ export declare function checkContent(entry: {
 export declare function checkConfig(input: {
   config: { User?: string; Env?: string[]; Labels?: Record<string, string> | null };
   pinnedBase: string;
+  role?: string;
+  pinnedCaddy?: string;
 }): ImageViolation[];
 export declare function needsContent(path: string): boolean;
+export declare const CADDY_DIGEST_LABEL: string;
