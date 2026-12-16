@@ -2,7 +2,7 @@ import { createApiClient } from '@prometheus/api-client';
 import { createTelemetry, type Telemetry } from '@prometheus/telemetry-core';
 import type { UiLocale } from '@prometheus/ui-tokens/primitives';
 import { render } from 'preact';
-import { localePath } from '../routing';
+import { sitePath } from './site';
 import { payApi } from './api';
 import type { PayCapability } from './capability';
 import { PayApp } from './PayApp';
@@ -72,7 +72,7 @@ export function boot(capability: PayCapability): void {
       token={token}
       payments={loadPayments}
       initialLocale={locale}
-      legalHref={(l, page) => new URL(localePath(l, page), SITE).href}
+      legalHref={(l, page) => new URL(sitePath(l, page), SITE).href}
       onLocale={(next) => {
         locale = next;
         document.documentElement.lang = next;

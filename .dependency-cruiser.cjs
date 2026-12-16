@@ -8,15 +8,6 @@
  *   apps/core never imports apps/wiki-curator (the single Wiki writer) and vice versa (ENG-T2 Gate 1).
  * Vendor SDKs are confined to the single adapter file that wraps them.
  */
-/**
- * The five edges from pay/ into the public site that exist today (reported, not blessed: ENG-T8 M-A item 1). `config` (SUPPORT_EMAIL) and
- * `routing` (localePath) are site-wide modules; the three mockup modules carry the vault-parity pay text and the wordmark path, whose
- * parity tests and the Astro pay page import them by path. Each goes when its owner moves it into pay/ or into a shared package; the
- * list may only shrink.
- */
-const PAY_ISLAND_KNOWN_EXCEPTIONS =
-  '^apps/web-public/src/(config|routing)[.]ts$|^apps/web-public/src/mockup/(pay-copy|pay-founder-copy|wordmark)[.]ts$';
-
 const VENDOR_OWNERS = [
   {
     sdk: 'undici',
@@ -472,12 +463,12 @@ module.exports = {
     {
       name: 'pay-island-allowlist',
       comment:
-        'pay. (apps/web-public/src/pay/**) imports nothing from the rest of web-public/src except PAY_ISLAND_KNOWN_EXCEPTIONS: a new edge pulls site code into the 110 KB gz shell',
+        'pay. (apps/web-public/src/pay/**) imports nothing from the rest of web-public/src (ENG-T8 M-A item 1): any such edge pulls site code into the 110 KB gz shell',
       severity: 'error',
       from: { path: '^apps/web-public/src/pay/' },
       to: {
         path: '^apps/web-public/src/',
-        pathNot: ['^apps/web-public/src/pay/', PAY_ISLAND_KNOWN_EXCEPTIONS],
+        pathNot: '^apps/web-public/src/pay/',
       },
     },
     {

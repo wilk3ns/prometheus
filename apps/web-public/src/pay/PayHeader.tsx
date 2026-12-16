@@ -1,7 +1,7 @@
 import type { ComponentChildren } from 'preact';
 import type { UiLocale } from '@prometheus/ui-tokens/primitives';
-import { MOCKUP_PAY } from '../mockup/pay-copy';
-import { WORDMARK_PATH } from '../mockup/wordmark';
+import { MOCKUP_PAY } from './pay-copy';
+import { WORDMARK_PATH } from './site';
 import { PAY_UI } from './copy';
 
 /**

@@ -11,13 +11,13 @@ import '@prometheus/ui-tokens/fonts';
 import '../../mockup/pay.css';
 import { FONT_PRELOADS } from '@prometheus/ui-tokens/font-preloads';
 import favicon from '@prometheus/ui-tokens/logos/prometheus-favicon.svg?url';
-import { MOCKUP_PAY } from '../../mockup/pay-copy';
+import { MOCKUP_PAY } from '../../pay/pay-copy';
 import { PayHeader } from '../../pay/PayHeader';
 import { PAY_UI } from '../../pay/copy';
-import { localePath } from '../../routing';
+import { sitePath } from '../../pay/site';
 
 // az is the default market (ux/01 §2.2 Block 1); the app switches html[lang] to the order's language after resolve
-const home = new URL(localePath('az', 'home'), Astro.site).href;
+const home = new URL(sitePath('az', 'home'), Astro.site).href;
 ---
 
 <!doctype html>

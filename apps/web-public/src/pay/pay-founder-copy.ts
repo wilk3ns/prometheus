@@ -4,7 +4,7 @@ import { MOCKUP_PAY, type MockupPayText } from './pay-copy';
 /**
  * Founder decision 2026-12-15 "Telegram only (no WhatsApp anywhere)": the pay. slots that named the mockup's WhatsApp Parent Concierge
  * now point parents to the support email (no parent Telegram contact exists yet; none is invented). The design is untouched: same slots,
- * comparable length. mockup/pay-copy.ts stays the mockup's text byte for byte (its vault parity test still holds); `PAY_TEXT` lays these
+ * comparable length. pay/pay-copy.ts stays the mockup's text byte for byte (its vault parity test still holds); `PAY_TEXT` lays these
  * lines over it, and every pay. component reads `PAY_TEXT`. Studio drafts in en/az/ru, FLAGGED for marketing and native review.
  * test/content.test.ts pins that no rendered pay. or landing string names WhatsApp in any locale.
  */

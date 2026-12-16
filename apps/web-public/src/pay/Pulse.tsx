@@ -10,8 +10,8 @@ import {
 } from '@prometheus/feedback-whisper/pulse-core';
 import type { UiLocale } from '@prometheus/ui-tokens/primitives';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { SUPPORT_EMAIL } from '../config';
-import { PAY_TEXT } from '../mockup/pay-founder-copy';
+import { SUPPORT_EMAIL } from './site';
+import { PAY_TEXT } from './pay-founder-copy';
 
 /**
  * The Parent Post-Checkout Pulse (docs/11 §2.1 S3), ported from vault mockup/pay.html + pay.js @ 48798e0 (`.parent-pulse-card`, layer 1
