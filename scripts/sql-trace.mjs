@@ -1,6 +1,6 @@
 // Structural commerceTx guard (ENG-T8 ADR-S-T8-14): lock order, no vendor call under L0, statement budget / no N+1, hand-reviewed baselines.
 //   node scripts/sql-trace.mjs check [--runs N]   runs the guard IT N times (default 1) against apps/core/test/sql-trace/*.json; any red run fails
-//   node scripts/sql-trace.mjs update             rewrites the baselines from one run; review `git diff apps/core/test/sql-trace` by hand
+//   node scripts/sql-trace.mjs update             rewrites the baselines from one run (refused when CI is set); review `git diff apps/core/test/sql-trace` by hand and name every change
 import { spawnSync } from 'node:child_process';
 import { REPO_ROOT } from './env.mjs';
 
@@ -23,6 +23,12 @@ function vitest(project, files, env = {}) {
 
 const [mode, ...rest] = process.argv.slice(2);
 if (mode === 'update') {
+  if ((process.env.CI ?? '') !== '' && process.env.CI !== 'false' && process.env.CI !== '0') {
+    console.error(
+      'sql-trace update is refused in CI: baselines are rewritten locally and every diff is reviewed by hand',
+    );
+    process.exit(2);
+  }
   process.exit(vitest('it', GUARD, { UPDATE_TRACE_BASELINES: '1' }) ?? 1);
 } else if (mode === 'check') {
   const i = rest.indexOf('--runs');

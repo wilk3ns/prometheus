@@ -394,7 +394,27 @@ export function baselineViolations(expected: Baseline, actual: Baseline): string
 
 const baselinePath = (scenario: string): string => join(BASELINE_DIR, `${scenario}.json`);
 
-export const updatingBaselines = (): boolean => process.env['UPDATE_TRACE_BASELINES'] === '1';
+/** Baselines are rewritten by a person who then reads the diff: never in CI, where nobody reads it (reviewer R3 M-1). */
+export class BaselineUpdateInCiError extends Error {
+  override readonly name = 'BaselineUpdateInCiError';
+  constructor() {
+    super(
+      'UPDATE_TRACE_BASELINES=1 is refused in CI: baselines are rewritten locally and every diff is reviewed by hand',
+    );
+  }
+}
+
+export const inCi = (env: Readonly<Record<string, string | undefined>>): boolean => {
+  const ci = env['CI'] ?? '';
+  const flagged = ci !== '' && ci !== 'false' && ci !== '0';
+  return flagged || (env['GITHUB_ACTIONS'] ?? '') !== '';
+};
+
+export function updatingBaselines(env: Readonly<Record<string, string | undefined>> = process.env): boolean {
+  if (env['UPDATE_TRACE_BASELINES'] !== '1') return false;
+  if (inCi(env)) throw new BaselineUpdateInCiError();
+  return true;
+}
 
 export function readBaseline(scenario: string): Baseline | undefined {
   const path = baselinePath(scenario);
