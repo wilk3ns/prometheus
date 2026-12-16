@@ -1,0 +1,33 @@
+{
+  "name": "@prometheus/edge-render",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "The edge matrix and the Caddyfile renderer (ADR-S-T7-09/-10/-15, ADR-S-T8-07): data in, text out, no dependency.",
+  "files": [
+    "*.mjs",
+    "*.d.mts"
+  ],
+  "exports": {
+    "./matrix.mjs": {
+      "types": "./matrix.d.mts",
+      "default": "./matrix.mjs"
+    },
+    "./render-caddyfile.mjs": {
+      "types": "./render-caddyfile.d.mts",
+      "default": "./render-caddyfile.mjs"
+    },
+    "./trust.mjs": {
+      "types": "./trust.d.mts",
+      "default": "./trust.mjs"
+    },
+    "./errors.mjs": {
+      "types": "./errors.d.mts",
+      "default": "./errors.mjs"
+    },
+    "./prod-options.mjs": {
+      "types": "./prod-options.d.mts",
+      "default": "./prod-options.mjs"
+    }
+  }
+}

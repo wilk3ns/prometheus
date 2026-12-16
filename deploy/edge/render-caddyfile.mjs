@@ -4,26 +4,31 @@ import {
   COUNTRY_HEADER,
   ENTRY,
   LOG_REDACT,
+  LOG_REDACT_PROD,
+  LOG_DELETED_HEADERS,
   MATRIX,
+  PRIVATE_PATHS,
   RUNTIME_CONFIG,
   ORIGIN_KEYS,
   commonHeaders,
   cspFor,
   permissionsPolicyFor,
   hostOf,
+  hostOfDomain,
   readInlineHashes,
 } from './matrix.mjs';
+import { LISTEN, resolveProdOptions } from './prod-options.mjs';
+import { clientHeaderLines, globalOptions, proxyLines, tlsLines } from './render-edge-security.mjs';
+import { extraHostBlocks, vendorModeHeaders } from './render-extra-hosts.mjs';
+import { indent, patterns, quote } from './caddy-text.mjs';
 
-const T = '\t';
-const indent = (/** @type {string[]} */ lines, depth = 1) =>
-  lines.map((line) => (line === '' ? '' : T.repeat(depth) + line));
-const quote = (/** @type {string} */ value) => `"${value.replaceAll('\\', '\\\\').replaceAll('"', '\\"')}"`;
-
-/** `prefix: p` forwards `p` and `p/*` (segment bounded); `exact: p` only `p`. */
-const patterns = (/** @type {{ exact?: string[], prefix?: string[] }} */ rule) => [
-  ...(rule.exact ?? []),
-  ...(rule.prefix ?? []).flatMap((p) => [p, `${p}/*`]),
-];
+/**
+ * @typedef {ReturnType<typeof resolveProdOptions>} Prod
+ * @typedef {{
+ *   profile: import('./matrix.mjs').Profile, prod: Prod | undefined,
+ *   opts: { hashes: { 'script-src': string[], 'style-src': string[] }, blobOrigin?: string, voiceRegion?: string, runtimeConfigRoot?: string, vendors?: import('./matrix.mjs').Vendors },
+ * }} Ctx
+ */
 
 const upstreamAddress = (/** @type {'core' | 'ops-api' | 'ssr'} */ name) =>
   ({
@@ -33,18 +38,11 @@ const upstreamAddress = (/** @type {'core' | 'ops-api' | 'ssr'} */ name) =>
   })[name];
 
 /**
- * The country header of a profile: the local profile reads `X-Edge-Country`; prod needs the T8 edge's geo header name (`countryHeader`), because a default would let a client choose its own country.
- * @param {import('./matrix.mjs').Profile} profile @param {{ countryHeader?: string }} options
+ * The access log of every site: tokens, cookies, credentials and referers are removed BEFORE a byte is written (MED-1, ADR-S-T7-03).
+ * Local: `X-Edge-Country`; production: the whole query string of every request, the vendor signatures, and every country header (the visitor's country is derived by the edge for ONE redirect and is never written down, ADR-S-T7-22).
+ * @param {{ redact: { pattern: string, replacement: string }, requestHeaders: string[], responseHeaders: string[] }} log
  */
-function countryHeaderOf(profile, options) {
-  if (profile === 'local') return COUNTRY_HEADER.local;
-  if (options.countryHeader === undefined || !/^[A-Za-z][A-Za-z0-9-]{1,63}$/.test(options.countryHeader))
-    throw new Error("profile 'prod' needs countryHeader (the T8 edge's geo header) for the localized entry");
-  return options.countryHeader;
-}
-
-/** The access log of every site: tokens, cookies, credentials and referers are removed BEFORE a byte is written (MED-1, ADR-S-T7-03). */
-function logSnippet(/** @type {string} */ countryHeader) {
+function logSnippet(log) {
   return [
     '(redacted_log) {',
     ...indent([
@@ -56,13 +54,9 @@ function logSnippet(/** @type {string} */ countryHeader) {
           'wrap json',
           'fields {',
           ...indent([
-            `request>uri regexp ${quote(LOG_REDACT.pattern)} ${quote(LOG_REDACT.replacement)}`,
-            'request>headers>Referer delete',
-            // the visitor's country is derived by the edge for ONE redirect and is never written down (ADR-S-T7-22)
-            `request>headers>${countryHeader} delete`,
-            'request>headers>Cookie delete',
-            'request>headers>Authorization delete',
-            'resp_headers>Set-Cookie delete',
+            `request>uri regexp ${quote(log.redact.pattern)} ${quote(log.redact.replacement)}`,
+            ...log.requestHeaders.map((name) => `request>headers>${name} delete`),
+            ...log.responseHeaders.map((name) => `resp_headers>${name} delete`),
           ]),
           '}',
         ]),
@@ -73,6 +67,26 @@ function logSnippet(/** @type {string} */ countryHeader) {
     '}',
   ];
 }
+
+const LOCAL_LOG = {
+  redact: LOG_REDACT,
+  // the visitor's country is derived by the edge for ONE redirect and is never written down (ADR-S-T7-22)
+  requestHeaders: ['Referer', COUNTRY_HEADER.local, 'Cookie', 'Authorization'],
+  responseHeaders: ['Set-Cookie'],
+};
+
+/** @param {Prod} prod */
+const prodLog = (prod) => ({
+  redact: LOG_REDACT_PROD,
+  requestHeaders: [
+    ...LOG_DELETED_HEADERS,
+    // the visitor's country, as Cloudflare sent it and as the edge wrote it, is never logged
+    'Cf-Ipcountry',
+    'Cf-Connecting-Ip',
+    prod.headers.country,
+  ],
+  responseHeaders: ['Set-Cookie'],
+});
 
 /** Plumbing the browser guard (tests/e2e-web/support/client-state.ts) needs on a real origin. Local profile only: no prod origin serves it. */
 const guardHandlers = () => [
@@ -89,7 +103,12 @@ const guardHandlers = () => [
 ];
 
 // Cache-Control of proxied responses is the upstream's (the core sets `no-store` on every API response, route-table.ts); the edge only owns static ones
-function proxy(/** @type {'core' | 'ops-api' | 'ssr'} */ upstream, /** @type {boolean} */ stripReferer) {
+function proxy(
+  /** @type {Ctx} */ ctx,
+  /** @type {'core' | 'ops-api' | 'ssr'} */ upstream,
+  /** @type {boolean} */ stripReferer,
+) {
+  if (ctx.prod !== undefined) return proxyLines(ctx.prod, upstream, { stripReferer });
   if (!stripReferer) return [`reverse_proxy ${upstreamAddress(upstream)}`];
   return [
     `reverse_proxy ${upstreamAddress(upstream)} {`,
@@ -153,19 +172,23 @@ function entryHandler(profile, countryHeader) {
   ];
 }
 
-/** @param {import('./matrix.mjs').OriginKey} key @param {import('./matrix.mjs').Profile} profile */
-function siteBlock(key, profile, opts) {
+/** @param {import('./matrix.mjs').OriginKey} key @param {Ctx} ctx */
+function siteBlock(key, ctx) {
+  const { profile, prod, opts } = ctx;
   const origin = MATRIX[key];
-  const scheme = profile === 'local' ? 'http' : 'https';
+  const root = prod?.roots[key] ?? origin.root;
   const stripReferer = origin.referrerPolicy === 'no-referrer';
+  const countryHeader = prod === undefined ? COUNTRY_HEADER.local : prod.headers.country;
   const headers = {
     'Content-Security-Policy': cspFor(key, profile, opts),
     'Referrer-Policy': origin.referrerPolicy,
-    'Permissions-Policy': permissionsPolicyFor(key, profile),
-    ...commonHeaders(profile),
+    'Permissions-Policy': permissionsPolicyFor(key, profile, opts),
+    ...commonHeaders(profile, { hsts: prod === undefined ? undefined : prod.mode !== 'localhost' }),
     ...(origin.robots ? {} : { 'X-Robots-Tag': 'noindex, nofollow' }),
+    ...(prod === undefined ? {} : vendorModeHeaders(prod)),
   };
   const body = [
+    ...(prod === undefined ? [] : [...tlsLines(prod), '']),
     'import redacted_log',
     '',
     // `>` defers the header to the moment the response is written, so an upstream (or a file handler) can never replace one of these
@@ -173,16 +196,22 @@ function siteBlock(key, profile, opts) {
     ...indent(Object.entries(headers).map(([name, value]) => `>${name} ${quote(value)}`)),
     '}',
     '',
+    // production: nothing a client sent about itself is believed, and the edge writes the two headers the core reads (clientHeaderLines)
+    ...(prod === undefined ? [] : [...clientHeaderLines(prod, { setClientIp: true }), '']),
     // an allow-list is only as good as its path normalisation: dot segments and encoded dots/separators/NUL in the PATH (not the query) are refused outright
     "@unsafe expression `{http.request.uri}.matches('(?i)^[^?]*(/[.][.]?(/|$|[?])|%2e|%2f|%5c|%00)')`",
     'handle @unsafe {',
     ...indent(['respond "bad request" 400']),
     '}',
-    ...(profile === 'local' ? guardHandlers() : []),
-    // prod: a client never chooses its own country; the geo header of the T8 edge is the only one read (when that header IS X-Edge-Country the edge in front overwrites it)
-    ...(profile === 'prod' && opts.countryHeader !== COUNTRY_HEADER.local
-      ? [`request_header -${COUNTRY_HEADER.local}`]
-      : []),
+    // production: liveness, readiness and the dev routes are the orchestrator's, never a client's
+    ...(prod === undefined
+      ? guardHandlers()
+      : [
+          `@private path ${PRIVATE_PATHS.join(' ')}`,
+          'handle @private {',
+          ...indent(['respond "not found" 404']),
+          '}',
+        ]),
   ];
 
   for (const [index, rule] of origin.api.entries()) {
@@ -196,7 +225,7 @@ function siteBlock(key, profile, opts) {
       ]),
       '}',
       `handle ${name} {`,
-      ...indent(proxy(rule.upstream, stripReferer)),
+      ...indent(proxy(ctx, rule.upstream, stripReferer)),
       '}',
     );
   }
@@ -214,7 +243,7 @@ function siteBlock(key, profile, opts) {
   body.push(
     `handle ${RUNTIME_CONFIG.path} {`,
     ...indent([
-      `root * ${opts.runtimeConfigRoot ?? origin.root}`,
+      `root * ${prod?.runtimeConfigRoot ?? opts.runtimeConfigRoot ?? root}`,
       `header Cache-Control ${quote(RUNTIME_CONFIG.cacheControl)}`,
       'file_server {',
       ...indent(['hide .*']),
@@ -223,7 +252,7 @@ function siteBlock(key, profile, opts) {
     '}',
   );
 
-  if (origin.entry !== undefined) body.push(...entryHandler(profile, opts.countryHeader));
+  if (origin.entry !== undefined) body.push(...entryHandler(profile, countryHeader));
 
   if (origin.ssr !== undefined) {
     const name = `@ssr_${key}`;
@@ -232,13 +261,13 @@ function siteBlock(key, profile, opts) {
       ...indent([`path ${patterns({ prefix: origin.ssr.prefix }).join(' ')}`]),
       '}',
       `handle ${name} {`,
-      ...indent(proxy('ssr', stripReferer)),
+      ...indent(proxy(ctx, 'ssr', stripReferer)),
       '}',
     );
   }
 
   const files = (/** @type {string[]} */ extra = []) => [
-    `root * ${origin.root}`,
+    `root * ${root}`,
     ...extra,
     'file_server {',
     ...indent(['hide .*']),
@@ -288,21 +317,36 @@ function siteBlock(key, profile, opts) {
     ]),
     '}',
   );
-  return [`${scheme}://${hostOf(key, profile)} {`, ...indent(body), '}'];
+  const address =
+    prod === undefined
+      ? `http://${hostOf(key, profile)}`
+      : `https://${hostOfDomain(key, prod.domain)}:${String(LISTEN.https)}`;
+  return [`${address} {`, ...indent(body), '}'];
 }
 
 /**
- * @param {{ profile?: import('./matrix.mjs').Profile, blobOrigin?: string, voiceRegion?: string, countryHeader?: string, runtimeConfigRoot?: string, hashes?: { 'script-src': string[], 'style-src': string[] } }} [options]
+ * The local profile: plain http on `*.prometheusedu.localhost`, the host-run upstreams, the browser-guard plumbing. Its output is committed (`Caddyfile.local`) and drift-tested.
+ * The prod profile: the seven hosts of ADR-S-T8-07 over HTTPS, every input validated (`resolveProdOptions`).
+ * @param {{
+ *   profile?: import('./matrix.mjs').Profile, blobOrigin?: string, voiceRegion?: string, runtimeConfigRoot?: string,
+ *   hashes?: { 'script-src': string[], 'style-src': string[] },
+ * } & Partial<import('./prod-options.mjs').ProdInput> & { roots?: Record<import('./matrix.mjs').OriginKey, string> }} [options]
  * @returns {string} the whole Caddyfile
  */
 export function renderCaddyfile(options = {}) {
   const profile = options.profile ?? 'local';
-  const opts = {
-    hashes: options.hashes ?? readInlineHashes(),
-    ...(options.blobOrigin === undefined ? {} : { blobOrigin: options.blobOrigin }),
-    ...(options.voiceRegion === undefined ? {} : { voiceRegion: options.voiceRegion }),
-    ...(options.runtimeConfigRoot === undefined ? {} : { runtimeConfigRoot: options.runtimeConfigRoot }),
-    countryHeader: countryHeaderOf(profile, options),
+  const hashes = options.hashes ?? readInlineHashes();
+  if (profile === 'prod') return renderProd(options, hashes);
+  /** @type {Ctx} */
+  const ctx = {
+    profile,
+    prod: undefined,
+    opts: {
+      hashes,
+      ...(options.blobOrigin === undefined ? {} : { blobOrigin: options.blobOrigin }),
+      ...(options.voiceRegion === undefined ? {} : { voiceRegion: options.voiceRegion }),
+      ...(options.runtimeConfigRoot === undefined ? {} : { runtimeConfigRoot: options.runtimeConfigRoot }),
+    },
   };
   const out = [
     `# GENERATED by deploy/edge/render-caddyfile.mjs from deploy/edge/matrix.mjs (profile: ${profile}). Do not edit: \`pnpm edge:render\`.`,
@@ -310,24 +354,45 @@ export function renderCaddyfile(options = {}) {
     ...indent(['admin off', 'auto_https off', 'persist_config off']),
     '}',
     '',
-    ...logSnippet(opts.countryHeader),
-  ];
-  if (profile === 'local') {
-    out.push(
-      '',
-      '# anything that is not one of the four origins: the compose healthcheck answers, every other Host is a 404',
-      ':80 {',
-      ...indent([
-        'handle /__edge/healthz {',
-        ...indent(['respond "ok" 200']),
-        '}',
-        'handle {',
-        ...indent(['respond "unknown host" 404']),
-        '}',
-      ]),
+    ...logSnippet(LOCAL_LOG),
+    '',
+    '# anything that is not one of the four origins: the compose healthcheck answers, every other Host is a 404',
+    ':80 {',
+    ...indent([
+      'handle /__edge/healthz {',
+      ...indent(['respond "ok" 200']),
       '}',
-    );
-  }
-  for (const key of ORIGIN_KEYS) out.push('', ...siteBlock(key, profile, opts));
+      'handle {',
+      ...indent(['respond "unknown host" 404']),
+      '}',
+    ]),
+    '}',
+  ];
+  for (const key of ORIGIN_KEYS) out.push('', ...siteBlock(key, ctx));
+  return out.join('\n') + '\n';
+}
+
+/** @param {Parameters<typeof renderCaddyfile>[0] & object} options @param {{ 'script-src': string[], 'style-src': string[] }} hashes */
+function renderProd(options, hashes) {
+  const prod = resolveProdOptions(options);
+  /** @type {Ctx} */
+  const ctx = {
+    profile: 'prod',
+    prod,
+    opts: {
+      hashes,
+      blobOrigin: prod.blobOrigin,
+      vendors: prod.vendors,
+      ...(prod.voiceRegion === undefined ? {} : { voiceRegion: prod.voiceRegion }),
+    },
+  };
+  const out = [
+    `# GENERATED by deploy/edge/render-caddyfile.mjs from deploy/edge/matrix.mjs (profile: prod, mode: ${prod.mode}). Do not edit.`,
+    ...globalOptions(prod),
+    '',
+    ...logSnippet(prodLog(prod)),
+  ];
+  for (const key of ORIGIN_KEYS) out.push('', ...siteBlock(key, ctx));
+  out.push('', ...extraHostBlocks(prod));
   return out.join('\n') + '\n';
 }

@@ -301,6 +301,21 @@ importers:
         specifier: workspace:*
         version: link:../../packages/infra-ports
 
+  apps/edge:
+    dependencies:
+      '@prometheus/config':
+        specifier: workspace:*
+        version: link:../../packages/config
+      '@prometheus/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
+      '@prometheus/edge-render':
+        specifier: workspace:*
+        version: link:../../deploy/edge
+      '@prometheus/runtime-config':
+        specifier: workspace:*
+        version: link:../../packages/runtime-config
+
   apps/migrate:
     dependencies:
       '@dbos-inc/dbos-sdk':
@@ -550,6 +565,8 @@ importers:
       tsx:
         specifier: ^4.23.15
         version: 4.23.15
+
+  deploy/edge: {}
 
   packages/ai:
     dependencies:

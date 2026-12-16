@@ -32,6 +32,7 @@ const workspaceSources = {
       '@prometheus/infra-adapters/webauthn': src('./packages/infra-adapters/webauthn/index.ts'),
       '@prometheus/infra-adapters/sandbox': src('./packages/infra-adapters/sandbox/index.ts'),
       '@prometheus/copy': src('./packages/copy/src/index.ts'),
+      '@prometheus/runtime-config': src('./packages/runtime-config/src/index.ts'),
       '@prometheus/db/testing': src('./packages/db/test/testing.ts'),
       '@prometheus/db': src('./packages/db/src/index.ts'),
       '@prometheus/ai': src('./packages/ai/src/index.ts'),

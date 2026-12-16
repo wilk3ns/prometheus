@@ -1,0 +1,102 @@
+// The production edge's trust and transport directives (ADR-S-T8-07): the global options, the TLS of every site, what is believed about the client, and the verified TLS to every upstream.
+import { indent } from './caddy-text.mjs';
+import {
+  CF_CLIENT_IP_HEADER,
+  CF_COUNTRY_HEADER,
+  COUNTRY_VALUE,
+  STRIPPED_REQUEST_HEADERS,
+} from './matrix.mjs';
+import { LISTEN } from './prod-options.mjs';
+
+/** @typedef {ReturnType<import('./prod-options.mjs').resolveProdOptions>} Prod */
+
+/** @param {Prod} prod @returns {string[]} the global options block */
+export function globalOptions(prod) {
+  const servers =
+    prod.trustedProxies.length > 0
+      ? [
+          'servers {',
+          ...indent([
+            `trusted_proxies static ${prod.trustedProxies.join(' ')}`,
+            // with several hops in a header, the right-most address that is not itself trusted is the client
+            'trusted_proxies_strict',
+            `client_ip_headers ${CF_CLIENT_IP_HEADER}`,
+          ]),
+          '}',
+        ]
+      : [];
+  return [
+    '{',
+    ...indent([
+      // no admin endpoint at all: the configuration is the file, and nothing can reload or inspect it over a socket
+      'admin off',
+      prod.mode === 'acme' ? 'auto_https disable_redirects' : 'auto_https off',
+      'persist_config off',
+      `http_port ${String(LISTEN.http)}`,
+      `https_port ${String(LISTEN.https)}`,
+      'grace_period 10s',
+      ...(prod.acmeEmail === undefined ? [] : [`email ${prod.acmeEmail}`]),
+      ...servers,
+    ]),
+    '}',
+  ];
+}
+
+/** @param {Prod} prod @returns {string[]} the `tls` line of one HTTPS site (none for ACME: the certificate is the site's own, obtained by Caddy) */
+export const tlsLines = (prod) => (prod.tls === undefined ? [] : [`tls ${prod.tls.cert} ${prod.tls.key}`]);
+
+/**
+ * What a request may say about itself, and what the edge says instead. In this order, on every request of every host:
+ *  1. every header a client could use to pose as the edge, a proxy or a test is deleted (`x-prom-*`, `x-forwarded-*`, `cf-*`, the test-hook prefix, `forwarded`, ...);
+ *  2. `cloudflare` mode only: the country Cloudflare sent is copied to `x-prom-country` IF the socket peer is in the trusted ranges AND it is a country (an ISO pair or Tor's `T1`; `XX`
+ *     "unknown" and anything malformed is no header at all);
+ *  3. `x-prom-client-ip` is the client address Caddy derives: the socket peer, or `CF-Connecting-IP` when the peer is trusted;
+ *  4. the `cf-*` headers are deleted last, so no upstream ever sees one.
+ * @param {Prod} prod @param {{ setClientIp: boolean }} options
+ */
+export function clientHeaderLines(prod, { setClientIp }) {
+  const deleted = (/** @type {string} */ name) => `request_header -${name}`;
+  const cf = STRIPPED_REQUEST_HEADERS.filter((h) => h.startsWith('CF-'));
+  const other = STRIPPED_REQUEST_HEADERS.filter((h) => !h.startsWith('CF-'));
+  const country =
+    prod.mode === 'cloudflare'
+      ? [
+          '@cf_country {',
+          ...indent([
+            `remote_ip ${prod.trustedProxies.join(' ')}`,
+            `header_regexp cf_country ${CF_COUNTRY_HEADER} ${COUNTRY_VALUE}`,
+            `not header ${CF_COUNTRY_HEADER} XX`,
+          ]),
+          '}',
+          `request_header @cf_country ${prod.headers.country} "{http.request.header.${CF_COUNTRY_HEADER}}"`,
+        ]
+      : [];
+  return [
+    ...other.map(deleted),
+    ...country,
+    ...(setClientIp ? [`request_header ${prod.headers.clientIp} "{client_ip}"`] : []),
+    ...cf.map(deleted),
+  ];
+}
+
+/**
+ * `reverse_proxy` to one upstream over TLS, verified against the stack CA (the server name defaults to the upstream's host, which the certificate must carry). A certificate the stack CA did
+ * not issue, or issued for another name, is a handshake failure and therefore a 502; there is no `insecure_skip_verify` anywhere.
+ * @param {Prod} prod @param {'core' | 'ops-api' | 'ssr' | 'blob'} name @param {{ stripReferer?: boolean, hostPort?: boolean }} options
+ */
+export function proxyLines(prod, name, { stripReferer = false, hostPort = false } = {}) {
+  const target = prod.upstreams[name];
+  return [
+    `reverse_proxy ${target.url} {`,
+    ...indent([
+      // MED-1: a Referer that reaches the edge anyway stops here
+      ...(stripReferer ? ['header_up -Referer'] : []),
+      // the S3 signature covers the Host the browser used, port included (A1 M-6)
+      ...(hostPort ? ['header_up Host {http.request.hostport}'] : []),
+      'transport http {',
+      ...indent([`tls_trust_pool file ${prod.upstreamCa}`, 'dial_timeout 5s']),
+      '}',
+    ]),
+    '}',
+  ];
+}
