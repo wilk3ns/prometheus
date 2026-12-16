@@ -4,7 +4,11 @@ import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { dirname, join } from 'node:path';
 import { readFileSync } from 'node:fs';
-import { FileSecretsAdapter, SecretAccessError } from '@prometheus/infra-adapters/file-secrets';
+import {
+  openSecrets,
+  SecretAccessError,
+  SecretsLocationUnavailableError,
+} from '@prometheus/infra-adapters/file-secrets';
 import { SecretNotFoundError } from '@prometheus/infra-ports';
 import { loginAccepted, openSession } from '@prometheus/db';
 import { sessionOptions, type PgTarget } from './connection.js';
@@ -87,11 +91,13 @@ async function main(): Promise<void> {
   const vendorMode = env('VENDOR_MODE', 'live');
   if (vendorMode !== 'live' && vendorMode !== 'rehearsal')
     throw new MigrateRefusal('SECRET_FORMAT', "VENDOR_MODE must be 'live' or 'rehearsal'");
-  const secrets = new FileSecretsAdapter({
-    dir: env('SECRETS_DIR', '/run/prometheus/secrets'),
-    allowed: ['pg_admin_password', ...Object.values(LOGIN_SECRETS)],
-    mode: 'production',
-  });
+  const vaultUrl = process.env['AZURE_KEY_VAULT_URL'];
+  const secrets = openSecrets(
+    vaultUrl === undefined || vaultUrl === ''
+      ? { kind: 'dir', dir: env('SECRETS_DIR', '/run/prometheus/secrets') }
+      : { kind: 'key-vault', vaultUrl },
+    ['pg_admin_password', ...Object.values(LOGIN_SECRETS)],
+  );
   const adminUser = env('PG_ADMIN_USER', 'postgres');
   const adminPassword = await secrets.getSecret('pg_admin_password');
   const passwords = Object.fromEntries(
@@ -132,6 +138,7 @@ main().catch((error: unknown) => {
   if (
     error instanceof MigrateRefusal ||
     error instanceof SecretAccessError ||
+    error instanceof SecretsLocationUnavailableError ||
     error instanceof SecretNotFoundError
   ) {
     console.error(
@@ -141,7 +148,7 @@ main().catch((error: unknown) => {
         code:
           error instanceof MigrateRefusal
             ? error.code
-            : error instanceof SecretAccessError
+            : error instanceof SecretAccessError || error instanceof SecretsLocationUnavailableError
               ? error.code
               : 'SECRET_MISSING',
         message: error.message,

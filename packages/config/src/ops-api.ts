@@ -1,14 +1,16 @@
 import { z } from 'zod';
 import { checkValkeyTls, ValkeyCaEnvShape } from './cache.js';
 import { checkClientIpHeader, EdgeModeEnv } from './edge.js';
-import { HttpUrl, Port } from './env-types.js';
+import { AbsolutePath, HttpUrl, Port } from './env-types.js';
 import { ConfigError, Refusals } from './errors.js';
 import { removedKeyRefusals } from './removed-keys.js';
 import { InfraProfileEnv, isDevTestProfile, isProduction, type InfraProfile } from './profile.js';
 import { PublicBaseDomain, resolvePublicBaseDomain } from './public-base-domain.js';
 import { resolveOpsOrigin } from './public-origins.js';
 import { loadDeployment, type DeploymentFacts } from './rehearsal.js';
-import { loadOpsConfig, type OpsConfig } from './ops.js';
+import { loadOpsConfig, parseOpsDatabase, type OpsConfig } from './ops.js';
+import { PgEnvShape } from './pg.js';
+import { resolveSecretsLocation, type SecretsLocation } from './secrets-location.js';
 
 /**
  * Configuration of the ops-api process (`apps/core/src/ops-server.ts`, TC-19 F-04). Its own LOGIN (`ops_api_server`: inherits `app_core` and
@@ -21,6 +23,11 @@ const OpsApiEnv = z.object({
   OPS_API_HTTP_PORT: Port.min(1024).default(8788),
   VALKEY_URL: z.url({ protocol: /^rediss?$/ }),
   ...ValkeyCaEnvShape,
+  PG_SSLMODE: PgEnvShape.PG_SSLMODE,
+  PG_SSLROOTCERT: PgEnvShape.PG_SSLROOTCERT,
+  /** Where the secrets are: a directory (dev-test, self-hosted) or, on `azure`, a Key Vault (the Key Vault port arrives with P16; `openSecrets` refuses it by name). */
+  SECRETS_DIR: AbsolutePath.optional(),
+  AZURE_KEY_VAULT_URL: z.url({ protocol: /^https$/ }).optional(),
   PUBLIC_BASE_DOMAIN: PublicBaseDomain.optional(),
   /** Overrides the allowed origin (`https://ops.<domain>`); a local browser console on another port needs it. */
   OPS_ORIGIN: HttpUrl.optional(),
@@ -37,7 +44,7 @@ const OpsApiEnv = z.object({
 export interface OpsApiConfig {
   readonly infraProfile: InfraProfile;
   readonly postgres: OpsConfig['postgres'];
-  readonly secretsDir: string;
+  readonly secrets: SecretsLocation;
   readonly httpPort: number;
   readonly valkeyUrl: string;
   readonly valkeyCaPath?: string;
@@ -80,17 +87,31 @@ export function loadOpsApiConfig(env: Readonly<Record<string, string | undefined
     : undefined;
   const origin = resolveOpsOrigin(profile, e.OPS_ORIGIN, domain, deployment?.edgeMode);
   if (!origin.ok) refusals.addPlain(origin.issue);
+  const secrets = resolveSecretsLocation(
+    profile,
+    { SECRETS_DIR: e.SECRETS_DIR, AZURE_KEY_VAULT_URL: e.AZURE_KEY_VAULT_URL },
+    refusals,
+  );
   refusals.throwIfAny();
-  const ops = loadOpsConfig({ ...env, OPS_DATABASE_URL: e.OPS_API_SERVER_DATABASE_URL });
-  if (['ops_local', 'ops_admin', 'ops_api_login'].includes(ops.postgres.user))
+  const postgres = parseOpsDatabase({
+    variable: 'OPS_API_SERVER_DATABASE_URL',
+    url: e.OPS_API_SERVER_DATABASE_URL,
+    profile,
+    sslmode: e.PG_SSLMODE,
+    sslrootcert: e.PG_SSLROOTCERT,
+    passwordInUrl: !isProduction(profile),
+  });
+  if (['ops_local', 'ops_admin', 'ops_api_login'].includes(postgres.user))
     throw new ConfigError([
       'OPS_API_SERVER_DATABASE_URL: the ops-api connects as its own LOGIN (ops_api_server), never as an ops_admin member',
     ]);
+  if (secrets === undefined)
+    throw new ConfigError(['unreachable: a refusal is recorded whenever the secrets location is absent']);
   if (!origin.ok) throw new ConfigError(['unreachable: a refusal is recorded whenever the origin is absent']);
   return {
     infraProfile: profile,
-    postgres: ops.postgres,
-    secretsDir: ops.secretsDir,
+    postgres,
+    secrets,
     httpPort: e.OPS_API_HTTP_PORT,
     valkeyUrl: e.VALKEY_URL,
     ...(e.VALKEY_CA_PATH === undefined ? {} : { valkeyCaPath: e.VALKEY_CA_PATH }),

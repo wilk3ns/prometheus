@@ -205,7 +205,7 @@ describe('[ADR-S-T8-01][P4/P5 ruling c1] VALKEY_TLS_REQUIRED, VALKEY_PASSWORD_IN
   it('the ops-api refuses the same on both production profiles', () => {
     const opsApi = (profile: string, valkey: string): Env => ({
       INFRA_PROFILE: profile,
-      OPS_API_SERVER_DATABASE_URL: 'postgres://ops_api_server:pw@pg:5432/prometheus',
+      OPS_API_SERVER_DATABASE_URL: 'postgres://ops_api_server@pg:5432/prometheus',
       VALKEY_URL: valkey,
       VALKEY_CA_PATH: CA,
       EDGE_MODE: 'acme',
@@ -338,6 +338,73 @@ describe('[P5b-2 H-3] a live profile must be operable: MAIL_REQUIRED_FOR_PAYMENT
   });
 });
 
+describe('[P5b-2 M-4][GEO-AZURE s2] the ops-api database URL carries no password in production; the secrets location is one shape', () => {
+  const opsApi = (profile: string, over: Record<string, string | undefined> = {}) => ({
+    INFRA_PROFILE: profile,
+    OPS_API_SERVER_DATABASE_URL: 'postgres://ops_api_server@pg:5432/prometheus',
+    VALKEY_URL: 'rediss://valkey:6379',
+    VALKEY_CA_PATH: CA,
+    EDGE_MODE: 'acme',
+    PUBLIC_BASE_DOMAIN: 'prometheusedu.eu',
+    CLIENT_IP_HEADER: 'x-prom-client-ip',
+    SECRETS_DIR: abs('s'),
+    AZURE_KEY_VAULT_URL: 'https://kv.vault.azure.net',
+    PG_SSLROOTCERT: CA,
+    ...over,
+  });
+  const codesOfOps = (env: Record<string, string | undefined>): readonly RefusalCode[] => {
+    try {
+      loadOpsApiConfig(env);
+      return [];
+    } catch (error) {
+      if (!(error instanceof ConfigError)) throw error;
+      return error.codes;
+    }
+  };
+
+  it.each(['self-hosted', 'azure'] as const)(
+    '%s: a password in the URL is PG_PASSWORD_IN_URL, and the message never carries it',
+    (profile) => {
+      const env = opsApi(profile, {
+        OPS_API_SERVER_DATABASE_URL: 'postgres://ops_api_server:dev_leftover_pw@pg:5432/prometheus',
+      });
+      expect(codesOfOps(env)).toEqual(['PG_PASSWORD_IN_URL']);
+      expect(() => loadOpsApiConfig(env)).toThrow(/PG_PASSWORD_IN_URL|no password in the URL/);
+      try {
+        loadOpsApiConfig(env);
+      } catch (error) {
+        expect(String(error)).not.toContain('dev_leftover_pw');
+      }
+      expect(codesOfOps(opsApi(profile))).toEqual([]);
+    },
+  );
+
+  it('dev-test still accepts a password in the URL (control)', () => {
+    const cfg = loadOpsApiConfig(
+      opsApi('dev-test', {
+        OPS_API_SERVER_DATABASE_URL: 'postgres://ops_api_server:dev_pw@localhost:5432/prometheus',
+        VALKEY_URL: 'redis://localhost:6379',
+        PG_SSLROOTCERT: undefined,
+      }),
+    );
+    expect(cfg.postgres.password).toBe('dev_pw');
+  });
+
+  it('the secrets location: self-hosted names a directory, azure its Key Vault, and each requires its own variable', () => {
+    expect(loadOpsApiConfig(opsApi('self-hosted')).secrets).toEqual({ kind: 'dir', dir: abs('s') });
+    expect(loadOpsApiConfig(opsApi('azure')).secrets).toEqual({
+      kind: 'key-vault',
+      vaultUrl: 'https://kv.vault.azure.net',
+    });
+    expect(() => loadOpsApiConfig(opsApi('self-hosted', { SECRETS_DIR: undefined }))).toThrow(/SECRETS_DIR/);
+    expect(() => loadOpsApiConfig(opsApi('azure', { AZURE_KEY_VAULT_URL: undefined }))).toThrow(
+      /AZURE_KEY_VAULT_URL/,
+    );
+    expect(loadProdCoreConfig(live('self-hosted')).secrets.kind).toBe('dir');
+    expect(loadProdCoreConfig(live('azure')).secrets.kind).toBe('key-vault');
+  });
+});
+
 describe('[ADR-S-T8-01] FIXTURE_HOSTS_FORBIDDEN', () => {
   const curator = (profile: 'self-hosted' | 'azure', extra: Env = {}): Env => ({
     INFRA_PROFILE: profile,
@@ -373,7 +440,7 @@ describe('[ADR-S-T8-01] FIXTURE_HOSTS_FORBIDDEN', () => {
     }
     const opsApi: Env = {
       INFRA_PROFILE: 'self-hosted',
-      OPS_API_SERVER_DATABASE_URL: 'postgres://ops_api_server:pw@pg:5432/prometheus',
+      OPS_API_SERVER_DATABASE_URL: 'postgres://ops_api_server@pg:5432/prometheus',
       VALKEY_URL: 'rediss://valkey:6379',
       VALKEY_CA_PATH: CA,
       EDGE_MODE: 'acme',

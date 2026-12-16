@@ -56,7 +56,8 @@ function opsApiConfig(database: string) {
 
 async function openOps(database: string, mode: VendorMode) {
   const config = opsApiConfig(database);
-  return openOpsApi(config, new FileSecretsAdapter(config.secretsDir), {
+  if (config.secrets.kind !== 'dir') throw new Error('the dev-test profile reads a secrets directory');
+  return openOpsApi(config, new FileSecretsAdapter(config.secrets.dir), {
     bootChecks: deploymentMarkerCheck(mode),
   });
 }

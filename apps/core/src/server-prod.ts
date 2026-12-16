@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-import { ConfigError, loadProdCoreConfig } from '@prometheus/config';
-import { FileSecretsAdapter } from '@prometheus/infra-adapters/file-secrets';
+import { loadProdCoreConfig } from '@prometheus/config';
+import { openSecrets } from '@prometheus/infra-adapters/file-secrets';
 import { openCoreRuntime } from './bootstrap.js';
 import { buildProdAdapters } from './composition/prod.js';
 import { coreSecretNames } from './composition/prod-secrets.js';
@@ -20,13 +20,7 @@ import { withValkeyPassword } from './serve/valkey-credentials.js';
  */
 async function main(): Promise<void> {
   const config = loadProdCoreConfig(process.env);
-  if (config.secrets.kind !== 'dir')
-    throw new ConfigError(['AZURE_KEY_VAULT_URL: the Key Vault secrets port arrives with T8 P16']);
-  const secrets = new FileSecretsAdapter({
-    dir: config.secrets.dir,
-    allowed: coreSecretNames(config),
-    mode: 'production',
-  });
+  const secrets = openSecrets(config.secrets, coreSecretNames(config));
   for (const notice of capabilityNotices('core', config.vendors)) console.log(JSON.stringify(notice));
   const adapters = await buildProdAdapters(await withValkeyPassword(config, secrets), secrets);
   const runtime = await openCoreRuntime(config, config.ai, adapters, {

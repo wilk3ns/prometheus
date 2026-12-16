@@ -1,5 +1,5 @@
 import { ConfigError } from '@prometheus/config';
-import { SecretAccessError } from '@prometheus/infra-adapters/file-secrets';
+import { SecretAccessError, SecretsLocationUnavailableError } from '@prometheus/infra-adapters/file-secrets';
 import { SecretNotFoundError } from '@prometheus/infra-ports';
 import { afterEach, describe, expect, it } from 'vitest';
 import { describeBootFailure } from '../src/serve/entry.js';
@@ -156,6 +156,9 @@ describe('[ADR-S-T8-03] boot failures', () => {
     const missing = describeBootFailure('core', new SecretNotFoundError('stripe_secret_key'));
     expect(missing.code).toBe(2);
     expect(missing.line).toMatchObject({ codes: ['SECRET_MISSING'] });
+    const vault = describeBootFailure('core', new SecretsLocationUnavailableError());
+    expect(vault.code).toBe(2);
+    expect(vault.line).toMatchObject({ event: 'BOOT_REFUSED', codes: ['SECRETS_KEY_VAULT_UNAVAILABLE'] });
     const crash = describeBootFailure('core', new Error('connect ECONNREFUSED'));
     expect(crash.code).toBe(1);
     expect(crash.line).toMatchObject({ event: 'BOOT_FAILED' });

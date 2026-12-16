@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { checkValkeyTls, ValkeyCaEnvShape } from './cache.js';
+import { resolveSecretsLocation, type SecretsLocation } from './secrets-location.js';
 import { checkClientIpHeader, EdgeModeEnv, resolveImprint, type EdgeMode, type Imprint } from './edge.js';
 import { AbsolutePath, HttpUrl, Port } from './env-types.js';
 import { ConfigError, Refusals } from './errors.js';
@@ -248,9 +249,6 @@ export interface DevCoreConfig extends CoreConfig {
   readonly mailFake: { readonly events: 'auto' | 'off'; readonly webhookUrl: string | undefined };
 }
 
-export type SecretsLocation =
-  { readonly kind: 'dir'; readonly dir: string } | { readonly kind: 'key-vault'; readonly vaultUrl: string };
-
 /** self-hosted | azure: the production composition. */
 export interface ProdCoreConfig extends CoreConfig {
   readonly profile: ProductionProfile;
@@ -413,20 +411,11 @@ export function loadProdCoreConfig(env: Readonly<Record<string, string | undefin
   const profile = e.INFRA_PROFILE;
   const refusals = new Refusals();
   removedKeyRefusals(env, refusals);
-  const secrets: SecretsLocation | undefined =
-    profile === 'azure'
-      ? e.AZURE_KEY_VAULT_URL === undefined
-        ? undefined
-        : { kind: 'key-vault', vaultUrl: e.AZURE_KEY_VAULT_URL }
-      : e.SECRETS_DIR === undefined
-        ? undefined
-        : { kind: 'dir', dir: e.SECRETS_DIR };
-  if (secrets === undefined)
-    refusals.addPlain(
-      profile === 'azure'
-        ? 'AZURE_KEY_VAULT_URL: required when INFRA_PROFILE=azure'
-        : 'SECRETS_DIR: required when INFRA_PROFILE=self-hosted',
-    );
+  const secrets = resolveSecretsLocation(
+    profile,
+    { SECRETS_DIR: e.SECRETS_DIR, AZURE_KEY_VAULT_URL: e.AZURE_KEY_VAULT_URL },
+    refusals,
+  );
   const tls = resolvePgTls(profile, { sslmode: e.PG_SSLMODE, sslrootcert: e.PG_SSLROOTCERT }, refusals);
   const deployment = loadDeployment(env, profile, refusals, { edgeModeRequired: true });
   const vendors = loadVendorCapabilities(env, deployment, refusals);

@@ -71,7 +71,6 @@ export {
   type CoreConfig,
   type DevCoreConfig,
   type ProdCoreConfig,
-  type SecretsLocation,
   type CommerceSettings,
   type VatJurisdiction,
 } from './core.js';
@@ -90,3 +89,4 @@ export {
   isLoopbackOrigin,
   type PublicOrigins,
 } from './public-origins.js';
+export { resolveSecretsLocation, type SecretsLocation } from './secrets-location.js';

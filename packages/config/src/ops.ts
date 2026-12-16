@@ -32,16 +32,24 @@ export interface OpsConfig {
   readonly secretsDir: string;
 }
 
-export function loadOpsConfig(env: Readonly<Record<string, string | undefined>>): OpsConfig {
-  const parsed = OpsEnv.safeParse(env);
-  if (!parsed.success) {
-    throw new ConfigError(parsed.error.issues.map((i) => `${i.path.join('.') || 'env'}: ${i.message}`));
-  }
+export interface OpsDatabaseInput {
+  /** The variable the URL came from (named in every message). */
+  readonly variable: string;
+  readonly url: string;
+  readonly profile: InfraProfile;
+  readonly sslmode: z.infer<typeof PgEnvShape.PG_SSLMODE>;
+  readonly sslrootcert: string | undefined;
+  /** `false` on the production ops-api: its password is a secret file, and a password in the URL is `PG_PASSWORD_IN_URL` (M-4). */
+  readonly passwordInUrl: boolean;
+}
+
+/** The ops login's connection settings from a `postgres://` URL: shape, login name, TLS policy of the profile and (on request) the refusal of a password in the URL. */
+export function parseOpsDatabase(input: OpsDatabaseInput): OpsConfig['postgres'] {
   let url: URL;
   try {
-    url = new URL(parsed.data.OPS_DATABASE_URL);
+    url = new URL(input.url);
   } catch {
-    throw new ConfigError(['OPS_DATABASE_URL: must be a postgres:// URL']);
+    throw new ConfigError([`${input.variable}: must be a postgres:// URL`]);
   }
   const database = url.pathname.replace(/^\//, '');
   if (
@@ -50,29 +58,52 @@ export function loadOpsConfig(env: Readonly<Record<string, string | undefined>>)
     database === '' ||
     url.username === ''
   ) {
-    throw new ConfigError(['OPS_DATABASE_URL: must be postgres://user:password@host:port/database']);
+    throw new ConfigError([
+      input.passwordInUrl
+        ? `${input.variable}: must be postgres://user:password@host:port/database`
+        : `${input.variable}: must be postgres://user@host:port/database (the password is the secret file of this login, never part of the URL)`,
+    ]);
   }
   const user = decodeURIComponent(url.username);
-  if (user === 'app_core')
-    throw new ConfigError(['OPS_DATABASE_URL: the CLI must not use the app_core role']);
+  if (user === 'app_core') throw new ConfigError([`${input.variable}: the login must not be app_core`]);
   const refusals = new Refusals();
+  if (!input.passwordInUrl && url.password !== '')
+    refusals.add(
+      'PG_PASSWORD_IN_URL',
+      `${input.variable}: no password in the URL (it would sit in the container environment); the login's password is its secret file`,
+    );
   const tls = resolvePgTls(
-    parsed.data.INFRA_PROFILE,
-    { sslmode: parsed.data.PG_SSLMODE, sslrootcert: parsed.data.PG_SSLROOTCERT },
+    input.profile,
+    { sslmode: input.sslmode, sslrootcert: input.sslrootcert },
     refusals,
   );
   refusals.throwIfAny();
   return {
+    host: url.hostname,
+    port: url.port === '' ? 5432 : Number(url.port),
+    database,
+    user,
+    password: decodeURIComponent(url.password),
+    sslmode: tls.sslmode,
+    ...(tls.caPath === undefined ? {} : { caPath: tls.caPath }),
+  };
+}
+
+export function loadOpsConfig(env: Readonly<Record<string, string | undefined>>): OpsConfig {
+  const parsed = OpsEnv.safeParse(env);
+  if (!parsed.success) {
+    throw new ConfigError(parsed.error.issues.map((i) => `${i.path.join('.') || 'env'}: ${i.message}`));
+  }
+  return {
     profile: parsed.data.INFRA_PROFILE,
-    postgres: {
-      host: url.hostname,
-      port: url.port === '' ? 5432 : Number(url.port),
-      database,
-      user,
-      password: decodeURIComponent(url.password),
-      sslmode: tls.sslmode,
-      ...(tls.caPath === undefined ? {} : { caPath: tls.caPath }),
-    },
+    postgres: parseOpsDatabase({
+      variable: 'OPS_DATABASE_URL',
+      url: parsed.data.OPS_DATABASE_URL,
+      profile: parsed.data.INFRA_PROFILE,
+      sslmode: parsed.data.PG_SSLMODE,
+      sslrootcert: parsed.data.PG_SSLROOTCERT,
+      passwordInUrl: true,
+    }),
     secretsDir: parsed.data.SECRETS_DIR,
   };
 }

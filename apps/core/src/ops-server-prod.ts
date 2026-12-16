@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { ConfigError, loadOpsApiConfig } from '@prometheus/config';
-import { FileSecretsAdapter } from '@prometheus/infra-adapters/file-secrets';
+import { openSecrets } from '@prometheus/infra-adapters/file-secrets';
 import { openOpsApi } from './composition/ops-api.js';
 import { opsApiSecretNames } from './composition/prod-secrets.js';
 import { deploymentMarkerCheck } from './serve/boot-checks.js';
@@ -20,11 +20,7 @@ async function main(): Promise<void> {
       'INFRA_PROFILE: this entry runs the production profiles only (self-hosted, azure)',
     ]);
   const deployment = loaded.deployment;
-  const secrets = new FileSecretsAdapter({
-    dir: loaded.secretsDir,
-    allowed: opsApiSecretNames(loaded),
-    mode: 'production',
-  });
+  const secrets = openSecrets(loaded.secrets, opsApiSecretNames(loaded));
   const config = await withValkeyPassword(
     {
       ...loaded,

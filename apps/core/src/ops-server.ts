@@ -15,7 +15,9 @@ async function main(): Promise<void> {
     throw new Error(
       'this entry runs the dev-test profile only; the production profiles have their own entry (T8)',
     );
-  const runtime = await openOpsApi(config, new FileSecretsAdapter(config.secretsDir));
+  if (config.secrets.kind !== 'dir')
+    throw new Error('the dev-test profile reads its secrets from a directory');
+  const runtime = await openOpsApi(config, new FileSecretsAdapter(config.secrets.dir));
   const server = serve({ fetch: runtime.fetch, port: config.httpPort, hostname: '127.0.0.1' }, (info) =>
     console.log(JSON.stringify({ service: 'ops-api', listening: `http://127.0.0.1:${info.port}` })),
   );

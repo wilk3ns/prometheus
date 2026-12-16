@@ -212,11 +212,12 @@ describe('[docs/06][R-2] Postgres TLS: PG_SSLMODE=disable is local-only', () => 
 describe('[M-3] CLIENT_IP_HEADER is required on the azure deploy target', () => {
   const opsApi = {
     INFRA_PROFILE: 'azure',
-    OPS_API_SERVER_DATABASE_URL: 'postgres://ops_api_server:pw@pg.internal:5432/prometheus',
+    OPS_API_SERVER_DATABASE_URL: 'postgres://ops_api_server@pg.internal:5432/prometheus',
     VALKEY_URL: 'rediss://valkey.internal:6380',
     EDGE_MODE: 'acme',
     PUBLIC_BASE_DOMAIN: 'prometheus.example',
     SECRETS_DIR: abs,
+    AZURE_KEY_VAULT_URL: 'https://kv.vault.azure.net',
   };
   it('the ops-api refuses an azure boot without it and accepts it with it', () => {
     expect(() => loadOpsApiConfig(opsApi)).toThrow(/CLIENT_IP_HEADER/);
@@ -238,11 +239,12 @@ describe('[M-3] CLIENT_IP_HEADER is required on the azure deploy target', () => 
  */
 describe('[T6-M-C3] PUBLIC_BASE_DOMAIN defaults only in the local profile', () => {
   const opsApi = {
-    OPS_API_SERVER_DATABASE_URL: 'postgres://ops_api_server:pw@pg.internal:5432/prometheus',
+    OPS_API_SERVER_DATABASE_URL: 'postgres://ops_api_server@pg.internal:5432/prometheus',
     VALKEY_URL: 'rediss://valkey.internal:6380',
     EDGE_MODE: 'acme',
     CLIENT_IP_HEADER: 'x-prom-client-ip',
     SECRETS_DIR: abs,
+    AZURE_KEY_VAULT_URL: 'https://kv.vault.azure.net',
   };
   const coreLocal = {
     INFRA_PROFILE: 'local',
@@ -250,6 +252,7 @@ describe('[T6-M-C3] PUBLIC_BASE_DOMAIN defaults only in the local profile', () =
     PG_PORT: '5432',
     PG_DATABASE: 'p',
     SECRETS_DIR: abs,
+    AZURE_KEY_VAULT_URL: 'https://kv.vault.azure.net',
     VALKEY_URL: 'redis://localhost:6379',
     S3_ENDPOINT: 'http://localhost:9000',
     S3_ACCESS_KEY_ID: 'minio-dev',
@@ -422,6 +425,7 @@ describe('[T7-M-0.2b] public origins', () => {
       PG_PORT: '5432',
       PG_DATABASE: 'p',
       SECRETS_DIR: abs,
+      AZURE_KEY_VAULT_URL: 'https://kv.vault.azure.net',
       VALKEY_URL: 'redis://localhost:6379',
       S3_ENDPOINT: 'http://localhost:9000',
       S3_ACCESS_KEY_ID: 'minio-dev',
@@ -508,11 +512,12 @@ describe('[T7-R1] origin canonicalisation', () => {
     });
     const opsApi = {
       INFRA_PROFILE: 'azure',
-      OPS_API_SERVER_DATABASE_URL: 'postgres://ops_api_server:pw@pg.internal:5432/prometheus',
+      OPS_API_SERVER_DATABASE_URL: 'postgres://ops_api_server@pg.internal:5432/prometheus',
       VALKEY_URL: 'rediss://valkey.internal:6380',
       EDGE_MODE: 'acme',
       CLIENT_IP_HEADER: 'x-prom-client-ip',
       SECRETS_DIR: abs,
+      AZURE_KEY_VAULT_URL: 'https://kv.vault.azure.net',
       PUBLIC_BASE_DOMAIN: 'prometheusedu.eu',
     };
     expect(loadOpsApiConfig({ ...opsApi, OPS_ORIGIN: 'https://OPS.prometheusedu.eu:443' }).origin).toBe(
