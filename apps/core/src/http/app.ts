@@ -44,7 +44,7 @@ import { RouteTable } from './route-table.js';
  * request bodies, tokens or applicant data.
  *   GET  /healthz
  *   GET  /api/v1/wiki/programs (public, read-only)
- *   (the local-only dev routes are built in composition/dev-routes.ts, a file no production image contains)
+ *   (the local-only dev routes are contributed by the dev composition alone, never by this file)
  *   /api/v1/auth/*, /api/v1/profile*, /api/v1/account*   (identity)
  *   /api/v1/intake/*, /api/v1/webhooks/elevenlabs/*      (intake)
  *   /api/v1/matches*                                     (matching)
