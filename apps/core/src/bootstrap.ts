@@ -1,5 +1,5 @@
 import { assertCopyIntegrity } from '@prometheus/copy';
-import type { AiConfig, CoreConfig } from '@prometheus/config';
+import { pgUrlSslQuery, type AiConfig, type CoreConfig } from '@prometheus/config';
 import {
   assertHedgedRoutesServable,
   buildAdapters,
@@ -462,7 +462,7 @@ export async function openCoreRuntime(
   // its connection budget never touch DBOS, and DBOS never touches the application schemas (consult item 4)
   const dbosPassword = await secrets.getSecret('dbos_sys_db_password');
   await launchCoreDurable(
-    `postgres://dbos_sys:${encodeURIComponent(dbosPassword)}@${pg.host}:${pg.directPort}/${pg.database}?sslmode=${pg.sslmode}`,
+    `postgres://dbos_sys:${encodeURIComponent(dbosPassword)}@${pg.host}:${pg.directPort}/${pg.database}?${pgUrlSslQuery(pg)}`,
   );
   // a DBOS queue is a row in the system database: it exists only once DBOS has launched
   await vault.prepare();

@@ -1,28 +1,67 @@
 export {
   loadWikiCuratorConfig,
-  ConfigError,
   type WikiCuratorConfig,
   type LocalInfraConfig,
+  type SelfHostedInfraConfig,
   type AzureInfraConfig,
 } from './env.js';
+export { ConfigError, Refusals, type RefusalCode } from './errors.js';
+export {
+  INFRA_PROFILES,
+  LEGACY_LOCAL_PROFILE,
+  InfraProfileEnv,
+  isProduction,
+  isDevTestProfile,
+  type InfraProfile,
+  type ProductionProfile,
+} from './profile.js';
+export { resolvePgTls, pgUrlSslQuery, type PgSslMode, type PgTls } from './pg.js';
 export {
   loadAiConfig,
+  loadDeploymentAiConfig,
   vertexHost,
   DEFAULT_OPENAI_PII_ALLOWED_HOSTS,
   DEFAULT_VERTEX_PII_ALLOWED_HOSTS,
   GEMINI_CONSUMER_HOST,
   type AiConfig,
 } from './ai.js';
-export { loadCacheConfig, type CacheConfig } from './cache.js';
+export { loadCacheConfig, checkValkeyTls, type CacheConfig } from './cache.js';
+export { resolveS3Endpoints, checkS3Transport, type S3Endpoints } from './storage.js';
+export {
+  EDGE_MODES,
+  isLocalhostDomain,
+  imprintProblems,
+  resolveImprint,
+  type EdgeMode,
+  type Imprint,
+} from './edge.js';
+export {
+  assertNoRehearsalData,
+  loadDeployment,
+  rehearsalOnlyAllowed,
+  type DeploymentFacts,
+  type VendorMode,
+} from './rehearsal.js';
+export {
+  isPublicMailHost,
+  loadVendorCapabilities,
+  LOCAL_FAKE_KEYS,
+  type MailCapability,
+  type OidcCapability,
+  type VendorCapabilities,
+} from './vendors.js';
 export {
   assertBreakerFxConfigured,
   loadCoreConfig,
-  loadProdAdapterConfig,
+  loadProdCoreConfig,
   type CoreConfig,
+  type DevCoreConfig,
+  type ProdCoreConfig,
+  type SecretsLocation,
   type CommerceSettings,
   type VatJurisdiction,
-  type ProdAdapterConfig,
 } from './core.js';
+export { loadProdAdapterConfig, type ProdAdapterConfig } from './prod-adapter-legacy.js';
 export { loadOpsConfig, type OpsConfig } from './ops.js';
 export {
   loadOpsApiConfig,
@@ -30,7 +69,6 @@ export {
   type OpsApiConfig,
   type OpsAdminCliConfig,
 } from './ops-api.js';
-export { tlsPolicyIssue, type PgSslMode } from './tls.js';
 export { LOCAL_PUBLIC_BASE_DOMAIN, resolvePublicBaseDomain } from './public-base-domain.js';
 export {
   normaliseOrigin,

@@ -1,4 +1,4 @@
-import { ConfigError, type AiConfig, type CoreConfig } from '@prometheus/config';
+import { ConfigError, type AiConfig, type DevCoreConfig } from '@prometheus/config';
 import {
   FileSecretsAdapter,
   S3BlobEraserAdapter,
@@ -50,7 +50,7 @@ export interface MailEventWiring {
 }
 
 export async function buildDevAdapters(
-  config: CoreConfig,
+  config: DevCoreConfig,
   events: MailEventWiring = {},
 ): Promise<DevAdapters> {
   const secrets = new FileSecretsAdapter(config.secretsDir);
@@ -155,7 +155,7 @@ export interface DevRuntime extends CoreRuntime {
 
 /** `prepare` lets tests put the local fakes into a failure mode BEFORE the runtime boots (e.g. LOW-1). */
 export async function openDevRuntime(
-  config: CoreConfig,
+  config: DevCoreConfig,
   ai: AiConfig,
   prepare: (adapters: DevAdapters) => void = () => undefined,
   options: CoreRuntimeOptions & { readonly mailEvents?: MailEventWiring } = {},

@@ -7,6 +7,10 @@
   },
   "include": [
     "local",
+    "file-secrets",
+    "s3-vault",
+    "smtp",
+    "unavailable",
     "testing",
     "azure",
     "oidc",

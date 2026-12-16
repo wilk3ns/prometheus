@@ -11,8 +11,10 @@ import { openOpsApi } from './composition/ops-api.js';
  */
 async function main(): Promise<void> {
   const config = loadOpsApiConfig(process.env);
-  if (config.infraProfile !== 'local')
-    throw new Error('the ops-api runs on the local profile only until the T8 Key Vault composition');
+  if (config.infraProfile !== 'dev-test')
+    throw new Error(
+      'this entry runs the dev-test profile only; the production profiles have their own entry (T8)',
+    );
   const runtime = await openOpsApi(config, new FileSecretsAdapter(config.secretsDir));
   const server = serve({ fetch: runtime.fetch, port: config.httpPort, hostname: '127.0.0.1' }, (info) =>
     console.log(JSON.stringify({ service: 'ops-api', listening: `http://127.0.0.1:${info.port}` })),

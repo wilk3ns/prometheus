@@ -1,4 +1,4 @@
-import type { AiConfig, CacheConfig, WikiCuratorConfig } from '@prometheus/config';
+import { pgUrlSslQuery, type AiConfig, type CacheConfig, type WikiCuratorConfig } from '@prometheus/config';
 import { buildAdapters, KyselyEconomics, ModelRouter } from '@prometheus/ai';
 import { connectAs, type Database } from '@prometheus/db';
 import { FileSecretsAdapter, S3BlobStoreAdapter } from '@prometheus/infra-adapters/local';
@@ -56,9 +56,9 @@ export interface CuratorRuntime {
 }
 
 export async function openRuntime(config: WikiCuratorConfig): Promise<CuratorRuntime> {
-  if (config.profile !== 'local') {
-    // The Azure composition (Key Vault SecretsPort + managed-identity Blob client) is delivered in T8.
-    throw new UnsupportedProfileError('INFRA_PROFILE=azure is not composable before tranche T8');
+  if (config.profile !== 'dev-test') {
+    // The production compositions (self-hosted secrets directory + stack CA, Azure Key Vault + managed-identity Blob client) are delivered in T8 P4.
+    throw new UnsupportedProfileError(`INFRA_PROFILE=${config.profile} is not composable yet (T8)`);
   }
   const secrets = new FileSecretsAdapter(config.secretsDir);
   // The curator connects ONLY as wiki_writer; connectAs verifies current_user before returning.
@@ -165,7 +165,7 @@ export async function openDurableCurator(
   const pg = runtime.config.postgres;
   const password = encodeURIComponent(await runtime.secrets.getSecret('wiki_writer_db_password'));
   await launchDurable({
-    systemDatabaseUrl: `postgres://wiki_writer:${password}@${pg.host}:${pg.port}/${pg.database}?sslmode=${pg.sslmode}`,
+    systemDatabaseUrl: `postgres://wiki_writer:${password}@${pg.host}:${pg.port}/${pg.database}?${pgUrlSslQuery(pg)}`,
   });
   return { workflows, close: () => shutdownDurable() };
 }

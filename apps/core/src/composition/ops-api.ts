@@ -229,8 +229,8 @@ export async function openStripeReadPort(
   }
   if (!/^rk_(test|live)_[A-Za-z0-9_]{8,}$/u.test(key))
     throw new Error(`${STRIPE_OPS_READ_KEY} must be a Stripe restricted key (rk_...)`);
-  if (profile !== 'local' && key.startsWith('rk_test_local_'))
-    throw new Error(`${STRIPE_OPS_READ_KEY} is a local placeholder outside the local profile`);
+  if (profile !== 'dev-test' && key.startsWith('rk_test_local_'))
+    throw new Error(`${STRIPE_OPS_READ_KEY} is a local placeholder outside the dev-test profile`);
   return guardPaymentReadsAgainstL0(new StripeReadPayments({ restrictedKey: key }));
 }
 

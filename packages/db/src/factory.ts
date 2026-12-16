@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { Kysely, PostgresDialect, sql } from 'kysely';
 import pg from 'pg';
 import type { DB } from './generated/db.js';
@@ -12,20 +13,32 @@ export interface DbConnectionOptions {
   readonly password: string;
   readonly maxConnections?: number;
   readonly applicationName?: string;
-  /** libpq-style TLS mode; `disable` (the default) is for the local profile only (config refuses it elsewhere). */
+  /** libpq-style TLS mode; `disable` (the default) is for the dev-test profile only (config refuses it elsewhere). */
   readonly sslmode?: 'disable' | 'require' | 'verify-full';
+  /** The CA that signed the server certificate (the self-hosted stack root); only with `verify-full`. Unset = the system roots. */
+  readonly caPath?: string;
 }
 
 /**
  * `pg` TLS option for a libpq `sslmode`: `require` encrypts without verifying the server certificate (libpq
- * semantics), `verify-full` verifies the chain and the host name, `disable` is plaintext.
+ * semantics), `verify-full` verifies the chain and the host name, `disable` is plaintext. `verify-full` against our own PKI names the CA (`caPath`) and the
+ * host the certificate must be valid for (`servername`), because a connection by IP or by a Docker service name is still checked against the right name.
  */
-export function sslOptionFor(sslmode: DbConnectionOptions['sslmode']): pg.ConnectionConfig['ssl'] {
+export function sslOptionFor(
+  sslmode: DbConnectionOptions['sslmode'],
+  tls: { readonly caPath?: string; readonly host?: string } = {},
+): pg.ConnectionConfig['ssl'] {
+  if (tls.caPath !== undefined && sslmode !== 'verify-full')
+    throw new RangeError('a Postgres CA path is meaningful only with sslmode verify-full');
   switch (sslmode) {
     case 'require':
       return { rejectUnauthorized: false };
     case 'verify-full':
-      return { rejectUnauthorized: true };
+      return {
+        rejectUnauthorized: true,
+        ...(tls.caPath === undefined ? {} : { ca: readFileSync(tls.caPath) }),
+        ...(tls.host === undefined ? {} : { servername: tls.host }),
+      };
     default:
       return false;
   }
@@ -110,7 +123,10 @@ export function createPool(options: CreatePoolOptions): pg.Pool {
     database: options.database,
     user: options.user,
     password: options.password,
-    ssl: sslOptionFor(options.sslmode),
+    ssl: sslOptionFor(options.sslmode, {
+      ...(options.caPath === undefined ? {} : { caPath: options.caPath }),
+      host: options.host,
+    }),
     max: options.maxConnections ?? 5,
     application_name: options.applicationName ?? `prometheus-${options.user}`,
     keepAlive: true,

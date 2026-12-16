@@ -1,4 +1,5 @@
 import { Valkey } from 'iovalkey';
+import { valkeyOptions } from './connection.js';
 import type { RateLimitDecision, RateLimitPort } from '@prometheus/infra-ports';
 
 /**
@@ -19,8 +20,9 @@ export class ValkeyRateLimiter implements RateLimitPort {
   constructor(
     url: string,
     private readonly prefix = 'rl:',
+    caPath?: string,
   ) {
-    this.client = new Valkey(url, { lazyConnect: true, maxRetriesPerRequest: 2 });
+    this.client = new Valkey(url, valkeyOptions(caPath));
   }
 
   async hit(key: string, limit: number, windowSeconds: number): Promise<RateLimitDecision> {

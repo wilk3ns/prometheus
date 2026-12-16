@@ -16,7 +16,7 @@ import { buildApp } from './http/app.js';
 
 /**
  * apps/core entry: Hono on @hono/node-server, loopback only. Before T8 only the local composition (dev.ts) is
- * runnable (`loadCoreConfig` requires INFRA_PROFILE=local); prod.ts is wired and unit-tested, composed in T8.
+ * runnable (`loadCoreConfig` accepts the dev-test profile only); prod.ts is wired and unit-tested, composed in T8.
  */
 async function main(): Promise<void> {
   const config = loadCoreConfig(process.env);

@@ -1,0 +1,658 @@
+import { tmpdir } from 'node:os';
+import { resolve } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import {
+  assertNoRehearsalData,
+  ConfigError,
+  imprintProblems,
+  isPublicMailHost,
+  loadOpsApiConfig,
+  loadOpsConfig,
+  loadProdCoreConfig,
+  loadWikiCuratorConfig,
+  pgUrlSslQuery,
+  rehearsalOnlyAllowed,
+  resolvePgTls,
+  Refusals,
+  type DeploymentFacts,
+  type RefusalCode,
+} from '../src/index.js';
+
+/**
+ * [ADR-S-T8-01][A1 H-1][A1 H-2][A1 H-3][A1 H-9][F-13][F-14] production profiles: every startup refusal, each with a passing control; the capability toggles; the one
+ * shared rehearsal-only predicate and a table over profile x vendor mode x edge x AI mode x mail provider x Turnstile.
+ */
+const abs = (name: string): string => resolve(tmpdir(), name);
+const CA = abs('stack-ca.pem');
+
+type Env = Record<string, string>;
+
+const IMPRINT: Env = {
+  IMPRINT_REGISTRY_CODE: '12345678',
+  IMPRINT_REGISTERED_ADDRESS: 'Harju maakond, Tallinn, Estonia 10111',
+  IMPRINT_VAT_NUMBER: 'NOT_VAT_REGISTERED',
+};
+
+/** A complete, valid LIVE environment on a public domain. */
+const live = (profile: 'self-hosted' | 'azure'): Env => ({
+  INFRA_PROFILE: profile,
+  PG_HOST: 'postgres',
+  PG_PORT: '5432',
+  PG_DATABASE: 'prometheus',
+  PG_SSLMODE: 'verify-full',
+  PG_SSLROOTCERT: CA,
+  ...(profile === 'azure'
+    ? { AZURE_KEY_VAULT_URL: 'https://kv.vault.azure.net' }
+    : { SECRETS_DIR: abs('secrets') }),
+  VALKEY_URL: 'rediss://:valkey-pw@valkey:6379',
+  VALKEY_CA_PATH: CA,
+  ...(profile === 'self-hosted'
+    ? {
+        S3_ENDPOINT: 'https://blob.prometheusedu.eu',
+        S3_INTERNAL_ENDPOINT: 'https://minio:9000',
+        S3_SANDBOX_ENDPOINT: 'https://minio:9000',
+        S3_CA_PATH: CA,
+        S3_ACCESS_KEY_ID: 'app',
+      }
+    : {}),
+  PUBLIC_BASE_DOMAIN: 'prometheusedu.eu',
+  APP_PUBLIC_ORIGIN: 'https://app.prometheusedu.eu',
+  BREAKER_UAH_PER_EUR: '44.50',
+  EDGE_MODE: 'acme',
+  VENDOR_MODE: 'live',
+  AI_MODE: 'live',
+  OPENAI_PII_ALLOWED_HOSTS: '*.openai.azure.com',
+  VERTEX_PII_ALLOWED_HOSTS: '*-aiplatform.googleapis.com,aiplatform.googleapis.com',
+  TURNSTILE: 'enabled',
+  TURNSTILE_HOSTNAMES: 'prometheusedu.eu,pay.prometheusedu.eu',
+  MAIL_PROVIDER: 'resend',
+  MAIL_FROM: 'Prometheus <no-reply@prometheusedu.eu>',
+  ...IMPRINT,
+});
+
+const codesOf = (env: Record<string, string | undefined>): readonly RefusalCode[] => {
+  try {
+    loadProdCoreConfig(env);
+    return [];
+  } catch (error) {
+    if (!(error instanceof ConfigError)) throw error;
+    return error.codes;
+  }
+};
+
+const without = (env: Env, ...keys: string[]): Env =>
+  Object.fromEntries(Object.entries(env).filter(([k]) => !keys.includes(k)));
+
+describe('[ADR-S-T8-01] the live environments of both production profiles parse (the control of every refusal below)', () => {
+  it.each(['self-hosted', 'azure'] as const)('%s', (profile) => {
+    const cfg = loadProdCoreConfig(live(profile));
+    expect(cfg.profile).toBe(profile);
+    expect(cfg.devEndpoints).toBe(false);
+    expect(cfg.deployment).toEqual({ profile, vendorMode: 'live', edgeMode: 'acme' });
+    expect(cfg.postgres).toMatchObject({ sslmode: 'verify-full', caPath: CA });
+    expect(cfg.vendors.turnstile?.hostnames).toEqual(['prometheusedu.eu', 'pay.prometheusedu.eu']);
+    expect(cfg.vendors.mail).toEqual({ provider: 'resend', from: 'Prometheus <no-reply@prometheusedu.eu>' });
+    expect(cfg.ai.mode).toBe('live');
+    expect(cfg.commerce.campaignsEnabled).toBe(true);
+    // nothing of the dev composition exists on the production type
+    expect(cfg).not.toHaveProperty('mockOidcUrl');
+    expect(cfg).not.toHaveProperty('mailpit');
+  });
+
+  it('INFRA_PROFILE local / dev-test are not production profiles for this loader', () => {
+    expect(() => loadProdCoreConfig({ ...live('self-hosted'), INFRA_PROFILE: 'local' })).toThrow(ConfigError);
+    expect(() => loadProdCoreConfig({ ...live('self-hosted'), INFRA_PROFILE: 'dev-test' })).toThrow(
+      ConfigError,
+    );
+  });
+});
+
+describe('[ADR-S-T8-01][F-13] PG_TLS_REQUIRED', () => {
+  it('both production profiles accept verify-full only; self-hosted also needs the CA', () => {
+    for (const profile of ['self-hosted', 'azure'] as const) {
+      for (const mode of ['disable', 'require']) {
+        expect(codesOf({ ...live(profile), PG_SSLMODE: mode }), `${profile} ${mode}`).toContain(
+          'PG_TLS_REQUIRED',
+        );
+      }
+      expect(codesOf(live(profile))).toEqual([]);
+    }
+    expect(codesOf(without(live('self-hosted'), 'PG_SSLROOTCERT'))).toContain('PG_TLS_REQUIRED');
+    // azure verifies against the public roots: no CA file needed (CONTROL)
+    expect(codesOf(without(live('azure'), 'PG_SSLROOTCERT'))).toEqual([]);
+  });
+
+  it('an unset PG_SSLMODE defaults to verify-full in production and to disable under dev-test', () => {
+    expect(loadProdCoreConfig(without(live('azure'), 'PG_SSLMODE')).postgres.sslmode).toBe('verify-full');
+    const refusals = new Refusals();
+    expect(resolvePgTls('dev-test', { sslmode: undefined, sslrootcert: undefined }, refusals)).toEqual({
+      sslmode: 'disable',
+    });
+    expect(refusals.any).toBe(false);
+  });
+
+  it('the CA travels in the DBOS URL query (probe PB-3) and only with verify-full', () => {
+    expect(pgUrlSslQuery({ sslmode: 'disable' })).toBe('sslmode=disable');
+    expect(pgUrlSslQuery({ sslmode: 'verify-full', caPath: '/run/prometheus/pki/stack-ca.pem' })).toBe(
+      'sslmode=verify-full&sslrootcert=%2Frun%2Fprometheus%2Fpki%2Fstack-ca.pem',
+    );
+  });
+
+  it('the ops CLI reads the same rule', () => {
+    const ops = { OPS_DATABASE_URL: 'postgres://ops_x:pw@pg:5432/prometheus', SECRETS_DIR: abs('s') };
+    expect(() => loadOpsConfig({ ...ops, INFRA_PROFILE: 'self-hosted', PG_SSLMODE: 'verify-full' })).toThrow(
+      /PG_SSLROOTCERT/,
+    );
+    expect(
+      loadOpsConfig({ ...ops, INFRA_PROFILE: 'self-hosted', PG_SSLMODE: 'verify-full', PG_SSLROOTCERT: CA })
+        .postgres.caPath,
+    ).toBe(CA);
+  });
+});
+
+describe('[ADR-S-T8-01] VALKEY_TLS_REQUIRED and S3_TLS_REQUIRED', () => {
+  it('rediss:// with a password in both production profiles; self-hosted also names the CA', () => {
+    for (const profile of ['self-hosted', 'azure'] as const) {
+      expect(codesOf({ ...live(profile), VALKEY_URL: 'redis://:pw@valkey:6379' })).toContain(
+        'VALKEY_TLS_REQUIRED',
+      );
+      expect(codesOf({ ...live(profile), VALKEY_URL: 'rediss://valkey:6379' })).toContain(
+        'VALKEY_TLS_REQUIRED',
+      );
+    }
+    expect(codesOf(without(live('self-hosted'), 'VALKEY_CA_PATH'))).toContain('VALKEY_TLS_REQUIRED');
+    expect(codesOf(without(live('azure'), 'VALKEY_CA_PATH'))).toEqual([]);
+  });
+
+  it('the ops-api refuses the same on both production profiles', () => {
+    const opsApi = (profile: string, valkey: string): Env => ({
+      INFRA_PROFILE: profile,
+      OPS_API_SERVER_DATABASE_URL: 'postgres://ops_api_server:pw@pg:5432/prometheus',
+      VALKEY_URL: valkey,
+      VALKEY_CA_PATH: CA,
+      PUBLIC_BASE_DOMAIN: 'prometheusedu.eu',
+      CLIENT_IP_HEADER: 'x-prom-client-ip',
+      SECRETS_DIR: abs('s'),
+      PG_SSLROOTCERT: CA,
+    });
+    for (const profile of ['self-hosted', 'azure'])
+      expect(() => loadOpsApiConfig(opsApi(profile, 'redis://:pw@valkey:6379')), profile).toThrow(
+        /VALKEY_TLS_REQUIRED/,
+      );
+    expect(loadOpsApiConfig(opsApi('self-hosted', 'rediss://:pw@valkey:6379')).valkeyCaPath).toBe(CA);
+  });
+
+  it('F-10: all three object-store endpoints are https in production, and self-hosted trusts the stack CA', () => {
+    for (const key of ['S3_ENDPOINT', 'S3_INTERNAL_ENDPOINT', 'S3_SANDBOX_ENDPOINT'])
+      expect(codesOf({ ...live('self-hosted'), [key]: 'http://minio:9000' }), key).toContain(
+        'S3_TLS_REQUIRED',
+      );
+    expect(codesOf(without(live('self-hosted'), 'S3_CA_PATH'))).toContain('S3_TLS_REQUIRED');
+    const cfg = loadProdCoreConfig(live('self-hosted'));
+    expect(cfg.vaultBlobs).toMatchObject({
+      endpoint: 'https://blob.prometheusedu.eu',
+      internalEndpoint: 'https://minio:9000',
+      sandboxEndpoint: 'https://minio:9000',
+      caPath: CA,
+    });
+  });
+});
+
+describe('[ADR-S-T8-01] FIXTURE_HOSTS_FORBIDDEN', () => {
+  const curator = (profile: 'self-hosted' | 'azure', extra: Env = {}): Env => ({
+    INFRA_PROFILE: profile,
+    PG_HOST: 'postgres',
+    PG_PORT: '5432',
+    PG_DATABASE: 'prometheus',
+    PG_SSLROOTCERT: CA,
+    PUBLIC_BASE_DOMAIN: 'prometheusedu.eu',
+    ...(profile === 'azure'
+      ? {
+          AZURE_BLOB_ACCOUNT_URL: 'https://acct.blob.core.windows.net',
+          AZURE_KEY_VAULT_URL: 'https://kv.vault.azure.net',
+        }
+      : {
+          SECRETS_DIR: abs('s'),
+          S3_ENDPOINT: 'https://minio:9000',
+          S3_ACCESS_KEY_ID: 'curator',
+          S3_CA_PATH: CA,
+        }),
+    ...extra,
+  });
+
+  it('the curator and the ops-api refuse the switch in both production profiles; false and unset boot', () => {
+    for (const profile of ['self-hosted', 'azure'] as const) {
+      expect(() => loadWikiCuratorConfig(curator(profile, { ALLOW_LOCAL_FIXTURE_HOSTS: 'true' }))).toThrow(
+        /FIXTURE_HOSTS_FORBIDDEN/,
+      );
+      expect(loadWikiCuratorConfig(curator(profile)).crawler.allowLocalFixtureHosts).toBe(false);
+      expect(
+        loadWikiCuratorConfig(curator(profile, { ALLOW_LOCAL_FIXTURE_HOSTS: 'false' })).crawler
+          .localFixtureHosts,
+      ).toEqual([]);
+    }
+    const opsApi: Env = {
+      INFRA_PROFILE: 'self-hosted',
+      OPS_API_SERVER_DATABASE_URL: 'postgres://ops_api_server:pw@pg:5432/prometheus',
+      VALKEY_URL: 'rediss://:pw@valkey:6379',
+      VALKEY_CA_PATH: CA,
+      PUBLIC_BASE_DOMAIN: 'prometheusedu.eu',
+      CLIENT_IP_HEADER: 'x-prom-client-ip',
+      SECRETS_DIR: abs('s'),
+      PG_SSLROOTCERT: CA,
+    };
+    expect(() => loadOpsApiConfig({ ...opsApi, ALLOW_LOCAL_FIXTURE_HOSTS: 'true' })).toThrow(
+      /FIXTURE_HOSTS_FORBIDDEN/,
+    );
+    expect(loadOpsApiConfig(opsApi).fixtureHosts).toEqual([]);
+  });
+
+  it('the curator carries the vendor mode for the boot-time marker check on production profiles only', () => {
+    expect(loadWikiCuratorConfig(curator('self-hosted')).deployment).toEqual({
+      profile: 'self-hosted',
+      vendorMode: 'live',
+      edgeMode: undefined,
+    });
+  });
+});
+
+describe('[ADR-S-T8-01] breaker FX and CONFIG_KEY_REMOVED', () => {
+  it('BREAKER_UAH_PER_EUR is required in both production profiles', () => {
+    for (const profile of ['self-hosted', 'azure'] as const)
+      expect(() => loadProdCoreConfig(without(live(profile), 'BREAKER_UAH_PER_EUR'))).toThrow(
+        /BREAKER_UAH_PER_EUR/,
+      );
+  });
+
+  it('FOUNDING_BETA_ENABLED is refused with any value and never changes the campaign state', () => {
+    for (const value of ['true', 'false', ''])
+      for (const profile of ['self-hosted', 'azure'] as const)
+        expect(codesOf({ ...live(profile), FOUNDING_BETA_ENABLED: value }), `${profile} ${value}`).toEqual([
+          'CONFIG_KEY_REMOVED',
+        ]);
+    expect(
+      loadProdCoreConfig({ ...live('azure'), CAMPAIGNS_ENABLED: 'false' }).commerce.campaignsEnabled,
+    ).toBe(false);
+  });
+});
+
+describe('[ADR-S-T8-01] PII_HOSTS_UNPINNED', () => {
+  it.each([
+    ['OPENAI_PII_ALLOWED_HOSTS', undefined],
+    ['OPENAI_PII_ALLOWED_HOSTS', ''],
+    ['OPENAI_PII_ALLOWED_HOSTS', '*.com'],
+    ['OPENAI_PII_ALLOWED_HOSTS', '*.azure.com'],
+    ['OPENAI_PII_ALLOWED_HOSTS', '*'],
+    ['OPENAI_PII_ALLOWED_HOSTS', 'evil.example'],
+    ['OPENAI_PII_ALLOWED_HOSTS', '*.openai.azure.com,*.evil.example'],
+    ['OPENAI_PII_ALLOWED_HOSTS', 'a.*.openai.azure.com'],
+    ['VERTEX_PII_ALLOWED_HOSTS', undefined],
+    ['VERTEX_PII_ALLOWED_HOSTS', '*.googleapis.com'],
+    ['VERTEX_PII_ALLOWED_HOSTS', '*-googleapis.com'],
+    ['TURNSTILE_HOSTNAMES', undefined],
+    ['TURNSTILE_HOSTNAMES', '*.prometheusedu.eu'],
+    ['TURNSTILE_HOSTNAMES', 'prometheusedu.eu, *'],
+  ] as const)('%s=%j is refused', (key, value) => {
+    const env: Record<string, string | undefined> = { ...live('azure'), [key]: value };
+    if (value === undefined) delete env[key];
+    expect(codesOf(env)).toContain('PII_HOSTS_UNPINNED');
+  });
+
+  it.each([
+    ['OPENAI_PII_ALLOWED_HOSTS', 'acme.openai.azure.com'],
+    ['OPENAI_PII_ALLOWED_HOSTS', '*.cognitiveservices.azure.com,api.openai.com'],
+    ['VERTEX_PII_ALLOWED_HOSTS', 'europe-west3-aiplatform.googleapis.com'],
+    ['VERTEX_PII_ALLOWED_HOSTS', '*-aiplatform.googleapis.com'],
+    ['TURNSTILE_HOSTNAMES', 'prometheusedu.eu'],
+  ] as const)('CONTROL: %s=%j is pinned', (key, value) => {
+    expect(codesOf({ ...live('azure'), [key]: value })).toEqual([]);
+  });
+});
+
+describe('[A1 H-1][conditions P1a] the shared rehearsal-only predicate', () => {
+  const profiles = ['self-hosted', 'azure'] as const;
+  const modes = ['live', 'rehearsal'] as const;
+  const edges = ['localhost', 'acme', 'cloudflare', undefined] as const;
+
+  it('is true exactly for rehearsal on a non-azure profile with a localhost edge (table over every combination)', () => {
+    let trueCount = 0;
+    for (const profile of profiles)
+      for (const vendorMode of modes)
+        for (const edgeMode of edges) {
+          const facts: DeploymentFacts = { profile, vendorMode, edgeMode };
+          const expected =
+            profile === 'self-hosted' && vendorMode === 'rehearsal' && edgeMode === 'localhost';
+          expect(rehearsalOnlyAllowed(facts), JSON.stringify(facts)).toBe(expected);
+          if (expected) trueCount += 1;
+        }
+    expect(trueCount).toBe(1);
+  });
+});
+
+const MAILS = ['resend', 'smtp-sink', 'smtp-public', 'none'] as const;
+type Mail = (typeof MAILS)[number];
+type Profile = 'self-hosted' | 'azure';
+type Vendor = 'live' | 'rehearsal';
+type Edge = 'localhost' | 'acme';
+type Ai = 'live' | 'replay';
+type Turnstile = 'enabled' | 'disabled';
+
+/** The oracle is written from the amended ADR text, not from the loader: profile x vendor mode x edge x AI x mail x Turnstile. */
+describe('[A1 H-3] refusal table: profile x vendor mode x edge mode x AI mode x mail provider x Turnstile', () => {
+  const envFor = (
+    profile: Profile,
+    vendor: Vendor,
+    edge: Edge,
+    ai: Ai,
+    mail: Mail,
+    turnstile: Turnstile,
+  ): Env => {
+    let env: Env = {
+      ...live(profile),
+      VENDOR_MODE: vendor,
+      EDGE_MODE: edge,
+      AI_MODE: ai,
+      TURNSTILE: turnstile,
+    };
+    if (ai === 'replay')
+      env = {
+        ...without(env, 'OPENAI_PII_ALLOWED_HOSTS', 'VERTEX_PII_ALLOWED_HOSTS'),
+        AI_CASSETTE_DIR: abs('cassettes'),
+      };
+    if (turnstile === 'disabled') env = without(env, 'TURNSTILE_HOSTNAMES');
+    if (mail === 'none') env = without(env, 'MAIL_PROVIDER', 'MAIL_FROM');
+    if (mail === 'smtp-sink')
+      env = { ...env, MAIL_PROVIDER: 'smtp', SMTP_HOST: 'mailpit', SMTP_PORT: '1025' };
+    if (mail === 'smtp-public')
+      env = { ...env, MAIL_PROVIDER: 'smtp', SMTP_HOST: 'smtp.mailer.example.eu', SMTP_PORT: '587' };
+    return env;
+  };
+
+  const expectedCodes = (
+    profile: Profile,
+    vendor: Vendor,
+    edge: Edge,
+    ai: Ai,
+    mail: Mail,
+    turnstile: Turnstile,
+  ): RefusalCode[] => {
+    const rehearsalLegal = vendor === 'rehearsal' && edge === 'localhost' && profile === 'self-hosted';
+    const codes: RefusalCode[] = [];
+    if (vendor === 'rehearsal' && profile === 'azure') codes.push('REHEARSAL_FORBIDDEN_ON_AZURE');
+    if (vendor === 'rehearsal' && edge !== 'localhost') codes.push('REHEARSAL_REQUIRES_LOCALHOST_EDGE');
+    if (ai === 'replay' && !rehearsalLegal) codes.push('AI_REPLAY_FORBIDDEN');
+    if (mail === 'smtp-sink' && !rehearsalLegal) codes.push('MAIL_SINK_FORBIDDEN');
+    if (turnstile === 'disabled' && !rehearsalLegal) codes.push('TURNSTILE_DISABLED_FORBIDDEN');
+    return codes.sort();
+  };
+
+  it('every one of the 128 combinations is refused with exactly the codes the amended ADR names (and parses when there are none)', () => {
+    let combos = 0;
+    let parsing = 0;
+    for (const profile of ['self-hosted', 'azure'] as const)
+      for (const vendor of ['live', 'rehearsal'] as const)
+        for (const edge of ['localhost', 'acme'] as const)
+          for (const ai of ['live', 'replay'] as const)
+            for (const mail of MAILS)
+              for (const turnstile of ['enabled', 'disabled'] as const) {
+                combos += 1;
+                const label = `${profile} ${vendor} ${edge} ai=${ai} mail=${mail} turnstile=${turnstile}`;
+                const got = [...codesOf(envFor(profile, vendor, edge, ai, mail, turnstile))].sort();
+                const want = expectedCodes(profile, vendor, edge, ai, mail, turnstile);
+                expect(got, label).toEqual(want);
+                if (want.length === 0) parsing += 1;
+              }
+    expect(combos).toBe(128);
+    // CONTROL: the table is not vacuous. Legal rows exist in both directions (live, and the one rehearsal corner).
+    expect(parsing).toBeGreaterThan(20);
+  });
+
+  it('the rehearsal corner (self-hosted, localhost, replay, sink, no Turnstile) parses and says so', () => {
+    const cfg = loadProdCoreConfig(
+      envFor('self-hosted', 'rehearsal', 'localhost', 'replay', 'smtp-sink', 'disabled'),
+    );
+    expect(cfg.deployment.vendorMode).toBe('rehearsal');
+    expect(cfg.vendors.turnstile).toBeUndefined();
+    expect(cfg.vendors.mail).toMatchObject({ provider: 'smtp', host: 'mailpit' });
+    expect(cfg.ai.mode).toBe('replay');
+  });
+
+  it('the rehearsal bind is 127.0.0.1 only', () => {
+    const rehearsal = envFor('self-hosted', 'rehearsal', 'localhost', 'replay', 'smtp-sink', 'disabled');
+    expect(codesOf({ ...rehearsal, EDGE_BIND_ADDRESS: '0.0.0.0' })).toEqual([
+      'REHEARSAL_PUBLIC_BIND_FORBIDDEN',
+    ]);
+    expect(codesOf({ ...rehearsal, EDGE_BIND_ADDRESS: '::' })).toEqual(['REHEARSAL_PUBLIC_BIND_FORBIDDEN']);
+    expect(codesOf({ ...rehearsal, EDGE_BIND_ADDRESS: '127.0.0.1' })).toEqual([]);
+    // a live stack may bind publicly (CONTROL)
+    expect(codesOf({ ...live('self-hosted'), EDGE_BIND_ADDRESS: '0.0.0.0' })).toEqual([]);
+  });
+});
+
+describe('[ADR-S-T8-01] LOCAL_FAKE_FORBIDDEN', () => {
+  it.each([
+    'MOCK_OIDC_URL',
+    'MAILPIT_SMTP_HOST',
+    'MAILPIT_SMTP_PORT',
+    'MAIL_FAKE_EVENTS',
+    'MAIL_FAKE_WEBHOOK_URL',
+  ])('%s is refused in a live production stack and allowed only under the rehearsal predicate', (key) => {
+    const value =
+      key === 'MOCK_OIDC_URL' || key === 'MAIL_FAKE_WEBHOOK_URL'
+        ? 'http://localhost:9'
+        : key === 'MAIL_FAKE_EVENTS'
+          ? 'off'
+          : '1025';
+    expect(codesOf({ ...live('azure'), [key]: value })).toContain('LOCAL_FAKE_FORBIDDEN');
+    expect(codesOf({ ...live('self-hosted'), [key]: value })).toContain('LOCAL_FAKE_FORBIDDEN');
+    const rehearsal: Env = {
+      ...without(
+        live('self-hosted'),
+        'OPENAI_PII_ALLOWED_HOSTS',
+        'VERTEX_PII_ALLOWED_HOSTS',
+        'TURNSTILE_HOSTNAMES',
+        'MAIL_PROVIDER',
+        'MAIL_FROM',
+      ),
+      VENDOR_MODE: 'rehearsal',
+      EDGE_MODE: 'localhost',
+      AI_MODE: 'replay',
+      AI_CASSETTE_DIR: abs('cassettes'),
+      TURNSTILE: 'disabled',
+      [key]: value,
+    };
+    expect(codesOf(rehearsal)).toEqual([]);
+  });
+});
+
+describe('[ADR-S-T8-01] capability toggles: wholly configured or wholly absent', () => {
+  it('everything defaults to disabled (Turnstile to enabled), so a stack with no vendor key at all is describable', () => {
+    const cfg = loadProdCoreConfig(without(live('azure'), 'MAIL_PROVIDER', 'MAIL_FROM'));
+    expect(cfg.vendors).toMatchObject({
+      google: { enabled: false },
+      apple: { enabled: false },
+      voice: undefined,
+      telegram: false,
+      payments: false,
+      mail: { provider: 'none' },
+    });
+  });
+
+  it('an enabled capability without its variables, and a disabled one with them, are VENDOR_HALF_CONFIGURED', () => {
+    const base = live('azure');
+    expect(codesOf({ ...base, GOOGLE_OIDC: 'enabled' })).toEqual(['VENDOR_HALF_CONFIGURED']);
+    expect(codesOf({ ...base, GOOGLE_OIDC_CLIENT_IDS: 'g.apps.googleusercontent.com' })).toEqual([
+      'VENDOR_HALF_CONFIGURED',
+    ]);
+    expect(
+      codesOf({ ...base, GOOGLE_OIDC: 'enabled', GOOGLE_OIDC_CLIENT_IDS: 'g.apps.googleusercontent.com' }),
+    ).toEqual([]);
+    expect(codesOf({ ...base, APPLE_OIDC: 'enabled' })).toEqual(['VENDOR_HALF_CONFIGURED']);
+    expect(codesOf({ ...base, VOICE: 'elevenlabs' })).toEqual(['VENDOR_HALF_CONFIGURED']);
+    expect(codesOf({ ...base, ELEVENLABS_AGENT_ID_NO_AUDIO: 'a' })).toEqual(['VENDOR_HALF_CONFIGURED']);
+    expect(codesOf({ ...base, MAIL_PROVIDER: 'smtp' })).toEqual(['VENDOR_HALF_CONFIGURED']);
+    expect(codesOf({ ...base, SMTP_HOST: 'smtp.example.eu' })).toEqual(['VENDOR_HALF_CONFIGURED']);
+    // a template line `KEY=` means "not set"
+    expect(codesOf({ ...base, GOOGLE_OIDC_CLIENT_IDS: '', VOICE: '', SMTP_HOST: '' })).toEqual([]);
+  });
+
+  it('a fully configured voice capability carries six distinct agents; a duplicate is refused', () => {
+    const voice: Env = {
+      VOICE: 'elevenlabs',
+      ELEVENLABS_AGENT_ID_NO_AUDIO: 'a1',
+      ELEVENLABS_AGENT_ID_NO_AUDIO_RETRY: 'a2',
+      ELEVENLABS_AGENT_ID_NO_AUDIO_BONUS: 'a3',
+      ELEVENLABS_AGENT_ID_QA_AUDIO_30D: 'b1',
+      ELEVENLABS_AGENT_ID_QA_AUDIO_30D_RETRY: 'b2',
+      ELEVENLABS_AGENT_ID_QA_AUDIO_30D_BONUS: 'b3',
+    };
+    const cfg = loadProdCoreConfig({ ...live('azure'), ...voice });
+    expect(cfg.vendors.voice?.agentIds.NO_AUDIO).toEqual({ FREE: 'a1', RETRY: 'a2', BONUS: 'a3' });
+    expect(() =>
+      loadProdCoreConfig({ ...live('azure'), ...voice, ELEVENLABS_AGENT_ID_QA_AUDIO_30D: 'a1' }),
+    ).toThrow(/distinct|disjoint/);
+  });
+
+  it('an unknown toggle value names the toggle; the enabled values carry through', () => {
+    expect(() => loadProdCoreConfig({ ...live('azure'), PAYMENTS: 'paypal' })).toThrow(/PAYMENTS/);
+    expect(
+      loadProdCoreConfig({ ...live('azure'), PAYMENTS: 'stripe', TELEGRAM: 'enabled' }).vendors,
+    ).toMatchObject({
+      payments: true,
+      telegram: true,
+    });
+  });
+});
+
+describe('[A1 H-3] MAIL_SINK_FORBIDDEN: outside rehearsal the relay is a public FQDN', () => {
+  it.each([
+    ['mailpit', false],
+    ['localhost', false],
+    ['127.0.0.1', false],
+    ['[::1]', false],
+    ['10.1.2.3', false],
+    ['172.16.0.9', false],
+    ['192.168.1.1', false],
+    ['169.254.169.254', false],
+    ['100.64.0.1', false],
+    ['fd12::1', false],
+    ['fe80::1', false],
+    ['mail.prometheusedu.localhost', false],
+    ['smtp.corp.internal', false],
+    ['relay.local', false],
+    ['smtp.mailer.example.eu', true],
+    ['smtp.eu.mailgun.org', true],
+    ['mail.example.com.', true],
+    ['172.32.0.1', true],
+  ])('%s -> public=%s', (host, expected) => {
+    expect(isPublicMailHost(host)).toBe(expected);
+  });
+});
+
+describe('[A1 H-9] IMPRINT_REQUIRED_FOR_PUBLIC_DOMAIN', () => {
+  const noImprint = (env: Env): Env =>
+    without(env, 'IMPRINT_REGISTRY_CODE', 'IMPRINT_REGISTERED_ADDRESS', 'IMPRINT_VAT_NUMBER');
+  const localhostStack = (): Env => ({
+    ...noImprint(live('self-hosted')),
+    EDGE_MODE: 'localhost',
+    PUBLIC_BASE_DOMAIN: 'prometheusedu.localhost',
+    APP_PUBLIC_ORIGIN: 'https://app.prometheusedu.localhost:9443',
+  });
+
+  it('a public domain or a non-localhost edge needs all three values valid', () => {
+    expect(codesOf(noImprint(live('azure')))).toEqual(['IMPRINT_REQUIRED_FOR_PUBLIC_DOMAIN']);
+    expect(codesOf(noImprint(live('self-hosted')))).toEqual(['IMPRINT_REQUIRED_FOR_PUBLIC_DOMAIN']);
+    // a public name on a localhost edge, and a .localhost name on a public edge, are both public enough
+    expect(codesOf({ ...noImprint(live('self-hosted')), EDGE_MODE: 'localhost' })).toEqual([
+      'IMPRINT_REQUIRED_FOR_PUBLIC_DOMAIN',
+    ]);
+    expect(codesOf({ ...localhostStack(), EDGE_MODE: 'acme' })).toContain(
+      'IMPRINT_REQUIRED_FOR_PUBLIC_DOMAIN',
+    );
+    expect(codesOf(live('azure'))).toEqual([]);
+  });
+
+  it('each value is validated on its own', () => {
+    const bad: Array<[string, string]> = [
+      ['IMPRINT_REGISTRY_CODE', '1234567'],
+      ['IMPRINT_REGISTRY_CODE', '123456789'],
+      ['IMPRINT_REGISTRY_CODE', 'EE123456'],
+      ['IMPRINT_REGISTERED_ADDRESS', 'short'],
+      ['IMPRINT_REGISTERED_ADDRESS', '   Tallinn   '],
+      ['IMPRINT_REGISTERED_ADDRESS', '[Registered address], Tallinn'],
+      ['IMPRINT_REGISTERED_ADDRESS', 'Street XXXX, Tallinn, Estonia'],
+      ['IMPRINT_REGISTERED_ADDRESS', 'TODO fill in the address'],
+      ['IMPRINT_REGISTERED_ADDRESS', 'a Placeholder address, Tallinn'],
+      ['IMPRINT_VAT_NUMBER', 'EE12345678'],
+      ['IMPRINT_VAT_NUMBER', 'ee123456789'],
+      ['IMPRINT_VAT_NUMBER', ''],
+    ];
+    for (const [key, value] of bad) {
+      expect(imprintProblems({ ...IMPRINT, [key]: value }), `${key}=${value}`).toHaveLength(1);
+      expect(codesOf({ ...live('azure'), [key]: value }), `${key}=${value}`).toEqual([
+        'IMPRINT_REQUIRED_FOR_PUBLIC_DOMAIN',
+      ]);
+    }
+    expect(imprintProblems({ ...IMPRINT, IMPRINT_VAT_NUMBER: 'EE123456789' })).toEqual([]);
+    expect(imprintProblems({})).toHaveLength(3);
+  });
+
+  it('on a localhost stack unset values are allowed (the pending line renders); a value that is set must still be valid', () => {
+    expect(loadProdCoreConfig(localhostStack()).imprint).toBeUndefined();
+    expect(loadProdCoreConfig({ ...localhostStack(), ...IMPRINT }).imprint).toMatchObject({
+      registryCode: '12345678',
+    });
+    expect(() => loadProdCoreConfig({ ...localhostStack(), IMPRINT_REGISTRY_CODE: '12' })).toThrow(
+      /IMPRINT_REGISTRY_CODE/,
+    );
+  });
+});
+
+describe('[F-14] *.localhost origins: legal only on a self-hosted stack with EDGE_MODE=localhost', () => {
+  const stack = (profile: Profile, edge: Edge): Env => ({
+    ...live(profile),
+    EDGE_MODE: edge,
+    PUBLIC_BASE_DOMAIN: 'prometheusedu.localhost',
+    APP_PUBLIC_ORIGIN: 'https://app.prometheusedu.localhost:9443',
+    PUBLIC_SITE_ORIGIN: 'https://prometheusedu.localhost:9443',
+    OPS_ORIGIN: 'https://ops.prometheusedu.localhost:9443',
+  });
+
+  it('self-hosted + localhost edge accepts them, and carries the port into every origin', () => {
+    const cfg = loadProdCoreConfig(stack('self-hosted', 'localhost'));
+    expect(cfg.appPublicOrigin).toBe('https://app.prometheusedu.localhost:9443');
+    expect(cfg.publicSiteOrigin).toBe('https://prometheusedu.localhost:9443');
+    expect(cfg.opsWebAuthn).toEqual({
+      rpId: 'ops.prometheusedu.localhost',
+      origin: 'https://ops.prometheusedu.localhost:9443',
+    });
+  });
+
+  it('every other combination refuses them, naming the variable', () => {
+    for (const [profile, edge] of [
+      ['self-hosted', 'acme'],
+      ['azure', 'localhost'],
+      ['azure', 'acme'],
+    ] as const) {
+      expect(() => loadProdCoreConfig(stack(profile, edge)), `${profile}/${edge}`).toThrow(
+        /loopback origin is refused/,
+      );
+    }
+  });
+
+  it('bare localhost and loopback addresses stay refused even where *.localhost is legal', () => {
+    for (const origin of ['https://localhost:9443', 'https://127.0.0.1:9443', 'https://[::1]:9443'])
+      expect(() =>
+        loadProdCoreConfig({ ...stack('self-hosted', 'localhost'), APP_PUBLIC_ORIGIN: origin }),
+      ).toThrow(/APP_PUBLIC_ORIGIN/);
+  });
+});
+
+describe('[A1 H-2] REHEARSAL_DATA_PRESENT is an interface until migration 0034 (the marker table)', () => {
+  it('live over a database that held rehearsal data is refused; every other pair passes', () => {
+    expect(() => assertNoRehearsalData('live', true)).toThrow(/REHEARSAL_DATA_PRESENT/);
+    expect(() => assertNoRehearsalData('live', false)).not.toThrow();
+    expect(() => assertNoRehearsalData('rehearsal', true)).not.toThrow();
+    expect(() => assertNoRehearsalData('rehearsal', false)).not.toThrow();
+  });
+});

@@ -1,5 +1,7 @@
 export { type BlobStorePort, type PutOutcome, blobRef } from './blob-store.js';
 export { type SecretsPort, SecretNotFoundError } from './secrets.js';
+export { CapabilityUnavailableError, type UnavailableCapability } from './capability-unavailable.js';
+export { type DeploymentMarkerPort } from './deployment-marker.js';
 export { type CachePort } from './cache.js';
 export { type CounterPort } from './counter.js';
 export { type ServerEventPort } from './server-events.js';
