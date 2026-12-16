@@ -281,10 +281,18 @@ async function signin() {
       body: '{}',
       headers: bearer,
     });
+    // the profile gate answers before the handler (a fresh student has no completed profile, and completing one needs the verbatim consent copy: not this part's concern), so the proof of "not composed" is the core's own log
     check(
-      'without P6 the document pipeline answers 503 (upload-url), no file can be accepted as scanned',
-      upload.status === 503,
-      String(upload.status ?? upload.error),
+      'without P6 an upload is not possible for a fresh student (the profile gate answers before the handler)',
+      upload.status === 403,
+      `${String(upload.status ?? upload.error)} ${String(upload.body ?? '').slice(0, 120)}`,
+    );
+    const coreLog = docker(['logs', container('core')]);
+    const composed = `${coreLog.out}\n${coreLog.err}`;
+    check(
+      'without P6 the core says so at boot (VAULT_PIPELINE_NOT_COMPOSED) and never logs a scanner or sandbox as composed',
+      composed.includes('VAULT_PIPELINE_NOT_COMPOSED') &&
+        !/SANDBOX_COMPOSED|CLAMD_READY|SCAN_COMPLETED/.test(composed),
     );
   }
 }
