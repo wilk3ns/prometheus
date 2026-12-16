@@ -220,8 +220,14 @@ jobs:
       # redaction. No secrets: the local secret files below are generated dummies, as in trace-guard.
       - name: Local secrets (generated, for compose interpolation only)
         run: pnpm secrets:init-local
+      # On Linux the edge container reaches the host's stubs through the Docker bridge gateway, not through loopback (host.docker.internal is that gateway): the stubs listen on exactly that address, read now.
+      # Never a wildcard: the support code refuses one. Locally (Docker Desktop) the default, loopback, works.
       - name: Local edge suite (e2e:edge)
-        run: pnpm e2e:edge
+        run: |
+          EDGE_STUBS_LISTEN_ADDRESS="$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}')"
+          test -n "$EDGE_STUBS_LISTEN_ADDRESS"
+          export EDGE_STUBS_LISTEN_ADDRESS
+          pnpm e2e:edge
       - name: Traces on failure
         if: failure()
         uses: actions/upload-artifact@v4
