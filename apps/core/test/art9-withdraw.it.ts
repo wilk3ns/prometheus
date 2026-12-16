@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto';
+import { runTx } from '@prometheus/db';
+import { sql } from 'kysely';
 import { S3BlobEraserAdapter, S3BlobStoreAdapter } from '@prometheus/infra-adapters/local';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { KyselyArt9WithdrawalStore } from '../src/modules/vault/infra/kysely-art9-withdrawal-store.js';
+import { KyselyHandoverStore } from '../src/modules/vault/infra/kysely-handover-store.js';
 import { BlobErasureDrainer } from '../src/modules/vault/infra/blob-erasure-drainer.js';
 import { KyselyValidationStore } from '../src/modules/vault/infra/kysely-validation-store.js';
 import { TicketIncidentSink } from '../src/modules/ops/index.js';
@@ -10,7 +13,8 @@ import { call, openHarness, type Harness, type Session } from './support/core-it
 import { testIds } from './support/ids.js';
 import { fileClock, retireStateSince } from './support/it-isolation.js';
 import { hex64 } from './support/money-fixtures.js';
-import { vaultIt } from './support/vault-it.js';
+import { art9Consent, vaultIt } from './support/vault-it.js';
+import { appendHealthUploadConsentIn } from '../src/modules/identity/index.js';
 import { holdWithdrawal } from './support/art9-withdrawal-hold.js';
 
 /**
@@ -195,11 +199,28 @@ describe('[ENG-T8 P8a][H-4] Art. 9 consent withdrawal', () => {
       expect(docState(own.doc).startsWith('VALIDATED|')).toBe(true);
     });
 
-    it('a document without any consent record is a 404 to the single withdrawal: nothing is erased by a request that has no consent to withdraw', async () => {
+    it('[N-2] a document of a NON-health code without a consent record is a 404 to the single withdrawal and nothing is erased (CONTROL of the health case below)', async () => {
       const b = await buyer('w-noconsent');
-      const { doc } = await document(b, { consent: false });
+      const { doc } = await document(b, { code: 'TRANSCRIPT_OF_RECORDS', consent: false });
       expect((await withdraw(b.s, doc)).status).toBe(404);
       expect(docState(doc).startsWith('VALIDATED|')).toBe(true);
+      expect(ledger('ART9_DOCUMENT', doc)).toBe(0);
+    });
+
+    it('[N-2] a document of a HEALTH code filed WITHOUT a consent record is erased by the single withdrawal: ledger row, objects queued, NO consent row written, a replay answers the same instant', async () => {
+      const b = await buyer('w-health-norecord');
+      const { doc, group } = await document(b, { consent: false });
+      const res = await withdraw(b.s, doc);
+      expect([res.status, res.body['withdrawn_count']], JSON.stringify(res.body)).toEqual([200, 1]);
+      expect(docState(doc)).toBe(ERASED);
+      expect(ledger('ART9_DOCUMENT', doc)).toBe(1);
+      expect(consentRows(doc)).toBe('');
+      expect(queued(doc)).toBe(`clean-vault:doc/${doc}/c,clean-vault:doc/${doc}/p,quarantine:doc/${doc}/q`);
+      expect(itemOf(b.app.id, group)).toBe('MISSING|-');
+      const again = await withdraw(b.s, doc);
+      expect([again.status, again.body['withdrawn_at']]).toEqual([200, res.body['withdrawn_at']]);
+      expect(consentRows(doc)).toBe('');
+      expect(ledger('ART9_DOCUMENT', doc)).toBe(1);
     });
 
     it('withdrawal revokes a live break-glass grant on the document', async () => {
@@ -285,6 +306,50 @@ describe('[ENG-T8 P8a][H-4] Art. 9 consent withdrawal', () => {
       ).toBe('2');
     });
 
+    it('[N-2] withdraw-all takes the health document WITHOUT a consent record too (no consent row for it), the one WITH a record, and leaves the non-health one; a replay answers the same', async () => {
+      const b = await buyer('w-all-norecord');
+      const bare = await document(b, { consent: false });
+      const withRecord = await document(b, { code: 'VACCINATION_RECORD' });
+      const plain = await document(b, { code: 'TRANSCRIPT_OF_RECORDS', consent: false });
+      const res = await withdraw(b.s);
+      expect([res.status, res.body['withdrawn_count']], JSON.stringify(res.body)).toEqual([200, 2]);
+      for (const d of [bare, withRecord]) {
+        expect(docState(d.doc)).toBe(ERASED);
+        expect(ledger('ART9_DOCUMENT', d.doc)).toBe(1);
+      }
+      expect(consentRows(bare.doc)).toBe('');
+      expect(consentRows(withRecord.doc)).toBe('true|ru,false|ru');
+      expect(docState(plain.doc).startsWith('VALIDATED|')).toBe(true);
+      expect(ledger('ART9_DOCUMENT', plain.doc)).toBe(0);
+      const again = await withdraw(b.s);
+      expect([again.body['withdrawn_at'], again.body['withdrawn_count']]).toEqual([
+        res.body['withdrawn_at'],
+        2,
+      ]);
+      expect(consentRows(bare.doc)).toBe('');
+    });
+
+    it('[N-2] a handover export planned BEFORE the withdrawal of a health document without a consent record is refused at insert (DOCUMENT_WITHDRAWN): no archive holds the erased document', async () => {
+      const b = await buyer('w-export-norecord');
+      const { doc } = await document(b, { consent: false });
+      const store = new KyselyHandoverStore(db(), testIds());
+      const plan = await store.plan(b.s.applicantId, new Date(Date.now() + 86_400_000));
+      expect(plan.documents.map((d) => d.id)).toEqual([doc]);
+      expect((await withdraw(b.s, doc)).status).toBe(200);
+      const row = {
+        id: randomUUID(),
+        applicantId: b.s.applicantId,
+        exportBlob: `exports/${randomUUID()}`,
+        sizeBytes: 10,
+        createdAt: new Date(),
+        expiresAt: new Date(Date.now() + 86_400_000),
+      };
+      expect(await store.insertExport(row, [doc])).toBe('DOCUMENT_WITHDRAWN');
+      expect(q(`SELECT count(*) FROM vault.handover_export WHERE applicant_id = '${b.s.applicantId}'`)).toBe(
+        '0',
+      );
+    });
+
     it("a student with no health document gets 200 {withdrawn_at: null, withdrawn_count: 0} and nothing is written; another student's health documents are never touched", async () => {
       const none = await buyer('w-none');
       await document(none, { code: 'TRANSCRIPT_OF_RECORDS', consent: false });
@@ -326,22 +391,23 @@ describe('[ENG-T8 P8a][H-4] Art. 9 consent withdrawal', () => {
     });
   });
 
+  const facts = (documentId: string) => ({
+    inputSha256: hex64(),
+    outSha256: hex64(),
+    previewSha256: hex64(),
+    cleanKey: `doc/${documentId}/c`,
+    previewKey: `doc/${documentId}/p`,
+    outMime: 'application/pdf' as const,
+    outSizeBytes: 900,
+    padesPresent: false,
+    pages: 2,
+    framing: null,
+    docClass: 'LETTER',
+    classConfidence: 0.9,
+    reused: false,
+  });
+
   describe('[H-1] a validation run that is still going when the student withdraws', () => {
-    const facts = (documentId: string) => ({
-      inputSha256: hex64(),
-      outSha256: hex64(),
-      previewSha256: hex64(),
-      cleanKey: `doc/${documentId}/c`,
-      previewKey: `doc/${documentId}/p`,
-      outMime: 'application/pdf' as const,
-      outSizeBytes: 900,
-      padesPresent: false,
-      pages: 2,
-      framing: null,
-      docClass: 'LETTER',
-      classConfidence: 0.9,
-      reused: false,
-    });
     const validating = async (tag: string) => {
       const b = await buyer(tag);
       const group = await v.addSlot(b.s.applicantId, b.app.id, 'MEDICAL_CERTIFICATE', true, 'SUBMISSION');
@@ -428,6 +494,213 @@ describe('[ENG-T8 P8a][H-4] Art. 9 consent withdrawal', () => {
         await eraser.deleteObject(`doc/${late.doc}/p`);
       }
       expect([await exists(`doc/${late.doc}/c`), await exists(`doc/${late.doc}/p`)]).toEqual([false, false]);
+    });
+  });
+
+  describe('[late CDR] the hash rows of a run that records them after, or before, the withdrawal', () => {
+    const cdrRows = (out: string, prev: string): string =>
+      q(
+        `SELECT (SELECT count(*) FROM vault.cdr_output WHERE out_sha256 = '${out}') || '|' || (SELECT count(*) FROM vault.cdr_preview WHERE preview_sha256 = '${prev}')`,
+      );
+    const run = async (tag: string) => {
+      const b = await buyer(tag);
+      const group = await v.addSlot(b.s.applicantId, b.app.id, 'MEDICAL_CERTIFICATE', true, 'SUBMISSION');
+      const doc = randomUUID();
+      q(
+        `INSERT INTO vault.document (id, applicant_id, slot_group_id, document_type, quarantine_blob, size_bytes, mime, sha256, validation_status)
+         VALUES ('${doc}', '${b.s.applicantId}', '${group}', 'MEDICAL_CERTIFICATE', 'doc/${doc}/q', 10, 'application/pdf', '${hex64()}', 'PENDING')`,
+      );
+      q(
+        `SET session_replication_role = replica;
+         INSERT INTO identity.consent_record (id, applicant_id, consent_kind, granted, copy_key, copy_sha256, locale, document_id, slot_group_id)
+         VALUES ('${randomUUID()}', '${b.s.applicantId}', 'ART9_HEALTH_UPLOAD', true, 'it.synthetic.consent.copy', '${hex64()}', 'en', '${doc}', '${group}')`,
+      );
+      const store = new KyselyValidationStore(db(), '2027-FALL', () => new Date());
+      const work = await store.begin(doc);
+      if (typeof work === 'string') throw new Error(`begin answered ${work}`);
+      return { b, doc, store, work, out: hex64(), prev: hex64(), input: hex64() };
+    };
+    type Run = Awaited<ReturnType<typeof run>>;
+    const record = (r: Run) =>
+      r.store.recordCdr({ documentId: r.doc, inputSha256: r.input, outSha256: r.out, previewSha256: r.prev });
+    const failureFacts = (r: Run) => ({
+      inputSha256: r.input,
+      outSha256: null,
+      previewSha256: null,
+      cleanKey: null,
+      previewKey: null,
+      outMime: null,
+      outSizeBytes: null,
+      padesPresent: false,
+      pages: null,
+      framing: null,
+      docClass: null,
+      classConfidence: null,
+      reused: false,
+    });
+
+    it('T1: recorded AFTER the withdrawal: GONE and not one row in either CDR table (CONTROL: the VALIDATING condition removed)', async () => {
+      const r = await run('lc-after');
+      expect((await withdraw(r.b.s, r.doc)).status).toBe(200);
+      expect(await record(r)).toBe('GONE');
+      expect(cdrRows(r.out, r.prev)).toBe('0|0');
+    });
+
+    it('T2: recorded BEFORE the withdrawal: the withdrawal erases the rows, the late settle loses ({applied: false, missing: true}) and the hashes stay NULL (CONTROL: the hash written by finish only)', async () => {
+      const r = await run('lc-before');
+      expect(await record(r)).toBe('RECORDED');
+      expect(cdrRows(r.out, r.prev)).toBe('1|1');
+      expect(
+        q(
+          `SELECT out_sha256 = '${r.out}' AND preview_sha256 = '${r.prev}' FROM vault.document WHERE id = '${r.doc}'`,
+        ),
+      ).toBe('t');
+      expect((await withdraw(r.b.s, r.doc)).status).toBe(200);
+      expect(cdrRows(r.out, r.prev)).toBe('0|0');
+      const late = await r.store.finish({
+        work: r.work,
+        verdict: { status: 'VALIDATED', expiry: 'NONE' },
+        facts: { ...facts(r.doc), inputSha256: r.input, outSha256: r.out, previewSha256: r.prev },
+      });
+      expect(late).toEqual({ applied: false, missing: true });
+      expect(docState(r.doc)).toBe(ERASED);
+      expect(cdrRows(r.out, r.prev)).toBe('0|0');
+    });
+
+    it('T3: a FAILURE verdict (no hashes in its facts) keeps the hashes recordCdr wrote, so a later withdrawal still erases the CDR rows (CONTROL: the unconditional NULL write)', async () => {
+      const r = await run('lc-failure');
+      expect(await record(r)).toBe('RECORDED');
+      expect(
+        await r.store.finish({
+          work: r.work,
+          verdict: { status: 'REJECTED', reasons: ['PROCESSING_FAILED'] },
+          facts: failureFacts(r),
+        }),
+      ).toEqual({ applied: true, missing: false });
+      expect(
+        q(
+          `SELECT out_sha256 = '${r.out}' AND preview_sha256 = '${r.prev}' FROM vault.document WHERE id = '${r.doc}'`,
+        ),
+      ).toBe('t');
+      expect((await withdraw(r.b.s, r.doc)).status).toBe(200);
+      expect(cdrRows(r.out, r.prev)).toBe('0|0');
+    });
+
+    it('T4: two VALIDATING documents that recorded the SAME hashes: withdrawing one leaves the rows, withdrawing the other removes them (CONTROL: the NOT EXISTS removed)', async () => {
+      const first = await run('lc-two-a');
+      const second = await run('lc-two-b');
+      const shared = { ...second, out: first.out, prev: first.prev, input: first.input };
+      expect(await record(first)).toBe('RECORDED');
+      expect(await record(shared)).toBe('RECORDED');
+      expect((await withdraw(first.b.s, first.doc)).status).toBe(200);
+      expect(cdrRows(first.out, first.prev)).toBe('1|1');
+      expect((await withdraw(second.b.s, second.doc)).status).toBe(200);
+      expect(cdrRows(first.out, first.prev)).toBe('0|0');
+    });
+
+    it('document view: out_sha256 is null while the document is VALIDATING (a hash recordCdr wrote is not shown), and shown once decided (CONTROL: the condition removed)', async () => {
+      const r = await run('lc-view');
+      expect(await record(r)).toBe('RECORDED');
+      const view = async () =>
+        (await call(h, 'GET', `/api/v1/documents/${r.doc}`, { token: r.b.s.accessToken })).body;
+      expect((await view())['validation_status']).toBe('VALIDATING');
+      expect((await view())['out_sha256']).toBeNull();
+      await r.store.finish({
+        work: r.work,
+        verdict: { status: 'VALIDATED', expiry: 'NONE' },
+        facts: { ...facts(r.doc), inputSha256: r.input, outSha256: r.out, previewSha256: r.prev },
+      });
+      expect((await view())['out_sha256']).toBe(r.out);
+    });
+  });
+
+  describe('[N-5] an upload with its consent racing the withdrawal of every health document', () => {
+    /**
+     * The upload is ONE transaction (document row + its consent record, `createUpload`) and takes no application lock; the withdrawal reads the set of health documents in ONE statement after its locks.
+     * So exactly two orderings exist (READ COMMITTED, no phantom between the read and the erasure of the same set):
+     *  1. the upload COMMITS BEFORE the read: the document is in the set and is erased (document REJECTED CONSENT_WITHDRAWN, ledger row, consent granted then withdrawn);
+     *  2. the upload commits AFTER the read (or is still open at it): the document is NOT in the set and stays a normal PENDING upload with its granted consent and no ledger row; it is an upload made after the withdrawal.
+     * Impossible: an erased document without ledger, a granted newest consent on an erased document, a document without its consent record (one transaction, and a CHECK ties the record to the document).
+     */
+    const uploadInTx = (applicantId: string, slotGroupId: string, hold: Promise<void>) => {
+      const doc = randomUUID();
+      let inserted: () => void = () => undefined;
+      const wrote = new Promise<void>((r) => (inserted = r));
+      const done = runTx(db(), 'DEFAULT', async (trx) => {
+        await sql`INSERT INTO vault.document (id, applicant_id, slot_group_id, document_type, quarantine_blob, size_bytes, mime)
+                  VALUES (${doc}::uuid, ${applicantId}::uuid, ${slotGroupId}::uuid, 'MEDICAL_CERTIFICATE', ${`doc/${doc}/q`}, 10, 'application/pdf')`.execute(
+          trx,
+        );
+        await appendHealthUploadConsentIn(trx, () => randomUUID(), {
+          applicantId,
+          documentId: doc,
+          slotGroupId,
+          copyKey: art9Consent().copy_key,
+          copySha256: art9Consent().copy_sha256,
+          locale: 'en',
+        });
+        inserted();
+        await hold;
+      });
+      return { doc, wrote, done };
+    };
+    const outcome = (doc: string): string =>
+      `${q(`SELECT validation_status FROM vault.document WHERE id = '${doc}'`)}|${consentRows(doc).replace(/\|en/g, '')}|ledger ${ledger('ART9_DOCUMENT', doc)}`;
+
+    it('ordering 1: committed before the withdrawal reads: it is erased with the others; ordering 2: still OPEN when it reads: the withdrawal does not wait for it and the upload survives untouched', async () => {
+      const b = await buyer('n5-held');
+      const first = await document(b);
+      const group = await v.addSlot(b.s.applicantId, b.app.id, 'MEDICAL_CERTIFICATE', false, 'SUBMISSION');
+      // ordering 2 first: the upload's transaction is open (inserted, not committed) while the withdrawal runs
+      let release: () => void = () => undefined;
+      const gate = new Promise<void>((r) => (release = r));
+      const open = uploadInTx(b.s.applicantId, group, gate);
+      let res: Awaited<ReturnType<typeof withdraw>>;
+      try {
+        await open.wrote;
+        res = await withdraw(b.s);
+      } finally {
+        release();
+        await open.done;
+      }
+      expect([res.status, res.body['withdrawn_count']], JSON.stringify(res.body)).toEqual([200, 1]);
+      expect(docState(first.doc)).toBe(ERASED);
+      expect(outcome(open.doc)).toBe('PENDING|true|ledger 0');
+      // ordering 1: the same shape, but the upload commits first
+      const done = uploadInTx(b.s.applicantId, group, Promise.resolve());
+      await done.done;
+      const second = await withdraw(b.s);
+      expect([second.status, second.body['withdrawn_count']], JSON.stringify(second.body)).toEqual([200, 3]); // the replayed one counts again
+      expect(outcome(done.doc)).toBe('REJECTED|true,false|ledger 1');
+      expect(outcome(open.doc)).toBe('REJECTED|true,false|ledger 1');
+    });
+
+    it('free-running: six uploads (the real route) each racing a withdraw-all end in exactly one of the two states, never in a third', async () => {
+      const b = await buyer('n5-free');
+      const group = await v.addSlot(b.s.applicantId, b.app.id, 'MEDICAL_CERTIFICATE', false, 'SUBMISSION');
+      const seen = new Set<string>();
+      for (let i = 0; i < 6; i += 1) {
+        const [up] = await Promise.all([
+          v.api(b.s, 'POST', '/documents/upload-url', {
+            slot_group_id: group,
+            size_bytes: 10,
+            mime: 'application/pdf',
+            art9_consent: art9Consent(),
+          }),
+          withdraw(b.s),
+        ]);
+        expect(up.status, JSON.stringify(up.body)).toBe(201);
+        const state = outcome(String(up.body['document_id']));
+        expect(['PENDING|true|ledger 0', 'REJECTED|true,false|ledger 1'], state).toContain(state);
+        seen.add(state);
+        // the next round starts from a clean slate: whatever survived is withdrawn by a final call
+        await withdraw(b.s);
+      }
+      expect(
+        q(
+          `SELECT count(*) FROM vault.document d WHERE d.applicant_id = '${b.s.applicantId}' AND d.validation_status <> 'REJECTED'`,
+        ),
+      ).toBe('0');
     });
   });
 

@@ -11,10 +11,11 @@
 --      an unregistered non-health code is locked but never carries a consent, so ops can decide it under a grant (reviewer H-3, architect ruling).
 --   3  vault.withdraw_art9_upload(applicant, document, consent id): the withdrawal of the Article 9 consent of ONE upload (A1 H-4). Appends the granted=false consent row, rejects the document and drops
 --      every object reference and derived field (so the lifecycle trigger queues the erasure), queues the three deterministic keys unconditionally, deletes the applicant's handover archives, revokes
---      every live break-glass grant on the document and writes the erasure ledger. Idempotent. EXECUTE: app_core only (the student's own route).
+--      every live break-glass grant on the document and writes the erasure ledger. A document of a health code WITHOUT a consent record is erased the same way but gets no consent row (none was given); its replay is answered from the ledger. Idempotent. EXECUTE: app_core only (the student's own route).
 --   4  compliance.erasure_ledger + identity.delete_account_cascade: the append-only memory of an erasure (kind, subject, instant; no other data), so a restore from a backup older than an erasure can
 --      replay it. Written in SQL, inside the account-deletion definer when a row was deleted and inside the withdrawal definer: no application statement changes. No grant to app_core or ops_api;
 --      the retention purge is a definer too, executable by nobody but the owner and a superuser (the self-hosted CLI).
+--   5  vault.document_blob_lifecycle(): a deleted document also queues its quarantine key, whose drain purges the durable validation records of the document (N-1).
 SET LOCAL ROLE migrator;
 
 -- 1. ------------------------------------------------------------------------------------------------------------------------------
@@ -150,21 +151,30 @@ END $$;
 -- through ON CONFLICT DO NOTHING), a sandbox PUT that lands after the drain is removed by the pipeline's `missing` clean-up (TS), and the applicant's archives (which may hold the document) go with their objects.
 CREATE FUNCTION vault.withdraw_art9_upload(p_applicant uuid, p_document uuid, p_consent_id uuid) RETURNS timestamptz
   LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-DECLARE v_slot uuid; v_out text; v_prev text; v_newest record; v_at timestamptz;
+DECLARE v_slot uuid; v_code text; v_out text; v_prev text; v_newest record; v_at timestamptz; v_has boolean;
 BEGIN
-  SELECT d.slot_group_id, d.out_sha256, d.preview_sha256 INTO v_slot, v_out, v_prev FROM vault.document d WHERE d.id = p_document AND d.applicant_id = p_applicant FOR UPDATE;
+  SELECT d.slot_group_id, g.requirement_code, d.out_sha256, d.preview_sha256 INTO v_slot, v_code, v_out, v_prev
+    FROM vault.document d JOIN apps.slot_group g ON g.id = d.slot_group_id WHERE d.id = p_document AND d.applicant_id = p_applicant FOR UPDATE OF d;
   IF NOT FOUND THEN RAISE EXCEPTION 'DOCUMENT_NOT_FOUND' USING ERRCODE = 'P0002'; END IF;
   SELECT c.granted, c.copy_key, c.copy_sha256, c.locale, c.created_at INTO v_newest FROM identity.consent_record c
    WHERE c.consent_kind = 'ART9_HEALTH_UPLOAD' AND c.document_id = p_document AND c.applicant_id = p_applicant ORDER BY c.created_at DESC, c.id DESC LIMIT 1;
-  IF NOT FOUND THEN RAISE EXCEPTION 'DOCUMENT_NOT_FOUND' USING ERRCODE = 'P0002'; END IF;
-  IF NOT v_newest.granted THEN RETURN v_newest.created_at; END IF;   -- idempotent: already withdrawn
-  INSERT INTO identity.consent_record (id, applicant_id, consent_kind, granted, copy_key, copy_sha256, locale, document_id, slot_group_id)
-    VALUES (p_consent_id, p_applicant, 'ART9_HEALTH_UPLOAD', false, v_newest.copy_key, v_newest.copy_sha256, v_newest.locale, p_document, v_slot)
-    RETURNING created_at INTO v_at;
+  v_has := FOUND;
+  IF NOT v_has THEN
+    -- no consent record: only a document of a health code is withdrawable (it was filed without the consent step, and it is still health data); no consent row is written, because none was ever given
+    IF NOT vault.art9_consent_required(v_code) THEN RAISE EXCEPTION 'DOCUMENT_NOT_FOUND' USING ERRCODE = 'P0002'; END IF;
+    SELECT l.erased_at INTO v_at FROM compliance.erasure_ledger l WHERE l.kind = 'ART9_DOCUMENT' AND l.subject_id = p_document;
+    IF FOUND THEN RETURN v_at; END IF;   -- idempotent: already erased
+    v_at := pg_catalog.now();
+  ELSE
+    IF NOT v_newest.granted THEN RETURN v_newest.created_at; END IF;   -- idempotent: already withdrawn
+    INSERT INTO identity.consent_record (id, applicant_id, consent_kind, granted, copy_key, copy_sha256, locale, document_id, slot_group_id)
+      VALUES (p_consent_id, p_applicant, 'ART9_HEALTH_UPLOAD', false, v_newest.copy_key, v_newest.copy_sha256, v_newest.locale, p_document, v_slot)
+      RETURNING created_at INTO v_at;
+  END IF;
   INSERT INTO vault.blob_erasure_queue (bucket, object_key, not_before)
     VALUES ('quarantine', 'doc/' || p_document::text || '/q', pg_catalog.now()), ('clean-vault', 'doc/' || p_document::text || '/c', pg_catalog.now()),
            ('clean-vault', 'doc/' || p_document::text || '/p', pg_catalog.now())
-    ON CONFLICT (bucket, object_key) DO NOTHING;
+    ON CONFLICT (bucket, object_key) DO UPDATE SET not_before = EXCLUDED.not_before, attempts = 0;
   UPDATE vault.document
      SET validation_status = 'REJECTED', quarantine_blob = NULL, clean_blob = NULL, preview_blob = NULL, extracted_text = NULL, expires_on = NULL, icao_mrz_hmac = NULL,
          sha256 = NULL, out_sha256 = NULL, preview_sha256 = NULL,
@@ -182,6 +192,31 @@ END $$;
 REVOKE ALL ON FUNCTION vault.withdraw_art9_upload(uuid, uuid, uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION vault.withdraw_art9_upload(uuid, uuid, uuid) TO app_core;
 
+-- 5. ------------------------------------------------------------------------------------------------------------------------------
+-- Deleting a document also queues its quarantine key (10 minutes) even when the row no longer references it: the drain of that key purges the durable validation records of the document (ENG-T8 P8a, N-1)
+CREATE OR REPLACE FUNCTION vault.document_blob_lifecycle() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, vault, pg_temp AS $$
+DECLARE nq text; nc text; np text;
+BEGIN
+  IF TG_OP = 'UPDATE' THEN nq := NEW.quarantine_blob; nc := NEW.clean_blob; np := NEW.preview_blob; END IF;
+  INSERT INTO vault.blob_erasure_queue (bucket, object_key, not_before)
+  SELECT b.bucket, b.k, CASE WHEN b.bucket = 'quarantine' THEN now() + interval '10 minutes' ELSE now() END
+    FROM (VALUES ('quarantine', OLD.quarantine_blob, nq), ('clean-vault', OLD.clean_blob, nc),
+                 ('clean-vault', OLD.preview_blob, np)) AS b(bucket, k, nk)
+   WHERE b.k IS NOT NULL AND b.k IS DISTINCT FROM b.nk
+  ON CONFLICT (bucket, object_key) DO NOTHING;
+  IF TG_OP = 'DELETE' THEN  -- H11: hash rows die with the last document that references them
+    INSERT INTO vault.blob_erasure_queue (bucket, object_key, not_before)
+      VALUES ('quarantine', 'doc/' || OLD.id::text || '/q', now() + interval '10 minutes')
+    ON CONFLICT (bucket, object_key) DO UPDATE SET not_before = EXCLUDED.not_before;
+    DELETE FROM vault.cdr_output c WHERE c.out_sha256 = OLD.out_sha256
+       AND NOT EXISTS (SELECT 1 FROM vault.document d WHERE d.out_sha256 = OLD.out_sha256);
+    DELETE FROM vault.cdr_preview c WHERE c.preview_sha256 = OLD.preview_sha256
+       AND NOT EXISTS (SELECT 1 FROM vault.document d WHERE d.preview_sha256 = OLD.preview_sha256);
+  END IF;
+  RETURN NULL;
+END $$;
+
 RESET ROLE;
 
 -- migrate:down
@@ -189,6 +224,26 @@ RESET ROLE;
 SET LOCAL ROLE migrator;
 
 DROP FUNCTION vault.withdraw_art9_upload(uuid, uuid, uuid);
+
+CREATE OR REPLACE FUNCTION vault.document_blob_lifecycle() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, vault, pg_temp AS $$
+DECLARE nq text; nc text; np text;
+BEGIN
+  IF TG_OP = 'UPDATE' THEN nq := NEW.quarantine_blob; nc := NEW.clean_blob; np := NEW.preview_blob; END IF;
+  INSERT INTO vault.blob_erasure_queue (bucket, object_key, not_before)
+  SELECT b.bucket, b.k, CASE WHEN b.bucket = 'quarantine' THEN now() + interval '10 minutes' ELSE now() END
+    FROM (VALUES ('quarantine', OLD.quarantine_blob, nq), ('clean-vault', OLD.clean_blob, nc),
+                 ('clean-vault', OLD.preview_blob, np)) AS b(bucket, k, nk)
+   WHERE b.k IS NOT NULL AND b.k IS DISTINCT FROM b.nk
+  ON CONFLICT (bucket, object_key) DO NOTHING;
+  IF TG_OP = 'DELETE' THEN  -- H11: hash rows die with the last document that references them
+    DELETE FROM vault.cdr_output c WHERE c.out_sha256 = OLD.out_sha256
+       AND NOT EXISTS (SELECT 1 FROM vault.document d WHERE d.out_sha256 = OLD.out_sha256);
+    DELETE FROM vault.cdr_preview c WHERE c.preview_sha256 = OLD.preview_sha256
+       AND NOT EXISTS (SELECT 1 FROM vault.document d WHERE d.preview_sha256 = OLD.preview_sha256);
+  END IF;
+  RETURN NULL;
+END $$;
 
 CREATE OR REPLACE FUNCTION identity.delete_account_cascade(p_applicant_id uuid) RETURNS boolean
   LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, identity, pg_temp AS $$

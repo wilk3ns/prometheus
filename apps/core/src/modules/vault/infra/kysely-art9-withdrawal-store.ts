@@ -1,7 +1,8 @@
-import { asTxScope, pgErrorCode, runTx, type Database } from '@prometheus/db';
-import { sql } from 'kysely';
+import { asTxScope, pgErrorCode, runTx, type Database, type DB } from '@prometheus/db';
+import { sql, type Transaction } from 'kysely';
 import { reopenItemsOfDocumentIn } from '../../apps/index.js';
 import { incidentKey, type IncidentSinkPort } from '../../ops/index.js';
+import { handlingOf, isHealthLike } from '../domain/requirement-handling.js';
 import type { Art9WithdrawalOutcome, Art9WithdrawalStore } from '../app/art9-withdrawal-service.js';
 
 const NO_DATA_FOUND = 'P0002';
@@ -35,15 +36,11 @@ export class KyselyArt9WithdrawalStore implements Art9WithdrawalStore {
           .orderBy('id')
           .forUpdate()
           .execute();
+        // every health document of the applicant, with or without a consent record (a record only proves the consent step was taken): the SQL names the code and the record, TS applies the classifier
         const documents =
           input.documentId !== undefined
             ? [input.documentId]
-            : (
-                await sql<{ id: string }>`
-                  SELECT DISTINCT d.id FROM vault.document d
-                    JOIN identity.consent_record c ON c.document_id = d.id AND c.consent_kind = 'ART9_HEALTH_UPLOAD'
-                   WHERE d.applicant_id = ${input.applicantId}::uuid ORDER BY d.id`.execute(trx)
-              ).rows.map((r) => r.id);
+            : await this.healthDocuments(trx, input.applicantId);
         let latest: Date | null = null;
         for (const documentId of documents) {
           const r = await sql<{ at: Date }>`
@@ -68,5 +65,18 @@ export class KyselyArt9WithdrawalStore implements Art9WithdrawalStore {
       if (pgErrorCode(error) === NO_DATA_FOUND) return { kind: 'NOT_FOUND' };
       throw error;
     }
+  }
+
+  /** Ids ascending (the document lock order); called after the L4 lock. */
+  private async healthDocuments(trx: Transaction<DB>, applicantId: string): Promise<string[]> {
+    const rows = await sql<{ id: string; requirement_code: string; has_record: boolean }>`
+      SELECT d.id, g.requirement_code,
+             EXISTS (SELECT 1 FROM identity.consent_record c
+                      WHERE c.document_id = d.id AND c.consent_kind = 'ART9_HEALTH_UPLOAD') AS has_record
+        FROM vault.document d JOIN apps.slot_group g ON g.id = d.slot_group_id
+       WHERE d.applicant_id = ${applicantId}::uuid ORDER BY d.id`.execute(trx);
+    return rows.rows
+      .filter((r) => r.has_record || isHealthLike(handlingOf(r.requirement_code)))
+      .map((r) => r.id);
   }
 }

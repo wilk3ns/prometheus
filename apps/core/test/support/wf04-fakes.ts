@@ -84,7 +84,7 @@ export function build(
     sandboxRun?: (job: SandboxJobRequest) => Promise<SandboxJobResponse>;
     vlm?: VlmOutcome;
     prior?: Awaited<ReturnType<ValidationStore['findPrior']>>;
-    cdr?: 'RECORDED' | 'COLLISION';
+    cdr?: 'RECORDED' | 'COLLISION' | 'GONE';
     meter?: Awaited<ReturnType<ValidationStore['meterDocument']>>;
     applicant?: ApplicantFacts;
     constraints?: DocumentWork['constraints'];

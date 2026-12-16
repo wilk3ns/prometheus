@@ -3232,6 +3232,9 @@ BEGIN
    WHERE b.k IS NOT NULL AND b.k IS DISTINCT FROM b.nk
   ON CONFLICT (bucket, object_key) DO NOTHING;
   IF TG_OP = 'DELETE' THEN  -- H11: hash rows die with the last document that references them
+    INSERT INTO vault.blob_erasure_queue (bucket, object_key, not_before)
+      VALUES ('quarantine', 'doc/' || OLD.id::text || '/q', now() + interval '10 minutes')
+    ON CONFLICT (bucket, object_key) DO UPDATE SET not_before = EXCLUDED.not_before;
     DELETE FROM vault.cdr_output c WHERE c.out_sha256 = OLD.out_sha256
        AND NOT EXISTS (SELECT 1 FROM vault.document d WHERE d.out_sha256 = OLD.out_sha256);
     DELETE FROM vault.cdr_preview c WHERE c.preview_sha256 = OLD.preview_sha256
@@ -3284,21 +3287,30 @@ CREATE FUNCTION vault.withdraw_art9_upload(p_applicant uuid, p_document uuid, p_
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
-DECLARE v_slot uuid; v_out text; v_prev text; v_newest record; v_at timestamptz;
+DECLARE v_slot uuid; v_code text; v_out text; v_prev text; v_newest record; v_at timestamptz; v_has boolean;
 BEGIN
-  SELECT d.slot_group_id, d.out_sha256, d.preview_sha256 INTO v_slot, v_out, v_prev FROM vault.document d WHERE d.id = p_document AND d.applicant_id = p_applicant FOR UPDATE;
+  SELECT d.slot_group_id, g.requirement_code, d.out_sha256, d.preview_sha256 INTO v_slot, v_code, v_out, v_prev
+    FROM vault.document d JOIN apps.slot_group g ON g.id = d.slot_group_id WHERE d.id = p_document AND d.applicant_id = p_applicant FOR UPDATE OF d;
   IF NOT FOUND THEN RAISE EXCEPTION 'DOCUMENT_NOT_FOUND' USING ERRCODE = 'P0002'; END IF;
   SELECT c.granted, c.copy_key, c.copy_sha256, c.locale, c.created_at INTO v_newest FROM identity.consent_record c
    WHERE c.consent_kind = 'ART9_HEALTH_UPLOAD' AND c.document_id = p_document AND c.applicant_id = p_applicant ORDER BY c.created_at DESC, c.id DESC LIMIT 1;
-  IF NOT FOUND THEN RAISE EXCEPTION 'DOCUMENT_NOT_FOUND' USING ERRCODE = 'P0002'; END IF;
-  IF NOT v_newest.granted THEN RETURN v_newest.created_at; END IF;   -- idempotent: already withdrawn
-  INSERT INTO identity.consent_record (id, applicant_id, consent_kind, granted, copy_key, copy_sha256, locale, document_id, slot_group_id)
-    VALUES (p_consent_id, p_applicant, 'ART9_HEALTH_UPLOAD', false, v_newest.copy_key, v_newest.copy_sha256, v_newest.locale, p_document, v_slot)
-    RETURNING created_at INTO v_at;
+  v_has := FOUND;
+  IF NOT v_has THEN
+    -- no consent record: only a document of a health code is withdrawable (it was filed without the consent step, and it is still health data); no consent row is written, because none was ever given
+    IF NOT vault.art9_consent_required(v_code) THEN RAISE EXCEPTION 'DOCUMENT_NOT_FOUND' USING ERRCODE = 'P0002'; END IF;
+    SELECT l.erased_at INTO v_at FROM compliance.erasure_ledger l WHERE l.kind = 'ART9_DOCUMENT' AND l.subject_id = p_document;
+    IF FOUND THEN RETURN v_at; END IF;   -- idempotent: already erased
+    v_at := pg_catalog.now();
+  ELSE
+    IF NOT v_newest.granted THEN RETURN v_newest.created_at; END IF;   -- idempotent: already withdrawn
+    INSERT INTO identity.consent_record (id, applicant_id, consent_kind, granted, copy_key, copy_sha256, locale, document_id, slot_group_id)
+      VALUES (p_consent_id, p_applicant, 'ART9_HEALTH_UPLOAD', false, v_newest.copy_key, v_newest.copy_sha256, v_newest.locale, p_document, v_slot)
+      RETURNING created_at INTO v_at;
+  END IF;
   INSERT INTO vault.blob_erasure_queue (bucket, object_key, not_before)
     VALUES ('quarantine', 'doc/' || p_document::text || '/q', pg_catalog.now()), ('clean-vault', 'doc/' || p_document::text || '/c', pg_catalog.now()),
            ('clean-vault', 'doc/' || p_document::text || '/p', pg_catalog.now())
-    ON CONFLICT (bucket, object_key) DO NOTHING;
+    ON CONFLICT (bucket, object_key) DO UPDATE SET not_before = EXCLUDED.not_before, attempts = 0;
   UPDATE vault.document
      SET validation_status = 'REJECTED', quarantine_blob = NULL, clean_blob = NULL, preview_blob = NULL, extracted_text = NULL, expires_on = NULL, icao_mrz_hmac = NULL,
          sha256 = NULL, out_sha256 = NULL, preview_sha256 = NULL,

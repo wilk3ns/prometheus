@@ -388,7 +388,7 @@ export async function openCoreRuntime(
   commerce.dueTimers.register({ ...intakeTimerHandlers(intakeStore, log), ...vault.timerHandlers });
   // D1: chat caps are keyed on an opaque reference of the identity anchor (aligned with the 180-day tombstone)
   const chatAnchorRef = (anchorHmac: string) => crypto.opaqueRef('chat-anchor', anchorHmac);
-  const blobDrainer = new BlobErasureDrainer(db, adapters.vaultBlobs, log);
+  const blobDrainer = new BlobErasureDrainer(db, adapters.vaultBlobs, log, vault.validation);
   const profile = new ProfileService({
     store: identityStore,
     crypto,

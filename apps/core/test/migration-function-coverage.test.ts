@@ -25,7 +25,8 @@ interface Created {
 /** The `-- migrate:up` part of one migration (the down drops what the up created, it is no creation). */
 const upPart = (sql: string): string => sql.split(/^-- migrate:down/m)[0] ?? sql;
 
-export function createdFunctions(file: string, sql: string): Created[] {
+/** `triggerSource`: the migrations' up parts that may bind a trigger to the function (a later migration may replace a trigger function that an earlier one bound). */
+export function createdFunctions(file: string, sql: string, triggerSource: string = upPart(sql)): Created[] {
   const up = upPart(sql);
   const out: Created[] = [];
   const re =
@@ -35,9 +36,9 @@ export function createdFunctions(file: string, sql: string): Created[] {
     if (schema === undefined || short === undefined) continue;
     const isTrigger = returns?.toLowerCase() === 'trigger';
     const triggers = [
-      ...up.matchAll(
+      ...triggerSource.matchAll(
         new RegExp(
-          `CREATE\\s+TRIGGER\\s+([a-z_][a-z0-9_]*)[\\s\\S]*?EXECUTE\\s+FUNCTION\\s+${schema}\\.${short}\\s*\\(`,
+          `CREATE\\s+TRIGGER\\s+([a-z_][a-z0-9_]*)[^;]*?EXECUTE\\s+FUNCTION\\s+${schema}\\.${short}\\s*\\(`,
           'gi',
         ),
       ),
@@ -66,10 +67,13 @@ const itSources = (): string[] =>
       .map((f) => readFileSync(join(dir, f), 'utf8')),
   );
 
-const created = (): Created[] =>
-  readdirSync(MIGRATIONS)
-    .filter((f) => f.endsWith('.sql') && Number(f.split('_')[0]) >= FROM_VERSION)
-    .flatMap((f) => createdFunctions(f, readFileSync(join(MIGRATIONS, f), 'utf8')));
+const created = (): Created[] => {
+  const all = readdirSync(MIGRATIONS).filter((f) => f.endsWith('.sql'));
+  const triggerSource = all.map((f) => upPart(readFileSync(join(MIGRATIONS, f), 'utf8'))).join('\n');
+  return all
+    .filter((f) => Number(f.split('_')[0]) >= FROM_VERSION)
+    .flatMap((f) => createdFunctions(f, readFileSync(join(MIGRATIONS, f), 'utf8'), triggerSource));
+};
 
 describe('[ENG-T8] every function of migration 0034 and later is executed by an integration test', () => {
   it('finds the functions of the migrations from 0034 on (the scan is not empty)', () => {

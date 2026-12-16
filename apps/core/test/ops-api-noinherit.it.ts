@@ -498,6 +498,7 @@ describe('[ENG-T8 P2] ops_api_server holds ops_api and nothing of app_core', () 
   });
 
   describe('the deployment marker (A1 H-2)', () => {
+    // fires trg_deployment_marker_row (UPDATE, DELETE) and trg_deployment_marker_truncate (TRUNCATE): the statements below
     it('is one row, readable through the adapter by the ops login, and cannot be written, deleted or turned back by it', async () => {
       const marker = new KyselyDeploymentMarker(db());
       expect(typeof (await marker.rehearsalEver())).toBe('boolean');

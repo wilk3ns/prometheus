@@ -93,9 +93,9 @@ export class KyselyHandoverStore implements HandoverStore {
         await sql`SELECT id FROM vault.document WHERE id = ANY(${documentIds}::uuid[]) ORDER BY id FOR SHARE`.execute(
           trx,
         );
-        // the plan was read before the object was built: a withdrawal that committed since deleted the applicant's archives, so a row recorded now would hold an erased document (A1 H-4)
+        // (a health document withdrawn WITHOUT a consent record has no newer consent row, but no clean object any more) the plan was read before the object was built: a withdrawal that committed since deleted the applicant's archives, so a row recorded now would hold an erased document (A1 H-4)
         const withdrawn = await sql<{ id: string }>`
-          SELECT d.id FROM vault.document d WHERE d.id = ANY(${documentIds}::uuid[]) AND NOT ${notWithdrawn()}`.execute(
+          SELECT d.id FROM vault.document d WHERE d.id = ANY(${documentIds}::uuid[]) AND (d.clean_blob IS NULL OR NOT ${notWithdrawn()})`.execute(
           trx,
         );
         if (withdrawn.rows.length > 0) return 'DOCUMENT_WITHDRAWN' as const;
