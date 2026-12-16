@@ -8,6 +8,12 @@
  *   apps/core never imports apps/wiki-curator (the single Wiki writer) and vice versa (ENG-T2 Gate 1).
  * Vendor SDKs are confined to the single adapter file that wraps them.
  */
+/**
+ * Every process an image starts, and the source files that image runs (M-1 of the R1 early read): `deploy/images/image-entries.json`, ONE list shared with the Dockerfile `CMD` lines (a test fails when
+ * a `CMD` target is missing from it, or its source from the rule below). A new image role (init, CLI) is added there and is covered at once.
+ */
+const IMAGE_ENTRY_SOURCES = Object.values(require('./deploy/images/image-entries.json')).map((e) => e.from);
+
 const VENDOR_OWNERS = [
   {
     sdk: 'undici',
@@ -218,10 +224,12 @@ module.exports = {
     {
       name: 'prod-entry-never-local',
       comment:
-        'ADR-S-T8-01/-02 (F-12, F-26): a production ENTRYPOINT (the images of the self-hosted and azure profiles; rehearsal runs the same images, A1 H-1) never reaches a local adapter, a dev route or a compose mock, directly or transitively. server.ts and ops-server.ts are the dev entries and stay outside this rule. The entries exist since T8 P4 (server-prod, ops-server-prod; curator-server-prod arrives with P6).',
+        'ADR-S-T8-01/-02 (F-12, F-26): a production ENTRYPOINT (the images of the self-hosted and azure profiles; rehearsal runs the same images, A1 H-1) never reaches a local adapter, a dev route or a compose mock, directly or transitively. server.ts and ops-server.ts are the dev entries and stay outside this rule. The entries are listed in deploy/images/image-entries.json (core, ops-api, migrate); curator-server-prod arrives with P6.',
       severity: 'error',
       from: {
-        path: '^apps/[^/]+/src/(server-prod|ops-server-prod|curator-server-prod|prod-[a-z0-9-]+)[.]ts$',
+        path: [...IMAGE_ENTRY_SOURCES, '^apps/[^/]+/src/(curator-server-prod|prod-[a-z0-9-]+)[.]ts$'].join(
+          '|',
+        ),
       },
       to: {
         path: '^(packages/infra-adapters/(local|testing)/|apps/core/src/composition/(dev|dev-routes)[.]ts$|packages/config/(src|dist)/dev-core[.]|deploy/)|mock-oidc',

@@ -499,6 +499,21 @@ describe('[ADR-S-T8-01][F-12] prod-entry-never-local can FAIL', () => {
     expect(r.out).toContain('prod-entry-never-local');
   }, 120_000);
 
+  it('[R1 M-1] the migrate image is under the rule: a migrate source that imports a local adapter is refused, and the real migrate entry passes', () => {
+    const bad = cruise(
+      fixture(
+        'apps/migrate/src',
+        'dc-fixture-migrate-local.ts',
+        "import { LocalEdgeContext } from '@prometheus/infra-adapters/local';\nexport const x = LocalEdgeContext;\n",
+      ),
+    );
+    expect(bad.status, bad.out).not.toBe(0);
+    expect(bad.out).toContain('prod-entry-never-local');
+    const real = cruise(join(ROOT, 'apps/migrate/src/main.ts'));
+    expect(real.out).not.toContain('prod-entry-never-local');
+    expect(real.status, real.out).toBe(0);
+  }, 120_000);
+
   it('the real production entries (server-prod, ops-server-prod) pass it: nothing local is reachable from them', () => {
     for (const entry of ['apps/core/src/server-prod.ts', 'apps/core/src/ops-server-prod.ts']) {
       const real = cruise(join(ROOT, entry));

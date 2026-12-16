@@ -1,0 +1,17 @@
+{
+  "core": {
+    "cmd": "dist-prod/server-prod.js",
+    "source": "apps/core/src/server-prod.ts",
+    "from": "^apps/core/src/server-prod[.]ts$"
+  },
+  "ops-api": {
+    "cmd": "dist-prod/ops-server-prod.js",
+    "source": "apps/core/src/ops-server-prod.ts",
+    "from": "^apps/core/src/ops-server-prod[.]ts$"
+  },
+  "migrate": {
+    "cmd": "dist/main.js",
+    "source": "apps/migrate/src/main.ts",
+    "from": "^apps/migrate/src/"
+  }
+}
