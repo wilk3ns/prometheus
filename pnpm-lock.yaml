@@ -321,6 +321,9 @@ importers:
       '@prometheus/feedback-whisper':
         specifier: workspace:*
         version: link:../../packages/feedback-whisper
+      '@prometheus/runtime-config':
+        specifier: workspace:*
+        version: link:../../packages/runtime-config
       '@prometheus/telemetry-core':
         specifier: workspace:*
         version: link:../../packages/telemetry-core
@@ -379,6 +382,9 @@ importers:
       '@prometheus/copy':
         specifier: workspace:*
         version: link:../../packages/copy
+      '@prometheus/runtime-config':
+        specifier: workspace:*
+        version: link:../../packages/runtime-config
       '@prometheus/ui-tokens':
         specifier: workspace:*
         version: link:../../packages/ui-tokens
@@ -443,6 +449,9 @@ importers:
       '@prometheus/feedback-whisper':
         specifier: workspace:*
         version: link:../../packages/feedback-whisper
+      '@prometheus/runtime-config':
+        specifier: workspace:*
+        version: link:../../packages/runtime-config
       '@prometheus/telemetry-core':
         specifier: workspace:*
         version: link:../../packages/telemetry-core

@@ -40,6 +40,7 @@ const SOURCE_DIRS = [
   'packages/telemetry-core/src',
   'packages/feedback-whisper/src',
   'packages/api-client/src',
+  'packages/runtime-config/src',
 ];
 /** production build output only (dist-probe/ is a probe build and never deployed) */
 const DIST_DIRS = ['apps/web-public/dist/client', 'apps/web-app/dist', 'apps/web-ops/dist'];

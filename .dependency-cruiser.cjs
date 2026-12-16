@@ -434,14 +434,14 @@ module.exports = {
     {
       name: 'web-surfaces-import-allowlist',
       comment:
-        'ADR-S-T7-01: a web app imports only itself and packages/{contracts,copy,ui-tokens,api-client,telemetry-core,feedback-whisper}',
+        'ADR-S-T7-01: a web app imports only itself and packages/{contracts,copy,ui-tokens,api-client,telemetry-core,feedback-whisper,runtime-config}',
       severity: 'error',
       from: { path: '^apps/(web-(?:public|app|ops))/' },
       to: {
         path: '^(packages|apps)/',
         pathNot: [
           '^apps/$1/',
-          '^packages/(contracts|copy|ui-tokens|api-client|telemetry-core|feedback-whisper)/',
+          '^packages/(contracts|copy|ui-tokens|api-client|telemetry-core|feedback-whisper|runtime-config)/',
         ],
       },
     },
@@ -450,7 +450,9 @@ module.exports = {
       comment:
         'an undeclared workspace package is not linked by pnpm, so its edge is unresolvable and every allowlist rule above would silently miss it',
       severity: 'error',
-      from: { path: '^(apps/web-[a-z]+|packages/(ui-tokens|telemetry-core|feedback-whisper|api-client))/' },
+      from: {
+        path: '^(apps/web-[a-z]+|packages/(ui-tokens|telemetry-core|feedback-whisper|api-client|runtime-config))/',
+      },
       to: { couldNotResolve: true },
     },
     {
@@ -458,10 +460,11 @@ module.exports = {
       comment:
         'ADR-S-T7-01: the frontend packages stay inside the same allowlist and never reach backend code',
       severity: 'error',
-      from: { path: '^packages/(ui-tokens|telemetry-core|feedback-whisper|api-client)/' },
+      from: { path: '^packages/(ui-tokens|telemetry-core|feedback-whisper|api-client|runtime-config)/' },
       to: {
         path: '^(packages|apps)/',
-        pathNot: '^packages/(contracts|copy|ui-tokens|api-client|telemetry-core|feedback-whisper)/',
+        pathNot:
+          '^packages/(contracts|copy|ui-tokens|api-client|telemetry-core|feedback-whisper|runtime-config)/',
       },
     },
     {

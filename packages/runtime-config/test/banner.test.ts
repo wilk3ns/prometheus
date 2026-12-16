@@ -29,23 +29,33 @@ const config = (vendorMode: 'live' | 'rehearsal'): RuntimeConfig =>
   });
 
 const banners = (): Element[] => [...document.querySelectorAll(`[${REHEARSAL_BANNER_ATTR}]`)];
+/** An element with text, built by the DOM API (markup injection is banned on every web surface, test fixtures included). */
+const node = (tag: string, text: string): HTMLElement => {
+  const el = document.createElement(tag);
+  el.textContent = text;
+  return el;
+};
 const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
 afterEach(() => {
-  document.body.innerHTML = '';
+  document.body.replaceChildren();
   document.documentElement.lang = '';
 });
 
 describe('REHEARSAL banner', () => {
   it('renders nothing in live', () => {
-    document.body.innerHTML = '<main>page</main>';
+    document.body.replaceChildren(node('main', 'page'));
     mountRehearsalBanner(config('live'));
     expect(banners()).toEqual([]);
     expect(document.body.innerHTML).toBe('<main>page</main>');
   });
 
   it('is the first child of body, in flow, a labelled aside, once', () => {
-    document.body.innerHTML = '<a href="#main">skip</a><main id="main">page</main>';
+    const skip = node('a', 'skip');
+    skip.setAttribute('href', '#main');
+    const main = node('main', 'page');
+    main.id = 'main';
+    document.body.replaceChildren(skip, main);
     document.documentElement.lang = 'ru';
     mountRehearsalBanner(config('rehearsal'));
     mountRehearsalBanner(config('rehearsal'));
