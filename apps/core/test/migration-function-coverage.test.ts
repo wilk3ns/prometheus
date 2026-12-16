@@ -1,13 +1,15 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 
 /**
  * [ENG-T8 P8a follow-up] a plpgsql body is checked by the server only when it RUNS: a function that no integration test ever executes can ship a body that cannot (0036 shipped
  * `pg_catalog.coalesce(`, which is no function, and `db:verify` passed). The image has no plpgsql_check, so the rule is structural: every function created by migration 0034 or later is
  * executed by at least one integration test. A plain function must be CALLED (`name(`) by an `.it.ts`; a trigger function is executed by the trigger bound to it, so the test must name
- * that trigger. A function with no such test fails here, by name.
+ * that trigger. A function with no such test fails here, by name. A mention is not an execution: comments and the titles of `describe` / `it` / `test` are blanked before matching
+ * (reviewer P8a delta M-3), so only code and the SQL strings it sends can count.
  */
 const HERE = fileURLToPath(new URL('.', import.meta.url));
 const MIGRATIONS = join(HERE, '../../../db/migrations');
@@ -60,11 +62,51 @@ export function unexecuted(created: readonly Created[], testSources: readonly st
     .map((c) => `${c.name} (${c.file})`);
 }
 
+const TEST_CALLEES = new Set(['it', 'test', 'describe']);
+
+/** The identifier at the root of `it`, `it.skipIf(c)`, `it.each(t)`, `describe.only` ... or undefined. */
+function rootIdentifier(callee: ts.Expression): string | undefined {
+  let node: ts.Expression = callee;
+  for (;;) {
+    if (ts.isIdentifier(node)) return node.text;
+    if (ts.isPropertyAccessExpression(node) || ts.isCallExpression(node)) node = node.expression;
+    else return undefined;
+  }
+}
+
+/**
+ * The source of a test file with its comments and the titles of its `describe` / `it` / `test` calls blanked (same length, so offsets and lines survive). What is left is code and the
+ * strings and templates it sends to the database, which is what "executes a function" means.
+ */
+export function executableSource(text: string): string {
+  const file = ts.createSourceFile('t.ts', text, ts.ScriptTarget.Latest, true);
+  const blank: Array<readonly [number, number]> = [];
+  const seen = new Set<number>();
+  const visit = (node: ts.Node): void => {
+    for (const c of ts.getLeadingCommentRanges(text, node.getFullStart()) ?? []) {
+      if (!seen.has(c.pos)) {
+        seen.add(c.pos);
+        blank.push([c.pos, c.end]);
+      }
+    }
+    if (ts.isCallExpression(node) && TEST_CALLEES.has(rootIdentifier(node.expression) ?? '')) {
+      const title = node.arguments[0];
+      if (title !== undefined && (ts.isStringLiteralLike(title) || ts.isTemplateExpression(title)))
+        blank.push([title.getStart(), title.getEnd()]);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  const chars = [...text];
+  for (const [from, to] of blank) for (let i = from; i < to; i += 1) if (chars[i] !== '\n') chars[i] = ' ';
+  return chars.join('');
+}
+
 const itSources = (): string[] =>
   TEST_DIRS.flatMap((dir) =>
     readdirSync(dir)
       .filter((f) => f.endsWith('.it.ts'))
-      .map((f) => readFileSync(join(dir, f), 'utf8')),
+      .map((f) => executableSource(readFileSync(join(dir, f), 'utf8'))),
   );
 
 const created = (): Created[] => {
@@ -102,5 +144,24 @@ describe('[ENG-T8] every function of migration 0034 and later is executed by an 
     expect(unexecuted(fns, ['SELECT a.called(1); INSERT ... trg_x fires'])).toEqual([
       'a.never_called (0099_x.sql)',
     ]);
+  });
+  it('FAILING CONTROL (M-3): a trigger named only in a comment or in a test title is NOT executed; named in code it is', () => {
+    const fns = createdFunctions(
+      '0099_x.sql',
+      `CREATE FUNCTION a.guard_x() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$;
+       CREATE TRIGGER trg_x BEFORE INSERT ON a.t FOR EACH ROW EXECUTE FUNCTION a.guard_x();`,
+    );
+    const mention = [
+      '// trg_x fires here',
+      '/* trg_x */',
+      "it('trg_x refuses a row', () => {});",
+      'describe.skipIf(true)(`suite of trg_x`, () => {});',
+      "it.each([1])('trg_x %s', () => {});",
+    ].join('\n');
+    expect(unexecuted(fns, [executableSource(mention)])).toEqual(['a.guard_x (0099_x.sql)']);
+    expect(executableSource(mention)).toHaveLength(mention.length);
+    expect(
+      unexecuted(fns, [executableSource('it(\'t\', () => { sql("INSERT INTO a.t ... trg_x"); });')]),
+    ).toEqual([]);
   });
 });
