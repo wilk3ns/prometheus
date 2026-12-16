@@ -98,19 +98,23 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - name: Build core and ops-api
+      - name: Build core, ops-api and migrate
         run: |
           docker build -f deploy/images/Dockerfile --target core -t prometheus/core:ci .
           docker build -f deploy/images/Dockerfile --target ops-api -t prometheus/ops-api:ci .
+          docker build -f deploy/images/Dockerfile --target migrate -t prometheus/migrate:ci .
       - name: prod-image-check
         run: |
           pnpm prod-image-check prometheus/core:ci --role core
           pnpm prod-image-check prometheus/ops-api:ci --role ops-api
+          pnpm prod-image-check prometheus/migrate:ci --role migrate
+      - name: The migration 0001 exemption belongs to the migrate role only (the same image under another role fails with IMAGE_DEV_PASSWORD)
+        run: pnpm prod-image-check prometheus/migrate:ci --role core --codes IMAGE_DEV_PASSWORD --expect-violations 1
       - name: prod-image-check fails on the bad image (every code reported)
         run: pnpm prod-image-check:control
       - name: Each image refuses an empty configuration (exit 2, BOOT_REFUSED)
         run: |
-          for image in core ops-api; do
+          for image in core ops-api migrate; do
             set +e
             docker run --rm "prometheus/$image:ci" > /dev/null 2> refusal.json
             code=$?

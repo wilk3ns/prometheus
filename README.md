@@ -747,6 +747,19 @@ Role changes are cluster-wide: test them on a `prometheus-probe-*` stack, never 
 
 New refusal codes: `OPS_ALERTS_DISABLED_FORBIDDEN`, `REHEARSAL_MARKER_MISSING`, `DEPLOYMENT_FACTS_MISMATCH`, `VALKEY_PASSWORD_IN_URL`. Tests: `packages/config/test/{t8-profiles,deployment-facts}.test.ts`, `apps/core/test/{prod-entries,prod-composition,t8-p5a-boot,prod-secret-set}.test.ts`.
 
+## T8 P5b (part 1): the migrate image
+
+`apps/migrate` is the `migrate` one-shot of ADR-S-T8-07: the only process that holds the database administrator's secret and the only image with SQL (`/app/db/migrations`, user `10014`). In order: `dbmate up`, the DBOS schemas (`dbos`, `dbos_core`), the deployment marker (`VENDOR_MODE=rehearsal` only; refused with `REHEARSAL_ON_LIVE_DATA` while any order has `paid_at` and the marker is false, except under compose project `prometheus-selfhost-smoke`), role provisioning, the deploy gates (rolconfig of `ops_api_server` carries the three bounds; `ops_admin` sealed; no development login), and the negative login test (each `dev_<role>` password must be refused, each real one accepted). One JSON line per step; exit 0, 2 (refusal: `BOOT_REFUSED` with a code) or 1 (crash). Idempotent.
+
+```text
+docker build -f deploy/images/Dockerfile --target migrate -t prometheus/migrate:<tag> .
+pnpm prod-image-check prometheus/migrate:<tag> --role migrate        # the migration 0001 exemption applies to this role only
+```
+
+- **Environment:** `PG_HOST`, `PG_PORT` (5432), `PG_DATABASE`, `PG_SSLROOTCERT` (verify-full is the only mode), `VENDOR_MODE` (`live`|`rehearsal`, default `live`), `PG_ADMIN_USER` (`postgres`), `SECRETS_DIR` (`/run/prometheus/secrets`), `MIGRATIONS_DIR`, `COMPOSE_PROJECT_NAME`.
+- **Secret files (0400, owner 10014):** `pg_admin_password`, `app_core_db_password`, `dbos_sys_db_password`, `wiki_writer_db_password`, `tel_ingest_login_db_password`, `ops_api_server_db_password` (24 to 128 characters of `[A-Za-z0-9_-]`, never `dev_...`).
+- **Tests:** `apps/migrate/test/migrate.test.ts` (decisions, with controls) and `migrate.it.ts`, which changes cluster-wide roles and therefore runs only against a throwaway container (`PG_CONTAINER=prometheus-probe-*`, skipped otherwise); it also covers `KyselyDeploymentMarker` on a real database.
+
 **Images** (`deploy/images/Dockerfile`, build context = `src/`, allow-list `deploy/images/Dockerfile.dockerignore`):
 
 ```text

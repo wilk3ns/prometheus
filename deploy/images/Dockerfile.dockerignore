@@ -17,6 +17,9 @@
 !/packages/infra-adapters
 !/packages/infra-ports
 !/packages/kernel
+# the migrate one-shot: its own app and the frozen migrations (the only image with SQL)
+!/apps/migrate
+!/db/migrations
 # never in any image: secrets, tests, fixtures, build output, maps, local state
 **/.env*
 **/.secrets

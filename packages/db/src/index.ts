@@ -1,4 +1,11 @@
 export {
+  openSession,
+  loginAccepted,
+  isAuthFailure,
+  type SessionOptions,
+  type SqlSession,
+} from './admin-session.js';
+export {
   assertOpsAdminSealed,
   assertOpsAdminSealedIn,
   OPS_ADMIN_ALLOWED_MEMBER,

@@ -301,6 +301,24 @@ importers:
         specifier: workspace:*
         version: link:../../packages/infra-ports
 
+  apps/migrate:
+    dependencies:
+      '@dbos-inc/dbos-sdk':
+        specifier: ^5.7.0
+        version: 5.7.0
+      '@prometheus/db':
+        specifier: workspace:*
+        version: link:../../packages/db
+      '@prometheus/infra-adapters':
+        specifier: workspace:*
+        version: link:../../packages/infra-adapters
+      '@prometheus/infra-ports':
+        specifier: workspace:*
+        version: link:../../packages/infra-ports
+      dbmate:
+        specifier: ^2.38.2
+        version: 2.38.2
+
   apps/web-app:
     dependencies:
       '@elevenlabs/client':

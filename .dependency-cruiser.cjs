@@ -79,10 +79,10 @@ const VENDOR_OWNERS = [
   {
     sdk: 'pg',
     path: '(^|/)node_modules/pg/',
-    // the pool factory, plus the test-only modules of the same package (connection-loss ITs, raw login-role sessions, the transaction probe, the
+    // the pool factory, the single-session helper of the migrate one-shot (admin-session), plus the test-only modules of the same package (connection-loss ITs, raw login-role sessions, the transaction probe, the
     // multi-session lock-order IT of the tel maintenance functions)
     owner:
-      '^packages/db/(src/factory|test/pg-fault-support|test/raw-login|test/tx-trace|test/t6-tel-partitions[.]it)[.]ts$',
+      '^packages/db/(src/factory|src/admin-session|test/pg-fault-support|test/raw-login|test/tx-trace|test/t6-tel-partitions[.]it)[.]ts$',
   },
   {
     sdk: 'kysely',

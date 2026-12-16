@@ -1,0 +1,21 @@
+{
+  "name": "@prometheus/migrate",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint src test"
+  },
+  "dependencies": {
+    "@dbos-inc/dbos-sdk": "^5.7.0",
+    "@prometheus/db": "workspace:*",
+    "@prometheus/infra-adapters": "workspace:*",
+    "@prometheus/infra-ports": "workspace:*",
+    "dbmate": "^2.38.2"
+  }
+}
