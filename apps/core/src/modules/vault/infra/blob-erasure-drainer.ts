@@ -36,6 +36,12 @@ export interface DrainReport {
 }
 
 export class BlobErasureDrainer {
+  /**
+   * Documents already paged as stuck by this drainer (P8a delta N-1): a document has up to three queue rows (`/q`, `/c`, `/p`) and each is retried every 5 minutes, so paging per row per pass
+   * would repeat the same P1 36 times a day. One page per document per process; the entry goes when the document's records are purged, so a later recurrence pages again.
+   */
+  private readonly pagedStuck = new Set<string>();
+
   constructor(
     private readonly db: Database,
     private readonly blobs: VaultBlobs,
@@ -101,9 +107,13 @@ export class BlobErasureDrainer {
                WHERE bucket = ${row.bucket} AND object_key = ${row.object_key} AND not_before = ${row.claimed}::timestamptz`.execute(
               this.db,
             );
-            if (row.stale) this.log({ event: 'DURABLE_RECORD_ERASURE_STUCK', severity: 'P1', documentId });
+            if (row.stale && !this.pagedStuck.has(documentId)) {
+              this.pagedStuck.add(documentId);
+              this.log({ event: 'DURABLE_RECORD_ERASURE_STUCK', severity: 'P1', documentId });
+            }
             continue;
           }
+          this.pagedStuck.delete(documentId);
         }
         // a withdrawal that re-queued the key since the claim moved `not_before`: that row is a newer erasure and stays
         await sql`

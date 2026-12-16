@@ -138,10 +138,18 @@ describe('[ENG-T8 P8a][N-1] the durable records of an erased document', () => {
     q(
       `UPDATE vault.blob_erasure_queue SET enqueued_at = now() - interval '25 hours', not_before = now() WHERE object_key LIKE 'doc/${r.doc}/%'`,
     );
-    await drainer().drain();
-    expect(events.some((e) => e['event'] === 'DURABLE_RECORD_ERASURE_STUCK' && e['severity'] === 'P1')).toBe(
-      true,
-    );
+    const stuckDrainer = drainer();
+    await stuckDrainer.drain();
+    const stuck = (): Array<Record<string, unknown>> =>
+      events.filter((e) => e['event'] === 'DURABLE_RECORD_ERASURE_STUCK' && e['documentId'] === r.doc);
+    // [P8a delta N-1] three queue rows, several passes: ONE page for the document (CONTROL: the per-row page gave 3 here, 9 after three passes)
+    expect(stuck()).toHaveLength(1);
+    expect(stuck()[0]?.['severity']).toBe('P1');
+    for (let pass = 0; pass < 2; pass += 1) {
+      dueNow(r.doc);
+      await stuckDrainer.drain();
+    }
+    expect(stuck()).toHaveLength(1);
     await waitFor('run ended', () => (engineIdle(r.doc) ? true : undefined), 60_000);
     const state = q(
       `SELECT validation_status || '|' || (out_sha256 IS NULL) FROM vault.document WHERE id = '${r.doc}'`,
@@ -151,6 +159,35 @@ describe('[ENG-T8 P8a][N-1] the durable records of an erased document', () => {
     await drainer().drain();
     expect(total(r.doc)).toBe(0);
     expect(queueOf(r.doc)).toBe('');
+  }, 150_000);
+
+  it("[P8a delta M-2] purging one withdrawn document leaves every other document's records in all four engine tables, and a workflow whose id merely starts with the purged id (CONTROL: the exact-or-:r<n> filter removed deletes the decoy)", async () => {
+    const a = await healthRun('n1-two-a');
+    const b = await healthRun('n1-two-b');
+    await v.settled(a.s, a.doc);
+    await v.settled(b.s, b.doc);
+    const keptBefore = records(b.doc);
+    const queueBefore = queueOf(b.doc);
+    for (const [table, n] of Object.entries(keptBefore)) expect(n, table).toBeGreaterThan(0);
+    // a decoy: a copy of A's finished run under an id that only STARTS with A's workflow id (another workflow family, not a run of A)
+    const decoy = `wf04:${a.doc}:other`;
+    q(
+      `CREATE TEMP TABLE d_status AS SELECT * FROM dbos_core.workflow_status WHERE workflow_uuid = 'wf04:${a.doc}';
+       UPDATE d_status SET workflow_uuid = '${decoy}';
+       INSERT INTO dbos_core.workflow_status SELECT * FROM d_status;
+       CREATE TEMP TABLE d_input AS SELECT * FROM dbos_core.workflow_input WHERE workflow_uuid = 'wf04:${a.doc}';
+       UPDATE d_input SET workflow_uuid = '${decoy}';
+       INSERT INTO dbos_core.workflow_input SELECT * FROM d_input`,
+    );
+    const decoyRows = (): number =>
+      Number(q(`SELECT count(*) FROM dbos_core.workflow_status WHERE workflow_uuid = '${decoy}'`));
+    expect(decoyRows()).toBe(1);
+    expect((await withdraw(a.s)).status).toBe(200);
+    await drainer().drain();
+    expect(total(a.doc)).toBe(0);
+    expect(records(b.doc)).toEqual(keptBefore);
+    expect(decoyRows()).toBe(1);
+    expect(queueOf(b.doc)).toBe(queueBefore);
   }, 150_000);
 
   it('a REJECTED document whose row is deleted (account erasure; trigger trg_document_blob_del) queues its quarantine key and the drain after 10 minutes purges the records (CONTROL: the old trigger queued nothing for a row that held no object)', async () => {
@@ -163,6 +200,8 @@ describe('[ENG-T8 P8a][N-1] the durable records of an erased document', () => {
     await drainer().drain();
     expect(queueOf(r.doc)).toBe('');
     expect(total(r.doc)).toBeGreaterThan(0);
+    // the trigger that executes vault.document_blob_lifecycle() on this DELETE exists and is enabled (migration-function-coverage counts code, not titles)
+    expect(q(`SELECT tgenabled FROM pg_trigger WHERE tgname = 'trg_document_blob_del'`)).toBe('O');
     q(`DELETE FROM vault.document WHERE id = '${r.doc}'`);
     expect(queueOf(r.doc)).toContain(`doc/${r.doc}/q`);
     expect(
