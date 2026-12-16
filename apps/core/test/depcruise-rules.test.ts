@@ -487,6 +487,18 @@ describe('[ADR-S-T8-01][F-12] prod-entry-never-local can FAIL', () => {
     expect(clean.out).not.toContain('prod-entry-never-local');
   }, 120_000);
 
+  it('a production fixture that imports the dev-test config loader (@prometheus/config/dev) is refused (ruling P4/P5 s3)', () => {
+    const r = cruise(
+      fixture(
+        'apps/core/src',
+        'prod-dc-fixture-entry-devcore.ts',
+        "import { loadCoreConfig } from '@prometheus/config/dev';\nexport const x = loadCoreConfig;\n",
+      ),
+    );
+    expect(r.status, r.out).not.toBe(0);
+    expect(r.out).toContain('prod-entry-never-local');
+  }, 120_000);
+
   it('the real production entries (server-prod, ops-server-prod) pass it: nothing local is reachable from them', () => {
     for (const entry of ['apps/core/src/server-prod.ts', 'apps/core/src/ops-server-prod.ts']) {
       const real = cruise(join(ROOT, entry));

@@ -59,8 +59,14 @@ describe('[ADR-S-T8-03] prod-image rules', () => {
       'app/dist-prod/a.js.map',
       'app/node_modules/@prometheus/runtime-config/dev/index.js',
       'app/src/cassettes/x.json',
+      'app/node_modules/.pnpm/x/node_modules/@prometheus/config/dist/dev-core.js',
+      'app/node_modules/@prometheus/config/dist/dev-core.d.ts',
     ])
       expect(checkPath(bad).length, bad).toBeGreaterThan(0);
+    // the dev-core path rule alone (no MOCK_OIDC bytes needed): reported as IMAGE_LOCAL_FAKE
+    expect(checkPath('app/node_modules/@prometheus/config/dist/dev-core.js').map((v) => v.code)).toEqual([
+      'IMAGE_LOCAL_FAKE',
+    ]);
     for (const good of [
       'app/dist-prod/server-prod.js',
       'app/dist-prod/composition/prod.js',

@@ -55,6 +55,12 @@ export function checkPath(path) {
       path: p,
       detail: 'a local adapter, dev composition, dev route or mock-oidc file is in the image',
     });
+  if (/(?:^|\/)config\/dist\/dev-core(?:[.\/]|$)/.test(p))
+    out.push({
+      code: 'IMAGE_LOCAL_FAKE',
+      path: p,
+      detail: 'the dev-test config loader (@prometheus/config/dev) is in the image',
+    });
   if (/\.map$/.test(p))
     out.push({ code: 'IMAGE_SOURCE_MAP', path: p, detail: 'a source map is in the image' });
   if (/(?:^|\/)runtime-config\/dev(?:\/|$)/.test(p))

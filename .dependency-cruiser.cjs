@@ -224,7 +224,7 @@ module.exports = {
         path: '^apps/[^/]+/src/(server-prod|ops-server-prod|curator-server-prod|prod-[a-z0-9-]+)[.]ts$',
       },
       to: {
-        path: '^(packages/infra-adapters/(local|testing)/|apps/core/src/composition/(dev|dev-routes)[.]ts$|deploy/)|mock-oidc',
+        path: '^(packages/infra-adapters/(local|testing)/|apps/core/src/composition/(dev|dev-routes)[.]ts$|packages/config/(src|dist)/dev-core[.]|deploy/)|mock-oidc',
         reachable: true,
       },
     },
