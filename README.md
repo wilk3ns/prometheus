@@ -525,9 +525,7 @@ app function, makes the minor-notice hash immutable and grants `ops_correct_appl
 APPLICANT_PII model endpoints are host-bound:
 `OPENAI_PII_ALLOWED_HOSTS` (default `*.openai.azure.com,*.cognitiveservices.azure.com`; `api.openai.com` only if listed)
 and `VERTEX_PII_ALLOWED_HOSTS` (default `*-aiplatform.googleapis.com,aiplatform.googleapis.com`); the consumer Gemini
-API is always refused for applicant data. Production adapter config (`loadProdAdapterConfig`): `MAIL_PROVIDER`,
-`MAIL_FROM` (provider is `RESEND` only: SMTP is the local Mailpit adapter), `TURNSTILE_HOSTNAMES`, `ELEVENLABS_BASE_URL`, `ELEVENLABS_AGENT_ID_{NO_AUDIO,QA_AUDIO_30D}` plus their `_RETRY` / `_BONUS` variants (six fixed-duration agents: 480 / 435 / 465 s),
-TLS `VALKEY_URL`; secrets via SecretsPort only.
+API is always refused for applicant data. Production adapter config is the capability toggles of `loadProdCoreConfig` (`MAIL_PROVIDER=resend|smtp|none`, `VOICE`, `PAYMENTS`, `TELEGRAM`, `GOOGLE_OIDC`, `APPLE_OIDC`, `TURNSTILE`; see `packages/config/src/vendors.ts`); secrets via SecretsPort only.
 
 ## T2 at a glance
 
@@ -720,3 +718,33 @@ Not set, on purpose: `transaction_timeout`. `connectAs*` refuses a login whose s
 What T8 P5 must do in production provisioning: apply the same three `ALTER ROLE <ops-api login> SET ...` statements to the production ops-api login (roles are cluster-wide, so they are
 provisioned with the roles, not by a migration), and run `ops-api-role-timeouts.it.ts`-equivalent verification (`SELECT rolconfig FROM pg_roles WHERE rolname = '<login>'`) as a deploy gate.
 Role changes are cluster-wide: test them on a `prometheus-probe-*` stack, never the shared one.
+
+## T8 P4: production entries, images, `/readyz`, drain, `prod-image-check`
+
+**Entries** (compiled by `pnpm --filter @prometheus/core build:prod` into `apps/core/dist-prod`, only what the two entries reach):
+
+| Entry                          | Port (env)                   | Secrets                                                                                                                                                   | Image                             |
+| ------------------------------ | ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------- |
+| `server-prod.ts` (core)        | `8787` (`CORE_HTTP_PORT`)    | `coreSecretNames(config)` in `composition/prod-secrets.ts`: the base list plus the vendor secrets of the toggles that are ON                              | `prometheus/core`, uid `10010`    |
+| `ops-server-prod.ts` (ops-api) | `8788` (`OPS_API_HTTP_PORT`) | `OPS_API_SECRETS` (closed list; `OPS_API_FORBIDDEN_SECRETS` are refused by name); its DB password is the file `ops_api_server_db_password`, never the URL | `prometheus/ops-api`, uid `10011` |
+
+- **A refusal is one JSON line on stderr and exit code 2** (`{"event":"BOOT_REFUSED","codes":[...],"issues":[...]}`; a missing secret file is `SECRET_MISSING`); any other failure is `BOOT_FAILED`, exit 1. Nothing falls back: a missing or half-set configuration, a dev-test profile, an `azure` profile (arrives with P16), the IMPRINT gate (`IMPRINT_REQUIRED_FOR_PUBLIC_DOMAIN`), a database that says a rehearsal ever ran under `VENDOR_MODE=live` all end the process before it listens.
+- **Binds `0.0.0.0` inside the container** (`CONTAINER_BIND`); the compose file must publish neither service (only the edge is published).
+- **`/healthz` is liveness** (the app answers it). **`/readyz` is readiness**: `SELECT 1` as the pool's login, Valkey `PING`, and the engine launched (the process listens only after it). `200 {"status":"ready"}`, or `503 {"status":"unready","failed":["database",...]}` (names only, never errors), or `503 {"status":"draining"}`. Each check is cut at 2 s. The image `HEALTHCHECK` calls `/readyz`.
+- **Drain** (SIGTERM or SIGINT): readiness turns 503, the background jobs finish the run they are in and stop, the server stops accepting and finishes in-flight requests, the runtime closes, exit 0. Hard limit 20 s (`DRAIN_DEADLINE_MS`): a drain that overruns exits 1. **Give the container `stop_grace_period: 30s` or more.** Node is PID 1 of the image; keep `init: true`.
+- **Secrets are files** in `SECRETS_DIR` (mount at `/run/prometheus/secrets`, mode 0400, one file per secret, owned by the service uid). `FileSecretsAdapter` runs in production mode: it refuses a path escape, a group- or world-readable file, a placeholder value and a name outside the allow-list. P5's init must generate, besides the vendor secrets, the ones the core reads even with their vendor off: `resend_webhook_secret`, `telegram_webhook_secret`, `unsubscribe_token_key`, `reminder_mute_key`, `telegram_callback_hmac_key`, `voice_tool_shared_secret`. The Valkey password is in `VALKEY_URL` (`rediss://:<pw>@valkey:6379`).
+- **Edge headers.** `CLIENT_IP_HEADER=x-prom-client-ip`; the core reads only `x-prom-client-ip` and `x-prom-country` (`CaddyEdgeContext`), so the edge must strip every inbound `cf-*`, `x-forwarded-*` and test-hook header and write those two.
+
+**Images** (`deploy/images/Dockerfile`, build context = `src/`, allow-list `deploy/images/Dockerfile.dockerignore`):
+
+```text
+docker build -f deploy/images/Dockerfile --target core    -t prometheus/core:<tag>    .
+docker build -f deploy/images/Dockerfile --target ops-api -t prometheus/ops-api:<tag> .
+pnpm prod-image-check prometheus/core:<tag>    --role core
+pnpm prod-image-check prometheus/ops-api:<tag> --role ops-api
+pnpm prod-image-check:control        # builds deploy/images/test/bad.Dockerfile; exit 0 only if EVERY code is reported against it
+```
+
+The base is `node:24-alpine` pinned by digest (`deploy/images/base-digests.json`, the `org.opencontainers.image.base.digest` label). Nothing secret is an `ARG`, `ENV` or label. The build deletes `dist/local` and `dist/testing` of `infra-adapters` and `dist/dev-core.*` of `config` (the dev-test loader, `@prometheus/config/dev`), so an accidental import fails at start. The dev route `POST /api/v1/dev/match` moved to `composition/dev-routes.ts` for the same reason: the byte string `/api/v1/dev/` is in no image. Codes: `IMAGE_LOCAL_FAKE`, `IMAGE_DEV_ROUTE`, `IMAGE_DEV_PASSWORD`, `IMAGE_SOURCE_MAP`, `IMAGE_ROOT_USER`, `IMAGE_UNPINNED`, `IMAGE_SECRET_ENV`, `IMAGE_CASSETTE`, `IMAGE_TEST_HOOK`, `IMAGE_RUNTIME_CONFIG_DEV` (rules: `scripts/prod-image-rules.mjs`, tests `apps/core/test/fitness/prod-image-rules.test.ts`). The same digests serve self-hosted, rehearsal and Azure; the rehearsal label row of the first plan was dropped (A1 H-1).
+
+**Linux-only tests.** `apps/core/test/serve-drain.test.ts` sends a real SIGTERM to a child process (Windows cannot deliver it to node), and `packages/infra-adapters/test/t8-file-secrets.test.ts` covers POSIX file modes. The CI `fast` job runs both on ubuntu in a step of their own and fails if one is skipped or fewer than 45 tests pass; the CI job `prod-images` builds both images, runs `prod-image-check` on them, runs the bad-image control and starts each image with an empty configuration (it must exit 2 with `BOOT_REFUSED`).

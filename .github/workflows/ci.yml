@@ -71,6 +71,11 @@ jobs:
         run: pnpm psl:verify
       - name: Unit tests
         run: pnpm test
+      # The Linux-only rows: POSIX file modes of the secrets adapter, and the real SIGTERM drain. On Windows they are skipped; here a skipped test is a failure of the job.
+      - name: Linux-only rows (file secrets modes, SIGTERM drain) must run, not skip
+        run: |
+          pnpm exec vitest run --project unit packages/infra-adapters/test/t8-file-secrets.test.ts apps/core/test/serve-drain.test.ts --reporter=json --outputFile=posix-rows.json
+          node -e "const r=JSON.parse(require('fs').readFileSync('posix-rows.json','utf8')); console.log(JSON.stringify({passed:r.numPassedTests,failed:r.numFailedTests,skipped:r.numPendingTests,files:r.testResults.length})); if (r.numPendingTests!==0||r.numFailedTests!==0||r.numPassedTests<45||r.testResults.length!==2) process.exit(1)"
       # The copy pack lives in the vault, which is not part of this repository: the check runs where PROMETHEUS_VAULT_DIR names a checkout of it (a self-hosted runner),
       # and is reported as skipped, never as passed, elsewhere.
       - name: Copy import drift (copy:check)
@@ -78,6 +83,42 @@ jobs:
         env:
           PROMETHEUS_VAULT_DIR: ${{ vars.PROMETHEUS_VAULT_DIR }}
         run: pnpm copy:check
+
+  # T8 P4 (ADR-S-T8-03): the production images are built from the repository root, checked for what they must not contain, and the check itself is proven able to fail against a deliberately
+  # bad image (one violation per code). The same digests serve self-hosted and Azure, so this is the one build of them.
+  prod-images:
+    name: production images (build, prod-image-check, failing control)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Build core and ops-api
+        run: |
+          docker build -f deploy/images/Dockerfile --target core -t prometheus/core:ci .
+          docker build -f deploy/images/Dockerfile --target ops-api -t prometheus/ops-api:ci .
+      - name: prod-image-check
+        run: |
+          pnpm prod-image-check prometheus/core:ci --role core
+          pnpm prod-image-check prometheus/ops-api:ci --role ops-api
+      - name: prod-image-check fails on the bad image (every code reported)
+        run: pnpm prod-image-check:control
+      - name: Each image refuses an empty configuration (exit 2, BOOT_REFUSED)
+        run: |
+          for image in core ops-api; do
+            set +e
+            docker run --rm "prometheus/$image:ci" > /dev/null 2> refusal.json
+            code=$?
+            set -e
+            cat refusal.json
+            test "$code" -eq 2
+            grep -q '"event":"BOOT_REFUSED"' refusal.json
+          done
 
   # Reviewer R3 M-1: the commerce transaction guard (lock order, no vendor call under L0, statement budget, hand-reviewed baselines in apps/core/test/sql-trace) runs on every push and pull request.
   # It needs Postgres, Valkey and MinIO only (the same pinned images as the compose file); nothing else of the stack is started. A baseline is never rewritten here:
