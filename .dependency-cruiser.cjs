@@ -8,6 +8,15 @@
  *   apps/core never imports apps/wiki-curator (the single Wiki writer) and vice versa (ENG-T2 Gate 1).
  * Vendor SDKs are confined to the single adapter file that wraps them.
  */
+/**
+ * The five edges from pay/ into the public site that exist today (reported, not blessed: ENG-T8 M-A item 1). `config` (SUPPORT_EMAIL) and
+ * `routing` (localePath) are site-wide modules; the three mockup modules carry the vault-parity pay text and the wordmark path, whose
+ * parity tests and the Astro pay page import them by path. Each goes when its owner moves it into pay/ or into a shared package; the
+ * list may only shrink.
+ */
+const PAY_ISLAND_KNOWN_EXCEPTIONS =
+  '^apps/web-public/src/(config|routing)[.]ts$|^apps/web-public/src/mockup/(pay-copy|pay-founder-copy|wordmark)[.]ts$';
+
 const VENDOR_OWNERS = [
   {
     sdk: 'undici',
@@ -458,6 +467,26 @@ module.exports = {
       severity: 'error',
       from: { path: '^packages/telemetry-core/' },
       to: { path: '^packages/(copy|ui-tokens|api-client|feedback-whisper)/' },
+    },
+    // ---- T8 (ADR-S-T8-14, review G-1): the pay. island. It is one origin and one 110 KB gz bundle, so it shares nothing with the public site by accident. ----
+    {
+      name: 'pay-island-allowlist',
+      comment:
+        'pay. (apps/web-public/src/pay/**) imports nothing from the rest of web-public/src except PAY_ISLAND_KNOWN_EXCEPTIONS: a new edge pulls site code into the 110 KB gz shell',
+      severity: 'error',
+      from: { path: '^apps/web-public/src/pay/' },
+      to: {
+        path: '^apps/web-public/src/',
+        pathNot: ['^apps/web-public/src/pay/', PAY_ISLAND_KNOWN_EXCEPTIONS],
+      },
+    },
+    {
+      name: 'pay-island-no-inbound',
+      comment:
+        'no public-site module imports from pay/ (the route page pages/pay/ is its only mount point): pay. stays removable and its bundle stays what it declares',
+      severity: 'error',
+      from: { path: '^apps/web-public/src/', pathNot: '^apps/web-public/src/(pay/|pages/pay/)' },
+      to: { path: '^apps/web-public/src/pay/' },
     },
     {
       name: 'pay-and-telemetry-import-contracts-as-types-only',
