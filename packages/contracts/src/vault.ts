@@ -72,6 +72,15 @@ export type UploadUrlResponse = z.infer<typeof UploadUrlResponse>;
 export const ConfirmRequest = z.strictObject({ sha256: Sha256Hex });
 export type ConfirmRequest = z.infer<typeof ConfirmRequest>;
 
+/**
+ * `POST /api/v1/me/consents/art9-health/withdraw` (T8 P8a, A1 H-4): the student withdraws the GDPR Art. 9 consent of ONE health upload. The document is rejected and erased, its derived data and
+ * every archive that may hold it go too. Idempotent: a second call answers the same `withdrawn_at`. A document that is not the caller's (or has no health consent) is a 404.
+ */
+export const Art9WithdrawRequest = z.strictObject({ document_id: z.uuid() });
+export type Art9WithdrawRequest = z.infer<typeof Art9WithdrawRequest>;
+export const Art9WithdrawResponse = z.strictObject({ withdrawn_at: z.iso.datetime() });
+export type Art9WithdrawResponse = z.infer<typeof Art9WithdrawResponse>;
+
 /** Why a document was refused or parked (stable codes; the UI text is a client-side COPY-U1 concern). */
 export const DocumentReasonCode = z.enum([
   // sandbox

@@ -20,8 +20,11 @@ describe('[T6-M-C3][M2/M6] POST /orders/:id/resolve-sibling-hold and POST /settl
     refunds: [] as { status: string }[],
     /** M-5: how long the vendor takes (the facts are read before the transaction opens). */
     delayMs: 0,
+    /** ENG-T8 P8a: how many times the vendor was asked (a forged proof must cost it nothing). */
+    reads: 0,
   };
   const vendorAnswer = async <T>(rows: T): Promise<T> => {
+    vendor.reads += 1;
     if (vendor.delayMs > 0) await new Promise((r) => setTimeout(r, vendor.delayMs));
     return rows;
   };
@@ -226,6 +229,25 @@ describe('[T6-M-C3][M2/M6] POST /orders/:id/resolve-sibling-hold and POST /settl
       );
     const resolutionAudit = (id: string): number =>
       Number(q(`SELECT count(*) FROM commerce.settlement_resolution_audit WHERE obligation_id = '${id}'`));
+
+    it('[ENG-T8 P8a] the step-up is checked BEFORE the vendor is read: a tampered payload is refused with zero vendor reads and nothing consumed; the same call signed correctly reads the vendor (CONTROL)', async () => {
+      vendor.disputes = [];
+      vendor.refunds = [];
+      const { obligationId } = fx.manualPayout();
+      const readsBefore = vendor.reads;
+      const forged = await call(
+        'OPS_MANAGER',
+        obligationId,
+        payload(obligationId),
+        payload(obligationId, { note_code: 'OTHER_NOTE' }),
+      );
+      expect(forged.status, JSON.stringify(forged.body)).toBeGreaterThanOrEqual(400);
+      expect(vendor.reads).toBe(readsBefore);
+      expect(row(obligationId)).toBe('MANUAL_PAYOUT_REQUIRED|-');
+      const ok = await call('OPS_MANAGER', obligationId, payload(obligationId));
+      expect(ok.status, JSON.stringify(ok.body)).toBe(200);
+      expect(vendor.reads).toBeGreaterThan(readsBefore);
+    });
 
     it("CLAIM then SETTLE by the caller's passkey: the obligation is SUCCEEDED / PAID_MANUALLY, the drive timer is closed, ONE resolution-audit row per step names the admin, and each step has its zero-PII admin audit row", async () => {
       vendor.disputes = [];

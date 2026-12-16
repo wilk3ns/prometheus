@@ -134,18 +134,45 @@ export class AdminActionRunner {
     try {
       return await this.inTransaction(principal, route, ctx, stepUp, work);
     } catch (error) {
-      if (error instanceof StepUpRefusedError && binding !== undefined) {
-        const action = resolveAction(binding, ctx.pathParams);
-        this.d.events.record({ kind: 'STEP_UP_REFUSED', reason: error.reason, action });
-        if (error.dbDisagreement !== undefined)
-          this.d.events.record({
-            kind: 'STEP_UP_DB_TS_DISAGREE',
-            action,
-            code: error.dbDisagreement,
-          });
-      }
+      this.recordRefusal(error, binding, ctx.pathParams);
       throw error;
     }
+  }
+
+  /**
+   * The step-up of a route that must read a vendor BEFORE its transaction (the settlement `gather`): the assertion is verified here, cryptographically and against the stored challenge (it exists, is
+   * unspent, unexpired, bound to this admin, this action and this payload; the credential is live; the signature and the counter check out), and NOTHING is consumed. A forged, replayed or expired proof
+   * therefore costs the vendor no call at all; the consume stays in the action's own transaction (`verifyStepUp`), which verifies again. The read transaction is closed before the vendor is asked.
+   */
+  async precheckStepUp(
+    principal: AdminPrincipal,
+    route: Pick<AdminRouteDef, 'stepUp'>,
+    ctx: { readonly pathParams: Readonly<Record<string, string>> },
+    stepUp: StepUpInput,
+  ): Promise<void> {
+    const binding = route.stepUp;
+    if (binding === undefined) throw new ApiError('INTERNAL');
+    assertTargetsBound(binding, stepUp.payload, ctx.pathParams);
+    try {
+      await this.d.store.atomically((tx) =>
+        this.verifyAssertion(tx, principal, resolveAction(binding, ctx.pathParams), stepUp),
+      );
+    } catch (error) {
+      this.recordRefusal(error, binding, ctx.pathParams);
+      throw error;
+    }
+  }
+
+  private recordRefusal(
+    error: unknown,
+    binding: AdminRouteDef['stepUp'],
+    pathParams: Readonly<Record<string, string>>,
+  ): void {
+    if (!(error instanceof StepUpRefusedError) || binding === undefined) return;
+    const action = resolveAction(binding, pathParams);
+    this.d.events.record({ kind: 'STEP_UP_REFUSED', reason: error.reason, action });
+    if (error.dbDisagreement !== undefined)
+      this.d.events.record({ kind: 'STEP_UP_DB_TS_DISAGREE', action, code: error.dbDisagreement });
   }
 
   /** The read-side twin of `run`: one transaction, the query, and the audit row when the route's `readAudit` calls for one. */
@@ -208,12 +235,17 @@ export class AdminActionRunner {
       });
   }
 
-  private async verifyStepUp(
+  /** Everything about the assertion that can be checked without spending it. */
+  private async verifyAssertion(
     tx: AdminTx,
     principal: AdminPrincipal,
     actionType: string,
     stepUp: StepUpInput,
-  ): Promise<StepUpProof> {
+  ): Promise<{
+    readonly sha: string;
+    readonly credentialId: string;
+    readonly newSignCount: number;
+  }> {
     const presented = clientChallengeOf(stepUp.assertion.response.clientDataJSON);
     if (presented === undefined) throw new StepUpRefusedError('MALFORMED_ASSERTION');
     const sha = challengeSha256(presented);
@@ -246,19 +278,29 @@ export class AdminActionRunner {
       },
     });
     if (!verdict.verified) throw new StepUpRefusedError('ASSERTION_INVALID');
+    return { sha, credentialId: credential.credentialId, newSignCount: verdict.newSignCount };
+  }
+
+  private async verifyStepUp(
+    tx: AdminTx,
+    principal: AdminPrincipal,
+    actionType: string,
+    stepUp: StepUpInput,
+  ): Promise<StepUpProof> {
+    const { sha, credentialId, newSignCount } = await this.verifyAssertion(tx, principal, actionType, stepUp);
     const consumed = await tx.consumeChallenge({
       challengeSha256: sha,
       purpose: 'STEP_UP',
       adminId: principal.adminId,
-      credentialIdB64u: credential.credentialId,
-      newSignCount: verdict.newSignCount,
+      credentialIdB64u: credentialId,
+      newSignCount,
       assertion: stepUp.assertion,
     });
     if (!consumed.consumed) throw new StepUpRefusedError(consumed.refusal, consumed.dbDisagreement);
     return {
       challengeSha256: sha,
-      credentialIdB64u: credential.credentialId,
-      assertedSignCount: verdict.newSignCount,
+      credentialIdB64u: credentialId,
+      assertedSignCount: newSignCount,
       assertion: stepUp.assertion,
     };
   }

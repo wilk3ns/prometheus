@@ -18,6 +18,14 @@ const FK_VIOLATION = '23503';
  */
 const RECEIPT_EXTRA_STATUSES = ['NEEDS_HUMAN_GLANCE'];
 
+/**
+ * The document (SQL alias `d` in scope) is NOT one whose Article 9 health consent was withdrawn: its newest `ART9_HEALTH_UPLOAD` record is not `granted = false` (A1 H-4). A document with no such record
+ * (every non-health document) is not withdrawn. One predicate for choosing the files and for recording the export.
+ */
+const notWithdrawn = () =>
+  sql`COALESCE((SELECT c.granted FROM identity.consent_record c WHERE c.consent_kind = 'ART9_HEALTH_UPLOAD' AND c.document_id = d.id
+                  ORDER BY c.created_at DESC, c.id DESC LIMIT 1), true)`;
+
 /** `vault.handover_export` over `app_core` (F-16). Reads are scoped to the caller's applicant id; the object keys it returns are bucket-relative. */
 export class KyselyHandoverStore implements HandoverStore {
   constructor(
@@ -49,6 +57,7 @@ export class KyselyHandoverStore implements HandoverStore {
               OR (d.validation_status = ANY(${RECEIPT_EXTRA_STATUSES}::text[]) AND d.id IN (SELECT a.receipt_document_id FROM apps.application a
                            WHERE a.applicant_id = ${applicantId}::uuid AND a.receipt_document_id IS NOT NULL)))
          AND (d.purge_after IS NULL OR d.purge_after > ${notBefore})
+         AND ${notWithdrawn()}
        ORDER BY d.id`.execute(this.db);
     const blueprints = await sql<{ id: string; payload_json: unknown }>`
       SELECT a.id, b.payload_json
@@ -69,9 +78,18 @@ export class KyselyHandoverStore implements HandoverStore {
     };
   }
 
-  async insertExport(row: HandoverExportRow): Promise<'INSERTED' | 'APPLICANT_GONE'> {
+  async insertExport(
+    row: HandoverExportRow,
+    documentIds: readonly string[],
+  ): Promise<'INSERTED' | 'APPLICANT_GONE' | 'DOCUMENT_WITHDRAWN'> {
     try {
-      await runTx(this.db, 'DEFAULT', async (trx) => {
+      return await runTx(this.db, 'DEFAULT', async (trx) => {
+        // the plan was read before the object was built: a withdrawal that committed since deleted the applicant's archives, so a row recorded now would hold an erased document (A1 H-4)
+        const withdrawn = await sql<{ id: string }>`
+          SELECT d.id FROM vault.document d WHERE d.id = ANY(${documentIds}::uuid[]) AND NOT ${notWithdrawn()}`.execute(
+          trx,
+        );
+        if (withdrawn.rows.length > 0) return 'DOCUMENT_WITHDRAWN' as const;
         await trx
           .insertInto('vault.handover_export')
           .values({
@@ -89,8 +107,8 @@ export class KyselyHandoverStore implements HandoverStore {
           targetId: row.id,
           runAt: row.expiresAt,
         });
+        return 'INSERTED' as const;
       });
-      return 'INSERTED';
     } catch (error) {
       if (typeof error === 'object' && error !== null && (error as { code?: unknown }).code === FK_VIOLATION)
         return 'APPLICANT_GONE';

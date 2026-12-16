@@ -49,6 +49,7 @@ export function incidentKey(
 ): IncidentKey;
 export function incidentKey(kind: 'role-permission-changed', changeId: string): IncidentKey;
 export function incidentKey(kind: 'breaker', breakerId: string, state: string): IncidentKey;
+export function incidentKey(kind: 'ai-overspend' | 'voice-call-breach', callKey: string): IncidentKey;
 export function incidentKey(kind: 'wiki-discrepancy-lock', cb04DedupeKey: string): IncidentKey;
 export function incidentKey(kind: 'cb04-paid-flag', specNodeKey: string): IncidentKey;
 export function incidentKey(kind: 'stepup-assertion-fail', challengeSha256Prefix: string): IncidentKey;
@@ -362,6 +363,20 @@ export type Incident =
       readonly summary: BreakerTrippedSummary;
     }
   | {
+      /** WF-15 (T8 P8a): a call was booked above the cap of its budget row. One page per call key (ids and amounts only). */
+      readonly priority: 'P1';
+      readonly category: 'AI_BUDGET_OVERSPEND';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: AiSpendSummary;
+    }
+  | {
+      /** WF-15 (T8 P8a): a voice call was booked above the per-call ceiling of GR-CB-008. One page per call key. */
+      readonly priority: 'P1';
+      readonly category: 'VOICE_CALL_BUDGET_BREACH';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: AiSpendSummary;
+    }
+  | {
       /** CB-04 RED filed an urgent quarantine request for a Wiki spec node: public node ids only. */
       readonly priority: 'P0';
       readonly category: 'WIKI_DISCREPANCY_LOCK';
@@ -412,6 +427,13 @@ export type Incident =
 /**
  * The open-ticket facts of a tripped breaker. PII-free by type: the breaker id, its state, public issuer BIN prefixes (CB-02) and market codes (CB-05).
  */
+/** PII-free by type: the call key (an id), what the ledger booked and the limit it broke, in USD. */
+export interface AiSpendSummary {
+  readonly callKey: string;
+  readonly bookedUsd: number;
+  readonly limitUsd: number;
+}
+
 export interface BreakerTrippedSummary {
   readonly breakerId: string;
   readonly state: 'YELLOW' | 'RED';

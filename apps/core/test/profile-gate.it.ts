@@ -33,6 +33,7 @@ const SPEC_EXEMPTIONS = [
   'GET /api/v1/profile/completion',
   'PUT /api/v1/profile/completion',
   'PUT /api/v1/account/consents',
+  'POST /api/v1/me/consents/art9-health/withdraw', // ENG-T8 P8a H-4: withdrawing a consent is a right the person keeps whatever the profile state
   'DELETE /api/v1/account',
 ];
 

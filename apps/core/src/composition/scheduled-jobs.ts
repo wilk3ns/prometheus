@@ -4,6 +4,7 @@ import { SimpleWebAuthnVerifier } from '@prometheus/infra-adapters/webauthn';
 import type { IdGen } from '@prometheus/kernel';
 import {
   CB05,
+  KyselyAiSpendInputs,
   KyselyBreakerInputs,
   KyselyBreakerState,
   KyselyCb04Quarantine,
@@ -43,6 +44,7 @@ export function wireScheduledJobs(deps: {
       quarantine: new KyselyCb04Quarantine(deps.db, deps.ids, deps.incidents),
       reaudit: new KyselyPaidFlagReaudit(deps.db, deps.ids, deps.incidents),
       incidents: deps.incidents,
+      aiSpend: new KyselyAiSpendInputs(deps.db),
       rateLimit: deps.adapters.rateLimit,
       uahPerEur: deps.config.commerce.uahPerEur ?? null,
       log: deps.log,

@@ -1,6 +1,13 @@
-import { ApiError, ConfirmRequest, EssayReviewRequest, UploadUrlRequest } from '@prometheus/contracts';
+import {
+  ApiError,
+  Art9WithdrawRequest,
+  ConfirmRequest,
+  EssayReviewRequest,
+  UploadUrlRequest,
+} from '@prometheus/contracts';
 import { pathId, readBody } from '../../../http/body.js';
 import { principal, replayPick, type RouteSpec } from '../../../http/context.js';
+import type { Art9WithdrawalService } from '../app/art9-withdrawal-service.js';
 import type { DocumentService } from '../app/document-service.js';
 import type { EssayService } from '../app/essay-service.js';
 import type { HandoverService } from '../app/handover-service.js';
@@ -84,6 +91,26 @@ export function vaultRoutes(
         const r = await handover.archive(principal(c).applicantId);
         c.header('Cache-Control', 'no-store');
         return c.json(r, 201);
+      },
+    },
+  ];
+}
+
+/**
+ * `POST /api/v1/me/consents/art9-health/withdraw` (T8 P8a, A1 H-4): the student's own withdrawal of the Art. 9 consent of one health upload; `200 { withdrawn_at }`, idempotent, another student's document
+ * (or one without health consent) is 404. It needs the database only, so it is served even where the object store is not composed (the erasure it triggers is queued in the database and drained later).
+ * It is exempt from the profile gate: withdrawing a consent must never wait on a completed profile.
+ */
+export function art9WithdrawalRoutes(withdrawal: Art9WithdrawalService): RouteSpec[] {
+  return [
+    {
+      method: 'POST',
+      path: '/api/v1/me/consents/art9-health/withdraw',
+      audience: 'app',
+      handler: async (c) => {
+        const body = await readBody(c, Art9WithdrawRequest);
+        c.header('Cache-Control', 'no-store');
+        return c.json(await withdrawal.withdraw(principal(c).applicantId, body.document_id));
       },
     },
   ];

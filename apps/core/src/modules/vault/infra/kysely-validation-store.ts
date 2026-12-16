@@ -296,12 +296,14 @@ export class KyselyValidationStore implements ValidationStore {
       const { work, verdict, facts } = input;
       const doc = await trx
         .selectFrom('vault.document')
-        .select(['validation_status', 'report_json'])
+        .select(['validation_status', 'report_json', 'clean_blob', 'preview_blob'])
         .where('id', '=', work.documentId)
         .forUpdate()
         .executeTakeFirst();
       if (doc === undefined) return { applied: false, missing: true };
-      if (doc.validation_status !== 'VALIDATING') return { applied: false, missing: false };
+      // a lost compare-and-set on a row that references no sanitised object: the Art. 9 withdrawal rejected it and dropped every reference (A1 H-4), so the objects this run wrote have no owner
+      if (doc.validation_status !== 'VALIDATING')
+        return { applied: false, missing: doc.clean_blob === null && doc.preview_blob === null };
       const keep = verdict.status !== 'REJECTED';
       await trx
         .updateTable('vault.document')

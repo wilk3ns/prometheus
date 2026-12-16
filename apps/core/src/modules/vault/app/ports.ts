@@ -74,7 +74,10 @@ export interface FinishInput {
 export interface FinishOutcome {
   /** The document reached its verdict now (false: another run of WF-04 got there first, or the row is gone). */
   readonly applied: boolean;
-  /** The row no longer exists (U-2 erased the applicant mid-run): the sandbox's objects have no owner and the caller deletes them. */
+  /**
+   * The sandbox's objects have no owner and the caller deletes them: the row no longer exists (U-2 erased the applicant mid-run), OR the compare-and-set was lost on a row that holds neither a clean nor a
+   * preview object (the Art. 9 withdrawal rejected it mid-run and dropped every reference, A1 H-4). A sandbox PUT that lands after the erasure queue drained is removed by this clean-up.
+   */
   readonly missing: boolean;
 }
 

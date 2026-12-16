@@ -1,6 +1,7 @@
 import type { RateLimitPort } from '@prometheus/infra-ports';
 import type { IncidentSinkPort } from '../../ops/index.js';
 import { incidentKey } from '../../ops/index.js';
+import { overspentCalls, voiceCallBreaches, type SpendSignal } from '../domain/ai-spend-signals.js';
 import {
   BREAKER_IDS,
   evaluateCb01,
@@ -18,6 +19,7 @@ import {
   type Cb04Evaluation,
 } from '../domain/breakers.js';
 import type {
+  AiSpendInputsPort,
   BreakerInputsPort,
   BreakerStatePort,
   Cb04QuarantinePort,
@@ -35,6 +37,8 @@ export interface Wf15Deps {
   /** CB-04's paid-flag branch: the re-audit request of a spec that 3 paid households called wrong. */
   readonly reaudit: PaidFlagReauditPort;
   readonly incidents: IncidentSinkPort;
+  /** The measured per-call spend that `AI_BUDGET_OVERSPEND` and `VOICE_CALL_BUDGET_BREACH` judge. */
+  readonly aiSpend: AiSpendInputsPort;
   /** The cluster-wide claim of one pass (`SET NX PX`): N replicas evaluate once per period. */
   readonly rateLimit: RateLimitPort;
   /** UAH per EUR for the CB-05 UA line; `null` when none is configured (the line then reports itself unmeasurable). */
@@ -46,6 +50,8 @@ export interface Wf15Report {
   readonly ran: boolean;
   readonly states: Readonly<Partial<Record<BreakerId, BreakerState>>>;
   readonly failed: readonly BreakerId[];
+  /** Calls paged this pass by the two per-call spend signals (a page already open for the key is a no-op in the ticket table). */
+  readonly aiSpend: { readonly overspend: number; readonly voiceBreach: number } | 'FAILED';
 }
 
 /**
@@ -60,7 +66,7 @@ export class Wf15 {
 
   async run(): Promise<Wf15Report> {
     if (!(await this.d.rateLimit.startCooldown(COOLDOWN_KEY, WF15_PERIOD_MS)))
-      return { ran: false, states: {}, failed: [] };
+      return { ran: false, states: {}, failed: [], aiSpend: { overspend: 0, voiceBreach: 0 } };
     const before = await this.d.breakers.current();
     const states: Partial<Record<BreakerId, BreakerState>> = {};
     const failed: BreakerId[] = [];
@@ -77,8 +83,43 @@ export class Wf15 {
         });
       }
     }
-    if (failed.length > 0) await this.d.rateLimit.endCooldown(COOLDOWN_KEY);
-    return { ran: true, states, failed };
+    const aiSpend = await this.watchAiSpend();
+    if (failed.length > 0 || aiSpend === 'FAILED') await this.d.rateLimit.endCooldown(COOLDOWN_KEY);
+    return { ran: true, states, failed, aiSpend };
+  }
+
+  /**
+   * The two per-call spend signals (T8 P8a): `AI_BUDGET_OVERSPEND` and `VOICE_CALL_BUDGET_BREACH`, a P1 per call key. They are facts over the ledger, not breaker states: no flag trips and no state is
+   * recorded, a human reads the page. One failing read gives the claim back, exactly like a failing breaker.
+   */
+  private async watchAiSpend(): Promise<Wf15Report['aiSpend']> {
+    try {
+      const overspent = overspentCalls(await this.d.aiSpend.budgetedCalls());
+      const breached = voiceCallBreaches(await this.d.aiSpend.voiceCalls());
+      for (const s of overspent) await this.raiseSpend('AI_BUDGET_OVERSPEND', 'ai-overspend', s);
+      for (const s of breached) await this.raiseSpend('VOICE_CALL_BUDGET_BREACH', 'voice-call-breach', s);
+      return { overspend: overspent.length, voiceBreach: breached.length };
+    } catch (error) {
+      this.d.log({
+        event: 'WF15_AI_SPEND_WATCH_FAILED',
+        severity: 'P1',
+        error: error instanceof Error ? error.name : 'unknown',
+      });
+      return 'FAILED';
+    }
+  }
+
+  private raiseSpend(
+    category: 'AI_BUDGET_OVERSPEND' | 'VOICE_CALL_BUDGET_BREACH',
+    kind: 'ai-overspend' | 'voice-call-breach',
+    s: SpendSignal,
+  ): Promise<void> {
+    return this.d.incidents.raise({
+      priority: 'P1',
+      category,
+      dedupeKey: incidentKey(kind, s.callKey),
+      summary: { callKey: s.callKey, bookedUsd: s.bookedUsd, limitUsd: s.limitUsd },
+    });
   }
 
   private async evaluate(id: BreakerId): Promise<BreakerEvaluation | Cb04Evaluation> {

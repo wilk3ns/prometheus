@@ -39,7 +39,14 @@ export {
   type DocumentWorkflowPort,
   type WorkflowState,
 } from './infra/dbos-validate.js';
-export { vaultRoutes } from './http/routes.js';
+export { vaultRoutes, art9WithdrawalRoutes } from './http/routes.js';
+export {
+  Art9WithdrawalService,
+  type Art9WithdrawalDeps,
+  type Art9WithdrawalOutcome,
+  type Art9WithdrawalStore,
+} from './app/art9-withdrawal-service.js';
+export { KyselyArt9WithdrawalStore } from './infra/kysely-art9-withdrawal-store.js';
 export {
   vaultPurgeHandlers,
   handoverExpiryHandlers,
