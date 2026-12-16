@@ -28,6 +28,7 @@ export type SelfhostErrorCode =
   | 'COMPOSE_RULES_VIOLATED'
   | 'LIVE_SETTINGS_MISSING'
   | 'SETTINGS_OUTDATED'
+  | 'CASSETTE_HASH_MISMATCH'
   | 'IMAGE_DIGEST_CHANGED'
   | 'IMAGE_MISSING_LOCALLY'
   | 'IMAGE_BUILD_FAILED'
@@ -54,6 +55,7 @@ const STATUS: Readonly<Record<SelfhostErrorCode, ExitStatus>> = {
   COMPOSE_RULES_VIOLATED: EXIT.precondition,
   LIVE_SETTINGS_MISSING: EXIT.precondition,
   SETTINGS_OUTDATED: EXIT.precondition,
+  CASSETTE_HASH_MISMATCH: EXIT.integrity,
   IMAGE_DIGEST_CHANGED: EXIT.precondition,
   IMAGE_MISSING_LOCALLY: EXIT.precondition,
   IMAGE_BUILD_FAILED: EXIT.precondition,

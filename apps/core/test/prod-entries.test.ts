@@ -66,6 +66,9 @@ describe('[ADR-S-T8-03] production entries refuse a missing or half-set configur
     const r = await run('server-prod.ts', { ...liveSelfHostedEnv(), INFRA_PROFILE: 'dev-test' });
     expect(r.code).toBe(2);
     expect(r.line['event']).toBe('BOOT_REFUSED');
+    // refused for the rule it names (the profile), not for something else that is missing
+    expect(r.line['issues']).toEqual([expect.stringContaining('INFRA_PROFILE: Invalid option')]);
+    expect(r.line['codes']).toEqual([]);
   }, 60_000);
 
   it('core: a live self-hosted configuration with the IMPRINT keys absent is refused with IMPRINT_REQUIRED_FOR_PUBLIC_DOMAIN', async () => {
@@ -85,12 +88,15 @@ describe('[ADR-S-T8-03] production entries refuse a missing or half-set configur
     const r = await run('server-prod.ts', liveSelfHostedEnv({ IMPRINT_REGISTERED_ADDRESS: undefined }));
     expect(r.code).toBe(2);
     expect(r.line['event']).toBe('BOOT_REFUSED');
+    expect(r.line['codes']).toEqual(['IMPRINT_REQUIRED_FOR_PUBLIC_DOMAIN']);
+    expect(JSON.stringify(r.line['issues'])).toContain('IMPRINT_REGISTERED_ADDRESS');
   }, 60_000);
 
   it('core: live vendors with the rehearsal mail provider (a local fake in a live deployment) are refused', async () => {
     const r = await run('server-prod.ts', liveSelfHostedEnv({ MAILPIT_SMTP_HOST: 'mailpit' }));
     expect(r.code).toBe(2);
     expect(r.line['event']).toBe('BOOT_REFUSED');
+    expect(r.line['codes']).toEqual(['LOCAL_FAKE_FORBIDDEN']);
   }, 60_000);
 
   it('CONTROL: a complete configuration passes the configuration stage and stops later, on the first missing secret (SECRET_MISSING, never a configuration code)', async () => {
@@ -107,9 +113,24 @@ describe('[ADR-S-T8-03] production entries refuse a missing or half-set configur
     const empty = await run('ops-server-prod.ts', {});
     expect(empty.code).toBe(2);
     expect(empty.line['event']).toBe('BOOT_REFUSED');
-    const dev = await run('ops-server-prod.ts', { ...liveSelfHostedEnv(), INFRA_PROFILE: 'dev-test' });
+    // a COMPLETE ops-api environment, so the profile is the only thing wrong (a core environment lacks OPS_API_SERVER_DATABASE_URL and would be refused for that)
+    const dev = await run(
+      'ops-server-prod.ts',
+      opsApiEnv({
+        INFRA_PROFILE: 'dev-test',
+        PG_SSLROOTCERT: undefined,
+        VALKEY_URL: 'redis://valkey:6379',
+        VALKEY_CA_PATH: undefined,
+      }),
+    );
     expect(dev.code).toBe(2);
     expect(dev.line['event']).toBe('BOOT_REFUSED');
+    expect(dev.line['issues']).toEqual([
+      expect.stringContaining('this entry runs the production profiles only'),
+    ]);
+    // control: the same environment with the production profile passes the profile stage
+    const ok = await run('ops-server-prod.ts', opsApiEnv());
+    expect(JSON.stringify(ok.line['issues'] ?? [])).not.toContain('INFRA_PROFILE');
   }, 60_000);
 
   it('core: [P4/P5 s1] a live configuration with OPS_ALERTS disabled (or unset) is refused with OPS_ALERTS_DISABLED_FORBIDDEN', async () => {

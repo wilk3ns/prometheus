@@ -6,11 +6,14 @@ import {
   renderCompose,
   type Rendered,
 } from './compose.js';
+import { assertCassettesIntact } from './cassettes.js';
 import { assertDockerUsable, type Docker } from './docker.js';
 import { SelfhostError } from './errors.js';
 import { IMAGE_ROLES, resolveImages, settingKey } from './images.js';
 import type { InitState } from './init-state.js';
 import {
+  CASSETTES_DIR,
+  CASSETTES_LIST,
   MANIFEST_VOLUMES,
   composeHead,
   nodeBaseImage,
@@ -270,6 +273,8 @@ export async function runUp(ctx: UpContext, options: UpOptions): Promise<void> {
 
   // ---- 2. the definition, before anything is built: the settings written by an earlier version, the live values, the safety rules, the four facts
   assertSettingsComplete(settings, mode);
+  // a rehearsal plays the recorded answers of src/cassettes: they must be exactly the reviewed ones (A1 H-1); a live deployment mounts none
+  if (mode === 'rehearsal') assertCassettesIntact(CASSETTES_DIR, CASSETTES_LIST);
   const placeholder = await render(PLACEHOLDER_IMAGES);
   if (mode === 'live') {
     const missing = liveSettingsMissing(settings, coreEnvironment(placeholder));

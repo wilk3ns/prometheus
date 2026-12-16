@@ -58,6 +58,7 @@
     "selfhost:up": "node --conditions=@prometheus/source --import tsx deploy/selfhost/cli/run.ts up",
     "selfhost:down": "node --conditions=@prometheus/source --import tsx deploy/selfhost/cli/run.ts down",
     "selfhost:status": "node --conditions=@prometheus/source --import tsx deploy/selfhost/cli/run.ts status",
+    "selfhost:cassettes": "node --conditions=@prometheus/source --import tsx deploy/selfhost/cli/cassettes-record.ts",
     "selfhost:trust": "node --conditions=@prometheus/source --import tsx deploy/selfhost/cli/run.ts trust",
     "test:selfhost": "vitest run --project selfhost"
   },

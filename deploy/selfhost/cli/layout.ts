@@ -9,6 +9,9 @@ export const DEPLOY_DIR = join(REPO_ROOT, 'deploy');
 export const SELFHOST_DIR = join(DEPLOY_DIR, 'selfhost');
 export const COMPOSE_BASE = join(SELFHOST_DIR, 'compose.yaml');
 export const COMPOSE_REHEARSAL = join(SELFHOST_DIR, 'compose.rehearsal.yaml');
+/** The recorded model answers a rehearsal plays (mounted read-only into core) and the reviewed list of their hashes. */
+export const CASSETTES_DIR = join(REPO_ROOT, 'cassettes');
+export const CASSETTES_LIST = join(SELFHOST_DIR, 'cassettes.sha256');
 export const DOCKERFILE = join(DEPLOY_DIR, 'images', 'Dockerfile');
 export const CONTAINER_SCRIPTS = fileURLToPath(new URL('./container/', import.meta.url));
 
