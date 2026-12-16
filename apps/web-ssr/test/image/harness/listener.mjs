@@ -1,9 +1,8 @@
 // A TEST-ONLY listener that runs INSIDE a built core or ops-api image (mounted read-only, started with `--entrypoint node`): the image's own `@prometheus/serve` and file secrets reader, the same
 // `productionListener` and `startManagedServer` the production entries call, around a stub app. It exists because the real entries need a database; what the image tests prove here is the listener
 // (TLS only, one bind address, the leaf checks, the drain) as it ships in each image. Never part of an image.
-/* global Response -- the fetch API of Node, which the production entries use through hono */
+/* global Response, console -- globals of Node, which the production entries use through hono */
 import { readFileSync } from 'node:fs';
-import { console } from 'node:console';
 import process from 'node:process';
 import { setTimeout } from 'node:timers';
 import { URL, pathToFileURL } from 'node:url';
