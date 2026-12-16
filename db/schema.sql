@@ -339,6 +339,37 @@ END $$;
 
 
 --
+-- Name: api_lock_applicant(uuid); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.api_lock_applicant(p_id uuid) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  PERFORM commerce.assert_l0_held();
+  PERFORM 1 FROM identity.applicant a WHERE a.id = p_id FOR NO KEY UPDATE;
+  RETURN FOUND;
+END $$;
+
+
+--
+-- Name: api_lock_order(uuid); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.api_lock_order(p_id uuid) RETURNS text
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE v_status text;
+BEGIN
+  PERFORM commerce.assert_l0_held();
+  SELECT o.status INTO v_status FROM commerce."order" o WHERE o.id = p_id FOR UPDATE;
+  RETURN v_status;
+END $$;
+
+
+--
 -- Name: api_mint_promo(uuid, character, text, text, text, bigint); Type: FUNCTION; Schema: commerce; Owner: -
 --
 
@@ -355,6 +386,46 @@ BEGIN
     VALUES (p_code, p_kind, p_beneficiary_ref, p_bounty_cents) ON CONFLICT (code) DO NOTHING;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   RETURN CASE WHEN v_n = 1 THEN 'MINTED' ELSE 'CODE_TAKEN' END;
+END $$;
+
+
+--
+-- Name: api_release_credits_after_settle(uuid); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.api_release_credits_after_settle(p_obligation uuid) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE v_order uuid;
+BEGIN
+  PERFORM commerce.assert_l0_held();
+  SELECT s.order_id INTO v_order FROM commerce.settlement_obligation s
+   WHERE s.id = p_obligation AND s.kind = 'FULL_REFUND' AND s.status = 'SUCCEEDED'
+     AND s.ops_resolution IS NOT NULL AND s.ops_resolution <> 'CLAIM_IN_PROGRESS' AND s.updated_at = pg_catalog.now();
+  IF v_order IS NULL THEN RAISE EXCEPTION 'OBLIGATION_NOT_SETTLED_NOW' USING ERRCODE = '42501'; END IF;
+  PERFORM commerce.credit_release_after_refund(v_order);
+END $$;
+
+
+--
+-- Name: api_release_held_credit(uuid, character, uuid, uuid); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.api_release_held_credit(p_admin uuid, p_challenge_sha character, p_head uuid, p_new uuid) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE v_order uuid;
+BEGIN
+  PERFORM ops.assert_step_up_in_tx(p_admin, p_challenge_sha, 'SIBLING_CARD_OVERRIDE');
+  PERFORM commerce.assert_l0_held();
+  SELECT h.order_id INTO v_order FROM commerce.credit_head h WHERE h.id = p_head AND h.status = 'HELD_SIBLING_REVIEW';
+  IF NOT FOUND THEN RAISE EXCEPTION 'CREDIT_NOT_HELD' USING ERRCODE = '55000'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM ops.sibling_card_override o
+                  WHERE o.order_id = v_order AND o.admin_user_id = p_admin AND o.step_up_challenge_sha256 = p_challenge_sha AND o.created_at = pg_catalog.now()) THEN
+    RAISE EXCEPTION 'SIBLING_OVERRIDE_NOT_RECORDED' USING ERRCODE = '42501'; END IF;
+  PERFORM commerce.credit_transition(p_head, p_new, 'AVAILABLE', 'OPS_CORRECTION', 'SIBLING_OVERRIDE: released by an Ops decision');
 END $$;
 
 
@@ -463,6 +534,66 @@ END $$;
 
 
 --
+-- Name: api_unlock_dispute_swap(uuid, uuid); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.api_unlock_dispute_swap(p_admin uuid, p_application uuid) RETURNS integer
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_role text;
+  v_item_order uuid;
+  v_legs jsonb;
+  v_leg jsonb;
+  v_orders uuid[];
+  v_pis text[] := ARRAY[]::text[];
+  v_ids uuid[];
+  v_cleared integer;
+BEGIN
+  SELECT u.role INTO v_role FROM ops.admin_user u WHERE u.id = p_admin AND u.status = 'ACTIVE';
+  IF v_role IS NULL OR NOT ops.role_may(v_role, 'APPLICATION_OPS_WORK') THEN
+    RAISE EXCEPTION 'DISPUTE_UNLOCK_ROLE' USING ERRCODE = '42501'; END IF;
+  PERFORM commerce.assert_l0_held();
+  SELECT i.order_id, i.source_payment_legs_json INTO v_item_order, v_legs
+    FROM apps.application a JOIN commerce.order_item i ON i.id = a.order_item_id WHERE a.id = p_application;
+  IF NOT FOUND THEN RAISE EXCEPTION 'APPLICATION_NOT_FOUND' USING ERRCODE = 'P0002'; END IF;
+  IF pg_catalog.jsonb_typeof(v_legs) IS DISTINCT FROM 'array' THEN RETURN 0; END IF;
+  v_orders := ARRAY[v_item_order];
+  FOR v_leg IN SELECT e FROM pg_catalog.jsonb_array_elements(v_legs) e LOOP
+    IF pg_catalog.jsonb_typeof(v_leg) IS DISTINCT FROM 'object'
+       OR pg_catalog.jsonb_typeof(v_leg -> 'order_id') IS DISTINCT FROM 'string'
+       OR pg_catalog.jsonb_typeof(v_leg -> 'payment_intent_id') NOT IN ('string', 'null')
+       OR pg_catalog.jsonb_typeof(v_leg -> 'card_cents') IS DISTINCT FROM 'number' THEN
+      RETURN 0;
+    END IF;
+    v_orders := v_orders || (v_leg ->> 'order_id')::uuid;
+    IF v_leg ->> 'payment_intent_id' IS NOT NULL THEN v_pis := v_pis || (v_leg ->> 'payment_intent_id'); END IF;
+  END LOOP;
+  SELECT pg_catalog.array_agg(DISTINCT x ORDER BY x) INTO v_orders FROM pg_catalog.unnest(v_orders) x;
+  -- L2 (re-entrant: the caller's lock set holds them already), ascending; then L6, ascending
+  PERFORM 1 FROM commerce."order" o WHERE o.id = ANY (v_orders) ORDER BY o.id FOR UPDATE;
+  SELECT pg_catalog.array_agg(c.id ORDER BY c.id) INTO v_ids FROM (
+    SELECT s.id FROM commerce.settlement_obligation s
+     WHERE s.kind = 'DISPUTE' AND s.dispute_status = 'won' AND s.chargeback_activated_at IS NOT NULL AND s.swap_unlocked_at IS NULL
+       AND (s.order_id = ANY (v_orders) OR s.payment_intent_id = ANY (v_pis))
+     ORDER BY s.id FOR UPDATE) c;
+  IF v_ids IS NULL THEN RETURN 0; END IF;
+  UPDATE commerce.settlement_obligation SET swap_unlocked_at = pg_catalog.now() WHERE id = ANY (v_ids);
+  GET DIAGNOSTICS v_cleared = ROW_COUNT;
+  -- the ONE definition of "disputed" (domain: lineageDisputedIn): any other dispute of the lineage still locks it
+  IF EXISTS (SELECT 1 FROM commerce."order" o WHERE o.id = ANY (v_orders) AND o.status = 'DISPUTED')
+     OR EXISTS (SELECT 1 FROM commerce.settlement_obligation s
+                 WHERE s.kind = 'DISPUTE' AND (s.order_id = ANY (v_orders) OR s.payment_intent_id = ANY (v_pis))
+                   AND (s.dispute_status IS NULL
+                        OR s.dispute_status IN ('needs_response', 'under_review', 'warning_needs_response', 'warning_under_review', 'lost')
+                        OR (s.dispute_status = 'won' AND s.chargeback_activated_at IS NOT NULL AND s.swap_unlocked_at IS NULL))) THEN
+    RAISE EXCEPTION 'DISPUTE_STILL_OPEN' USING ERRCODE = '55000'; END IF;
+  RETURN v_cleared;
+END $$;
+
+
+--
 -- Name: approve_refund_request(uuid, uuid, character); Type: FUNCTION; Schema: commerce; Owner: -
 --
 
@@ -512,6 +643,23 @@ BEGIN
       USING ERRCODE = '23514';
   END IF;
   RETURN NULL;
+END $$;
+
+
+--
+-- Name: assert_l0_held(); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.assert_l0_held() RETURNS void
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_locks
+                  WHERE locktype = 'advisory' AND pid = pg_catalog.pg_backend_pid()
+                    AND classid = 7401 AND objid = 1 AND objsubid = 2 AND granted) THEN
+    RAISE EXCEPTION 'L0_NOT_HELD' USING ERRCODE = '55000';
+  END IF;
 END $$;
 
 
@@ -1283,6 +1431,25 @@ END $$;
 
 
 --
+-- Name: guard_so_ops_insert(); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.guard_so_ops_insert() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF pg_catalog.pg_has_role(session_user, 'ops_api', 'MEMBER')
+     AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.rolname = session_user AND r.rolsuper) THEN   -- a superuser login is the operator's, not the ops-api's
+    IF NOT (NEW.kind = 'PARTIAL_REFUND'
+            OR (NEW.kind = 'SEND_RECEIPT' AND NEW.reason_code IN ('FAILED_REFUND', 'MANUAL_PAYOUT'))) THEN
+      RAISE EXCEPTION 'OBLIGATION_KIND_FORBIDDEN' USING ERRCODE = '42501'; END IF;
+  END IF;
+  RETURN NEW;
+END $$;
+
+
+--
 -- Name: lock_refund_request(uuid); Type: FUNCTION; Schema: commerce; Owner: -
 --
 
@@ -1996,6 +2163,17 @@ END $$;
 
 
 --
+-- Name: api_find_applicant_by_email_hmac(text); Type: FUNCTION; Schema: identity; Owner: -
+--
+
+CREATE FUNCTION identity.api_find_applicant_by_email_hmac(p_hmac text) RETURNS uuid
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT a.id FROM identity.applicant a WHERE a.email_canonical_hmac = p_hmac::bpchar $$;
+
+
+--
 -- Name: applicant_completion_guard(); Type: FUNCTION; Schema: identity; Owner: -
 --
 
@@ -2522,6 +2700,23 @@ BEGIN
      OR (pg_catalog.to_jsonb(NEW) - 'revoked_at') IS DISTINCT FROM (pg_catalog.to_jsonb(OLD) - 'revoked_at') THEN
     RAISE EXCEPTION 'BREAK_GLASS_REVOKE_ONCE' USING ERRCODE = '42501'; END IF;
   NEW.revoked_at := pg_catalog.now();
+  RETURN NEW;
+END $$;
+
+
+--
+-- Name: guard_deployment_marker(); Type: FUNCTION; Schema: ops; Owner: -
+--
+
+CREATE FUNCTION ops.guard_deployment_marker() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF TG_OP = 'DELETE' OR TG_OP = 'TRUNCATE' THEN
+    RAISE EXCEPTION 'DEPLOYMENT_MARKER_IMMUTABLE' USING ERRCODE = '42501'; END IF;
+  IF OLD.rehearsal_ever AND (NOT NEW.rehearsal_ever OR NEW.first_rehearsal_at IS DISTINCT FROM OLD.first_rehearsal_at) THEN
+    RAISE EXCEPTION 'DEPLOYMENT_MARKER_NEVER_BACK' USING ERRCODE = '42501'; END IF;
   RETURN NEW;
 END $$;
 
@@ -4830,6 +5025,19 @@ CREATE TABLE ops.break_glass_grant (
 
 
 --
+-- Name: deployment_marker; Type: TABLE; Schema: ops; Owner: -
+--
+
+CREATE TABLE ops.deployment_marker (
+    singleton boolean DEFAULT true NOT NULL,
+    rehearsal_ever boolean DEFAULT false NOT NULL,
+    first_rehearsal_at timestamp with time zone,
+    CONSTRAINT deployment_marker_check CHECK ((rehearsal_ever = (first_rehearsal_at IS NOT NULL))),
+    CONSTRAINT deployment_marker_singleton_check CHECK (singleton)
+);
+
+
+--
 -- Name: discrepancy_ticket; Type: TABLE; Schema: ops; Owner: -
 --
 
@@ -7007,6 +7215,14 @@ ALTER TABLE ONLY ops.break_glass_grant
 
 
 --
+-- Name: deployment_marker deployment_marker_pkey; Type: CONSTRAINT; Schema: ops; Owner: -
+--
+
+ALTER TABLE ONLY ops.deployment_marker
+    ADD CONSTRAINT deployment_marker_pkey PRIMARY KEY (singleton);
+
+
+--
 -- Name: discrepancy_ticket discrepancy_ticket_pkey; Type: CONSTRAINT; Schema: ops; Owner: -
 --
 
@@ -8522,6 +8738,13 @@ CREATE TRIGGER trg_so_manual_refund_reason BEFORE INSERT ON commerce.settlement_
 
 
 --
+-- Name: settlement_obligation trg_so_ops_insert_guard; Type: TRIGGER; Schema: commerce; Owner: -
+--
+
+CREATE TRIGGER trg_so_ops_insert_guard BEFORE INSERT ON commerce.settlement_obligation FOR EACH ROW EXECUTE FUNCTION commerce.guard_so_ops_insert();
+
+
+--
 -- Name: settlement_obligation trg_so_refund_guard; Type: TRIGGER; Schema: commerce; Owner: -
 --
 
@@ -8694,6 +8917,20 @@ CREATE TRIGGER trg_awv_no_trunc BEFORE TRUNCATE ON ops.webauthn_assertion_verdic
 --
 
 CREATE TRIGGER trg_break_glass_guard BEFORE INSERT OR UPDATE ON ops.break_glass_grant FOR EACH ROW EXECUTE FUNCTION ops.guard_break_glass_grant();
+
+
+--
+-- Name: deployment_marker trg_deployment_marker_row; Type: TRIGGER; Schema: ops; Owner: -
+--
+
+CREATE TRIGGER trg_deployment_marker_row BEFORE DELETE OR UPDATE ON ops.deployment_marker FOR EACH ROW EXECUTE FUNCTION ops.guard_deployment_marker();
+
+
+--
+-- Name: deployment_marker trg_deployment_marker_truncate; Type: TRIGGER; Schema: ops; Owner: -
+--
+
+CREATE TRIGGER trg_deployment_marker_truncate BEFORE TRUNCATE ON ops.deployment_marker FOR EACH STATEMENT EXECUTE FUNCTION ops.guard_deployment_marker();
 
 
 --
@@ -9864,6 +10101,7 @@ ALTER TABLE ONLY wiki.university_housing
 GRANT USAGE ON SCHEMA apps TO app_core;
 GRANT USAGE ON SCHEMA apps TO ops_admin;
 GRANT USAGE ON SCHEMA apps TO wiki_writer;
+GRANT USAGE ON SCHEMA apps TO ops_api;
 
 
 --
@@ -9872,6 +10110,7 @@ GRANT USAGE ON SCHEMA apps TO wiki_writer;
 
 GRANT USAGE ON SCHEMA commerce TO app_core;
 GRANT USAGE ON SCHEMA commerce TO ops_admin;
+GRANT USAGE ON SCHEMA commerce TO ops_api;
 
 
 --
@@ -9880,6 +10119,7 @@ GRANT USAGE ON SCHEMA commerce TO ops_admin;
 
 GRANT USAGE ON SCHEMA compliance TO app_core;
 GRANT USAGE ON SCHEMA compliance TO ops_admin;
+GRANT USAGE ON SCHEMA compliance TO ops_api;
 
 
 --
@@ -9905,6 +10145,7 @@ GRANT USAGE ON SCHEMA fb TO feedback_analyst_ro;
 --
 
 GRANT USAGE ON SCHEMA identity TO app_core;
+GRANT USAGE ON SCHEMA identity TO ops_api;
 
 
 --
@@ -9926,6 +10167,7 @@ GRANT USAGE ON SCHEMA matching TO app_core;
 --
 
 GRANT USAGE ON SCHEMA msg TO app_core;
+GRANT USAGE ON SCHEMA msg TO ops_api;
 
 
 --
@@ -9951,6 +10193,7 @@ GRANT USAGE ON SCHEMA tel TO telemetry_writer;
 --
 
 GRANT USAGE ON SCHEMA vault TO app_core;
+GRANT USAGE ON SCHEMA vault TO ops_api;
 
 
 --
@@ -9959,6 +10202,7 @@ GRANT USAGE ON SCHEMA vault TO app_core;
 
 GRANT USAGE ON SCHEMA wiki TO wiki_reader;
 GRANT USAGE ON SCHEMA wiki TO wiki_writer;
+GRANT USAGE ON SCHEMA wiki TO ops_api;
 
 
 --
@@ -9980,6 +10224,7 @@ REVOKE ALL ON FUNCTION apps.stamp_application_closed_at() FROM PUBLIC;
 --
 
 GRANT SELECT ON TABLE commerce.price_campaign TO app_core;
+GRANT SELECT ON TABLE commerce.price_campaign TO ops_api;
 
 
 --
@@ -9996,6 +10241,7 @@ GRANT ALL ON FUNCTION commerce.active_campaign() TO ops_api;
 --
 
 GRANT SELECT ON TABLE commerce.price_set TO app_core;
+GRANT SELECT ON TABLE commerce.price_set TO ops_api;
 
 
 --
@@ -10016,11 +10262,43 @@ GRANT ALL ON FUNCTION commerce.api_enqueue_mail(p_admin_id uuid, p_challenge_sha
 
 
 --
+-- Name: FUNCTION api_lock_applicant(p_id uuid); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.api_lock_applicant(p_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION commerce.api_lock_applicant(p_id uuid) TO ops_api;
+
+
+--
+-- Name: FUNCTION api_lock_order(p_id uuid); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.api_lock_order(p_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION commerce.api_lock_order(p_id uuid) TO ops_api;
+
+
+--
 -- Name: FUNCTION api_mint_promo(p_admin_id uuid, p_challenge_sha character, p_code text, p_kind text, p_beneficiary_ref text, p_bounty_cents bigint); Type: ACL; Schema: commerce; Owner: -
 --
 
 REVOKE ALL ON FUNCTION commerce.api_mint_promo(p_admin_id uuid, p_challenge_sha character, p_code text, p_kind text, p_beneficiary_ref text, p_bounty_cents bigint) FROM PUBLIC;
 GRANT ALL ON FUNCTION commerce.api_mint_promo(p_admin_id uuid, p_challenge_sha character, p_code text, p_kind text, p_beneficiary_ref text, p_bounty_cents bigint) TO ops_api;
+
+
+--
+-- Name: FUNCTION api_release_credits_after_settle(p_obligation uuid); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.api_release_credits_after_settle(p_obligation uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION commerce.api_release_credits_after_settle(p_obligation uuid) TO ops_api;
+
+
+--
+-- Name: FUNCTION api_release_held_credit(p_admin uuid, p_challenge_sha character, p_head uuid, p_new uuid); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.api_release_held_credit(p_admin uuid, p_challenge_sha character, p_head uuid, p_new uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION commerce.api_release_held_credit(p_admin uuid, p_challenge_sha character, p_head uuid, p_new uuid) TO ops_api;
 
 
 --
@@ -10040,11 +10318,26 @@ GRANT ALL ON FUNCTION commerce.api_self_approve_manual_refund(p_request_id uuid,
 
 
 --
+-- Name: FUNCTION api_unlock_dispute_swap(p_admin uuid, p_application uuid); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.api_unlock_dispute_swap(p_admin uuid, p_application uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION commerce.api_unlock_dispute_swap(p_admin uuid, p_application uuid) TO ops_api;
+
+
+--
 -- Name: FUNCTION approve_refund_request(p_request_id uuid, p_admin_user_id uuid, p_step_up_challenge_sha256 character); Type: ACL; Schema: commerce; Owner: -
 --
 
 REVOKE ALL ON FUNCTION commerce.approve_refund_request(p_request_id uuid, p_admin_user_id uuid, p_step_up_challenge_sha256 character) FROM PUBLIC;
 GRANT ALL ON FUNCTION commerce.approve_refund_request(p_request_id uuid, p_admin_user_id uuid, p_step_up_challenge_sha256 character) TO ops_api;
+
+
+--
+-- Name: FUNCTION assert_l0_held(); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.assert_l0_held() FROM PUBLIC;
 
 
 --
@@ -10173,11 +10466,19 @@ REVOKE ALL ON FUNCTION commerce.guard_refund_obligation() FROM PUBLIC;
 
 
 --
+-- Name: FUNCTION guard_so_ops_insert(); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.guard_so_ops_insert() FROM PUBLIC;
+
+
+--
 -- Name: FUNCTION lock_refund_request(p_request_id uuid); Type: ACL; Schema: commerce; Owner: -
 --
 
 REVOKE ALL ON FUNCTION commerce.lock_refund_request(p_request_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION commerce.lock_refund_request(p_request_id uuid) TO app_core;
+GRANT ALL ON FUNCTION commerce.lock_refund_request(p_request_id uuid) TO ops_api;
 
 
 --
@@ -10397,6 +10698,14 @@ GRANT ALL ON FUNCTION identity.api_correct_applicant_profile(p_admin_id uuid, p_
 
 
 --
+-- Name: FUNCTION api_find_applicant_by_email_hmac(p_hmac text); Type: ACL; Schema: identity; Owner: -
+--
+
+REVOKE ALL ON FUNCTION identity.api_find_applicant_by_email_hmac(p_hmac text) FROM PUBLIC;
+GRANT ALL ON FUNCTION identity.api_find_applicant_by_email_hmac(p_hmac text) TO ops_api;
+
+
+--
 -- Name: FUNCTION delete_account_cascade(p_applicant_id uuid); Type: ACL; Schema: identity; Owner: -
 --
 
@@ -10516,6 +10825,13 @@ REVOKE ALL ON FUNCTION ops.guard_break_glass_grant() FROM PUBLIC;
 
 
 --
+-- Name: FUNCTION guard_deployment_marker(); Type: ACL; Schema: ops; Owner: -
+--
+
+REVOKE ALL ON FUNCTION ops.guard_deployment_marker() FROM PUBLIC;
+
+
+--
 -- Name: FUNCTION guard_sibling_card_override(); Type: ACL; Schema: ops; Owner: -
 --
 
@@ -10549,6 +10865,7 @@ REVOKE ALL ON FUNCTION ops.guard_webauthn_challenge() FROM PUBLIC;
 
 REVOKE ALL ON FUNCTION ops.raise_ticket(p_id uuid, p_priority text, p_category text, p_dedupe_key text, p_applicant_id uuid, p_application_id uuid, p_wiki_node_id text, p_official_deadline_at timestamp with time zone, p_summary jsonb, p_auto_resolvable boolean) FROM PUBLIC;
 GRANT ALL ON FUNCTION ops.raise_ticket(p_id uuid, p_priority text, p_category text, p_dedupe_key text, p_applicant_id uuid, p_application_id uuid, p_wiki_node_id text, p_official_deadline_at timestamp with time zone, p_summary jsonb, p_auto_resolvable boolean) TO app_core;
+GRANT ALL ON FUNCTION ops.raise_ticket(p_id uuid, p_priority text, p_category text, p_dedupe_key text, p_applicant_id uuid, p_application_id uuid, p_wiki_node_id text, p_official_deadline_at timestamp with time zone, p_summary jsonb, p_auto_resolvable boolean) TO ops_api;
 
 
 --
@@ -10580,6 +10897,7 @@ GRANT ALL ON FUNCTION ops.role_may(p_role text, p_capability text) TO wiki_write
 
 REVOKE ALL ON FUNCTION ops.ticket_auto_resolve(p_dedupe_key text, p_note_code text) FROM PUBLIC;
 GRANT ALL ON FUNCTION ops.ticket_auto_resolve(p_dedupe_key text, p_note_code text) TO app_core;
+GRANT ALL ON FUNCTION ops.ticket_auto_resolve(p_dedupe_key text, p_note_code text) TO ops_api;
 
 
 --
@@ -10672,6 +10990,77 @@ REVOKE ALL ON FUNCTION wiki.forbid_receipt_mutation() FROM PUBLIC;
 --
 
 GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE apps.application TO app_core;
+GRANT SELECT ON TABLE apps.application TO ops_api;
+
+
+--
+-- Name: COLUMN application.status; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT UPDATE(status) ON TABLE apps.application TO ops_api;
+
+
+--
+-- Name: COLUMN application.swap_locked_at; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT UPDATE(swap_locked_at) ON TABLE apps.application TO ops_api;
+
+
+--
+-- Name: COLUMN application.external_application_ref; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT UPDATE(external_application_ref) ON TABLE apps.application TO ops_api;
+
+
+--
+-- Name: COLUMN application.submitted_at; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT UPDATE(submitted_at) ON TABLE apps.application TO ops_api;
+
+
+--
+-- Name: COLUMN application.updated_at; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT UPDATE(updated_at) ON TABLE apps.application TO ops_api;
+
+
+--
+-- Name: COLUMN application.eligibility_verdict; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT UPDATE(eligibility_verdict) ON TABLE apps.application TO ops_api;
+
+
+--
+-- Name: COLUMN application.receipt_document_id; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT UPDATE(receipt_document_id) ON TABLE apps.application TO ops_api;
+
+
+--
+-- Name: COLUMN application.next_portal_reminder_at; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT UPDATE(next_portal_reminder_at) ON TABLE apps.application TO ops_api;
+
+
+--
+-- Name: COLUMN application.blueprint_attempt; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT UPDATE(blueprint_attempt) ON TABLE apps.application TO ops_api;
+
+
+--
+-- Name: COLUMN application.resolve_requested_at; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT UPDATE(resolve_requested_at) ON TABLE apps.application TO ops_api;
 
 
 --
@@ -10679,6 +11068,49 @@ GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE apps.application TO app_core;
 --
 
 GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE apps.checklist_item TO app_core;
+GRANT SELECT ON TABLE apps.checklist_item TO ops_api;
+
+
+--
+-- Name: COLUMN checklist_item.linked_document_id; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT UPDATE(linked_document_id) ON TABLE apps.checklist_item TO ops_api;
+
+
+--
+-- Name: COLUMN checklist_item.status; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT UPDATE(status) ON TABLE apps.checklist_item TO ops_api;
+
+
+--
+-- Name: COLUMN checklist_item.updated_at; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT UPDATE(updated_at) ON TABLE apps.checklist_item TO ops_api;
+
+
+--
+-- Name: COLUMN checklist_item.waiver_reason; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT UPDATE(waiver_reason) ON TABLE apps.checklist_item TO ops_api;
+
+
+--
+-- Name: COLUMN checklist_item.waived_by_admin_id; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT UPDATE(waived_by_admin_id) ON TABLE apps.checklist_item TO ops_api;
+
+
+--
+-- Name: COLUMN checklist_item.waived_at; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT UPDATE(waived_at) ON TABLE apps.checklist_item TO ops_api;
 
 
 --
@@ -10689,10 +11121,25 @@ GRANT SELECT,INSERT ON TABLE apps.compiled_blueprint TO app_core;
 
 
 --
+-- Name: COLUMN compiled_blueprint.id; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT SELECT(id) ON TABLE apps.compiled_blueprint TO ops_api;
+
+
+--
+-- Name: COLUMN compiled_blueprint.payload_json; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT SELECT(payload_json) ON TABLE apps.compiled_blueprint TO ops_api;
+
+
+--
 -- Name: TABLE document_correction_request; Type: ACL; Schema: apps; Owner: -
 --
 
 GRANT SELECT ON TABLE apps.document_correction_request TO app_core;
+GRANT SELECT ON TABLE apps.document_correction_request TO ops_api;
 
 
 --
@@ -10728,6 +11175,7 @@ GRANT INSERT(flag_code) ON TABLE apps.document_correction_request TO app_core;
 --
 
 GRANT UPDATE(status) ON TABLE apps.document_correction_request TO app_core;
+GRANT UPDATE(status) ON TABLE apps.document_correction_request TO ops_api;
 
 
 --
@@ -10742,6 +11190,7 @@ GRANT INSERT(opened_by_admin_id) ON TABLE apps.document_correction_request TO ap
 --
 
 GRANT UPDATE(replacement_document_id) ON TABLE apps.document_correction_request TO app_core;
+GRANT UPDATE(replacement_document_id) ON TABLE apps.document_correction_request TO ops_api;
 
 
 --
@@ -10749,6 +11198,7 @@ GRANT UPDATE(replacement_document_id) ON TABLE apps.document_correction_request 
 --
 
 GRANT UPDATE(resolved_at) ON TABLE apps.document_correction_request TO app_core;
+GRANT UPDATE(resolved_at) ON TABLE apps.document_correction_request TO ops_api;
 
 
 --
@@ -10757,6 +11207,28 @@ GRANT UPDATE(resolved_at) ON TABLE apps.document_correction_request TO app_core;
 
 GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE apps.due_timer TO app_core;
 GRANT SELECT,INSERT,UPDATE ON TABLE apps.due_timer TO ops_admin;
+GRANT SELECT,INSERT ON TABLE apps.due_timer TO ops_api;
+
+
+--
+-- Name: COLUMN due_timer.run_at; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT UPDATE(run_at) ON TABLE apps.due_timer TO ops_api;
+
+
+--
+-- Name: COLUMN due_timer.fired_at; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT UPDATE(fired_at) ON TABLE apps.due_timer TO ops_api;
+
+
+--
+-- Name: COLUMN due_timer.cancelled_at; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT UPDATE(cancelled_at) ON TABLE apps.due_timer TO ops_api;
 
 
 --
@@ -10764,6 +11236,14 @@ GRANT SELECT,INSERT,UPDATE ON TABLE apps.due_timer TO ops_admin;
 --
 
 GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE apps.slot_group TO app_core;
+GRANT SELECT ON TABLE apps.slot_group TO ops_api;
+
+
+--
+-- Name: COLUMN slot_group.updated_at; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT UPDATE(updated_at) ON TABLE apps.slot_group TO ops_api;
 
 
 --
@@ -10772,6 +11252,7 @@ GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE apps.slot_group TO app_core;
 
 GRANT SELECT,INSERT ON TABLE apps.wiki_curator_request TO app_core;
 GRANT SELECT ON TABLE apps.wiki_curator_request TO wiki_writer;
+GRANT SELECT,INSERT ON TABLE apps.wiki_curator_request TO ops_api;
 
 
 --
@@ -10787,6 +11268,7 @@ GRANT SELECT ON TABLE apps.wiki_verify_request TO wiki_writer;
 --
 
 GRANT SELECT,INSERT,DELETE ON TABLE commerce.cac_payout TO app_core;
+GRANT SELECT ON TABLE commerce.cac_payout TO ops_api;
 
 
 --
@@ -10809,6 +11291,7 @@ GRANT SELECT ON TABLE commerce.catalog_price TO app_core;
 
 GRANT SELECT ON TABLE commerce.credit_ledger TO app_core;
 GRANT SELECT ON TABLE commerce.credit_ledger TO ops_admin;
+GRANT SELECT ON TABLE commerce.credit_ledger TO ops_api;
 
 
 --
@@ -10817,6 +11300,7 @@ GRANT SELECT ON TABLE commerce.credit_ledger TO ops_admin;
 
 GRANT SELECT ON TABLE commerce.credit_head TO app_core;
 GRANT SELECT ON TABLE commerce.credit_head TO ops_admin;
+GRANT SELECT ON TABLE commerce.credit_head TO ops_api;
 
 
 --
@@ -10824,6 +11308,27 @@ GRANT SELECT ON TABLE commerce.credit_head TO ops_admin;
 --
 
 GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE commerce.fraud_identity_signal TO app_core;
+
+
+--
+-- Name: COLUMN fraud_identity_signal.applicant_id; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(applicant_id) ON TABLE commerce.fraud_identity_signal TO ops_api;
+
+
+--
+-- Name: COLUMN fraud_identity_signal.card_fingerprint_hmac; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(card_fingerprint_hmac) ON TABLE commerce.fraud_identity_signal TO ops_api;
+
+
+--
+-- Name: COLUMN fraud_identity_signal.icao_mrz_hmac; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(icao_mrz_hmac) ON TABLE commerce.fraud_identity_signal TO ops_api;
 
 
 --
@@ -10856,6 +11361,286 @@ GRANT SELECT,UPDATE ON TABLE commerce."order" TO ops_admin;
 
 
 --
+-- Name: COLUMN "order".id; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(id) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".order_ref; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(order_ref) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".applicant_id; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(applicant_id) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".quote_id; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(quote_id) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".season_code; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(season_code) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".catalog_used; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(catalog_used) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".promo_code; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(promo_code) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".priced_inputs_json; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(priced_inputs_json) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".priced_sha256; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(priced_sha256) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".status; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(status) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".paid_by_role; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(paid_by_role) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".currency; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(currency) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".tax_jurisdiction; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(tax_jurisdiction) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".az_vat_regime; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(az_vat_regime) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".list_subtotal_eur_cents; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(list_subtotal_eur_cents) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".tier1_discount_eur_cents; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(tier1_discount_eur_cents) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".promo_discount_eur_cents; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(promo_discount_eur_cents) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".swap_credit_used_eur_cents; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(swap_credit_used_eur_cents) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".promo_credit_used_eur_cents; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(promo_credit_used_eur_cents) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".gross_eur_cents; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(gross_eur_cents) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".vat_eur_cents; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(vat_eur_cents) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".net_eur_cents; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(net_eur_cents) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".provider_payment_intent_id; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(provider_payment_intent_id) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".requires_guardian; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(requires_guardian) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".payment_window_expires_at; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(payment_window_expires_at) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".close_reason; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(close_reason) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".processing_rearm_count; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(processing_rearm_count) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".paid_at; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(paid_at) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".vos_55_email_delivered_at; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(vos_55_email_delivered_at) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".created_at; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(created_at) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".card_bin_country; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(card_bin_country) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".receipt_snapshot_json; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(receipt_snapshot_json) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".closed_at; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(closed_at) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".order_kind; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(order_kind) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".swap_from_order_item_id; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(swap_from_order_item_id) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".swap_target_application_id; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(swap_target_application_id) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".vat_credit_note_eur_cents; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(vat_credit_note_eur_cents) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".price_set_id; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(price_set_id) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".campaign_id; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(campaign_id) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".campaign_pct; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(campaign_pct) ON TABLE commerce."order" TO ops_api;
+
+
+--
 -- Name: TABLE order_hold; Type: ACL; Schema: commerce; Owner: -
 --
 
@@ -10868,6 +11653,7 @@ GRANT SELECT,INSERT ON TABLE commerce.order_hold TO app_core;
 
 GRANT SELECT,INSERT,UPDATE ON TABLE commerce.order_item TO app_core;
 GRANT SELECT,UPDATE ON TABLE commerce.order_item TO ops_admin;
+GRANT SELECT ON TABLE commerce.order_item TO ops_api;
 
 
 --
@@ -10885,6 +11671,48 @@ GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE commerce.parent_pay_link TO app_core;
 
 
 --
+-- Name: COLUMN parent_pay_link.id; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(id) ON TABLE commerce.parent_pay_link TO ops_api;
+
+
+--
+-- Name: COLUMN parent_pay_link.order_id; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(order_id) ON TABLE commerce.parent_pay_link TO ops_api;
+
+
+--
+-- Name: COLUMN parent_pay_link.status; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(status) ON TABLE commerce.parent_pay_link TO ops_api;
+
+
+--
+-- Name: COLUMN parent_pay_link.expires_at; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(expires_at) ON TABLE commerce.parent_pay_link TO ops_api;
+
+
+--
+-- Name: COLUMN parent_pay_link.consumed_at; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(consumed_at) ON TABLE commerce.parent_pay_link TO ops_api;
+
+
+--
+-- Name: COLUMN parent_pay_link.created_at; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(created_at) ON TABLE commerce.parent_pay_link TO ops_api;
+
+
+--
 -- Name: TABLE payment_attempt_log; Type: ACL; Schema: commerce; Owner: -
 --
 
@@ -10896,6 +11724,7 @@ GRANT SELECT,INSERT ON TABLE commerce.payment_attempt_log TO app_core;
 --
 
 GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE commerce.promo_code TO app_core;
+GRANT SELECT ON TABLE commerce.promo_code TO ops_api;
 
 
 --
@@ -10910,6 +11739,7 @@ GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE commerce.quote TO app_core;
 --
 
 GRANT SELECT ON TABLE commerce.refund_approval_request TO app_core;
+GRANT SELECT ON TABLE commerce.refund_approval_request TO ops_api;
 
 
 --
@@ -10917,6 +11747,7 @@ GRANT SELECT ON TABLE commerce.refund_approval_request TO app_core;
 --
 
 GRANT INSERT(id) ON TABLE commerce.refund_approval_request TO app_core;
+GRANT INSERT(id) ON TABLE commerce.refund_approval_request TO ops_api;
 
 
 --
@@ -10924,6 +11755,7 @@ GRANT INSERT(id) ON TABLE commerce.refund_approval_request TO app_core;
 --
 
 GRANT INSERT(group_key) ON TABLE commerce.refund_approval_request TO app_core;
+GRANT INSERT(group_key) ON TABLE commerce.refund_approval_request TO ops_api;
 
 
 --
@@ -10931,6 +11763,7 @@ GRANT INSERT(group_key) ON TABLE commerce.refund_approval_request TO app_core;
 --
 
 GRANT INSERT(category) ON TABLE commerce.refund_approval_request TO app_core;
+GRANT INSERT(category) ON TABLE commerce.refund_approval_request TO ops_api;
 
 
 --
@@ -10938,6 +11771,7 @@ GRANT INSERT(category) ON TABLE commerce.refund_approval_request TO app_core;
 --
 
 GRANT INSERT(order_id) ON TABLE commerce.refund_approval_request TO app_core;
+GRANT INSERT(order_id) ON TABLE commerce.refund_approval_request TO ops_api;
 
 
 --
@@ -10945,6 +11779,7 @@ GRANT INSERT(order_id) ON TABLE commerce.refund_approval_request TO app_core;
 --
 
 GRANT INSERT(order_item_id) ON TABLE commerce.refund_approval_request TO app_core;
+GRANT INSERT(order_item_id) ON TABLE commerce.refund_approval_request TO ops_api;
 
 
 --
@@ -10952,6 +11787,7 @@ GRANT INSERT(order_item_id) ON TABLE commerce.refund_approval_request TO app_cor
 --
 
 GRANT INSERT(amount_eur_cents) ON TABLE commerce.refund_approval_request TO app_core;
+GRANT INSERT(amount_eur_cents) ON TABLE commerce.refund_approval_request TO ops_api;
 
 
 --
@@ -10959,6 +11795,7 @@ GRANT INSERT(amount_eur_cents) ON TABLE commerce.refund_approval_request TO app_
 --
 
 GRANT INSERT(created_by_admin_id) ON TABLE commerce.refund_approval_request TO app_core;
+GRANT INSERT(created_by_admin_id) ON TABLE commerce.refund_approval_request TO ops_api;
 
 
 --
@@ -10975,6 +11812,77 @@ GRANT SELECT,UPDATE ON TABLE commerce.settlement_mutex TO ops_admin;
 
 GRANT SELECT,INSERT,UPDATE ON TABLE commerce.settlement_obligation TO app_core;
 GRANT SELECT,UPDATE ON TABLE commerce.settlement_obligation TO ops_admin;
+GRANT SELECT ON TABLE commerce.settlement_obligation TO ops_api;
+
+
+--
+-- Name: COLUMN settlement_obligation.id; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT INSERT(id) ON TABLE commerce.settlement_obligation TO ops_api;
+
+
+--
+-- Name: COLUMN settlement_obligation.dedupe_key; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT INSERT(dedupe_key) ON TABLE commerce.settlement_obligation TO ops_api;
+
+
+--
+-- Name: COLUMN settlement_obligation.kind; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT INSERT(kind) ON TABLE commerce.settlement_obligation TO ops_api;
+
+
+--
+-- Name: COLUMN settlement_obligation.order_id; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT INSERT(order_id) ON TABLE commerce.settlement_obligation TO ops_api;
+
+
+--
+-- Name: COLUMN settlement_obligation.order_item_id; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT INSERT(order_item_id) ON TABLE commerce.settlement_obligation TO ops_api;
+
+
+--
+-- Name: COLUMN settlement_obligation.payment_intent_id; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT INSERT(payment_intent_id) ON TABLE commerce.settlement_obligation TO ops_api;
+
+
+--
+-- Name: COLUMN settlement_obligation.amount_eur_cents; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT INSERT(amount_eur_cents) ON TABLE commerce.settlement_obligation TO ops_api;
+
+
+--
+-- Name: COLUMN settlement_obligation.reason_code; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT INSERT(reason_code) ON TABLE commerce.settlement_obligation TO ops_api;
+
+
+--
+-- Name: COLUMN settlement_obligation.status; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT INSERT(status) ON TABLE commerce.settlement_obligation TO ops_api;
+
+
+--
+-- Name: COLUMN settlement_obligation.refund_approval_request_id; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT INSERT(refund_approval_request_id) ON TABLE commerce.settlement_obligation TO ops_api;
 
 
 --
@@ -10983,6 +11891,7 @@ GRANT SELECT,UPDATE ON TABLE commerce.settlement_obligation TO ops_admin;
 
 GRANT SELECT ON TABLE commerce.settlement_resolution_audit TO ops_admin;
 GRANT SELECT ON TABLE commerce.settlement_resolution_audit TO app_core;
+GRANT SELECT ON TABLE commerce.settlement_resolution_audit TO ops_api;
 
 
 --
@@ -11074,6 +11983,7 @@ GRANT SELECT,INSERT ON TABLE compliance.applicant_vat_evidence_link TO app_core;
 --
 
 GRANT SELECT ON TABLE compliance.chain_head TO app_core;
+GRANT SELECT ON TABLE compliance.chain_head TO ops_api;
 
 
 --
@@ -11081,6 +11991,7 @@ GRANT SELECT ON TABLE compliance.chain_head TO app_core;
 --
 
 GRANT SELECT,INSERT ON TABLE compliance.checkout_attestation_log TO app_core;
+GRANT SELECT,INSERT ON TABLE compliance.checkout_attestation_log TO ops_api;
 
 
 --
@@ -11096,6 +12007,7 @@ GRANT SELECT,INSERT ON TABLE compliance.non_eu_vat_evidence TO app_core;
 
 GRANT SELECT,INSERT ON TABLE econ.ai_usage_ledger TO app_core;
 GRANT SELECT,INSERT ON TABLE econ.ai_usage_ledger TO wiki_writer;
+GRANT SELECT ON TABLE econ.ai_usage_ledger TO ops_api;
 
 
 --
@@ -11103,6 +12015,7 @@ GRANT SELECT,INSERT ON TABLE econ.ai_usage_ledger TO wiki_writer;
 --
 
 GRANT SELECT ON TABLE econ.breaker_event TO app_core;
+GRANT SELECT ON TABLE econ.breaker_event TO ops_api;
 
 
 --
@@ -11110,6 +12023,7 @@ GRANT SELECT ON TABLE econ.breaker_event TO app_core;
 --
 
 GRANT SELECT ON TABLE econ.breaker_state TO app_core;
+GRANT SELECT ON TABLE econ.breaker_state TO ops_api;
 
 
 --
@@ -11141,6 +12055,7 @@ GRANT SELECT,INSERT,UPDATE ON TABLE econ.counselor_usage TO app_core;
 
 GRANT SELECT ON TABLE econ.rate_card TO app_core;
 GRANT SELECT,INSERT,UPDATE ON TABLE econ.rate_card TO wiki_writer;
+GRANT SELECT ON TABLE econ.rate_card TO ops_api;
 
 
 --
@@ -11221,6 +12136,174 @@ GRANT SELECT ON TABLE fb.v_feedback_daily_k5 TO ops_api;
 --
 
 GRANT SELECT,INSERT,UPDATE ON TABLE identity.applicant TO app_core;
+
+
+--
+-- Name: COLUMN applicant.id; Type: ACL; Schema: identity; Owner: -
+--
+
+GRANT SELECT(id) ON TABLE identity.applicant TO ops_api;
+
+
+--
+-- Name: COLUMN applicant.full_name_latin; Type: ACL; Schema: identity; Owner: -
+--
+
+GRANT SELECT(full_name_latin) ON TABLE identity.applicant TO ops_api;
+
+
+--
+-- Name: COLUMN applicant.personal_email; Type: ACL; Schema: identity; Owner: -
+--
+
+GRANT SELECT(personal_email) ON TABLE identity.applicant TO ops_api;
+
+
+--
+-- Name: COLUMN applicant.email_verified_at; Type: ACL; Schema: identity; Owner: -
+--
+
+GRANT SELECT(email_verified_at) ON TABLE identity.applicant TO ops_api;
+
+
+--
+-- Name: COLUMN applicant.phone_e164; Type: ACL; Schema: identity; Owner: -
+--
+
+GRANT SELECT(phone_e164) ON TABLE identity.applicant TO ops_api;
+
+
+--
+-- Name: COLUMN applicant.dob; Type: ACL; Schema: identity; Owner: -
+--
+
+GRANT SELECT(dob) ON TABLE identity.applicant TO ops_api;
+
+
+--
+-- Name: COLUMN applicant.citizenship_country; Type: ACL; Schema: identity; Owner: -
+--
+
+GRANT SELECT(citizenship_country) ON TABLE identity.applicant TO ops_api;
+
+
+--
+-- Name: COLUMN applicant.residence_country; Type: ACL; Schema: identity; Owner: -
+--
+
+GRANT SELECT(residence_country) ON TABLE identity.applicant TO ops_api;
+
+
+--
+-- Name: COLUMN applicant.profile_completed_at; Type: ACL; Schema: identity; Owner: -
+--
+
+GRANT SELECT(profile_completed_at) ON TABLE identity.applicant TO ops_api;
+
+
+--
+-- Name: COLUMN applicant.minor_notice_ack_at; Type: ACL; Schema: identity; Owner: -
+--
+
+GRANT SELECT(minor_notice_ack_at) ON TABLE identity.applicant TO ops_api;
+
+
+--
+-- Name: COLUMN applicant.minor_notice_copy_sha256; Type: ACL; Schema: identity; Owner: -
+--
+
+GRANT SELECT(minor_notice_copy_sha256) ON TABLE identity.applicant TO ops_api;
+
+
+--
+-- Name: COLUMN applicant.preferred_channel; Type: ACL; Schema: identity; Owner: -
+--
+
+GRANT SELECT(preferred_channel) ON TABLE identity.applicant TO ops_api;
+
+
+--
+-- Name: COLUMN applicant.preferred_language; Type: ACL; Schema: identity; Owner: -
+--
+
+GRANT SELECT(preferred_language) ON TABLE identity.applicant TO ops_api;
+
+
+--
+-- Name: COLUMN applicant.status; Type: ACL; Schema: identity; Owner: -
+--
+
+GRANT SELECT(status) ON TABLE identity.applicant TO ops_api;
+
+
+--
+-- Name: COLUMN applicant.telegram_chat_id; Type: ACL; Schema: identity; Owner: -
+--
+
+GRANT SELECT(telegram_chat_id) ON TABLE identity.applicant TO ops_api;
+
+
+--
+-- Name: COLUMN applicant.telegram_link_expires_at; Type: ACL; Schema: identity; Owner: -
+--
+
+GRANT SELECT(telegram_link_expires_at) ON TABLE identity.applicant TO ops_api;
+
+
+--
+-- Name: COLUMN applicant.attribution_json; Type: ACL; Schema: identity; Owner: -
+--
+
+GRANT SELECT(attribution_json) ON TABLE identity.applicant TO ops_api;
+
+
+--
+-- Name: COLUMN applicant.profile_version; Type: ACL; Schema: identity; Owner: -
+--
+
+GRANT SELECT(profile_version) ON TABLE identity.applicant TO ops_api;
+
+
+--
+-- Name: COLUMN applicant.last_login_at; Type: ACL; Schema: identity; Owner: -
+--
+
+GRANT SELECT(last_login_at) ON TABLE identity.applicant TO ops_api;
+
+
+--
+-- Name: COLUMN applicant.created_at; Type: ACL; Schema: identity; Owner: -
+--
+
+GRANT SELECT(created_at) ON TABLE identity.applicant TO ops_api;
+
+
+--
+-- Name: COLUMN applicant.deletion_requested_at; Type: ACL; Schema: identity; Owner: -
+--
+
+GRANT SELECT(deletion_requested_at) ON TABLE identity.applicant TO ops_api;
+
+
+--
+-- Name: COLUMN applicant.first_deletion_requested_at; Type: ACL; Schema: identity; Owner: -
+--
+
+GRANT SELECT(first_deletion_requested_at) ON TABLE identity.applicant TO ops_api;
+
+
+--
+-- Name: COLUMN applicant.telegram_linked_at; Type: ACL; Schema: identity; Owner: -
+--
+
+GRANT SELECT(telegram_linked_at) ON TABLE identity.applicant TO ops_api;
+
+
+--
+-- Name: COLUMN applicant.analytics_opt_out; Type: ACL; Schema: identity; Owner: -
+--
+
+GRANT SELECT(analytics_opt_out) ON TABLE identity.applicant TO ops_api;
 
 
 --
@@ -11312,6 +12395,7 @@ GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE matching.eligibility_match TO app_cor
 --
 
 GRANT SELECT,INSERT ON TABLE msg.conversation_message TO app_core;
+GRANT SELECT,INSERT ON TABLE msg.conversation_message TO ops_api;
 
 
 --
@@ -11319,6 +12403,42 @@ GRANT SELECT,INSERT ON TABLE msg.conversation_message TO app_core;
 --
 
 GRANT SELECT,INSERT,UPDATE ON TABLE msg.conversation_thread TO app_core;
+GRANT SELECT,INSERT ON TABLE msg.conversation_thread TO ops_api;
+
+
+--
+-- Name: COLUMN conversation_thread.human_takeover_active; Type: ACL; Schema: msg; Owner: -
+--
+
+GRANT UPDATE(human_takeover_active) ON TABLE msg.conversation_thread TO ops_api;
+
+
+--
+-- Name: COLUMN conversation_thread.takeover_admin_id; Type: ACL; Schema: msg; Owner: -
+--
+
+GRANT UPDATE(takeover_admin_id) ON TABLE msg.conversation_thread TO ops_api;
+
+
+--
+-- Name: COLUMN conversation_thread.takeover_started_at; Type: ACL; Schema: msg; Owner: -
+--
+
+GRANT UPDATE(takeover_started_at) ON TABLE msg.conversation_thread TO ops_api;
+
+
+--
+-- Name: COLUMN conversation_thread.takeover_reason_code; Type: ACL; Schema: msg; Owner: -
+--
+
+GRANT UPDATE(takeover_reason_code) ON TABLE msg.conversation_thread TO ops_api;
+
+
+--
+-- Name: COLUMN conversation_thread.last_message_at; Type: ACL; Schema: msg; Owner: -
+--
+
+GRANT UPDATE(last_message_at) ON TABLE msg.conversation_thread TO ops_api;
 
 
 --
@@ -11347,6 +12467,7 @@ GRANT SELECT,INSERT ON TABLE msg.email_webhook_event TO app_core;
 --
 
 GRANT SELECT,INSERT,UPDATE ON TABLE msg.outbox TO app_core;
+GRANT INSERT ON TABLE msg.outbox TO ops_api;
 
 
 --
@@ -11607,10 +12728,20 @@ GRANT UPDATE(revoked_at) ON TABLE ops.break_glass_grant TO ops_api;
 
 
 --
+-- Name: TABLE deployment_marker; Type: ACL; Schema: ops; Owner: -
+--
+
+GRANT SELECT ON TABLE ops.deployment_marker TO app_core;
+GRANT SELECT ON TABLE ops.deployment_marker TO ops_api;
+GRANT SELECT ON TABLE ops.deployment_marker TO wiki_writer;
+
+
+--
 -- Name: TABLE discrepancy_ticket; Type: ACL; Schema: ops; Owner: -
 --
 
 GRANT SELECT ON TABLE ops.discrepancy_ticket TO app_core;
+GRANT SELECT ON TABLE ops.discrepancy_ticket TO ops_api;
 
 
 --
@@ -11710,6 +12841,7 @@ GRANT SELECT,UPDATE ON TABLE ops.sweep_watermark TO app_core;
 
 GRANT SELECT ON TABLE ops.system_feature_flag TO app_core;
 GRANT SELECT ON TABLE ops.system_feature_flag TO wiki_writer;
+GRANT SELECT ON TABLE ops.system_feature_flag TO ops_api;
 
 
 --
@@ -11919,10 +13051,158 @@ GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE vault.document TO app_core;
 
 
 --
+-- Name: COLUMN document.id; Type: ACL; Schema: vault; Owner: -
+--
+
+GRANT SELECT(id) ON TABLE vault.document TO ops_api;
+
+
+--
+-- Name: COLUMN document.applicant_id; Type: ACL; Schema: vault; Owner: -
+--
+
+GRANT SELECT(applicant_id) ON TABLE vault.document TO ops_api;
+
+
+--
+-- Name: COLUMN document.slot_group_id; Type: ACL; Schema: vault; Owner: -
+--
+
+GRANT SELECT(slot_group_id) ON TABLE vault.document TO ops_api;
+
+
+--
+-- Name: COLUMN document.document_type; Type: ACL; Schema: vault; Owner: -
+--
+
+GRANT SELECT(document_type) ON TABLE vault.document TO ops_api;
+
+
+--
+-- Name: COLUMN document.quarantine_blob; Type: ACL; Schema: vault; Owner: -
+--
+
+GRANT SELECT(quarantine_blob) ON TABLE vault.document TO ops_api;
+
+
+--
+-- Name: COLUMN document.clean_blob; Type: ACL; Schema: vault; Owner: -
+--
+
+GRANT SELECT(clean_blob) ON TABLE vault.document TO ops_api;
+
+
+--
+-- Name: COLUMN document.preview_blob; Type: ACL; Schema: vault; Owner: -
+--
+
+GRANT SELECT(preview_blob) ON TABLE vault.document TO ops_api;
+
+
+--
+-- Name: COLUMN document.sha256; Type: ACL; Schema: vault; Owner: -
+--
+
+GRANT SELECT(sha256) ON TABLE vault.document TO ops_api;
+
+
+--
+-- Name: COLUMN document.out_sha256; Type: ACL; Schema: vault; Owner: -
+--
+
+GRANT SELECT(out_sha256) ON TABLE vault.document TO ops_api;
+
+
+--
+-- Name: COLUMN document.preview_sha256; Type: ACL; Schema: vault; Owner: -
+--
+
+GRANT SELECT(preview_sha256) ON TABLE vault.document TO ops_api;
+
+
+--
+-- Name: COLUMN document.size_bytes; Type: ACL; Schema: vault; Owner: -
+--
+
+GRANT SELECT(size_bytes) ON TABLE vault.document TO ops_api;
+
+
+--
+-- Name: COLUMN document.mime; Type: ACL; Schema: vault; Owner: -
+--
+
+GRANT SELECT(mime) ON TABLE vault.document TO ops_api;
+
+
+--
+-- Name: COLUMN document.pades_present; Type: ACL; Schema: vault; Owner: -
+--
+
+GRANT SELECT(pades_present) ON TABLE vault.document TO ops_api;
+
+
+--
+-- Name: COLUMN document.validation_status; Type: ACL; Schema: vault; Owner: -
+--
+
+GRANT SELECT(validation_status) ON TABLE vault.document TO ops_api;
+
+
+--
+-- Name: COLUMN document.report_json; Type: ACL; Schema: vault; Owner: -
+--
+
+GRANT SELECT(report_json) ON TABLE vault.document TO ops_api;
+
+
+--
+-- Name: COLUMN document.expires_on; Type: ACL; Schema: vault; Owner: -
+--
+
+GRANT SELECT(expires_on) ON TABLE vault.document TO ops_api;
+
+
+--
+-- Name: COLUMN document.purge_after; Type: ACL; Schema: vault; Owner: -
+--
+
+GRANT SELECT(purge_after) ON TABLE vault.document TO ops_api;
+
+
+--
+-- Name: COLUMN document.created_at; Type: ACL; Schema: vault; Owner: -
+--
+
+GRANT SELECT(created_at) ON TABLE vault.document TO ops_api;
+
+
+--
+-- Name: COLUMN document.updated_at; Type: ACL; Schema: vault; Owner: -
+--
+
+GRANT SELECT(updated_at) ON TABLE vault.document TO ops_api;
+
+
+--
+-- Name: COLUMN document.sandbox_failures; Type: ACL; Schema: vault; Owner: -
+--
+
+GRANT SELECT(sandbox_failures) ON TABLE vault.document TO ops_api;
+
+
+--
+-- Name: COLUMN document.effects_done_at; Type: ACL; Schema: vault; Owner: -
+--
+
+GRANT SELECT(effects_done_at) ON TABLE vault.document TO ops_api;
+
+
+--
 -- Name: TABLE document_checklist_facts_v; Type: ACL; Schema: vault; Owner: -
 --
 
 GRANT SELECT ON TABLE vault.document_checklist_facts_v TO app_core;
+GRANT SELECT ON TABLE vault.document_checklist_facts_v TO ops_api;
 
 
 --
@@ -11930,6 +13210,7 @@ GRANT SELECT ON TABLE vault.document_checklist_facts_v TO app_core;
 --
 
 GRANT SELECT ON TABLE vault.document_issue_facts_v TO app_core;
+GRANT SELECT ON TABLE vault.document_issue_facts_v TO ops_api;
 
 
 --
@@ -11965,6 +13246,7 @@ GRANT UPDATE(released_at) ON TABLE vault.metered_call TO app_core;
 --
 
 GRANT SELECT ON TABLE vault.prior_degree_facts_v TO app_core;
+GRANT SELECT ON TABLE vault.prior_degree_facts_v TO ops_api;
 
 
 --
@@ -12054,6 +13336,7 @@ GRANT SELECT ON TABLE wiki.origin_equivalency_rule TO ops_api;
 
 GRANT SELECT ON TABLE wiki.program TO wiki_reader;
 GRANT SELECT,INSERT,UPDATE ON TABLE wiki.program TO wiki_writer;
+GRANT SELECT ON TABLE wiki.program TO ops_api;
 
 
 --
@@ -12157,3 +13440,4 @@ ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA wiki GRANT SELECT,INSERT,UP
 -- 2026121800031
 -- 2026121800032
 -- 2026121800033
+-- 2026121900034

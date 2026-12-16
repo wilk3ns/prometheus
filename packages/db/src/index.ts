@@ -13,6 +13,7 @@ export {
   assertTelemetryLoginFacts,
   type TelemetryLoginFacts,
   assertOpsApiLoginFacts,
+  OPS_API_OVERPRIVILEGED,
   type OpsApiLoginFacts,
   assertPostgresVersion,
   assertServerVersionNum,
@@ -61,6 +62,7 @@ export {
   type TxIsolation,
 } from './tx.js';
 export { L0_ADVISORY_KEY, L0_ACQUIRE_SQL } from './advisory-locks.js';
+export { KyselyDeploymentMarker } from './deployment-marker.js';
 export {
   pgErrorCode,
   pgErrorConstraint,

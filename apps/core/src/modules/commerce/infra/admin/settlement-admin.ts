@@ -15,8 +15,10 @@ import { NO_VENDOR_FACTS, fetchVendorFacts } from '../../settlement/resolution.j
 import type { ResolutionSnapshot } from '../../settlement/ports.js';
 import type { Trx } from '../commerce-runner.js';
 import { applicantOfOrder, lockOrder, lockApplicant } from '../locks.js';
+import { definerRowLocks } from '../row-locks.js';
 import type { ObligationWriter } from '../obligation-store.js';
-import { settleEffectsIn } from '../settlement/settle-effects.js';
+import { settleEffectsIn, type ReleaseCredits } from '../settlement/settle-effects.js';
+import { scheduleExpiryOfAvailableHeadsIn } from '../settlement-store.js';
 
 export interface SettlementResolveInput {
   readonly obligationId: string;
@@ -98,6 +100,15 @@ export class KyselySettlementAdmin {
     private readonly log: (event: Record<string, unknown>) => void,
   ) {}
 
+  /**
+   * The repaid FAILED order's reserved credits come back through `commerce.api_release_credits_after_settle` (the ops-api login may not call the app_core function), then the same
+   * expiry timers as the CLI's way. The definer re-proves that THIS transaction settled the order's FULL_REFUND.
+   */
+  private readonly releaseCredits: ReleaseCredits = async (trx, { obligationId, orderId }) => {
+    await sql`SELECT commerce.api_release_credits_after_settle(${obligationId}::uuid)`.execute(trx);
+    await scheduleExpiryOfAvailableHeadsIn(trx, this.ids, orderId);
+  };
+
   /** Phase 1: no transaction, no lock. ABORT_CLAIM reads no vendor fact. */
   async gatherVendorFacts(input: {
     readonly obligationId: string;
@@ -155,8 +166,8 @@ export class KyselySettlementAdmin {
     let order: { status: string; pi: string | null; applicantId: string | null } | undefined;
     if (snap.orderId !== null) {
       const buyer = await applicantOfOrder(trx, snap.orderId);
-      if (buyer !== undefined && buyer !== null) await lockApplicant(trx, buyer);
-      if ((await lockOrder(trx, snap.orderId)) === undefined)
+      if (buyer !== undefined && buyer !== null) await lockApplicant(trx, buyer, definerRowLocks);
+      if ((await lockOrder(trx, snap.orderId, definerRowLocks)) === undefined)
         return { kind: 'REFUSED', refusal: 'STALE_SNAPSHOT', stale: true };
       const o = await trx
         .selectFrom('commerce.order')
@@ -195,7 +206,7 @@ export class KyselySettlementAdmin {
       return { kind: 'DONE', action: input.action, creditsReleased: false };
     const released = await settleEffectsIn(
       trx,
-      { ids: this.ids, writer: this.writer },
+      { ids: this.ids, writer: this.writer, releaseCredits: this.releaseCredits },
       snap,
       order,
       args.resolution,

@@ -201,10 +201,11 @@ export class ApplicationOpsService {
 
   async unlockDisputeSwap(
     tx: AdminTx,
+    principal: AdminPrincipal,
     applicationId: string,
     note: ApplicationNoteCode,
   ): Promise<ActionOutcome<{ application_id: string; cleared: number }>> {
-    const out = await this.disputes.unlock(tx.scope, { applicationId });
+    const out = await this.disputes.unlock(tx.scope, { applicationId, adminId: principal.adminId });
     if (out.kind === 'NOT_FOUND') throw new ApiError('NOT_FOUND');
     if (out.kind === 'REFUSED') throw new ApiError('STATE_CONFLICT', out.code);
     return {

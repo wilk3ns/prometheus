@@ -1,0 +1,33 @@
+{
+  "scenario": "ops-manual-refund-self-approval",
+  "txs": [],
+  "otherMoneyTxs": [
+    {
+      "cls": "DEFAULT",
+      "statements": [
+        "<PRELUDE DEFAULT>",
+        "2 | SELECT challenge_sha256, admin_user_id, purpose, action_type, payload_sha256 FROM ops.admin_webauthn_challenge WHERE challenge_sha256 = $1 AND purpose = $2 AND consumed_at IS NULL AND expires_at > now()",
+        "1 | SELECT c.admin_user_id, u.role, u.status, c.credential_id, c.public_key_cose, c.transports, c.revoked_at, k.sign_count FROM ops.admin_credential c JOIN ops.admin_user u ON u.id = c.admin_user_id JOIN ops.admin_credential_counter k ON k.credential_id = c.credential_id WHERE c.credential_id = $1",
+        "0 | SAVEPOINT consume_challenge",
+        "8 | SELECT ops.consume_webauthn_challenge($1::bpchar, $2, $3::uuid, $4, $5::bigint, $6, $7, $8) AS role",
+        "0 | RELEASE SAVEPOINT consume_challenge",
+        "0 | SELECT pg_catalog.pg_advisory_xact_lock(7401, 1)",
+        "1 | select \"applicant_id\" from \"commerce\".\"order\" where \"id\" = $1",
+        "1 | SELECT commerce.api_lock_order($1::uuid) AS status",
+        "1 | select \"status\", \"order_id\", \"amount_eur_cents\" from \"commerce\".\"refund_approval_request\" where \"group_key\" = $1",
+        "1 | select \"status\", \"gross_eur_cents\", \"provider_payment_intent_id\" from \"commerce\".\"order\" where \"id\" = $1",
+        "2 | SELECT coalesce(sum(CASE WHEN kind = 'FULL_REFUND' THEN $1::bigint ELSE amount_eur_cents END), 0)::text AS committed FROM commerce.settlement_obligation WHERE order_id = $2::uuid AND kind IN ('FULL_REFUND', 'PARTIAL_REFUND')",
+        "1 | SELECT coalesce(sum(amount_eur_cents), 0)::text AS requested FROM commerce.refund_approval_request WHERE order_id = $1::uuid AND category = 'OPS_MANUAL'",
+        "7 | insert into \"commerce\".\"refund_approval_request\" (\"id\", \"group_key\", \"category\", \"order_id\", \"order_item_id\", \"amount_eur_cents\", \"created_by_admin_id\") values ($1, $2, $3, $4, $5, $6, $7) on conflict (\"group_key\") do nothing returning \"id\"",
+        "10 | insert into \"commerce\".\"settlement_obligation\" (\"id\", \"dedupe_key\", \"kind\", \"order_id\", \"order_item_id\", \"payment_intent_id\", \"amount_eur_cents\", \"reason_code\", \"status\", \"refund_approval_request_id\") values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) on conflict (\"dedupe_key\") do nothing returning \"id\"",
+        "1 | select \"refund_cap_eur_cents\" from \"ops\".\"admin_user\" where \"id\" = $1",
+        "5 | select coalesce(sum(amount_eur_cents), 0)::text as \"total\" from \"commerce\".\"refund_approval_request\" where \"order_id\" = $1 and \"category\" = $2 and \"status\" = $3 and \"created_by_admin_id\" = $4 and \"approved_by_admin_id\" = $5",
+        "0 | SAVEPOINT manual_refund_self_approve",
+        "4 | SELECT * FROM commerce.api_self_approve_manual_refund($1::uuid, $2::uuid, $3::bpchar, $4)",
+        "0 | RELEASE SAVEPOINT manual_refund_self_approve",
+        "6 | insert into \"apps\".\"due_timer\" (\"id\", \"kind\", \"dedupe_key\", \"target_id\", \"payload_json\", \"run_at\") values ($1, $2, $3, $4, $5, now() + $6 * interval '1 millisecond') on conflict (\"dedupe_key\") do nothing",
+        "11 | INSERT INTO ops.admin_audit_log (event_uuid, admin_user_id, admin_role, action, target_type, target_id, before_json, after_json, reason, step_up_challenge_sha256, ip_hmac) VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9, $10, $11)"
+      ]
+    }
+  ]
+}

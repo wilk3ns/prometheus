@@ -19,8 +19,10 @@ import type { TracedStatement, TracedTx } from '../../../../packages/db/test/tx-
  */
 
 // ---- the declared lock table: THE one place that knows what a lock statement looks like --------------------------------------------
-// Matched against the statement lower-cased with identifier quotes removed. Core statements stay byte-identical (A1 H-8: `directRowLocks`);
-// the ops-plane adapters of P2 lock through `commerce.api_lock_*` definers, which get rules ADDED next to these (never replacing them).
+// Matched against the statement lower-cased with identifier quotes removed. Core statements stay byte-identical (A1 H-8: `directRowLocks`): L1 and L2 are still
+// the `FOR NO KEY UPDATE` / `FOR UPDATE` statements the core sends. They do NOT move behind SQL functions for the core. The ops-api login holds no UPDATE right, so the
+// ops-plane adapters lock the same two rows through the `commerce.api_lock_applicant` / `commerce.api_lock_order` definers (0034), and those two statements get rules
+// ADDED next to the direct ones (never replacing them). L6 has no definer statement: the obligation is locked inside `api_unlock_dispute_swap` / `api_resolve_obligation`.
 export interface LockRule {
   readonly level: string;
   readonly rank: number;
@@ -39,7 +41,52 @@ export const LOCK_RULES: readonly LockRule[] = [
   { level: 'L4', rank: 4, matches: rowLock('apps.application') },
   { level: 'L5', rank: 5, matches: rowLock('commerce.order_item') },
   { level: 'L6', rank: 6, matches: rowLock('commerce.settlement_obligation') },
+  // the ops-plane definer forms of L1 / L2 (ENG-T8 P2, `definerRowLocks`): the same lock, taken by `commerce.api_lock_*` as the migrator
+  { level: 'L1', rank: 1, matches: (sql) => /^\s*select commerce\.api_lock_applicant\(/.test(sql) },
+  { level: 'L2', rank: 2, matches: (sql) => /^\s*select commerce\.api_lock_order\(/.test(sql) },
 ];
+
+/**
+ * Locks the order check deliberately does NOT model, each with the reason. A statement of these kinds is never an acquisition (it neither raises nor satisfies a rank); the baselines still pin
+ * every one of them statement by statement, so a new or moved one is a reviewed baseline diff, not silent. One synthetic unit test per entry (`commerce-tx-guard.test.ts`).
+ */
+export const OUT_OF_SCOPE_LOCKS: readonly {
+  readonly id: string;
+  readonly reason: string;
+  readonly matches: (sql: string) => boolean;
+}[] = [
+  {
+    id: 'IMPLICIT_ROW_LOCK',
+    reason:
+      'an UPDATE / DELETE locks the rows it writes, but in every money path the row is explicitly locked first (L1, L2, ... above) and the write order is the baseline; ranking writes would only restate the baselines',
+    matches: (sql) => /^\s*(update|delete from)\b/.test(sql),
+  },
+  {
+    id: 'L8_CREDIT_HEAD',
+    reason:
+      'the credit head is locked inside the `commerce.credit_transition*` definers, after L6 by the ratified order, and by the head function the caller only names; the owners (L1) are what the M-12 tracer checks',
+    matches: (sql) => /\bfrom commerce\.credit_head\b[^;]*\bfor (no key )?update\b/.test(sql),
+  },
+  {
+    id: 'L9_PAYOUT',
+    reason:
+      'the payout row (`commerce.cac_payout`) is a leaf after every other level and nothing is acquired while it is held; its CAS statement is pinned by the baseline of the scenario that writes it',
+    matches: (sql) => /\bfrom commerce\.cac_payout\b[^;]*\bfor (no key )?update\b/.test(sql),
+  },
+  {
+    id: 'FOR_UPDATE_OF_JOIN',
+    reason:
+      'a `FOR UPDATE OF t, o SKIP LOCKED` claim (the timer drive: `apps.due_timer` joined to `commerce.order`) takes its rows in one statement, SKIP LOCKED never waits so it cannot join a deadlock, and it is the first statement after L0; the baselines pin it',
+    matches: (sql) => /\bfor (no key )?update of\b/.test(sql),
+  },
+];
+
+/** The id of the out-of-scope kind a statement is, or `undefined`. A statement that IS a modelled lock is never out of scope. */
+export function outOfScopeLock(sqlText: string): string | undefined {
+  const sql = canonical(sqlText);
+  if (LOCK_RULES.some((r) => r.matches(sql, []))) return undefined;
+  return OUT_OF_SCOPE_LOCKS.find((o) => o.matches(sql))?.id;
+}
 
 /** ADR-S-T7-23b: the campaign advisory lock is a leaf; no L1 / L2 may follow it. */
 export const CAMPAIGN_LEAF: Pick<LockRule, 'level' | 'matches'> = {

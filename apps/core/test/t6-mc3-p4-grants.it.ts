@@ -43,13 +43,37 @@ describe('[T6-M-C3][P4] ops_api_server holds exactly the grants the M3 routes ne
       'msg.conversation_thread',
       'msg.conversation_message',
     ])
-      expect(table('SELECT', relation), relation).toBe(true);
+      expect(
+        table('SELECT', relation) ||
+          can(`SELECT has_any_column_privilege('ops_api_server', '${relation}', 'SELECT')`),
+        relation,
+      ).toBe(true);
+    // T8 0034: was a table-wide SELECT inherited from app_core; now identity.applicant and vault.document are read by column and the secret columns are out
+    for (const relation of ['identity.applicant', 'vault.document'])
+      expect(table('SELECT', relation), `${relation} is by column`).toBe(false);
+    for (const [relation, c] of [
+      ['identity.applicant', 'email_canonical_hmac'],
+      ['identity.applicant', 'identity_anchor_hmac'],
+      ['vault.document', 'extracted_text'],
+      ['vault.document', 'icao_mrz_hmac'],
+    ] as const)
+      expect(column('SELECT', relation, c), `${relation}.${c}`).toBe(false);
   });
 
   it('application actions: the apps module writes the application and the checklist, the commerce module the dispute marker, the msg module one message; none of it needs ops_admin', () => {
-    expect(table('UPDATE', 'apps.application')).toBe(true);
-    expect(table('UPDATE', 'apps.checklist_item')).toBe(true);
-    expect(table('UPDATE', 'commerce.settlement_obligation')).toBe(true);
+    // T8 0034: was table-wide UPDATE inherited from app_core; now the columns the actions write
+    expect(table('UPDATE', 'apps.application')).toBe(false);
+    expect(table('UPDATE', 'apps.checklist_item')).toBe(false);
+    for (const [relation, c] of [
+      ['apps.application', 'status'],
+      ['apps.application', 'swap_locked_at'],
+      ['apps.checklist_item', 'status'],
+      ['apps.checklist_item', 'waiver_reason'],
+    ] as const)
+      expect(column('UPDATE', relation, c), `${relation}.${c}`).toBe(true);
+    expect(column('UPDATE', 'apps.application', 'applicant_id')).toBe(false);
+    // the dispute marker and the obligation row are written by definers now (was: inherited UPDATE)
+    expect(table('UPDATE', 'commerce.settlement_obligation')).toBe(false);
     expect(table('INSERT', 'msg.conversation_message')).toBe(true);
     // the staff message's Telegram push: one outbox row INSERTed in the same transaction (the student's chat and language are read from the applicant row)
     expect(table('INSERT', 'msg.outbox')).toBe(true);

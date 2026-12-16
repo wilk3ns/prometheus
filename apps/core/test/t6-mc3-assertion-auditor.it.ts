@@ -169,7 +169,7 @@ describe('[T6-M-C3][R-STEPUP-1] the step-up proof auditor', () => {
     expect(verdictOf(sha)).toBe('FAIL|SIGNATURE_INVALID');
   });
 
-  it('the ops-api login (inherits app_core) cannot pre-write a PASS for its own forgery; with the guard removed it can, and the auditor then never looks at the forgery (failing control)', async () => {
+  it('the ops-api login (no longer inheriting app_core, T8 0034) cannot pre-write a PASS for its own forgery: refused by the missing INSERT grant, and still refused with the trigger guard removed (failing control: the grant is the fence now, the trigger the second one)', async () => {
     const who = await it$.admin('SUPER_ADMIN');
     const guarded = await consumeSigned(who, true);
     const preWrite = (sha: string) =>
@@ -180,18 +180,22 @@ describe('[T6-M-C3][R-STEPUP-1] the step-up proof auditor', () => {
       () => undefined,
       (e: unknown) => e,
     );
+    // was: 42501 VERDICT_WRITER_IS_NOT_AN_AUDITOR (the trigger, reached through the inherited INSERT); now 42501 one layer earlier: the table privilege
     expect(pgErrorCode(refused)).toBe('42501');
-    expect((refused as Error).message).toContain('VERDICT_WRITER_IS_NOT_AN_AUDITOR');
+    expect((refused as Error).message).toContain('permission denied for table webauthn_assertion_verdict');
     await drain();
     expect(verdictOf(guarded)).toBe('FAIL|SIGNATURE_INVALID');
 
     const forged = await consumeSigned(who, true);
     adminSql('ALTER TABLE ops.webauthn_assertion_verdict DISABLE TRIGGER trg_awv_insert_guard');
     try {
-      await preWrite(forged);
+      const stillRefused = await preWrite(forged).then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+      expect(pgErrorCode(stillRefused)).toBe('42501'); // the control: without the trigger the grant alone still refuses the login
       await drain();
-      expect(verdictOf(forged)).toBe('PASS|SIGNATURE_VALID'); // the control: without the guard the forgery is waved through
-      expect(p0(forged)).toBe('');
+      expect(verdictOf(forged)).toBe('FAIL|SIGNATURE_INVALID');
     } finally {
       adminSql('ALTER TABLE ops.webauthn_assertion_verdict ENABLE TRIGGER trg_awv_insert_guard');
     }

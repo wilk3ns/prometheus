@@ -356,6 +356,21 @@ function check0033(psql, database) {
   };
 }
 
+/**
+ * 0034 (`2026121900034`, T8 P2): its `down` drops `ops.deployment_marker`, the one durable fact "a rehearsal ever ran in this database" that the production cutover refuses to forget. The rollback is
+ * refused once the marker says a rehearsal ran, unless the database is a scratch one (an `_it` database or a `_migcheck` one, which the verify and the tests create and drop). Counts only.
+ */
+function check0034(psql, database) {
+  if (/_it$/.test(database) || database.includes('_migcheck')) return undefined;
+  if (psql(database, 'SELECT count(*) FROM ops.deployment_marker WHERE rehearsal_ever') === '0')
+    return undefined;
+  return {
+    code: 'ROLLBACK_PREFLIGHT_0034_REHEARSAL_MARKER_SET',
+    detail:
+      'ops.deployment_marker.rehearsal_ever is true: its down would forget that a rehearsal ran in this database',
+  };
+}
+
 /** Migration version (the filename prefix) -> check. */
 export const PREFLIGHTS = {
   2026120700016: check0016,
@@ -372,6 +387,7 @@ export const PREFLIGHTS = {
   2026121700030: check0030,
   2026121800032: check0032,
   2026121800033: check0033,
+  2026121900034: check0034,
 };
 
 /** `undefined` when the rollback of `version` may proceed (no check registered, or the check passed). */

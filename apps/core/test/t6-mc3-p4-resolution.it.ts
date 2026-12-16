@@ -497,14 +497,15 @@ describe('[T6-M-C3][M3] POST /documents/:docId/override, /applicants/:id/message
       const audit = auditText('PROFILE_CORRECTION', s.id);
       for (const pii of ['2005', '2006', 'GE', M3_EMAIL_LOCAL]) expect(audit).not.toContain(pii);
       expect(audit).toContain('"profile_version": 2');
-      // control: the route is the only way: a plain UPDATE of a completed profile's date of birth is refused by the table's own guard
+      // control: the route is the only way: a plain UPDATE of a completed profile's date of birth is refused. T8 0034: was 23514 (the table's own guard, reached through the inherited UPDATE);
+      // now 42501, one layer earlier: the login holds no UPDATE on identity.applicant at all
       const error = await sql`UPDATE identity.applicant SET dob = '2001-01-01' WHERE id = ${s.id}::uuid`
         .execute(h.it$.db)
         .then(
           () => undefined,
           (e: unknown) => e,
         );
-      expect(pgErrorCode(error)).toBe('23514');
+      expect(pgErrorCode(error)).toBe('42501');
     });
 
     it('STUDENT_SUPPORT, WIKI_EDITOR and FINANCE_ANALYST are 403; an unknown applicant is 404; a citizenship inside the EU is 400 and rolls the challenge back', async () => {

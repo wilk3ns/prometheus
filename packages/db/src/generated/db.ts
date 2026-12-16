@@ -1107,6 +1107,12 @@ export interface OpsBreakGlassGrant {
   target_kind: string;
 }
 
+export interface OpsDeploymentMarker {
+  first_rehearsal_at: Timestamp | null;
+  rehearsal_ever: Generated<boolean>;
+  singleton: Generated<boolean>;
+}
+
 export interface OpsDiscrepancyTicket {
   applicant_id: string | null;
   application_id: string | null;
@@ -1798,6 +1804,7 @@ export interface DB {
   "ops.admin_webauthn_challenge": OpsAdminWebauthnChallenge;
   "ops.alert_throttle_bucket": OpsAlertThrottleBucket;
   "ops.break_glass_grant": OpsBreakGlassGrant;
+  "ops.deployment_marker": OpsDeploymentMarker;
   "ops.discrepancy_ticket": OpsDiscrepancyTicket;
   "ops.instance_epoch": OpsInstanceEpoch;
   "ops.role_permission": OpsRolePermission;

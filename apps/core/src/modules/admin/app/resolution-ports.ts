@@ -243,7 +243,7 @@ export interface DisputeUnlockPort {
    */
   unlock(
     tx: TxScope,
-    input: { readonly applicationId: string },
+    input: { readonly applicationId: string; readonly adminId: string },
   ): Promise<
     | { readonly kind: 'UNLOCKED'; readonly cleared: number }
     | { readonly kind: 'NOT_FOUND' }

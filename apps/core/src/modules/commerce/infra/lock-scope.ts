@@ -1,6 +1,7 @@
 import type { DB } from '@prometheus/db';
 import type { Transaction } from 'kysely';
 import { LockSetChanged, lockApplicantsAsc, lockOrdersAsc, readOwnersOfOrders } from './lock-set.js';
+import { directRowLocks, type RowLocks } from './row-locks.js';
 
 type Trx = Transaction<DB>;
 
@@ -30,10 +31,11 @@ export async function lockScope(
   seedOrderIds: readonly string[],
   extraOwners: readonly string[],
   onMissing: (ownerIds: readonly string[]) => void,
+  rowLocks: RowLocks = directRowLocks,
 ): Promise<LockScope> {
   const owners0 = new Set([...(await readOwnersOfOrders(trx, seedOrderIds)), ...extraOwners]);
-  const lockedOwners = await lockApplicantsAsc(trx, owners0);
-  const orders = await lockOrdersAsc(trx, seedOrderIds);
+  const lockedOwners = await lockApplicantsAsc(trx, owners0, rowLocks);
+  const orders = await lockOrdersAsc(trx, seedOrderIds, rowLocks);
   const owners1 = new Set([...(await readOwnersOfOrders(trx, [...orders])), ...extraOwners]);
   if (!sameSet(owners0, owners1) || !sameSet(new Set(seedOrderIds), orders)) throw new LockSetChanged();
   const missing = new Set([...owners0].filter((o) => !lockedOwners.has(o)));

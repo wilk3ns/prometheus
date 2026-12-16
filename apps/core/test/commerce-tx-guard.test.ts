@@ -8,6 +8,9 @@ import {
   baselineViolations,
   growthViolations,
   LOCK_ORDER_EXEMPTIONS,
+  LOCK_RULES,
+  OUT_OF_SCOPE_LOCKS,
+  outOfScopeLock,
   shapeOf,
   readBaseline,
   structuralViolations,
@@ -33,6 +36,61 @@ const L6 = st('select "attempts" from "commerce"."settlement_obligation" where "
 const CAMPAIGN = st('SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1, 0))', [
   'commerce.price_campaign:c',
 ]);
+
+const L1_DEFINER = st('SELECT commerce.api_lock_applicant($1::uuid) AS locked', ['a']);
+const L2_DEFINER = st('SELECT commerce.api_lock_order($1::uuid) AS status', ['o']);
+
+describe('[ADR-S-T8-14][T8 P2] the definer lock forms and the declared out-of-scope locks', () => {
+  it('RULE api_lock_applicant is L1 and api_lock_order is L2: the order check judges the definer statements like the direct ones', () => {
+    expect(structuralViolations([tx(L1_DEFINER, L2_DEFINER, L6)])).toEqual([]);
+    expect(structuralViolations([tx(L2_DEFINER, L1_DEFINER)])).toEqual([
+      'tx #0 (COMMERCE): lock order violated: L1 at statement #2 after L2 at statement #1 (order is L0 -> L1 -> L2 -> L3 -> L4 -> L5 | L6; L4 / L5 after the L6 fence only in swap-delta, scenario-a-card-refund)',
+    ]);
+    // the definer and the direct form of the same row are two statements, both L1: the direct rules are kept next to the new ones, not replaced
+    expect(LOCK_RULES.filter((r) => r.level === 'L1')).toHaveLength(2);
+    expect(LOCK_RULES.filter((r) => r.level === 'L2')).toHaveLength(2);
+  });
+  it('RULE a definer lock after the campaign leaf is named like the direct one', () => {
+    expect(structuralViolations([tx(CAMPAIGN, st(L2_DEFINER.sql, ['other']))])[0]).toMatch(
+      /L2 lock at statement #2 after the campaign leaf lock/,
+    );
+  });
+  it('OUT OF SCOPE implicit row locks: an UPDATE / DELETE is never an acquisition, wherever it sits in the order', () => {
+    const upd = st('UPDATE "commerce"."order" SET status = $1 WHERE id = $2', ['x', 'o']);
+    const del = st('DELETE FROM commerce.settlement_obligation WHERE id = $1', ['b']);
+    expect(outOfScopeLock(upd.sql)).toBe('IMPLICIT_ROW_LOCK');
+    expect(outOfScopeLock(del.sql)).toBe('IMPLICIT_ROW_LOCK');
+    expect(structuralViolations([tx(L6, upd, del, L1, L2)])).toHaveLength(2); // L1 and L2 after L6 are still named: the writes in between changed nothing
+    expect(structuralViolations([tx(L1, L2, L6, upd, del)])).toEqual([]);
+  });
+  it('OUT OF SCOPE L8 (credit head) and L9 (payout row): not ranked, so neither raises nor hides an L1 / L2 violation', () => {
+    const l8 = st('select "id" from "commerce"."credit_head" where "id" = $1 for update', ['h']);
+    const l9 = st('select "id" from "commerce"."cac_payout" where "id" = $1 for update', ['p']);
+    expect(outOfScopeLock(l8.sql)).toBe('L8_CREDIT_HEAD');
+    expect(outOfScopeLock(l9.sql)).toBe('L9_PAYOUT');
+    expect(structuralViolations([tx(L1, L2, L6, l8, l9)])).toEqual([]);
+    expect(structuralViolations([tx(l8, L1, L2)])).toEqual([]);
+  });
+  it('OUT OF SCOPE FOR UPDATE OF over a join (the timer drive claim) is not an acquisition of the joined order', () => {
+    const claim = st(
+      'select t.id from apps.due_timer t join commerce.order o on o.id = t.order_id where t.run_at <= now() for update of t, o skip locked',
+    );
+    expect(outOfScopeLock(claim.sql)).toBe('FOR_UPDATE_OF_JOIN');
+    expect(structuralViolations([tx(L1, L2, claim)])).toEqual([]);
+    expect(structuralViolations([tx(L2, claim, st(L1.sql, ['other']))])).toHaveLength(1); // only the real L1 after L2
+  });
+  it('every declared out-of-scope kind has a reason and a test above; a modelled lock is never reported as out of scope', () => {
+    expect(OUT_OF_SCOPE_LOCKS.map((o) => o.id)).toEqual([
+      'IMPLICIT_ROW_LOCK',
+      'L8_CREDIT_HEAD',
+      'L9_PAYOUT',
+      'FOR_UPDATE_OF_JOIN',
+    ]);
+    for (const o of OUT_OF_SCOPE_LOCKS) expect(o.reason.length).toBeGreaterThan(40);
+    expect(outOfScopeLock(L1.sql)).toBeUndefined();
+    expect(outOfScopeLock(L1_DEFINER.sql)).toBeUndefined();
+  });
+});
 
 describe('[ADR-S-T8-14] lock rules over a trace', () => {
   it('L0 (prelude) -> L1 -> L2 -> L6 is clean, and re-locking a held row is not a new acquisition', () => {

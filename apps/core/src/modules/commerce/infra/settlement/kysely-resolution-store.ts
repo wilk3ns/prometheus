@@ -11,7 +11,7 @@ import type {
 import type { Trx } from '../commerce-runner.js';
 import { lockOrder } from '../locks.js';
 import type { ObligationWriter } from '../obligation-store.js';
-import { settleEffectsIn } from './settle-effects.js';
+import { releaseCreditsAsOpsAdmin, settleEffectsIn } from './settle-effects.js';
 
 const REFUSED = (refusal: 'STALE_SNAPSHOT'): ResolutionOutcome => ({ ok: false, refusal });
 
@@ -159,7 +159,7 @@ export class KyselyResolutionStore implements ResolutionStore {
                WHERE id = ${snap.id}::uuid`.execute(trx);
     const release = await settleEffectsIn(
       trx,
-      { ids: this.ids, writer: this.writer },
+      { ids: this.ids, writer: this.writer, releaseCredits: releaseCreditsAsOpsAdmin(this.ids) },
       snap,
       order,
       args.resolution,

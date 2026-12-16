@@ -554,8 +554,9 @@ describe('[T6-M-C3][M2/M6] POST /orders/:id/refund, /promos, /orders/:id/pii-red
       for (const priv of ['UPDATE', 'DELETE'])
         expect(
           q(`SELECT has_table_privilege('ops_api_server', 'commerce.promo_code', '${priv}')`),
-          `${priv} is inherited from app_core: the guard trigger is the fence`,
-        ).toBe('t');
+          `${priv}: T8 0034 (was 't', inherited from app_core, the guard trigger the only fence): the grant is gone, the trigger is the second fence`,
+        ).toBe('f');
+      expect(q(`SELECT has_table_privilege('ops_api_server', 'commerce.promo_code', 'INSERT')`)).toBe('f');
     });
 
     it('a code that exists is never overwritten (409), a peer-referral prefix, a lower-case code, a bounty over EUR 35 and a name as beneficiary are refused before a challenge exists', async () => {

@@ -133,3 +133,38 @@ export const PAID_COMMIT_GROWTH: readonly GrowthEntry[] = [
   },
   { match: 'insert into apps.application (', perItem: 1, why: 'one application per paid item' },
 ];
+
+/**
+ * One guarded OPS-PLANE scenario (ENG-T8 P2): a back-office route driven as the real `ops_api_server` login. Its transactions are `admin-action` ones (not COMMERCE), so the judge is the money
+ * transactions among them (`otherMoneyTxs`: those that touch a money table), plus the same budget and baseline. A scenario is fixed-size (no cart).
+ */
+export interface OpsGuardScenario {
+  readonly name: string;
+  readonly budget: ScenarioBudget;
+  readonly run: () => Promise<TraceOutcome>;
+}
+
+/** Defines one `it` per ops-plane scenario: the money transactions' lock order, budget and baseline. */
+export function defineOpsGuardScenarios(scenarios: readonly OpsGuardScenario[]): void {
+  for (const scenario of scenarios) {
+    it(`ops scenario ${scenario.name}: lock order of the money transactions, budget, baseline`, async () => {
+      const run = await scenario.run();
+      expect(run.dropped, 'queries without text were not traced: the trace is incomplete').toBe(0);
+      const money = otherMoneyTxs(run.txs);
+      expect(money.length, 'the route opened no money transaction: the probe is blind').toBeGreaterThan(0);
+      expect(structuralViolations(money, scenario.name)).toEqual([]);
+      expect(budgetViolations(money, scenario.budget)).toEqual([]);
+      const actual = toBaseline(scenario.name, run.txs);
+      if (updatingBaselines()) {
+        writeBaseline(actual);
+        return;
+      }
+      const expected = readBaseline(scenario.name);
+      expect(
+        expected,
+        `no baseline test/sql-trace/${scenario.name}.json: run \`node scripts/sql-trace.mjs update\``,
+      ).toBeDefined();
+      if (expected !== undefined) expect(baselineViolations(expected, actual)).toEqual([]);
+    }, 300_000);
+  }
+}

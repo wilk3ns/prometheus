@@ -98,7 +98,7 @@ export function resolutionHandlers(d: ResolutionHandlerDeps): AdminHandlerPart<R
       d.applicationOps.reResolve(tx, param(ctx, 'applicationId'), body.note_code),
     ),
     APPLICATION_UNLOCK_DISPUTE_SWAP: mutation(UnlockDisputeSwapInput, (tx, body, ctx) =>
-      d.applicationOps.unlockDisputeSwap(tx, param(ctx, 'applicationId'), body.note_code),
+      d.applicationOps.unlockDisputeSwap(tx, ctx.principal, param(ctx, 'applicationId'), body.note_code),
     ),
     APPLICATION_MARK_SUBMITTED: mutation(MarkSubmittedInput, (tx, body, ctx) =>
       d.applicationOps.markSubmitted(tx, param(ctx, 'applicationId'), {

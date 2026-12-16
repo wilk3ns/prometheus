@@ -8,6 +8,7 @@ const GUARD = [
   'apps/core/test/commerce-tx-guard.it.ts',
   'apps/core/test/commerce-tx-guard-vat.it.ts',
   'apps/core/test/commerce-tx-guard-campaign.it.ts',
+  'apps/core/test/commerce-tx-guard-ops.it.ts',
 ];
 const UNIT = ['apps/core/test/commerce-tx-guard.test.ts'];
 

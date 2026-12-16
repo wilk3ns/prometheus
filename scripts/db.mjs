@@ -78,6 +78,18 @@ function withoutFoundingBetaColumn(dump) {
 }
 
 /**
+ * The docker invocation prefix of the postgres container the tooling shells into (pg_dump, psql). Default: the compose stack's `postgres` service.
+ * `PG_CONTAINER=<name>` points it at a throwaway container instead (ENG-T8 P2: roles are CLUSTER-wide, so a migration that revokes a role membership
+ * must be developed against its own Postgres, never the shared dev one). It must be set together with `PG_PORT`, which dbmate and the tests use.
+ */
+function postgresExec() {
+  const container = process.env.PG_CONTAINER;
+  return container === undefined || container === ''
+    ? ['compose', '-f', COMPOSE_FILE, 'exec', '-T', 'postgres']
+    : ['exec', '-i', container];
+}
+
+/**
  * Schema-only dump via the postgres container's own pg_dump (matches the server major version; no host
  * client required). Privileges are kept on purpose: the GRANT/REVOKE set IS the role-isolation contract.
  */
@@ -85,12 +97,7 @@ function dumpSchema(database) {
   const ddl = execFileSync(
     'docker',
     [
-      'compose',
-      '-f',
-      COMPOSE_FILE,
-      'exec',
-      '-T',
-      'postgres',
+      ...postgresExec(),
       'pg_dump',
       '-U',
       required('PG_ADMIN_USER'),
@@ -110,12 +117,7 @@ function dumpSchema(database) {
   const versions = execFileSync(
     'docker',
     [
-      'compose',
-      '-f',
-      COMPOSE_FILE,
-      'exec',
-      '-T',
-      'postgres',
+      ...postgresExec(),
       'psql',
       '-U',
       required('PG_ADMIN_USER'),
@@ -173,12 +175,7 @@ function psql(database, sql) {
   return execFileSync(
     'docker',
     [
-      'compose',
-      '-f',
-      COMPOSE_FILE,
-      'exec',
-      '-T',
-      'postgres',
+      ...postgresExec(),
       'psql',
       '-U',
       required('PG_ADMIN_USER'),
@@ -242,6 +239,10 @@ function devSecret(name, fallback) {
  * Roles are CLUSTER-wide: two `dev-roles` runs at once (the IT suite's migrator-role / dev-roles files next to a smoke, or two shells) failed
  * with `tuple concurrently updated` on `ALTER ROLE`. Every block takes the same transaction-level advisory lock first, so concurrent runs
  * queue instead of colliding (the lock is released at the end of the block's implicit transaction).
+ *
+ * ENG-T8 P2 / 0034: `ops_api_server` holds `ops_api` ONLY (INHERIT TRUE, SET FALSE); it no longer inherits `app_core`, and this command removes an old membership. Because roles are CLUSTER-wide,
+ * running it (or the 0034 migration) on a shared Postgres changes the ops-api login of EVERY database on it: a database still at 0033 has an ops-api that cannot work until it is migrated.
+ * Develop and test this on a throwaway Postgres (`PG_PORT` + `PG_CONTAINER`, see src/README.md).
  */
 const ROLES_LOCK = 'SELECT pg_advisory_xact_lock(7240001);';
 
@@ -290,7 +291,6 @@ function devRoles(db = database) {
      REVOKE app_core FROM ops_api_server;
      REVOKE ops_api FROM ops_api_server;
      REVOKE ops_admin FROM ops_api_server;
-     GRANT app_core TO ops_api_server WITH INHERIT TRUE, SET FALSE;
      GRANT ops_api TO ops_api_server WITH INHERIT TRUE, SET FALSE`,
   );
   // M-C2a (architect M-C1 C1 section 3): the interim refund-approval login is retired. ops_api_server is the only ops-api login and never holds
@@ -726,6 +726,88 @@ function assertT7IntentConfirmation(db) {
     fail('app_core cannot read and write commerce.intent_confirmation');
 }
 
+/**
+ * T8 P2 / 0034: the ops-api login holds `ops_api` and nothing of `app_core` (asserted on the post-condition, `pg_has_role`, not on the statement), the e-mail HMAC and the other secret columns
+ * are unreadable, the lock and release definers exist, pin their search_path, belong to the migrator and are executable by `ops_api` only (never PUBLIC, never `app_core`), and the deployment
+ * marker is one row that cannot be deleted or turned back.
+ */
+function assertT8OpsApi(db) {
+  const fail = (msg) => {
+    throw new Error(`0034 assertion failed: ${msg}`);
+  };
+  const one = (sql) => psql(db, sql);
+  if (
+    one(
+      `SELECT pg_has_role('ops_api_server', 'app_core', 'MEMBER') OR pg_has_role('ops_api', 'app_core', 'MEMBER')`,
+    ) !== 'f'
+  )
+    fail('the ops-api login or ops_api still reaches app_core');
+  if (one(`SELECT pg_has_role('ops_api_server', 'ops_api', 'USAGE')`) !== 't')
+    fail('ops_api_server lost ops_api');
+  for (const [relation, col] of [
+    ['identity.applicant', 'email_canonical_hmac'],
+    ['identity.applicant', 'identity_anchor_hmac'],
+    ['identity.applicant', 'google_sub'],
+    ['identity.applicant', 'apple_sub'],
+    ['identity.applicant', 'telegram_link_token_sha256'],
+    ['commerce.order', 'payer_email'],
+    ['commerce.parent_pay_link', 'token_sha256'],
+    ['vault.document', 'extracted_text'],
+    ['vault.document', 'icao_mrz_hmac'],
+    ['commerce.fraud_identity_signal', 'email_canonical_hmac'],
+    ['apps.compiled_blueprint', 'composite_key'],
+  ])
+    if (one(`SELECT has_column_privilege('ops_api_server', '${relation}', '${col}', 'SELECT')`) !== 'f')
+      fail(`ops_api_server can read ${relation}.${col}`);
+  for (const relation of ['identity.auth_session', 'identity.email_otp_challenge', 'identity.oidc_nonce'])
+    if (one(`SELECT has_any_column_privilege('ops_api_server', '${relation}', 'SELECT')`) !== 'f')
+      fail(`ops_api_server can read ${relation}`);
+  for (const relation of [
+    'commerce.credit_ledger',
+    'commerce.settlement_obligation',
+    'commerce.promo_code',
+    'commerce."order"',
+    'vault.document',
+    'identity.applicant',
+  ])
+    if (
+      one(
+        `SELECT has_any_column_privilege('ops_api_server', '${relation}', 'UPDATE') OR has_table_privilege('ops_api_server', '${relation}', 'DELETE')`,
+      ) !== 'f'
+    )
+      fail(`ops_api_server can UPDATE or DELETE ${relation}`);
+  const definers = [
+    'commerce.api_lock_applicant(uuid)',
+    'commerce.api_lock_order(uuid)',
+    'commerce.api_unlock_dispute_swap(uuid, uuid)',
+    'commerce.api_release_held_credit(uuid, char, uuid, uuid)',
+    'commerce.api_release_credits_after_settle(uuid)',
+    'identity.api_find_applicant_by_email_hmac(text)',
+  ];
+  for (const sig of definers) {
+    const row = one(
+      `SELECT p.prosecdef || '/' || pg_get_userbyid(p.proowner) || '/' || coalesce(array_to_string(p.proconfig, ','), '') || '/' || has_function_privilege('ops_api', p.oid, 'EXECUTE') || '/' || has_function_privilege('app_core', p.oid, 'EXECUTE') || '/' || has_function_privilege('public', p.oid, 'EXECUTE') FROM pg_proc p WHERE p.oid = to_regprocedure('${sig}')`,
+    );
+    if (row !== 'true/migrator/search_path=pg_catalog, pg_temp/true/false/false')
+      fail(`${sig} is not SECURITY DEFINER / migrator / pinned / ops_api-only (${row})`);
+  }
+  if (one(`SELECT to_regprocedure('commerce.api_lock_obligation(uuid)') IS NULL`) !== 't')
+    fail('commerce.api_lock_obligation exists (the ruling dropped it)');
+  if (
+    one(`SELECT count(*) FROM pg_trigger WHERE tgname = 'trg_so_ops_insert_guard' AND NOT tgisinternal`) !==
+    '1'
+  )
+    fail('trg_so_ops_insert_guard is missing');
+  if (one(`SELECT count(*), bool_or(rehearsal_ever) FROM ops.deployment_marker`) !== '1|f')
+    fail('ops.deployment_marker is not one false row');
+  if (
+    one(
+      `SELECT count(*) FROM pg_trigger WHERE tgrelid = 'ops.deployment_marker'::regclass AND NOT tgisinternal`,
+    ) !== '2'
+  )
+    fail('ops.deployment_marker lacks its row and truncate triggers');
+}
+
 /** T7 M-R2 R2+R4 / 0032+0033: the campaign table holds exactly the seed under its fixed id, one campaign is in force, the orders carry the frozen terms (and no longer the old founding-beta flag) and the core may read but not write them. */
 function assertT7Campaigns(db) {
   const fail = (msg) => {
@@ -991,9 +1073,11 @@ if (command === 'migrate' || command === 'reset-local') {
     assertT7Art9Consent(scratch);
     assertT7IntentConfirmation(scratch);
     assertT7Campaigns(scratch);
+    assertT8OpsApi(scratch);
     const first = dumpSchema(scratch);
     // each of the newest migrations in turn: its down alone must leave EXACTLY the schema of the migrations before it (compared with a database migrated only that far)
     for (const [label, before, previous] of [
+      ['0034', '2026121900034', '0033'],
       ['0033', '2026121800033', '0032'],
       ['0032', '2026121800032', '0031'],
       ['0031', '2026121800031', '0030'],
@@ -1039,7 +1123,7 @@ if (command === 'migrate' || command === 'reset-local') {
       throw new Error(
         'the 0017 down did not restore commerce.credit_before_insert_guard / identity.snapshot_quota_tombstone_before_delete byte-for-byte',
       );
-    for (let i = 17; i < migrationCount(); i += 1) rollbackOne(scratch); // 0033, 0032, 0031, 0030, 0029, 0028, 0027, 0026, 0025, 0024, 0023, 0022, 0021, 0020, 0019, 0018 and 0017 are already down
+    for (let i = 18; i < migrationCount(); i += 1) rollbackOne(scratch); // 0034, 0033, 0032, 0031, 0030, 0029, 0028, 0027, 0026, 0025, 0024, 0023, 0022, 0021, 0020, 0019, 0018 and 0017 are already down
     const leftover = psql(
       scratch,
       `SELECT count(*) FROM pg_namespace WHERE nspname IN (${APP_SCHEMAS_SQL}, 'dbos_core') AND nspname <> 'public'`,
