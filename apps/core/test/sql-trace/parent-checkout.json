@@ -1,0 +1,43 @@
+{
+  "scenario": "parent-checkout",
+  "txs": [
+    {
+      "cls": "COMMERCE",
+      "statements": [
+        "<PRELUDE COMMERCE>",
+        "1 | select \"order_id\" from \"commerce\".\"parent_pay_link\" where \"id\" = $1",
+        "1 | select \"applicant_id\" from \"commerce\".\"order\" where \"id\" = $1",
+        "1 | select \"id\" from \"identity\".\"applicant\" where \"id\" = $1 for no key update",
+        "1 | select \"status\" from \"commerce\".\"order\" where \"id\" = $1 for update",
+        "1 | select \"status\", expires_at > now() as \"live\" from \"commerce\".\"parent_pay_link\" where \"id\" = $1 for update",
+        "1 | select * from \"commerce\".\"order\" where \"id\" = $1",
+        "1 | select * from \"commerce\".\"order_item\" where \"order_id\" = $1 order by \"created_at\", \"id\"",
+        "4 | select \"order_item_id\", \"kind\", \"status\", \"ops_resolution\" from \"commerce\".\"settlement_obligation\" where \"order_item_id\" in ($1, $2) and \"kind\" in ($3, $4)",
+        "1 | select \"id\", \"code\", \"label_key\" from \"commerce\".\"price_campaign\" where \"id\" = $1",
+        "1 | select \"deletion_requested_at\" from \"identity\".\"applicant\" where \"id\" = $1",
+        "5 | select \"id\" from \"commerce\".\"settlement_obligation\" where \"kind\" = $1 and \"order_id\" = $2 and \"status\" in ($3, $4) limit $5",
+        "4 | select \"s\".\"id\" as \"spec_id\", \"s\".\"program_id\", \"s\".\"admission_season\", \"s\".\"wiki_status\", \"s\".\"verification_depth\", \"s\".\"app_window_close_at\", \"s\".\"official_portal_fee_eur_cents\", \"s\".\"tuition_annual_eur\", \"s\".\"version\" as \"spec_version\", \"p\".\"instruction_language\", \"p\".\"degree_level\", \"p\".\"name_en\" as \"program_name\", \"u\".\"name_en\" as \"university_name\", \"u\".\"country_iso2\", \"u\".\"pricing_tier_code\" from \"wiki\".\"program_season_spec\" as \"s\" inner join \"wiki\".\"program\" as \"p\" on \"p\".\"id\" = \"s\".\"program_id\" inner join \"wiki\".\"university\" as \"u\" on \"u\".\"id\" = \"p\".\"university_id\" where ((\"s\".\"program_id\" = $1 and \"s\".\"admission_season\" = $2) or (\"s\".\"program_id\" = $3 and \"s\".\"admission_season\" = $4))",
+        "15 | insert into \"compliance\".\"checkout_attestation_log\" (\"id\", \"order_id\", \"kind\", \"items_json\", \"locale\", \"signed_at_utc\", \"client_ip\", \"user_agent\", \"cardholder_email\", \"guardian_name\", \"guardian_email\", \"vos_55_email_delivered_at\", \"field_digests_json\", \"prev_record_sha256\", \"record_sha256\") values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
+        "17 | insert into \"compliance\".\"non_eu_vat_evidence\" (\"id\", \"order_id\", \"attempt_id\", \"ip_country\", \"card_bin_country\", \"declared_residency\", \"vpn_detected\", \"asn\", \"fx_rate_source\", \"fx_rate\", \"outcome\", \"client_ip\", \"created_at\", \"evidence_phase\", \"field_digests_json\", \"prev_record_sha256\", \"record_sha256\") values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)",
+        "6 | update \"commerce\".\"order\" set \"requires_guardian\" = $1, \"guardian_name\" = $2, \"guardian_email\" = $3, \"payer_email\" = coalesce($4::text, $5::text, payer_email) where \"id\" = $6",
+        "1 | select * from \"commerce\".\"order\" where \"id\" = $1",
+        "1 | select * from \"commerce\".\"order_item\" where \"order_id\" = $1 order by \"created_at\", \"id\"",
+        "4 | select \"order_item_id\", \"kind\", \"status\", \"ops_resolution\" from \"commerce\".\"settlement_obligation\" where \"order_item_id\" in ($1, $2) and \"kind\" in ($3, $4)",
+        "1 | select \"id\", \"code\", \"label_key\" from \"commerce\".\"price_campaign\" where \"id\" = $1"
+      ]
+    },
+    {
+      "cls": "COMMERCE",
+      "statements": [
+        "<PRELUDE COMMERCE>",
+        "1 | select \"id\" from \"identity\".\"applicant\" where \"id\" = $1 for no key update",
+        "1 | select \"status\" from \"commerce\".\"order\" where \"id\" = $1 for update",
+        "1 | select \"o\".\"status\", \"o\".\"priced_sha256\", \"o\".\"provider_payment_intent_id\", \"a\".\"deletion_requested_at\" from \"commerce\".\"order\" as \"o\" left join \"identity\".\"applicant\" as \"a\" on \"a\".\"id\" = \"o\".\"applicant_id\" where \"o\".\"id\" = $1",
+        "5 | select \"id\" from \"commerce\".\"settlement_obligation\" where \"kind\" = $1 and \"order_id\" = $2 and \"status\" in ($3, $4) limit $5",
+        "4 | select \"id\" from \"commerce\".\"settlement_obligation\" where \"payment_intent_id\" = $1 and \"kind\" in ($2, $3) limit $4",
+        "2 | update \"commerce\".\"order\" set \"provider_payment_intent_id\" = $1 where \"id\" = $2"
+      ]
+    }
+  ],
+  "otherMoneyTxs": []
+}

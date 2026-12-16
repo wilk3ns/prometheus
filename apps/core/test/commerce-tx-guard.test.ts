@@ -1,8 +1,13 @@
+import { readdirSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { L0_ACQUIRE_SQL } from '@prometheus/db';
 import { describe, expect, it } from 'vitest';
-import type { TracedTx } from '../../../packages/db/test/tx-trace.js';
+import type { TracedStatement, TracedTx } from '../../../packages/db/test/tx-trace.js';
 import {
   baselineViolations,
+  growthViolations,
+  shapeOf,
   readBaseline,
   structuralViolations,
   toBaseline,
@@ -13,8 +18,8 @@ import {
  * baseline comparator over the committed baselines (an added statement in `paid-commit`, two swapped statements, an extra UPDATE in the
  * [M-3] intent-attach path of `order-create`). Each failure must name its scenario.
  */
-const st = (sql: string, params: string[] = []) => ({ sql, prelude: false, params });
-const tx = (...statements: Array<ReturnType<typeof st>>): TracedTx => ({
+const st = (sql: string, params: string[] = []): TracedStatement => ({ sql, prelude: false, params });
+const tx = (...statements: TracedStatement[]): TracedTx => ({
   cls: 'COMMERCE',
   label: undefined,
   vendorCalls: [],
@@ -33,7 +38,7 @@ describe('[ADR-S-T8-14] lock rules over a trace', () => {
   });
   it('CONTROL (a) L1 after L2 and L2 after L6 are named with their statement numbers', () => {
     expect(structuralViolations([tx(L2, L1)])).toEqual([
-      'tx #0 (COMMERCE): lock order violated: L1 at statement #2 after L2 at statement #1 (order is L0 -> L1 -> L2 -> L3 -> L4 -> L5 -> L6)',
+      'tx #0 (COMMERCE): lock order violated: L1 at statement #2 after L2 at statement #1 (order is L0 -> L1 -> L2 -> L6, and L3 -> L4 -> L5 between L2 and L6 where they are taken before the L6 fence)',
     ]);
     expect(structuralViolations([tx(L1, L6, st(L2.sql, ['other']))])).toHaveLength(1);
   });
@@ -56,6 +61,60 @@ describe('[ADR-S-T8-14] lock rules over a trace', () => {
   });
 });
 
+const ALL = readdirSync(join(dirname(fileURLToPath(import.meta.url)), 'sql-trace'))
+  .filter((f) => f.endsWith('.json'))
+  .map((f) => f.slice(0, -'.json'.length));
+
+describe('[ADR-S-T8-14] L3-L5 after the L6 fence, growth entries', () => {
+  const L4 = st('select "id" from "apps"."application" where "id" = $1 for update', ['p']);
+  const L5 = st('select * from "commerce"."order_item" where "id" = $1 for update', ['i']);
+  it('the driver commits take L4 / L5 after the L6 fence: allowed; L2 or L1 after L6 is not; L4 after L5 is not', () => {
+    expect(structuralViolations([tx(L1, L2, L6, L4, L5)])).toEqual([]);
+    expect(structuralViolations([tx(L1, L2, L6, st(L1.sql, ['other']))])).toHaveLength(1);
+    expect(structuralViolations([tx(L1, L2, L5, L4)])[0]).toMatch(
+      /L4 at statement #4 after L5 at statement #3/,
+    );
+  });
+
+  const stmt = (sql: string): TracedTx['statements'][number] => st(sql);
+  const run = (n: number, ...sqls: string[]): TracedTx =>
+    tx(...Array.from({ length: n }, () => sqls.map(stmt)).flat());
+  const entry = (match: string) => ({ match, perItem: 1, why: 'control' });
+  const budget = (growth: ReturnType<typeof entry>[]) => ({ maxStatementsPerTx: 99, maxTxs: 9, growth });
+  const A = 'insert into commerce.order_item (id) values ($1)';
+  const B = 'insert into commerce.order_hold (id) values ($1)';
+  it('CONTROL: an un-named per-item statement fails, a named one passes, and swapping one growing statement for another fails', () => {
+    const at = (n: number, ...q: string[]) => ({ items: n, txs: [run(n, ...q)] });
+    expect(growthViolations(at(2, A), at(8, A), budget([entry('insert into commerce.order_item')]))).toEqual(
+      [],
+    );
+    const unnamed = growthViolations(
+      at(2, A, B),
+      at(8, A, B),
+      budget([entry('insert into commerce.order_item')]),
+    );
+    expect(unnamed).toHaveLength(1);
+    expect(unnamed[0]).toMatch(/N\+1: \+6 x insert into commerce\.order_hold/);
+    const swapped = growthViolations(at(2, B), at(8, B), budget([entry('insert into commerce.order_item')]));
+    expect(swapped).toHaveLength(1);
+    expect(swapped[0]).toMatch(/N\+1: \+6 x insert into commerce\.order_hold/);
+    const tooMany = growthViolations(
+      at(2, A, A),
+      at(8, A, A),
+      budget([entry('insert into commerce.order_item')]),
+    );
+    expect(tooMany[0]).toMatch(/"insert into commerce.order_item" grew by 12 for 6 added items, allowed 6/);
+  });
+  it('a growing parameter list or OR chain is one shape, not growth', () => {
+    expect(shapeOf('select 1 from t where id in ($1, $2, $3)')).toBe(
+      shapeOf('select 1 from t where id in ($1, $2)'),
+    );
+    expect(shapeOf('select 1 from t where (a = $1 and b = $2) or (a = $3 and b = $4)')).toBe(
+      shapeOf('select 1 from t where (a = $1 and b = $2) or (a = $3 and b = $4) or (a = $5 and b = $6)'),
+    );
+  });
+});
+
 describe('[ADR-S-T8-14] the committed baselines', () => {
   const load = (scenario: string) => {
     const b = readBaseline(scenario);
@@ -63,14 +122,18 @@ describe('[ADR-S-T8-14] the committed baselines', () => {
     return b;
   };
   const clone = (b: ReturnType<typeof load>) =>
-    JSON.parse(JSON.stringify(b)) as { scenario: string; txs: Array<{ cls: string; statements: string[] }> };
+    JSON.parse(JSON.stringify(b)) as {
+      scenario: string;
+      txs: Array<{ cls: string; statements: string[] }>;
+      otherMoneyTxs: Array<{ cls: string; statements: string[] }>;
+    };
 
   it('compare clean against themselves', () => {
-    for (const s of ['paid-commit', 'order-create']) expect(baselineViolations(load(s), load(s))).toEqual([]);
+    for (const s of ALL) expect(baselineViolations(load(s), load(s))).toEqual([]);
   });
 
   it('are themselves lock-order clean', () => {
-    for (const s of ['paid-commit', 'order-create']) {
+    for (const s of ALL) {
       const traced: TracedTx[] = load(s).txs.map((t) => ({
         cls: 'COMMERCE',
         label: undefined,
@@ -95,7 +158,7 @@ describe('[ADR-S-T8-14] the committed baselines', () => {
     const found = baselineViolations(load('paid-commit'), mutated);
     expect(found).toHaveLength(1);
     expect(found[0]).toMatch(
-      /^scenario paid-commit: a COMMERCE transaction differs from its baseline at statement #12/,
+      /^scenario paid-commit \(COMMERCE\): a COMMERCE transaction differs from its baseline at statement #12/,
     );
   });
 
@@ -105,7 +168,7 @@ describe('[ADR-S-T8-14] the committed baselines', () => {
     [list[16], list[17]] = [list[17] as string, list[16] as string];
     const found = baselineViolations(load('paid-commit'), mutated);
     expect(found).toHaveLength(1);
-    expect(found[0]).toMatch(/^scenario paid-commit: .* at statement #16/);
+    expect(found[0]).toMatch(/^scenario paid-commit \(COMMERCE\): .* at statement #16/);
   });
 
   it('CONTROL: an extra UPDATE in the [M-3] intent-attach path is named', () => {
@@ -117,15 +180,15 @@ describe('[ADR-S-T8-14] the committed baselines', () => {
     attach?.statements.push('2 | update "commerce"."order" set "net_eur_cents" = $1 where "id" = $2');
     const found = baselineViolations(load('order-create'), mutated);
     expect(found).toHaveLength(1);
-    expect(found[0]).toMatch(/^scenario order-create: .*differs from its baseline/);
+    expect(found[0]).toMatch(/^scenario order-create \(COMMERCE\): .*differs from its baseline/);
   });
 
   it('a missing or extra whole transaction is named too', () => {
     const mutated = clone(load('order-create'));
     mutated.txs.pop();
     expect(baselineViolations(load('order-create'), mutated)[0]).toMatch(
-      /^scenario order-create: a baseline transaction is gone/,
+      /^scenario order-create \(COMMERCE\): a baseline transaction is gone/,
     );
-    expect(toBaseline('x', [])).toEqual({ scenario: 'x', txs: [] });
+    expect(toBaseline('x', [])).toEqual({ scenario: 'x', txs: [], otherMoneyTxs: [] });
   });
 });

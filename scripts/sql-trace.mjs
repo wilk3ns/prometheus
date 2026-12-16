@@ -4,7 +4,11 @@
 import { spawnSync } from 'node:child_process';
 import { REPO_ROOT } from './env.mjs';
 
-const GUARD = ['apps/core/test/commerce-tx-guard.it.ts'];
+const GUARD = [
+  'apps/core/test/commerce-tx-guard.it.ts',
+  'apps/core/test/commerce-tx-guard-vat.it.ts',
+  'apps/core/test/commerce-tx-guard-campaign.it.ts',
+];
 const UNIT = ['apps/core/test/commerce-tx-guard.test.ts'];
 
 function vitest(project, files, env = {}) {

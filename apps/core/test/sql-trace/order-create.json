@@ -46,5 +46,6 @@
         "2 | update \"commerce\".\"order\" set \"provider_payment_intent_id\" = $1 where \"id\" = $2"
       ]
     }
-  ]
+  ],
+  "otherMoneyTxs": []
 }

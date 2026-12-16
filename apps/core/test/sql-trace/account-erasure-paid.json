@@ -1,0 +1,27 @@
+{
+  "scenario": "account-erasure-paid",
+  "txs": [
+    {
+      "cls": "COMMERCE",
+      "statements": [
+        "<PRELUDE COMMERCE>",
+        "1 | select \"id\" from \"identity\".\"applicant\" where \"id\" = $1 for update",
+        "1 | select \"id\" from \"commerce\".\"order\" where \"applicant_id\" = $1 order by \"id\" for update",
+        "1 | SELECT deletion_requested_at IS NOT NULL AS requested FROM identity.applicant WHERE id = $1::uuid",
+        "7 | SELECT EXISTS (SELECT 1 FROM commerce.\"order\" WHERE applicant_id = $1::uuid AND status IN ('PENDING_PAYMENT', 'PENDING_PARENT')) AS open_order, EXISTS (SELECT 1 FROM commerce.settlement_obligation so JOIN commerce.\"order\" o ON o.id = so.order_id WHERE o.applicant_id = $2::uuid AND so.status IN ('AWAITING_APPROVAL', 'PENDING', 'VENDOR_PENDING') AND NOT (so.kind = 'DISPUTE' AND NOT (coalesce(so.dispute_status, 'needs_response') IN ('won', 'lost', 'warning_closed')) AND NOT (so.created_at > now() - $3 * interval '1 day'))) AS open_ob, EXISTS (SELECT 1 FROM commerce.settlement_obligation so JOIN commerce.\"order\" o ON o.id = so.order_id WHERE o.applicant_id = $4::uuid AND so.status = 'MANUAL_PAYOUT_REQUIRED') AS manual, EXISTS (SELECT 1 FROM commerce.settlement_obligation so JOIN commerce.\"order\" o ON o.id = so.order_id WHERE o.applicant_id = $5::uuid AND so.status = 'AWAITING_APPROVAL') AS awaiting, EXISTS (SELECT 1 FROM commerce.settlement_obligation so JOIN commerce.\"order\" o ON o.id = so.order_id WHERE o.applicant_id = $6::uuid AND so.kind = 'DISPUTE' AND NOT (coalesce(so.dispute_status, 'needs_response') IN ('won', 'lost', 'warning_closed')) AND so.created_at > now() - $7 * interval '1 day') AS dispute",
+        "6 | select \"id\", \"status\" from \"commerce\".\"credit_head\" where \"applicant_id\" = $1 and \"status\" in ($2, $3, $4, $5, $6) order by \"id\"",
+        "1 | delete from \"commerce\".\"quote\" where \"applicant_id\" = $1",
+        "1 | SELECT compliance.redact_for_account_delete($1::uuid)",
+        "5 | update \"commerce\".\"order\" set \"applicant_id\" = $1, \"guardian_name\" = $2, \"guardian_email\" = $3, \"payer_email\" = $4 where \"applicant_id\" = $5",
+        "1 | WITH purged AS ( UPDATE msg.outbox SET status = 'FAILED', recipient_override_ciphertext = NULL, next_attempt_at = NULL, last_error_code = 'SOURCE_ERASED' WHERE applicant_id = $1::uuid AND status IN ('QUEUED','SENDING','BOUNCED_SOFT') RETURNING id, delivery_group_key) SELECT p.id, g.group_key, g.kind FROM purged p LEFT JOIN msg.delivery_group g ON g.group_key = p.delivery_group_key",
+        "1 | UPDATE msg.outbox SET recipient_override_ciphertext = NULL WHERE applicant_id = $1::uuid AND recipient_override_ciphertext IS NOT NULL",
+        "1 | SELECT o.recipient_role, o.template_key, o.order_id, o.delivery_group_key, g.kind, g.status AS group_status FROM msg.outbox o LEFT JOIN msg.delivery_group g ON g.group_key = o.delivery_group_key WHERE o.id = $1::uuid",
+        "1 | SELECT count(*) FILTER (WHERE status NOT IN ('BOUNCED_HARD','SUPPRESSED','FAILED') AND last_error_code IS DISTINCT FROM 'RECIPIENT_REJECTED')::text AS n, count(*)::text AS total FROM msg.outbox WHERE delivery_group_key = $1",
+        "2 | UPDATE msg.delivery_group SET status = 'DELIVERY_BOUNCED_PORTAL_FALLBACK', all_bounced_at = $1 WHERE group_key = $2 AND status = 'PENDING' AND kind <> 'NON_CRITICAL' RETURNING 1",
+        "1 | DELETE FROM identity.email_otp_challenge WHERE email_canonical_hmac = (SELECT email_canonical_hmac FROM identity.applicant WHERE id = $1::uuid)",
+        "1 | SELECT identity.delete_account_cascade($1::uuid) AS deleted"
+      ]
+    }
+  ],
+  "otherMoneyTxs": []
+}

@@ -3,46 +3,32 @@ import { sql } from 'kysely';
 import { assertNoL0, runTx, VendorCallUnderL0Error } from '@prometheus/db';
 import type { PaymentPort } from '@prometheus/infra-ports';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { traceScenario, type TracedTx } from '../../../packages/db/test/tx-trace.js';
+import { traceScenario } from '../../../packages/db/test/tx-trace.js';
 import { guardPaymentsAgainstL0 } from '../src/modules/commerce/infra/l0-guard.js';
 import { lockApplicant, lockOrder } from '../src/modules/commerce/infra/locks.js';
-import { openHarness, type Harness } from './support/core-it.js';
-import { commerceIt, seedCatalog, type Catalog } from './support/commerce-it.js';
+import { call, openHarness, type Harness, type Session } from './support/core-it.js';
+import { attestations, seedCatalog, type Catalog } from './support/commerce-it.js';
+import { growthViolations, structuralViolations } from './support/commerce-tx-guard.js';
 import {
-  baselineViolations,
-  budgetViolations,
-  commerceTxs,
-  growthViolations,
-  readBaseline,
-  structuralViolations,
-  toBaseline,
-  updatingBaselines,
-  writeBaseline,
-  type ScenarioBudget,
-} from './support/commerce-tx-guard.js';
+  defineGuardScenarios,
+  guardKit,
+  LARGE,
+  ORDER_CREATE_GROWTH,
+  PAID_COMMIT_GROWTH,
+  SMALL,
+  type GuardScenario,
+} from './support/commerce-tx-guard-suite.js';
 
 /**
- * [ADR-S-T8-14] The structural guard over `commerceTx`: lock order, no vendor call under L0, a statement budget with no N+1 (2 items
- * against 8), and the hand-reviewed baselines in `test/sql-trace/`. Regenerate the baselines with `UPDATE_TRACE_BASELINES=1` (see
- * `scripts/sql-trace.mjs update`) and review the diff by hand. The mutation controls of the baseline comparator live in
- * `commerce-tx-guard.test.ts`; the controls that need a real transaction (lock order, N+1, vendor call) are here.
+ * [ADR-S-T8-14] The structural guard over `commerceTx` for the self-checkout, parent-pay, close / cancel-intent, late-payment and erasure
+ * money paths (default config). Lock order, no vendor call under L0, a statement budget with every per-item statement NAMED (2 against 8
+ * items), and the hand-reviewed baselines in `test/sql-trace/`. Regenerate them with `node scripts/sql-trace.mjs update` and review the diff
+ * by hand. The refund / swap / dispute flows are in `commerce-tx-guard-vat.it.ts`, the campaign seat flows in
+ * `commerce-tx-guard-campaign.it.ts`; the controls of the baseline comparator are in `commerce-tx-guard.test.ts`; the controls that need a real
+ * transaction (lock order, N+1, vendor call) are at the end of this file.
  */
-const SMALL = 2;
-const LARGE = 8;
 
-/**
- * Declared per scenario. The two scenarios write one row per cart item today, so the declared growth is exactly those statements
- * (3 per item each): order-create = the budget read (`academic_profile`, a hoistable N+1 read), the `order_item` insert and the
- * `order_hold` insert; paid-commit = the shortlist reset, the `order_item` back-fill and the `application` insert. A fourth per-item
- * statement fails the guard. `maxStatementsPerTx` is the measured 8-item maximum plus headroom.
- */
-const BUDGETS = {
-  'order-create': { maxStatementsPerTx: 80, maxTxs: 2, growthPerItem: 3 },
-  'paid-commit': { maxStatementsPerTx: 120, maxTxs: 8, growthPerItem: 3 },
-} as const satisfies Record<string, ScenarioBudget>;
-type Scenario = keyof typeof BUDGETS;
-
-describe('[ADR-S-T8-14][ADR-S-T4 L0->L1->L2->L6][ADR-S-T7-23b] commerceTx structural guard', () => {
+describe('[ADR-S-T8-14][ADR-S-T4 L0->L1->L2->L6][ADR-S-T7-23b] commerceTx structural guard (default config)', () => {
   let h: Harness;
   let cat: Catalog;
   beforeAll(async () => {
@@ -52,50 +38,192 @@ describe('[ADR-S-T8-14][ADR-S-T4 L0->L1->L2->L6][ADR-S-T7-23b] commerceTx struct
   afterAll(async () => {
     await h?.close();
   });
-  const c = commerceIt(() => h);
-  const items = (n: number) => [cat.t2, cat.t3, cat.t3b, ...cat.more, cat.t1].slice(0, n);
+  const { c, items, buyer } = guardKit(
+    () => h,
+    () => cat,
+  );
 
-  /** One scenario run with `n` items: its COMMERCE transactions (the setup around it is not traced). */
-  async function run(scenario: Scenario, n: number): Promise<TracedTx[]> {
-    const s = await c.buyer(`tg-${scenario}-${String(n)}-${randomUUID().slice(0, 6)}`);
-    if (scenario === 'order-create') {
-      const q = await c.quoteOk(s, items(n));
-      const { value, txs } = await traceScenario(() => c.order(s, q['quote_id']));
-      expect(value.status, JSON.stringify(value.body)).toBe(201);
-      return commerceTxs(txs);
-    }
-    const placed = await c.placeOrder(s, items(n));
-    const { txs } = await traceScenario(() => c.pay(placed.intentId));
-    expect(await c.orderRow(placed.orderId)).toMatchObject({ status: 'PAID' });
-    return commerceTxs(txs);
-  }
+  const parentLink = async (s: Session, n: number) => {
+    const q = await c.quoteOk(s, items(n));
+    const r = await call(h, 'POST', '/api/v1/orders/parent-link', {
+      token: s.accessToken,
+      idem: true,
+      body: { quote_id: q['quote_id'] },
+    });
+    return { r, q, token: String(r.body['share_url']).split('#')[1] ?? '' };
+  };
 
-  for (const scenario of Object.keys(BUDGETS) as Scenario[]) {
-    it(`scenario ${scenario}: lock order, no vendor call under L0, budget, no N+1 (${String(SMALL)} vs ${String(LARGE)} items), baseline`, async () => {
-      const small = await run(scenario, SMALL);
-      const large = await run(scenario, LARGE);
-      const budget = BUDGETS[scenario];
-      expect(small.length, 'the scenario opened no commerce transaction: the probe is blind').toBeGreaterThan(
-        0,
-      );
-      expect(structuralViolations([...small, ...large])).toEqual([]);
-      expect(budgetViolations(small, budget)).toEqual([]);
-      expect(growthViolations({ items: SMALL, txs: small }, { items: LARGE, txs: large }, budget)).toEqual(
-        [],
-      );
-      const actual = toBaseline(scenario, small);
-      if (updatingBaselines()) {
-        writeBaseline(actual);
-        return;
-      }
-      const expected = readBaseline(scenario);
-      expect(
-        expected,
-        `no baseline test/sql-trace/${scenario}.json: run \`node scripts/sql-trace.mjs update\``,
-      ).toBeDefined();
-      if (expected !== undefined) expect(baselineViolations(expected, actual)).toEqual([]);
-    }, 300_000);
-  }
+  const scenarios: GuardScenario[] = [
+    {
+      name: 'order-create',
+      sized: true,
+      budget: { maxStatementsPerTx: 50, maxTxs: 2, growth: ORDER_CREATE_GROWTH },
+      run: async (n) => {
+        const s = await buyer('order-create');
+        const q = await c.quoteOk(s, items(n));
+        const { value, txs } = await traceScenario(() => c.order(s, q['quote_id']));
+        expect(value.status, JSON.stringify(value.body)).toBe(201);
+        return txs;
+      },
+    },
+    {
+      name: 'paid-commit',
+      sized: true,
+      budget: { maxStatementsPerTx: 65, maxTxs: 1, growth: PAID_COMMIT_GROWTH },
+      run: async (n) => {
+        const s = await buyer('paid-commit');
+        const placed = await c.placeOrder(s, items(n));
+        const { txs } = await traceScenario(() => c.pay(placed.intentId));
+        expect(await c.orderRow(placed.orderId)).toMatchObject({ status: 'PAID' });
+        return txs;
+      },
+    },
+    {
+      name: 'parent-link-create',
+      sized: true,
+      budget: { maxStatementsPerTx: 50, maxTxs: 1, growth: ORDER_CREATE_GROWTH },
+      run: async (n) => {
+        const s = await buyer('parent-link');
+        const q = await c.quoteOk(s, items(n));
+        const { value, txs } = await traceScenario(() =>
+          call(h, 'POST', '/api/v1/orders/parent-link', {
+            token: s.accessToken,
+            idem: true,
+            body: { quote_id: q['quote_id'] },
+          }),
+        );
+        expect(value.status, JSON.stringify(value.body)).toBe(201);
+        return txs;
+      },
+    },
+    {
+      name: 'parent-checkout',
+      sized: true,
+      budget: { maxStatementsPerTx: 20, maxTxs: 2, growth: [] },
+      run: async (n) => {
+        const s = await buyer('parent-checkout');
+        const link = await parentLink(s, n);
+        expect(link.r.status, JSON.stringify(link.r.body)).toBe(201);
+        const { value, txs } = await traceScenario(() =>
+          call(h, 'POST', '/api/v1/pay/checkout', {
+            body: {
+              token: link.token,
+              locale: 'en',
+              priced_sha256: link.q['priced_sha256'],
+              attestations: attestations('en'),
+              idempotency_key: randomUUID(),
+            },
+            headers: { 'x-test-ip-country': 'AZ' },
+          }),
+        );
+        expect(value.status, JSON.stringify(value.body)).toBe(200);
+        return txs;
+      },
+    },
+    {
+      name: 'unpaid-close',
+      sized: true,
+      budget: { maxStatementsPerTx: 15, maxTxs: 2, growth: [] },
+      run: async (n) => {
+        const s = await buyer('unpaid-close');
+        const { orderId } = await c.placeOrder(s, items(n));
+        const { txs } = await traceScenario(async () => {
+          const closeId = await h.runtime.commerce.orders.requestClose(orderId, 'OPS');
+          if (closeId !== undefined) await h.runtime.commerce.driver.kick(closeId);
+          await c.settle();
+        });
+        expect((await c.orderRow(orderId)).status).toBe('CANCELLED');
+        return txs;
+      },
+    },
+    {
+      name: 'cancel-intent',
+      sized: false,
+      budget: { maxStatementsPerTx: 5, maxTxs: 3, growth: [] },
+      run: async () => {
+        const s = await buyer('cancel-intent');
+        const { orderId } = await c.placeOrder(s, items(2));
+        const closeId = await h.runtime.commerce.orders.requestClose(orderId, 'OPS');
+        if (closeId !== undefined) await h.runtime.commerce.driver.kick(closeId);
+        await c.settle();
+        const found = await h.runtime.commerce.orders.findOrder(orderId);
+        if (found === undefined) throw new Error('order vanished');
+        // a closed order whose view claims no attached intent: minting for it can never attach (the orphan path of CANCEL_INTENT)
+        const view = { ...found, providerPaymentIntentId: null };
+        const { txs } = await traceScenario(async () => {
+          await expect(h.runtime.commerce.intents.mint(view)).rejects.toMatchObject({
+            code: 'STATE_CONFLICT',
+          });
+          const [ob] = await h.runtime.db
+            .selectFrom('commerce.settlement_obligation')
+            .select('id')
+            .where('order_id', '=', orderId)
+            .where('kind', '=', 'CANCEL_INTENT')
+            .execute();
+          await c.makeDue(ob?.id);
+          await c.settle();
+        });
+        return txs;
+      },
+    },
+    {
+      name: 'late-payment-refund',
+      sized: true,
+      budget: { maxStatementsPerTx: 35, maxTxs: 2, growth: [] },
+      run: async (n) => {
+        const s = await buyer('late-refund');
+        await c.earn(s.applicantId, 'SWAP_CREDIT', 1_500);
+        const { orderId, intentId } = await c.placeOrder(s, items(n));
+        await sql`SELECT commerce.credit_release_for_order(${orderId}::uuid)`.execute(h.runtime.db);
+        await h.runtime.db
+          .updateTable('commerce.order')
+          .set({ status: 'CANCELLED', close_reason: 'OPS' })
+          .where('id', '=', orderId)
+          .execute();
+        // the released credit is gone before the late payment lands: the order cannot be honoured, it is refunded in full
+        const [head] = await c.heads(s.applicantId);
+        await sql`SELECT commerce.credit_transition(${head?.id ?? ''}::uuid, ${randomUUID()}::uuid, 'EXPIRED', 'EXPIRY')`.execute(
+          h.runtime.db,
+        );
+        const { txs } = await traceScenario(async () => {
+          await c.pay(intentId);
+          await c.approveRefunds();
+        });
+        expect((await c.orderRow(orderId)).status).toBe('FAILED');
+        return txs;
+      },
+    },
+    {
+      name: 'account-erasure-paid',
+      sized: true,
+      budget: { maxStatementsPerTx: 20, maxTxs: 1, growth: [] },
+      run: async (n) => {
+        const s = await buyer('erase-paid');
+        const placed = await c.placeOrder(s, items(n));
+        expect(await c.payStatus(placed.intentId)).toBe('PAID');
+        const { value, txs } = await traceScenario(() =>
+          call(h, 'DELETE', '/api/v1/account', { token: s.accessToken, body: { confirm: true } }),
+        );
+        expect(value.status, JSON.stringify(value.body)).toBe(204);
+        return txs;
+      },
+    },
+    {
+      name: 'account-erasure-open-order',
+      sized: true,
+      budget: { maxStatementsPerTx: 15, maxTxs: 3, growth: [] },
+      run: async (n) => {
+        const s = await buyer('erase-open');
+        await c.placeOrder(s, items(n));
+        const { value, txs } = await traceScenario(() =>
+          call(h, 'DELETE', '/api/v1/account', { token: s.accessToken, body: { confirm: true } }),
+        );
+        expect(value.status, JSON.stringify(value.body)).toBe(204);
+        return txs;
+      },
+    },
+  ];
+  defineGuardScenarios(scenarios);
 
   it('CONTROL (a) locks taken in the wrong order (L2 before L1) fail with the order named', async () => {
     const { txs } = await traceScenario(() =>
@@ -107,7 +235,6 @@ describe('[ADR-S-T8-14][ADR-S-T4 L0->L1->L2->L6][ADR-S-T7-23b] commerceTx struct
     const found = structuralViolations(txs);
     expect(found).toHaveLength(1);
     expect(found[0]).toMatch(/lock order violated: L1 at statement #2 after L2 at statement #1/);
-    // the right order is clean
     const ok = await traceScenario(() =>
       runTx(h.runtime.db, 'COMMERCE', async (trx) => {
         await lockApplicant(trx, randomUUID());
@@ -117,25 +244,47 @@ describe('[ADR-S-T8-14][ADR-S-T4 L0->L1->L2->L6][ADR-S-T7-23b] commerceTx struct
     expect(structuralViolations(ok.txs)).toEqual([]);
   });
 
-  it('CONTROL (b) an N+1 loop makes the statement count grow with the items and fails with the counts named', async () => {
-    const loop = async (n: number) =>
+  it('CONTROL (b) an N+1 loop, and swapping one growing statement for another, fail with the statement named', async () => {
+    const loop = async (n: number, table = 'order') =>
       (
         await traceScenario(() =>
           runTx(h.runtime.db, 'COMMERCE', async (trx) => {
             for (let i = 0; i < n; i += 1)
-              await sql`SELECT 1 FROM commerce."order" WHERE id = ${randomUUID()}::uuid`.execute(trx);
+              await sql`SELECT 1 FROM ${sql.table(`commerce.${table}`)} WHERE id = ${randomUUID()}::uuid`.execute(
+                trx,
+              );
           }),
         )
       ).txs;
+    const none = { maxStatementsPerTx: 100, maxTxs: 1, growth: [] };
     const found = growthViolations(
       { items: SMALL, txs: await loop(SMALL) },
       { items: LARGE, txs: await loop(LARGE) },
-      { maxStatementsPerTx: 100, maxTxs: 1, growthPerItem: 0 },
+      none,
     );
     expect(found).toHaveLength(1);
     expect(found[0]).toMatch(
-      /^N\+1: 3 statements at 2 items, 9 at 8 \(\+6, allowed \+0\)\n {4}\+6 x SELECT 1 FROM commerce\."order"/,
+      /^N\+1: \+6 x select 1 from commerce\."?order"? where id = \$n::uuid\n {4}the statement count grows with the items/,
     );
+    // the declared growth is "select ... from commerce.order"; the loop moves to another table: the swap is refused
+    const declared = {
+      ...none,
+      growth: [{ match: 'select 1 from commerce.order where id', perItem: 1, why: 'control' }],
+    };
+    expect(
+      growthViolations(
+        { items: SMALL, txs: await loop(SMALL) },
+        { items: LARGE, txs: await loop(LARGE) },
+        declared,
+      ),
+    ).toEqual([]);
+    const swapped = growthViolations(
+      { items: SMALL, txs: await loop(SMALL, 'order_item') },
+      { items: LARGE, txs: await loop(LARGE, 'order_item') },
+      declared,
+    );
+    expect(swapped).toHaveLength(1);
+    expect(swapped[0]).toMatch(/N\+1: \+6 x select 1 from commerce\.order_item/);
   });
 
   it('CONTROL (c) a vendor port called while L0 is held fails, even when the caller swallows the error', async () => {
@@ -157,7 +306,6 @@ describe('[ADR-S-T8-14][ADR-S-T4 L0->L1->L2->L6][ADR-S-T7-23b] commerceTx struct
     expect(structuralViolations(txs)).toEqual([
       'tx #0 (COMMERCE): vendor call while L0 is held: payments.createPaymentIntent',
     ]);
-    // outside any transaction the same call passes the hook
     expect(() => assertNoL0('outside')).not.toThrow();
   });
 });
