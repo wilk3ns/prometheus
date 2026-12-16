@@ -13,5 +13,10 @@
     "cmd": "dist/main.js",
     "source": "apps/migrate/src/main.ts",
     "from": "^apps/migrate/src/"
+  },
+  "edge": {
+    "cmd": "dist/main.js",
+    "source": "apps/edge/src/main.ts",
+    "from": "^apps/edge/src/"
   }
 }

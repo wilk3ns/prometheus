@@ -79,3 +79,47 @@ COPY --chown=0:0 db/migrations/ /app/db/migrations/
 ENV NODE_ENV=production
 USER 10014:10014
 CMD ["node", "dist/main.js"]
+
+# ---- edge (ADR-S-T8-03, -04, -07): Caddy plus the three built web origins. Caddy is the pinned `caddy` image's own binary (a static Go program); the entry that renders its configuration at start is Node, so the
+# base stays the pinned node-alpine. The web builds are the P3 builds unedited: `web-public` prerenders with the placeholder origin `https://site.invalid` and every build is `prod` (no VITE_VENDOR_ADAPTERS, no
+# PUBLIC_PAYMENT_UI); nothing deployment-specific is baked in. The entry (`apps/edge`) copies the public build to a tmpfs, substitutes the origins, renders `/runtime-config.js` and runs the CSP hash pass.
+FROM caddy@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0 AS caddy-bin
+
+FROM node:24-alpine@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5 AS build-edge
+ENV CI=true
+RUN corepack enable && corepack prepare pnpm@12.21.0 --activate
+WORKDIR /repo
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json tsconfig.web.json ./
+COPY apps/ apps/
+COPY packages/ packages/
+COPY tests/ tests/
+COPY deploy/edge/ deploy/edge/
+COPY scripts/copy-assets.mjs scripts/copy-assets.mjs
+COPY scripts/vite/ scripts/vite/
+RUN pnpm install --frozen-lockfile --filter "@prometheus/edge..." --filter "@prometheus/web-public..." --filter "@prometheus/web-app..." --filter "@prometheus/web-ops..."
+RUN pnpm --filter "@prometheus/edge^..." --filter "@prometheus/web-public^..." --filter "@prometheus/web-app^..." --filter "@prometheus/web-ops^..." build
+RUN pnpm --filter "@prometheus/web-public" build && pnpm --filter "@prometheus/web-app" build && pnpm --filter "@prometheus/web-ops" build && pnpm --filter "@prometheus/edge" build
+RUN pnpm --filter "@prometheus/edge" deploy --prod /out
+RUN rm -rf /out/node_modules/@prometheus/config/dist/dev-core.* \
+ && find /out /repo/apps/web-public/dist/client /repo/apps/web-app/dist /repo/apps/web-ops/dist -name '*.map' -delete \
+ && find /out/node_modules/.pnpm -path '*/node_modules/@prometheus/*' -name '*.js' -exec sed -i '/^\/\/# sourceMappingURL=/d' {} +
+
+FROM node:24-alpine@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5 AS edge
+LABEL org.opencontainers.image.base.digest="sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5" \
+      org.opencontainers.image.source="prometheus/deploy/images/Dockerfile" \
+      com.prometheus.edge.caddy.digest="sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0"
+WORKDIR /app
+# root owns all of it and nobody can write it: the service user owns nothing; every writable path (/run/edge, /data, /config, /tmp) is a tmpfs or volume the compose file mounts
+COPY --from=caddy-bin --chown=0:0 /usr/bin/caddy /usr/bin/caddy
+COPY --from=build-edge --chown=0:0 /out/ /app/
+# the CSP pins and the inline-block gate of the web-public build: the SAME file the build ran, so the entry's hash pass and the build cannot disagree
+COPY --from=build-edge --chown=0:0 /repo/apps/web-public/csp/inline-hashes.mjs /repo/apps/web-public/csp/inline-hashes.json /app/csp/
+COPY --from=build-edge --chown=0:0 /repo/apps/web-public/dist/client/ /srv/dist/public/
+COPY --from=build-edge --chown=0:0 /repo/apps/web-app/dist/ /srv/dist/app/
+COPY --from=build-edge --chown=0:0 /repo/apps/web-ops/dist/ /srv/dist/ops/
+ENV NODE_ENV=production XDG_DATA_HOME=/data XDG_CONFIG_HOME=/config
+USER 10013:10013
+EXPOSE 8443 8080
+HEALTHCHECK --interval=10s --timeout=3s --start-period=20s --retries=3 \
+  CMD ["node", "-e", "fetch('http://127.0.0.1:2020/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+CMD ["node", "dist/main.js"]

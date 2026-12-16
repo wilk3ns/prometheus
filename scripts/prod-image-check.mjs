@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 /**
- * `pnpm prod-image-check <image> [--role core|ops-api|migrate|edge|curator|clamd-guard] [--expect-violations <n>] [--codes <A,B,...>]`
+ * `pnpm prod-image-check <image> [--role core|ops-api|migrate|edge|curator|clamd-guard] [--expect-violations <n>] [--codes <A,B,...>] [--expect-path <substring,...>]`
  * (ADR-S-T8-03). For the image: `docker inspect` for its config, `docker create` + `docker export` for its files, then the rules of `prod-image-rules.mjs`.
  * Exit 0: no violation. Exit 1: violations (each printed as one JSON line with its code). Exit 3: the check itself failed (docker error, unreadable tar).
- * `--expect-violations <n>` / `--codes A,B` / `--all-codes` invert the check for the FAILING CONTROL: exit 0 only if at least n violations were found / EVERY listed code was reported.
+ * `--expect-violations <n>` / `--codes A,B` / `--all-codes` / `--expect-path a,b` invert the check for the FAILING CONTROL: exit 0 only if at least n violations were found / EVERY listed code was reported / EVERY listed substring is in the path of some violation.
  * The container is named `prometheus-probe-imgcheck-<pid>` and removed by that exact name; nothing else on the host is touched.
  */
 import { spawn, spawnSync } from 'node:child_process';
@@ -20,30 +20,32 @@ const docker = (args, options = {}) =>
   spawnSync('docker', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, ...options });
 
 function parseArgs(argv) {
-  const out = { image: undefined, role: 'core', expect: undefined, codes: undefined };
+  const out = { image: undefined, role: 'core', expect: undefined, codes: undefined, paths: undefined };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--role') out.role = argv[++i];
     else if (a === '--expect-violations') out.expect = Number(argv[++i]);
     else if (a === '--all-codes') out.codes = [...CODES];
+    else if (a === '--expect-path') out.paths = String(argv[++i]).split(',').filter(Boolean);
     else if (a === '--codes') out.codes = String(argv[++i]).split(',').filter(Boolean);
     else if (out.image === undefined && !a.startsWith('--')) out.image = a;
     else throw new Error(`unknown argument ${a}`);
   }
   if (out.image === undefined)
     throw new Error(
-      'usage: prod-image-check <image> [--role <role>] [--expect-violations <n>] [--codes A,B]',
+      'usage: prod-image-check <image> [--role <role>] [--expect-violations <n>] [--codes A,B] [--expect-path a,b]',
     );
   return out;
 }
 
 export async function scanImage({ image, role }) {
-  const pinnedBase = JSON.parse(readFileSync(join(ROOT, 'deploy/images/base-digests.json'), 'utf8'))[
-    'node-alpine'
-  ];
+  const pins = JSON.parse(readFileSync(join(ROOT, 'deploy/images/base-digests.json'), 'utf8'));
+  const pinnedBase = pins['node-alpine'];
   const inspected = docker(['inspect', '--format', '{{json .Config}}', image]);
   if (inspected.status !== 0) throw new Error(`docker inspect ${image}: ${inspected.stderr.trim()}`);
-  const violations = [...checkConfig({ config: JSON.parse(inspected.stdout), pinnedBase })];
+  const violations = [
+    ...checkConfig({ config: JSON.parse(inspected.stdout), pinnedBase, role, pinnedCaddy: pins['caddy'] }),
+  ];
   const name = `prometheus-probe-imgcheck-${process.pid}`;
   const created = docker(['create', '--name', name, image]);
   if (created.status !== 0) throw new Error(`docker create ${image}: ${created.stderr.trim()}`);
@@ -87,12 +89,15 @@ async function main() {
       codes: [...found].sort(),
     }),
   );
-  if (args.expect !== undefined || args.codes !== undefined) {
+  if (args.expect !== undefined || args.codes !== undefined || args.paths !== undefined) {
     const missing = (args.codes ?? []).filter((c) => !found.has(c));
+    const missingPaths = (args.paths ?? []).filter(
+      (needle) => !violations.some((v) => v.path.includes(needle)),
+    );
     const enough = args.expect === undefined || violations.length >= args.expect;
-    if (missing.length > 0 || !enough) {
+    if (missing.length > 0 || missingPaths.length > 0 || !enough) {
       console.error(
-        `FAILING CONTROL DID NOT FAIL: missing codes [${missing.join(',')}], violations ${violations.length} (expected >= ${args.expect ?? 0})`,
+        `FAILING CONTROL DID NOT FAIL: missing codes [${missing.join(',')}], missing paths [${missingPaths.join(',')}], violations ${violations.length} (expected >= ${args.expect ?? 0})`,
       );
       process.exit(1);
     }

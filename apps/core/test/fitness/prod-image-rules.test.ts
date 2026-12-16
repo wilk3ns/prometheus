@@ -156,3 +156,37 @@ describe('[ADR-S-T8-03] tar reader', () => {
     ]);
   });
 });
+
+describe('[ADR-S-T8-03, T8 P5b-3] the edge image', () => {
+  const CADDY = 'sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0';
+  const edgeConfig = {
+    ...goodConfig,
+    User: '10013:10013',
+    Labels: { ...goodConfig.Labels, 'com.prometheus.edge.caddy.digest': CADDY },
+  };
+  const codes = (config: object, role = 'edge') =>
+    checkConfig({ config, pinnedBase: PINNED, role, pinnedCaddy: CADDY }).map((v) => `${v.code} ${v.path}`);
+
+  it('the edge role pins the Caddy digest too: a missing or different label is refused, other roles do not need it', () => {
+    expect(codes(edgeConfig)).toEqual([]);
+    expect(codes(goodConfig)).toEqual(['IMAGE_UNPINNED Config.Labels.com.prometheus.edge.caddy.digest']);
+    expect(
+      codes({
+        ...edgeConfig,
+        Labels: { ...edgeConfig.Labels, 'com.prometheus.edge.caddy.digest': 'sha256:0' },
+      }),
+    ).toHaveLength(1);
+    expect(codes(goodConfig, 'core')).toEqual([]);
+  });
+
+  it('the built web origins under srv/dist are first-party: dev routes and test hooks in them are refused, a clean bundle is not, and a vendor library name is not a hook', () => {
+    expect(content('srv/dist/public/a.js', "fetch('/api/v1/dev/reset')")).toEqual(['IMAGE_DEV_ROUTE']);
+    expect(content('srv/dist/app/assets/a.js', "h('x-test-user')")).toEqual(['IMAGE_TEST_HOOK']);
+    expect(content('srv/dist/ops/index.html', "<script>fetch('/api/v1/dev/x')</script>")).toEqual([
+      'IMAGE_DEV_ROUTE',
+    ]);
+    expect(content('srv/dist/app/assets/a.js', "export const ok = 'x';")).toEqual([]);
+    expect(needsContent('srv/dist/app/assets/a.js')).toBe(true);
+    expect(needsContent('srv/other/a.js')).toBe(false);
+  });
+});

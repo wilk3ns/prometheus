@@ -20,12 +20,28 @@
 # the migrate one-shot: its own app and the frozen migrations (the only image with SQL)
 !/apps/migrate
 !/db/migrations
+# the edge image: its entry, the renderer, and the three web builds with everything they build from (ADR-S-T8-03, -04)
+!/tsconfig.web.json
+!/scripts/vite
+!/apps/edge
+!/deploy/edge
+!/apps/web-public
+!/apps/web-app
+!/apps/web-ops
+!/packages/runtime-config
+!/packages/api-client
+!/packages/telemetry-core
+!/packages/ui-tokens
+!/packages/feedback-whisper
 # never in any image: secrets, tests, fixtures, build output, maps, local state
 **/.env*
 **/.secrets
 **/node_modules
 **/dist
 **/dist-prod
+**/dist-probe
+**/.astro
+**/.turbo
 **/test
 **/tests
 **/*.map

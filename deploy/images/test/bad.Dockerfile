@@ -13,6 +13,10 @@ RUN set -e; \
     echo "{}" > /app/dist-prod/bundle.js.map; \
     echo "const t = 'turnstile-fake';" > /app/dist-prod/test-hook.js; \
     echo "{}" > /app/cassettes/intake.cassette.json; \
-    echo "export const x = 1;" > /app/packages/runtime-config/dev/index.js
+    echo "export const x = 1;" > /app/packages/runtime-config/dev/index.js; \
+    mkdir -p /srv/dist/public /srv/dist/app/assets; \
+    echo "fetch('/api/v1/dev/reset');" > /srv/dist/public/leak.js; \
+    echo "const hook = 'x-test-user';" > /srv/dist/app/assets/leak.js
+# the edge role also scans the built web origins (/srv/dist): the two leaks above must be found there (`--expect-path srv/dist/public/leak.js,srv/dist/app/assets/leak.js`)
 # IMAGE_ROOT_USER: no USER instruction, the image runs as root
 CMD ["node", "-e", "process.exit(0)"]

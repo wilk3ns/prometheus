@@ -35,10 +35,17 @@ const ENV_POINTER = /(?:_FILE|_PATH|_DIR)$/;
 
 const norm = (path) => path.replace(/^\.?\//, '');
 
-/** Our code: files under /app outside node_modules, and the workspace packages (`@prometheus/*`) inside it. Third-party packages are checked by path rows only (they legitimately name things like `dev_dependencies`). */
+/**
+ * Our code: files under /app outside node_modules, and the workspace packages (`@prometheus/*`) inside it; and the three built web origins the edge image serves (`/srv/dist`, T8 P5b-3: the
+ * P3 builds are ours and are scanned like the services). Third-party packages are checked by path rows only (they legitimately name things like `dev_dependencies`).
+ */
 const isFirstParty = (path) =>
-  /^app\//.test(path) &&
-  (!/(?:^|\/)node_modules\//.test(path) || /(?:^|\/)node_modules\/@prometheus\//.test(path));
+  /^srv\/dist\//.test(path) ||
+  (/^app\//.test(path) &&
+    (!/(?:^|\/)node_modules\//.test(path) || /(?:^|\/)node_modules\/@prometheus\//.test(path)));
+
+/** The edge image carries a second pinned base: Caddy's binary is copied from this image digest (`deploy/images/base-digests.json` `caddy`). */
+export const CADDY_DIGEST_LABEL = 'com.prometheus.edge.caddy.digest';
 
 /** Path rows. `path` is the in-image path without a leading slash. */
 export function checkPath(path) {
@@ -99,8 +106,8 @@ export function checkContent({ role, path, sha256, content }) {
   return out;
 }
 
-/** Config rows from `docker inspect` (`Config` of the image) and the pinned base digest. */
-export function checkConfig({ config, pinnedBase }) {
+/** Config rows from `docker inspect` (`Config` of the image), the pinned base digest and, for the edge role, the pinned Caddy digest. */
+export function checkConfig({ config, pinnedBase, role, pinnedCaddy }) {
   const out = [];
   const user = (config.User ?? '').trim();
   const uid = user.split(':')[0];
@@ -117,6 +124,15 @@ export function checkConfig({ config, pinnedBase }) {
       path: 'Config.Labels',
       detail: `base digest label is ${base ?? 'missing'}, pinned is ${pinnedBase}`,
     });
+  if (role === 'edge') {
+    const caddy = config.Labels?.[CADDY_DIGEST_LABEL];
+    if (caddy !== pinnedCaddy)
+      out.push({
+        code: 'IMAGE_UNPINNED',
+        path: `Config.Labels.${CADDY_DIGEST_LABEL}`,
+        detail: `caddy digest label is ${caddy ?? 'missing'}, pinned is ${pinnedCaddy}`,
+      });
+  }
   for (const entry of config.Env ?? []) {
     const eq = entry.indexOf('=');
     const name = entry.slice(0, eq);
