@@ -1,6 +1,3 @@
-import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { ConfigError, loadOpsApiConfig, loadProdCoreConfig, type VendorMode } from '@prometheus/config';
 import type { Database } from '@prometheus/db';
@@ -13,9 +10,8 @@ import { CA, liveSelfHostedEnv, rehearsalSelfHostedEnv } from './support/prod-en
 /**
  * [P4/P5 ruling s1, s2, c1] the boot-time rules the production entries share: the two-way deployment marker (one check for core and ops-api), the OPS_ALERTS_DISABLED notice, and the Valkey
  * password joined in memory. The entries take `deploymentMarkerCheck(config.deployment.vendorMode)` from the configuration their own loader produced, so the table below runs each PROCESS'S
- * loader and feeds the check a marker: all four vendor-mode x marker states per process.
+ * loader and feeds the check a marker (the pure rule). That the runtimes CALL the check is `t8-p5b2-marker-boot.it.ts`, on a real database.
  */
-const SRC = join(dirname(fileURLToPath(import.meta.url)), '..', 'src');
 const NO_DB = {} as unknown as Database;
 
 const opsApiEnv = (over: Record<string, string | undefined>): Record<string, string | undefined> => ({
@@ -128,21 +124,4 @@ describe('[P4/P5 c1] the Valkey password is the valkey_password secret, joined t
     expect(String(error)).toContain('valkey_password');
     expect(String(error)).not.toContain('valkey:6379');
   });
-});
-
-describe('[P4/P5 s2][P4/P5 c1] both production entries use the shared rules (no private copy)', () => {
-  const entry = (file: string): string => readFileSync(join(SRC, file), 'utf8');
-
-  it.each(['server-prod.ts', 'ops-server-prod.ts'])(
-    '%s runs the shared marker check on its own vendor mode and joins the Valkey password in memory',
-    (file) => {
-      const source = entry(file);
-      expect(source).toMatch(
-        /bootChecks: deploymentMarkerCheck\((config\.deployment|deployment)\.vendorMode\)/,
-      );
-      expect(source).toContain('withValkeyPassword(');
-      expect(source).not.toContain('assertNoRehearsalData');
-      expect(source).not.toContain('KyselyDeploymentMarker');
-    },
-  );
 });
