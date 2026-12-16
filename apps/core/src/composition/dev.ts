@@ -115,6 +115,7 @@ export async function buildDevAdapters(
     },
     mail,
     telegram: telegramFake,
+    telegramEnabled: true,
     opsAlertBot: opsAlertFake,
     telegramFake,
     opsAlertFake,

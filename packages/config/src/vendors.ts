@@ -41,6 +41,11 @@ export interface VendorCapabilities {
   readonly voice: ElevenLabsSettings | undefined;
   /** `false`: the counselor falls back to email and web. */
   readonly telegram: boolean;
+  /**
+   * `OPS_ALERTS=telegram` (ruling P4/P5 section 1): the send-only ops alert bot pages the ops chat about P0/P1 tickets. Independent of {@link VendorCapabilities.telegram} (the student bot): live with
+   * the student bot off still pages. `false` is legal only where {@link rehearsalOnlyAllowed} says so.
+   */
+  readonly opsAlerts: boolean;
   /** `false`: quotes work, checkout answers 503 PAYMENTS_UNAVAILABLE. */
   readonly payments: boolean;
   readonly mail: MailCapability;
@@ -206,6 +211,25 @@ function mail(
   };
 }
 
+/** `OPS_ALERTS=telegram|disabled`, default `disabled`. Disabled is refused outside rehearsal (`OPS_ALERTS_DISABLED_FORBIDDEN`): a live stack that pages nobody is not an operable one. Format only: no vendor call. */
+function opsAlerts(
+  env: Readonly<Record<string, string | undefined>>,
+  deployment: DeploymentFacts,
+  refusals: Refusals,
+): boolean {
+  const raw = clean(env['OPS_ALERTS']) ?? 'disabled';
+  if (raw !== 'telegram' && raw !== 'disabled') {
+    refusals.addPlain('OPS_ALERTS: must be one of telegram, disabled');
+    return false;
+  }
+  if (raw === 'disabled' && !rehearsalOnlyAllowed(deployment))
+    refusals.add(
+      'OPS_ALERTS_DISABLED_FORBIDDEN',
+      'OPS_ALERTS=disabled parses only with VENDOR_MODE=rehearsal on a localhost edge (set OPS_ALERTS=telegram)',
+    );
+  return raw === 'telegram';
+}
+
 const HOSTNAME = /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/;
 
 function turnstile(
@@ -277,6 +301,7 @@ export function loadVendorCapabilities(
     apple: oidc(env, 'APPLE_OIDC', 'APPLE_OIDC_CLIENT_IDS', refusals),
     voice,
     telegram: readToggle(env, 'TELEGRAM', ['enabled'], 'disabled', refusals) === 'enabled',
+    opsAlerts: opsAlerts(env, deployment, refusals),
     payments: readToggle(env, 'PAYMENTS', ['stripe'], 'disabled', refusals) === 'stripe',
     mail: mail(env, deployment, refusals),
     turnstile: turnstile(env, deployment, refusals),

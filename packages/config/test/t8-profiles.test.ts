@@ -2,7 +2,7 @@ import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
-  assertNoRehearsalData,
+  assertDeploymentMarker,
   ConfigError,
   imprintProblems,
   isPublicMailHost,
@@ -13,6 +13,7 @@ import {
   pgUrlSslQuery,
   rehearsalOnlyAllowed,
   resolvePgTls,
+  valkeyUrlWithPassword,
   Refusals,
   type DeploymentFacts,
   type RefusalCode,
@@ -44,7 +45,7 @@ const live = (profile: 'self-hosted' | 'azure'): Env => ({
   ...(profile === 'azure'
     ? { AZURE_KEY_VAULT_URL: 'https://kv.vault.azure.net' }
     : { SECRETS_DIR: abs('secrets') }),
-  VALKEY_URL: 'rediss://:valkey-pw@valkey:6379',
+  VALKEY_URL: 'rediss://valkey:6379',
   VALKEY_CA_PATH: CA,
   ...(profile === 'self-hosted'
     ? {
@@ -67,6 +68,7 @@ const live = (profile: 'self-hosted' | 'azure'): Env => ({
   TURNSTILE_HOSTNAMES: 'prometheusedu.eu,pay.prometheusedu.eu',
   MAIL_PROVIDER: 'resend',
   MAIL_FROM: 'Prometheus <no-reply@prometheusedu.eu>',
+  OPS_ALERTS: 'telegram',
   ...IMPRINT,
 });
 
@@ -150,18 +152,52 @@ describe('[ADR-S-T8-01][F-13] PG_TLS_REQUIRED', () => {
   });
 });
 
-describe('[ADR-S-T8-01] VALKEY_TLS_REQUIRED and S3_TLS_REQUIRED', () => {
-  it('rediss:// with a password in both production profiles; self-hosted also names the CA', () => {
+describe('[ADR-S-T8-01][P4/P5 ruling c1] VALKEY_TLS_REQUIRED, VALKEY_PASSWORD_IN_URL and S3_TLS_REQUIRED', () => {
+  it('rediss:// in both production profiles; self-hosted also names the CA', () => {
     for (const profile of ['self-hosted', 'azure'] as const) {
-      expect(codesOf({ ...live(profile), VALKEY_URL: 'redis://:pw@valkey:6379' })).toContain(
+      expect(codesOf({ ...live(profile), VALKEY_URL: 'redis://valkey:6379' })).toContain(
         'VALKEY_TLS_REQUIRED',
       );
-      expect(codesOf({ ...live(profile), VALKEY_URL: 'rediss://valkey:6379' })).toContain(
-        'VALKEY_TLS_REQUIRED',
-      );
+      expect(codesOf(live(profile))).toEqual([]);
     }
     expect(codesOf(without(live('self-hosted'), 'VALKEY_CA_PATH'))).toContain('VALKEY_TLS_REQUIRED');
     expect(codesOf(without(live('azure'), 'VALKEY_CA_PATH'))).toEqual([]);
+  });
+
+  it('a URL that carries a password or a user is refused in both production profiles, and the text never repeats it', () => {
+    for (const profile of ['self-hosted', 'azure'] as const)
+      for (const url of [
+        'rediss://:valkey-pw-LEAK@valkey:6379',
+        'rediss://user-LEAK:pw@valkey:6379',
+        'rediss://user-LEAK@valkey:6379',
+      ]) {
+        expect(codesOf({ ...live(profile), VALKEY_URL: url }), `${profile} ${url}`).toContain(
+          'VALKEY_PASSWORD_IN_URL',
+        );
+        let text = '';
+        try {
+          loadProdCoreConfig({ ...live(profile), VALKEY_URL: url });
+        } catch (error) {
+          text = String(error);
+        }
+        expect(text).not.toContain('LEAK');
+      }
+  });
+
+  it('valkeyUrlWithPassword joins the secret in memory, encodes it, and echoes neither part when it refuses', () => {
+    expect(valkeyUrlWithPassword('rediss://valkey:6379', 'p@ss/w:rd')).toBe(
+      'rediss://:p%40ss%2Fw%3Ard@valkey:6379',
+    );
+    expect(new URL(valkeyUrlWithPassword('rediss://valkey:6379', 'a-B_9')).password).toBe('a-B_9');
+    let text = '';
+    try {
+      valkeyUrlWithPassword('not a url LEAK', 'SECRET-LEAK');
+    } catch (error) {
+      text = String(error);
+    }
+    expect(text).toContain('VALKEY_URL');
+    expect(text).not.toContain('LEAK');
+    expect(() => valkeyUrlWithPassword('rediss://valkey:6379', '')).toThrow(/valkey_password/);
   });
 
   it('the ops-api refuses the same on both production profiles', () => {
@@ -170,16 +206,21 @@ describe('[ADR-S-T8-01] VALKEY_TLS_REQUIRED and S3_TLS_REQUIRED', () => {
       OPS_API_SERVER_DATABASE_URL: 'postgres://ops_api_server:pw@pg:5432/prometheus',
       VALKEY_URL: valkey,
       VALKEY_CA_PATH: CA,
+      EDGE_MODE: 'acme',
       PUBLIC_BASE_DOMAIN: 'prometheusedu.eu',
       CLIENT_IP_HEADER: 'x-prom-client-ip',
       SECRETS_DIR: abs('s'),
       PG_SSLROOTCERT: CA,
     });
-    for (const profile of ['self-hosted', 'azure'])
-      expect(() => loadOpsApiConfig(opsApi(profile, 'redis://:pw@valkey:6379')), profile).toThrow(
+    for (const profile of ['self-hosted', 'azure']) {
+      expect(() => loadOpsApiConfig(opsApi(profile, 'redis://valkey:6379')), profile).toThrow(
         /VALKEY_TLS_REQUIRED/,
       );
-    expect(loadOpsApiConfig(opsApi('self-hosted', 'rediss://:pw@valkey:6379')).valkeyCaPath).toBe(CA);
+      expect(() => loadOpsApiConfig(opsApi(profile, 'rediss://:pw@valkey:6379')), profile).toThrow(
+        /VALKEY_PASSWORD_IN_URL/,
+      );
+    }
+    expect(loadOpsApiConfig(opsApi('self-hosted', 'rediss://valkey:6379')).valkeyCaPath).toBe(CA);
   });
 
   it('F-10: all three object-store endpoints are https in production, and self-hosted trusts the stack CA', () => {
@@ -234,8 +275,9 @@ describe('[ADR-S-T8-01] FIXTURE_HOSTS_FORBIDDEN', () => {
     const opsApi: Env = {
       INFRA_PROFILE: 'self-hosted',
       OPS_API_SERVER_DATABASE_URL: 'postgres://ops_api_server:pw@pg:5432/prometheus',
-      VALKEY_URL: 'rediss://:pw@valkey:6379',
+      VALKEY_URL: 'rediss://valkey:6379',
       VALKEY_CA_PATH: CA,
+      EDGE_MODE: 'acme',
       PUBLIC_BASE_DOMAIN: 'prometheusedu.eu',
       CLIENT_IP_HEADER: 'x-prom-client-ip',
       SECRETS_DIR: abs('s'),
@@ -648,11 +690,122 @@ describe('[F-14] *.localhost origins: legal only on a self-hosted stack with EDG
   });
 });
 
-describe('[A1 H-2] REHEARSAL_DATA_PRESENT is an interface until migration 0034 (the marker table)', () => {
-  it('live over a database that held rehearsal data is refused; every other pair passes', () => {
-    expect(() => assertNoRehearsalData('live', true)).toThrow(/REHEARSAL_DATA_PRESENT/);
-    expect(() => assertNoRehearsalData('live', false)).not.toThrow();
-    expect(() => assertNoRehearsalData('rehearsal', true)).not.toThrow();
-    expect(() => assertNoRehearsalData('rehearsal', false)).not.toThrow();
+describe('[A1 H-2][P4/P5 ruling s2] the two-way deployment marker: vendor mode x marker', () => {
+  it.each([
+    ['live', true, 'REHEARSAL_DATA_PRESENT'],
+    ['rehearsal', false, 'REHEARSAL_MARKER_MISSING'],
+    ['live', false, undefined],
+    ['rehearsal', true, undefined],
+  ] as const)('%s over a marker of %s', (mode, marker, code) => {
+    if (code === undefined) return expect(() => assertDeploymentMarker(mode, marker)).not.toThrow();
+    let caught: unknown;
+    try {
+      assertDeploymentMarker(mode, marker);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(ConfigError);
+    expect((caught as ConfigError).codes).toEqual([code]);
+  });
+});
+
+/** A rehearsal on a localhost edge: every capability that a rehearsal may switch off, and OPS_ALERTS as given. */
+const rehearsalEnv = (opsAlerts: string | undefined): Env => {
+  const base: Env = {
+    ...without(
+      live('self-hosted'),
+      'OPENAI_PII_ALLOWED_HOSTS',
+      'VERTEX_PII_ALLOWED_HOSTS',
+      'TURNSTILE_HOSTNAMES',
+      'MAIL_PROVIDER',
+      'MAIL_FROM',
+      'OPS_ALERTS',
+    ),
+    VENDOR_MODE: 'rehearsal',
+    EDGE_MODE: 'localhost',
+    AI_MODE: 'replay',
+    AI_CASSETTE_DIR: abs('cassettes'),
+    TURNSTILE: 'disabled',
+  };
+  return opsAlerts === undefined ? base : { ...base, OPS_ALERTS: opsAlerts };
+};
+
+describe('[P4/P5 ruling s1] OPS_ALERTS=telegram|disabled, independent of TELEGRAM', () => {
+  it('live: disabled and unset (the default) are refused with OPS_ALERTS_DISABLED_FORBIDDEN, in both profiles', () => {
+    for (const profile of ['self-hosted', 'azure'] as const) {
+      expect(codesOf({ ...live(profile), OPS_ALERTS: 'disabled' }), profile).toEqual([
+        'OPS_ALERTS_DISABLED_FORBIDDEN',
+      ]);
+      expect(codesOf(without(live(profile), 'OPS_ALERTS')), profile).toEqual([
+        'OPS_ALERTS_DISABLED_FORBIDDEN',
+      ]);
+      expect(codesOf({ ...live(profile), OPS_ALERTS: '' }), profile).toEqual([
+        'OPS_ALERTS_DISABLED_FORBIDDEN',
+      ]);
+    }
+  });
+
+  it('live: OPS_ALERTS=telegram with the student bot OFF parses and still pages (the two toggles are independent)', () => {
+    const cfg = loadProdCoreConfig({ ...live('self-hosted'), TELEGRAM: 'disabled' });
+    expect(cfg.vendors.telegram).toBe(false);
+    expect(cfg.vendors.opsAlerts).toBe(true);
+    const both = loadProdCoreConfig({ ...live('self-hosted'), TELEGRAM: 'enabled' });
+    expect([both.vendors.telegram, both.vendors.opsAlerts]).toEqual([true, true]);
+  });
+
+  it('rehearsal on a localhost edge: disabled, unset and telegram all parse; the flag follows the value', () => {
+    expect(loadProdCoreConfig(rehearsalEnv(undefined)).vendors.opsAlerts).toBe(false);
+    expect(loadProdCoreConfig(rehearsalEnv('disabled')).vendors.opsAlerts).toBe(false);
+    expect(loadProdCoreConfig(rehearsalEnv('telegram')).vendors.opsAlerts).toBe(true);
+  });
+
+  it('rehearsal on azure or a public edge does not make disabled legal (the one rehearsal-only predicate)', () => {
+    expect(codesOf({ ...rehearsalEnv('disabled'), EDGE_MODE: 'acme' })).toContain(
+      'OPS_ALERTS_DISABLED_FORBIDDEN',
+    );
+  });
+
+  it('an unknown value is refused as a plain issue naming the variable', () => {
+    expect(() => loadProdCoreConfig({ ...live('self-hosted'), OPS_ALERTS: 'pagerduty' })).toThrow(
+      /OPS_ALERTS: must be one of telegram, disabled/,
+    );
+  });
+});
+
+describe('[P4/P5 ruling s2] the ops-api states its edge mode, and a rehearsal needs a localhost one', () => {
+  const opsApi = (over: Record<string, string | undefined>): Record<string, string | undefined> => ({
+    INFRA_PROFILE: 'self-hosted',
+    OPS_API_SERVER_DATABASE_URL: 'postgres://ops_api_server@pg:5432/prometheus',
+    VALKEY_URL: 'rediss://valkey:6379',
+    VALKEY_CA_PATH: CA,
+    EDGE_MODE: 'acme',
+    PUBLIC_BASE_DOMAIN: 'prometheusedu.eu',
+    CLIENT_IP_HEADER: 'x-prom-client-ip',
+    SECRETS_DIR: abs('s'),
+    PG_SSLROOTCERT: CA,
+    ...over,
+  });
+
+  it('EDGE_MODE is required in a production profile (control: with it, it parses and the facts carry it)', () => {
+    expect(() => loadOpsApiConfig(opsApi({ EDGE_MODE: undefined }))).toThrow(/EDGE_MODE: required/);
+    expect(loadOpsApiConfig(opsApi({})).deployment).toEqual({
+      profile: 'self-hosted',
+      vendorMode: 'live',
+      edgeMode: 'acme',
+    });
+  });
+
+  it('a rehearsal on a non-localhost edge is refused; on a localhost edge it parses', () => {
+    expect(() => loadOpsApiConfig(opsApi({ VENDOR_MODE: 'rehearsal' }))).toThrow(
+      /REHEARSAL_REQUIRES_LOCALHOST_EDGE/,
+    );
+    const ok = loadOpsApiConfig(
+      opsApi({
+        VENDOR_MODE: 'rehearsal',
+        EDGE_MODE: 'localhost',
+        PUBLIC_BASE_DOMAIN: 'prometheusedu.localhost',
+      }),
+    );
+    expect(ok.deployment?.vendorMode).toBe('rehearsal');
   });
 });

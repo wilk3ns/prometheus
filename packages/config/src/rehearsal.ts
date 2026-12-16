@@ -74,16 +74,23 @@ export function loadDeployment(
 }
 
 /**
- * A1 H-2: `VENDOR_MODE=live` while the database says a rehearsal ever ran in it is `REHEARSAL_DATA_PRESENT`. The marker itself is `ops.deployment_marker`
- * (migration 0034); core, ops-api and curator read it through `DeploymentMarkerPort` at boot and pass the fact here.
+ * A1 H-2 and ruling P4/P5 section 2: the two-way deployment marker. `ops.deployment_marker.rehearsal_ever` (migration 0034) says whether this database ever held rehearsal data; the migrate
+ * one-shot sets it before anything runs in rehearsal and nothing ever clears it. One check for every process that reads it (core, ops-api, the curator):
+ *   - `live` over a true marker is `REHEARSAL_DATA_PRESENT` (rehearsal data must never become live data);
+ *   - `rehearsal` over a false marker is `REHEARSAL_MARKER_MISSING` (the database is not one `migrate` prepared for a rehearsal, so it may be a live one: a rehearsal is never run on it).
+ * The other two pairs (live/false, rehearsal/true) are the consistent ones. The marker is read at boot through `DeploymentMarkerPort`; this function is pure.
  */
-export function assertNoRehearsalData(vendorMode: VendorMode, rehearsalEver: boolean): void {
-  if (vendorMode === 'live' && rehearsalEver) {
-    const refusals = new Refusals();
+export function assertDeploymentMarker(vendorMode: VendorMode, rehearsalEver: boolean): void {
+  const refusals = new Refusals();
+  if (vendorMode === 'live' && rehearsalEver)
     refusals.add(
       'REHEARSAL_DATA_PRESENT',
       'VENDOR_MODE=live but this database held rehearsal data (purge it or use a new project)',
     );
-    refusals.throwIfAny();
-  }
+  if (vendorMode === 'rehearsal' && !rehearsalEver)
+    refusals.add(
+      'REHEARSAL_MARKER_MISSING',
+      'VENDOR_MODE=rehearsal but this database carries no rehearsal marker (migrate sets it for a rehearsal stack; never run a rehearsal on a database that may be live)',
+    );
+  refusals.throwIfAny();
 }

@@ -91,7 +91,7 @@ export async function buildProdAdapters(config: ProdCoreConfig, secrets: Secrets
         token: assertBotToken('telegram_bot_token', (await secrets.getSecret('telegram_bot_token')).trim()),
       })
     : new UnavailableTelegram();
-  const opsAlertBot = v.telegram
+  const opsAlertBot = v.opsAlerts
     ? new TelegramBotApi({
         token: assertBotToken('ops_alert_bot_token', (await secrets.getSecret('ops_alert_bot_token')).trim()),
       })
@@ -109,6 +109,7 @@ export async function buildProdAdapters(config: ProdCoreConfig, secrets: Secrets
     },
     mail,
     telegram: student,
+    telegramEnabled: v.telegram,
     ...(opsAlertBot === undefined ? {} : { opsAlertBot }),
     bot:
       v.turnstile === undefined

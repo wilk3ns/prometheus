@@ -25,7 +25,7 @@ export {
   GEMINI_CONSUMER_HOST,
   type AiConfig,
 } from './ai.js';
-export { loadCacheConfig, checkValkeyTls, type CacheConfig } from './cache.js';
+export { loadCacheConfig, checkValkeyTls, valkeyUrlWithPassword, type CacheConfig } from './cache.js';
 export { resolveS3Endpoints, checkS3Transport, type S3Endpoints } from './storage.js';
 export {
   EDGE_MODES,
@@ -36,12 +36,22 @@ export {
   type Imprint,
 } from './edge.js';
 export {
-  assertNoRehearsalData,
+  assertDeploymentMarker,
   loadDeployment,
   rehearsalOnlyAllowed,
   type DeploymentFacts,
   type VendorMode,
 } from './rehearsal.js';
+export {
+  assertDeploymentFactsAgree,
+  findDeploymentFactsMismatches,
+  readPartyFacts,
+  DEPLOYMENT_PARTIES,
+  type DeploymentFactName,
+  type DeploymentFactsMismatch,
+  type DeploymentParty,
+  type PartyFacts,
+} from './deployment-facts.js';
 export {
   isPublicMailHost,
   loadVendorCapabilities,

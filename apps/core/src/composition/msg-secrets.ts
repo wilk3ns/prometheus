@@ -60,9 +60,9 @@ export interface MsgSecrets {
   readonly reminderMuteKey: Buffer;
   /** Key of the applicant-bound HMAC on inline-button `callback_data`. */
   readonly telegramCallbackKey: Buffer;
-  /** Absent when the Telegram capability is off: no bot exists, so no token is read. */
+  /** Absent when `TELEGRAM=disabled`: no student bot exists, so no token is read. */
   readonly telegramBotToken: string | undefined;
-  /** The SEPARATE send-only ops alert bot (`wireOps` reads the ops chat it writes to). */
+  /** The SEPARATE send-only ops alert bot (`wireOps` reads the ops chat it writes to). Absent when `OPS_ALERTS=disabled`. */
   readonly opsAlertBotToken: string | undefined;
 }
 
@@ -100,8 +100,11 @@ const strongRecipientHmacKey = (raw: string): Buffer =>
 /** Reads and validates every secret the msg module signs, seals or verifies with. Fails closed on the first weak one. */
 export async function readMsgSecrets(
   secrets: SecretsPort,
-  /** `telegram: false` (the capability is off): the two bot tokens are neither read nor required. Everything else the module signs with is validated as ever. */
-  options: { readonly telegram: boolean } = { telegram: true },
+  /**
+   * `telegram: false` (`TELEGRAM=disabled`): the student bot token is neither read nor required. `opsAlerts: false` (`OPS_ALERTS=disabled`): the ops alert bot token is neither read nor
+   * required. The two toggles are independent; the "two different bots" check applies when both are on. Everything else the module signs with is validated as ever.
+   */
+  options: { readonly telegram: boolean; readonly opsAlerts: boolean } = { telegram: true, opsAlerts: true },
 ): Promise<MsgSecrets> {
   const get = async (name: string): Promise<string> => (await secrets.getSecret(name)).trim();
   const hmacRaw = await get('msg_recipient_hmac_key');
@@ -113,7 +116,7 @@ export async function readMsgSecrets(
   const tgWebhookRaw = await get('telegram_webhook_secret');
   const tgCallbackRaw = await get('telegram_callback_hmac_key');
   const tgBotRaw = options.telegram ? await get('telegram_bot_token') : undefined;
-  const opsBotRaw = options.telegram ? await get('ops_alert_bot_token') : undefined;
+  const opsBotRaw = options.opsAlerts ? await get('ops_alert_bot_token') : undefined;
   const whsec = whsecRaw.startsWith('whsec_') ? whsecRaw.slice('whsec_'.length) : whsecRaw;
   const seal = assertStrongKey(
     'msg_recipient_seal_key_1',

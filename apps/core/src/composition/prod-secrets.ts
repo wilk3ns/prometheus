@@ -27,6 +27,8 @@ export const CORE_BASE_SECRETS = [
   'telegram_webhook_secret',
   'telegram_callback_hmac_key',
   'voice_tool_shared_secret',
+  /** The Valkey password: the entry joins it to the credential-free `VALKEY_URL` in memory (ruling P4/P5 correction 1). */
+  'valkey_password',
 ] as const;
 
 export function coreSecretNames(config: ProdCoreConfig): readonly string[] {
@@ -37,7 +39,8 @@ export function coreSecretNames(config: ProdCoreConfig): readonly string[] {
   if (v.turnstile !== undefined) names.push('turnstile_secret_key');
   if (v.voice !== undefined) names.push('elevenlabs_api_key', 'voice_webhook_hmac_secret');
   if (v.payments) names.push('stripe_secret_key', 'stripe_webhook_secret');
-  if (v.telegram) names.push('telegram_bot_token', 'ops_alert_bot_token', 'ops_alert_chat_id');
+  if (v.telegram) names.push('telegram_bot_token');
+  if (v.opsAlerts) names.push('ops_alert_bot_token', 'ops_alert_chat_id');
   if (v.mail.provider === 'resend') names.push('resend_api_key');
   if (v.mail.provider === 'smtp' && v.mail.user !== undefined) names.push('smtp_password');
   if (config.ai.mode === 'live') names.push('openai_api_key', 'gemini_api_key');
@@ -47,6 +50,7 @@ export function coreSecretNames(config: ProdCoreConfig): readonly string[] {
 /** The ops-api: its own login, the session key, and the keys of the audit and the directory search. Its Stripe read key and S3 read key are optional (read only when present). */
 export const OPS_API_SECRETS = [
   'ops_api_server_db_password',
+  'valkey_password',
   'ops_session_es256_private_jwk',
   'compliance_digest_key',
   'msg_recipient_hmac_key',

@@ -171,17 +171,92 @@ describe('[ADR-S-T8-02][A1 H-1] production composition: every capability off (a 
       expect(names).toContain(n);
   });
 
-  it('the Telegram-off msg secrets need no bot token; the control with Telegram on still refuses a missing one', async () => {
+  it('[P4/P5 s1] each bot token follows its OWN toggle: readMsgSecrets over every combination, and the control refuses a missing one', async () => {
     const without = msgSecretsWith();
-    const missing: SecretsPort = {
-      getSecret: (n) =>
-        n === 'telegram_bot_token' || n === 'ops_alert_bot_token'
-          ? Promise.reject(new SecretNotFoundError(n))
-          : without.getSecret(n),
-    };
-    const keys = await readMsgSecrets(missing, { telegram: false });
-    expect(keys.telegramBotToken).toBeUndefined();
-    await expect(readMsgSecrets(missing)).rejects.toBeInstanceOf(SecretNotFoundError);
+    const asked: string[] = [];
+    const port = (missingBots: readonly string[]): SecretsPort => ({
+      getSecret: (n) => {
+        asked.push(n);
+        return missingBots.includes(n) ? Promise.reject(new SecretNotFoundError(n)) : without.getSecret(n);
+      },
+    });
+    const both = ['telegram_bot_token', 'ops_alert_bot_token'];
+    const off = await readMsgSecrets(port(both), { telegram: false, opsAlerts: false });
+    expect([off.telegramBotToken, off.opsAlertBotToken]).toEqual([undefined, undefined]);
+    expect(asked.filter((n) => both.includes(n))).toEqual([]);
+    // the student bot off, the ops alert bot on: only the ops alert token is read
+    asked.length = 0;
+    const opsOnly = await readMsgSecrets(port(['telegram_bot_token']), { telegram: false, opsAlerts: true });
+    expect(opsOnly.telegramBotToken).toBeUndefined();
+    expect(opsOnly.opsAlertBotToken).toMatch(/^\d+:/);
+    expect(asked).not.toContain('telegram_bot_token');
+    // the student bot on, the ops alert bot off: only the student token is read
+    asked.length = 0;
+    const studentOnly = await readMsgSecrets(port(['ops_alert_bot_token']), {
+      telegram: true,
+      opsAlerts: false,
+    });
+    expect(studentOnly.opsAlertBotToken).toBeUndefined();
+    expect(asked).not.toContain('ops_alert_bot_token');
+    // controls: a toggle that is on still refuses its missing token
+    await expect(
+      readMsgSecrets(port(['ops_alert_bot_token']), { telegram: false, opsAlerts: true }),
+    ).rejects.toBeInstanceOf(SecretNotFoundError);
+    await expect(
+      readMsgSecrets(port(['telegram_bot_token']), { telegram: true, opsAlerts: false }),
+    ).rejects.toBeInstanceOf(SecretNotFoundError);
+    await expect(readMsgSecrets(port(both))).rejects.toBeInstanceOf(SecretNotFoundError);
+  });
+
+  it('[P4/P5 s1] the "two different bots" check applies only when both are on', async () => {
+    const same = '123456789:Zq8Lm3Xv9Tn2Kb7Rw5Yd1Hc4Gj6Fs0PaB';
+    const shared = msgSecretsWith({ telegram_bot_token: same, ops_alert_bot_token: same });
+    await expect(readMsgSecrets(shared, { telegram: true, opsAlerts: true })).rejects.toThrow(
+      /must be a different bot/,
+    );
+    expect((await readMsgSecrets(shared, { telegram: false, opsAlerts: true })).opsAlertBotToken).toBe(same);
+    expect((await readMsgSecrets(shared, { telegram: true, opsAlerts: false })).telegramBotToken).toBe(same);
+  });
+});
+
+describe('[P4/P5 s1] production composition: OPS_ALERTS is independent of TELEGRAM', () => {
+  const OPS = ['ops_alert_bot_token', 'ops_alert_chat_id'];
+
+  it('live with the student bot off and alerts on: the ops alert bot exists, the student bot is unavailable, and the allow-list follows each toggle', async () => {
+    const config = loadProdCoreConfig(liveSelfHostedEnv({ TELEGRAM: 'disabled' }));
+    const secrets = recordingSecrets();
+    const adapters = await buildProdAdapters(config, secrets);
+    expect(adapters.telegram).toBeInstanceOf(UnavailableTelegram);
+    expect(adapters.telegramEnabled).toBe(false);
+    expect(adapters.opsAlertBot).toBeInstanceOf(TelegramBotApi);
+    expect(secrets.asked).toContain('ops_alert_bot_token');
+    expect(secrets.asked).not.toContain('telegram_bot_token');
+    const names = coreSecretNames(config);
+    expect(names).toEqual(expect.arrayContaining(OPS));
+    expect(names).not.toContain('telegram_bot_token');
+    await adapters.close();
+  });
+
+  it('student bot on and alerts off (rehearsal): the student bot exists, no ops secret is named or read', async () => {
+    const config = loadProdCoreConfig(
+      rehearsalSelfHostedEnv({ TELEGRAM: 'enabled', OPS_ALERTS: 'disabled' }),
+    );
+    const secrets = recordingSecrets();
+    const adapters = await buildProdAdapters(config, secrets);
+    expect(adapters.telegram).toBeInstanceOf(TelegramBotApi);
+    expect(adapters.telegramEnabled).toBe(true);
+    expect(adapters.opsAlertBot).toBeUndefined();
+    expect(secrets.asked.filter((n) => OPS.includes(n))).toEqual([]);
+    expect(coreSecretNames(config).filter((n) => OPS.includes(n))).toEqual([]);
+    expect(coreSecretNames(config)).toContain('telegram_bot_token');
+    await adapters.close();
+  });
+
+  it('live with alerts off is refused at config load (control: the same environment with alerts on loads)', () => {
+    expect(() => loadProdCoreConfig(liveSelfHostedEnv({ OPS_ALERTS: 'disabled' }))).toThrow(
+      /OPS_ALERTS_DISABLED_FORBIDDEN/,
+    );
+    expect(() => loadProdCoreConfig(liveSelfHostedEnv({ OPS_ALERTS: 'telegram' }))).not.toThrow();
   });
 });
 

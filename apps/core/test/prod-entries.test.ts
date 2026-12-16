@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { liveSelfHostedEnv } from './support/prod-env.js';
+import { CA, liveSelfHostedEnv, rehearsalSelfHostedEnv } from './support/prod-env.js';
 
 /**
  * [ADR-S-T8-01][ADR-S-T8-03][ENG-T8 1.2] The production ENTRIES, started as real processes: a missing or half-set configuration is REFUSED (one `BOOT_REFUSED` JSON line with the codes, exit 2) and
@@ -17,6 +17,8 @@ const ROOT = join(SRC, '..', '..', '..');
 interface Outcome {
   readonly code: number | null;
   readonly line: Record<string, unknown>;
+  /** The JSON lines the entry printed on stdout before it ended (boot notices). */
+  readonly stdout: readonly Record<string, unknown>[];
 }
 
 const run = (entry: string, env: Record<string, string | undefined>): Promise<Outcome> =>
@@ -28,12 +30,21 @@ const run = (entry: string, env: Record<string, string | undefined>): Promise<Ou
       env: { PATH: process.env['PATH'] ?? '', SystemRoot: process.env['SystemRoot'] ?? '', ...clean },
     });
     let stderr = '';
+    let stdout = '';
     p.stderr.on('data', (c: Buffer) => (stderr += c.toString()));
+    p.stdout.on('data', (c: Buffer) => (stdout += c.toString()));
     p.on('error', reject);
     p.on('close', (code) => {
       const last = stderr.trim().split('\n').at(-1) ?? '{}';
       try {
-        resolve({ code, line: JSON.parse(last) as Record<string, unknown> });
+        resolve({
+          code,
+          line: JSON.parse(last) as Record<string, unknown>,
+          stdout: stdout
+            .split('\n')
+            .filter((l) => l.startsWith('{'))
+            .map((l) => JSON.parse(l) as Record<string, unknown>),
+        });
       } catch {
         reject(
           new Error(`the entry ended with code ${String(code)} and no JSON line: ${stderr.slice(-400)}`),
@@ -98,5 +109,83 @@ describe('[ADR-S-T8-03] production entries refuse a missing or half-set configur
     const dev = await run('ops-server-prod.ts', { ...liveSelfHostedEnv(), INFRA_PROFILE: 'dev-test' });
     expect(dev.code).toBe(2);
     expect(dev.line['event']).toBe('BOOT_REFUSED');
+  }, 60_000);
+
+  it('core: [P4/P5 s1] a live configuration with OPS_ALERTS disabled (or unset) is refused with OPS_ALERTS_DISABLED_FORBIDDEN', async () => {
+    for (const over of [{ OPS_ALERTS: 'disabled' }, { OPS_ALERTS: undefined }]) {
+      const r = await run('server-prod.ts', liveSelfHostedEnv(over));
+      expect(r.code).toBe(2);
+      expect(r.line['codes']).toContain('OPS_ALERTS_DISABLED_FORBIDDEN');
+    }
+  }, 60_000);
+
+  it('core: [P4/P5 s1] a rehearsal with OPS_ALERTS off logs OPS_ALERTS_DISABLED at boot; a live stack with alerts on does not (control)', async () => {
+    const empty = mkdtempSync(join(tmpdir(), 'prom-no-secrets-'));
+    const rehearsal = await run('server-prod.ts', rehearsalSelfHostedEnv({ SECRETS_DIR: empty }));
+    expect(rehearsal.stdout.map((l) => l['event'])).toEqual(['OPS_ALERTS_DISABLED']);
+    expect(rehearsal.code).toBe(2);
+    expect(rehearsal.line['codes']).toEqual(['SECRET_MISSING']);
+    const live = await run('server-prod.ts', liveSelfHostedEnv({ SECRETS_DIR: empty }));
+    expect(live.stdout).toEqual([]);
+    expect(live.line['codes']).toEqual(['SECRET_MISSING']);
+  }, 60_000);
+
+  it('core: [P4/P5 c1] a VALKEY_URL that carries a password is refused with VALKEY_PASSWORD_IN_URL, and the line never prints it', async () => {
+    const r = await run(
+      'server-prod.ts',
+      liveSelfHostedEnv({ VALKEY_URL: 'rediss://:PW-LEAK-1@valkey:6379' }),
+    );
+    expect(r.code).toBe(2);
+    expect(r.line['codes']).toContain('VALKEY_PASSWORD_IN_URL');
+    expect(JSON.stringify(r.line)).not.toContain('LEAK');
+  }, 60_000);
+
+  it('core: [P4/P5 c1] the credential-free configuration reaches the secrets and asks for valkey_password FIRST (the entry joins it in memory)', async () => {
+    const empty = mkdtempSync(join(tmpdir(), 'prom-no-secrets-'));
+    const r = await run('server-prod.ts', liveSelfHostedEnv({ SECRETS_DIR: empty }));
+    expect(JSON.stringify(r.line['issues'])).toContain('valkey_password');
+  }, 60_000);
+});
+
+/** A complete production ops-api environment (no password anywhere: the database and Valkey passwords are secret files). */
+const opsApiEnv = (over: Record<string, string | undefined> = {}): Record<string, string | undefined> => ({
+  INFRA_PROFILE: 'self-hosted',
+  OPS_API_SERVER_DATABASE_URL: 'postgres://ops_api_server@postgres:5432/prometheus?sslmode=verify-full',
+  PG_SSLROOTCERT: CA,
+  VALKEY_URL: 'rediss://valkey:6379',
+  VALKEY_CA_PATH: CA,
+  SECRETS_DIR: mkdtempSync(join(tmpdir(), 'prom-no-secrets-')),
+  PUBLIC_BASE_DOMAIN: 'prometheusedu.eu',
+  CLIENT_IP_HEADER: 'x-prom-client-ip',
+  EDGE_MODE: 'acme',
+  VENDOR_MODE: 'live',
+  ...over,
+});
+
+describe('[P4/P5 s2][P4/P5 c1] the ops-api entry', () => {
+  it('CONTROL: a complete configuration passes the configuration stage and asks for its database password secret', async () => {
+    const r = await run('ops-server-prod.ts', opsApiEnv());
+    expect(r.code).toBe(2);
+    expect(r.line['codes']).toEqual(['SECRET_MISSING']);
+    expect(JSON.stringify(r.line['issues'])).toContain('ops_api_server_db_password');
+  }, 60_000);
+
+  it('EDGE_MODE is required (it states the facts the marker rule and the facts check compare)', async () => {
+    const r = await run('ops-server-prod.ts', opsApiEnv({ EDGE_MODE: undefined }));
+    expect(r.code).toBe(2);
+    expect(JSON.stringify(r.line['issues'])).toContain('EDGE_MODE: required');
+  }, 60_000);
+
+  it('a rehearsal on a public edge is refused with REHEARSAL_REQUIRES_LOCALHOST_EDGE', async () => {
+    const r = await run('ops-server-prod.ts', opsApiEnv({ VENDOR_MODE: 'rehearsal' }));
+    expect(r.code).toBe(2);
+    expect(r.line['codes']).toContain('REHEARSAL_REQUIRES_LOCALHOST_EDGE');
+  }, 60_000);
+
+  it('a VALKEY_URL that carries a password is refused with VALKEY_PASSWORD_IN_URL, and the line never prints it', async () => {
+    const r = await run('ops-server-prod.ts', opsApiEnv({ VALKEY_URL: 'rediss://:PW-LEAK-2@valkey:6379' }));
+    expect(r.code).toBe(2);
+    expect(r.line['codes']).toContain('VALKEY_PASSWORD_IN_URL');
+    expect(JSON.stringify(r.line)).not.toContain('LEAK');
   }, 60_000);
 });

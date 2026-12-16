@@ -80,7 +80,7 @@ export function loadOpsApiConfig(env: Readonly<Record<string, string | undefined
       `ALLOW_LOCAL_FIXTURE_HOSTS: only 'false' is accepted when INFRA_PROFILE=${profile}`,
     );
   const deployment = isProduction(profile)
-    ? loadDeployment(env, profile, refusals, { edgeModeRequired: false })
+    ? loadDeployment(env, profile, refusals, { edgeModeRequired: true })
     : undefined;
   const origin = resolveOpsOrigin(profile, e.OPS_ORIGIN, domain, deployment?.edgeMode);
   if (!origin.ok) refusals.addPlain(origin.issue);

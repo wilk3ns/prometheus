@@ -213,7 +213,8 @@ describe('[M-3] CLIENT_IP_HEADER is required on the azure deploy target', () => 
   const opsApi = {
     INFRA_PROFILE: 'azure',
     OPS_API_SERVER_DATABASE_URL: 'postgres://ops_api_server:pw@pg.internal:5432/prometheus',
-    VALKEY_URL: 'rediss://:valkey-pw@valkey.internal:6380',
+    VALKEY_URL: 'rediss://valkey.internal:6380',
+    EDGE_MODE: 'acme',
     PUBLIC_BASE_DOMAIN: 'prometheus.example',
     SECRETS_DIR: abs,
   };
@@ -238,7 +239,8 @@ describe('[M-3] CLIENT_IP_HEADER is required on the azure deploy target', () => 
 describe('[T6-M-C3] PUBLIC_BASE_DOMAIN defaults only in the local profile', () => {
   const opsApi = {
     OPS_API_SERVER_DATABASE_URL: 'postgres://ops_api_server:pw@pg.internal:5432/prometheus',
-    VALKEY_URL: 'rediss://:valkey-pw@valkey.internal:6380',
+    VALKEY_URL: 'rediss://valkey.internal:6380',
+    EDGE_MODE: 'acme',
     CLIENT_IP_HEADER: 'x-azure-clientip',
     SECRETS_DIR: abs,
   };
@@ -507,7 +509,8 @@ describe('[T7-R1] origin canonicalisation', () => {
     const opsApi = {
       INFRA_PROFILE: 'azure',
       OPS_API_SERVER_DATABASE_URL: 'postgres://ops_api_server:pw@pg.internal:5432/prometheus',
-      VALKEY_URL: 'rediss://:valkey-pw@valkey.internal:6380',
+      VALKEY_URL: 'rediss://valkey.internal:6380',
+      EDGE_MODE: 'acme',
       CLIENT_IP_HEADER: 'x-azure-clientip',
       SECRETS_DIR: abs,
       PUBLIC_BASE_DOMAIN: 'prometheusedu.eu',

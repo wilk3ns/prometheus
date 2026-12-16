@@ -403,7 +403,7 @@ const ProdEnv = z.object({
 
 /**
  * The production loader (`self-hosted` | `azure`). Every rule of ADR-S-T8-01 is checked and all violations are reported together, each under its code; the process
- * does not start on any of them. The marker check `REHEARSAL_DATA_PRESENT` needs the database and is made at boot by the composition (`assertNoRehearsalData`).
+ * does not start on any of them. The marker check `REHEARSAL_DATA_PRESENT` needs the database and is made at boot by the entry (`assertDeploymentMarker`).
  */
 export function loadProdCoreConfig(env: Readonly<Record<string, string | undefined>>): ProdCoreConfig {
   const parsed = ProdEnv.safeParse(env);
