@@ -488,6 +488,48 @@ describe('[ADR-S-T8-01][F-12] prod-entry-never-local can FAIL', () => {
   }, 120_000);
 });
 
+describe('[ADR-S-T8-14][G-2] http-never-own-infra can FAIL', () => {
+  it("a module's http/ file importing its own infra/ is refused; importing another module's index, and the real http files, pass", () => {
+    const bad = cruise(
+      fixture(
+        'apps/core/src/modules/commerce/http',
+        'dc-fixture-http-own-infra.ts',
+        "import { directRowLocks } from '../infra/row-locks.js';\nexport const x = directRowLocks;\n",
+      ),
+    );
+    expect(bad.status, bad.out).not.toBe(0);
+    expect(bad.out).toContain('http-never-own-infra');
+    expect(cruise(join(ROOT, 'apps/core/src/modules/commerce/http/routes.ts')).out).not.toContain(
+      'http-never-own-infra',
+    );
+  });
+});
+
+describe('[ADR-S-T8-14][G-3] api-client-contracts-type-only can FAIL', () => {
+  it('an api-client source file value-importing @prometheus/contracts is refused; a type-only import and the real sources pass', () => {
+    const bad = cruise(
+      fixture(
+        'packages/api-client/src',
+        'dc-fixture-value-import.ts',
+        "import { ProblemDetails } from '@prometheus/contracts';\nexport const x = ProblemDetails;\n",
+      ),
+    );
+    expect(bad.status, bad.out).not.toBe(0);
+    expect(bad.out).toContain('api-client-contracts-type-only');
+    const ok = cruise(
+      fixture(
+        'packages/api-client/src',
+        'dc-fixture-type-import.ts',
+        "import type { ProblemDetails } from '@prometheus/contracts';\nexport type X = ProblemDetails;\n",
+      ),
+    );
+    expect(ok.out).not.toContain('api-client-contracts-type-only');
+    expect(cruise(join(ROOT, 'packages/api-client/src/problem.ts')).out).not.toContain(
+      'api-client-contracts-type-only',
+    );
+  });
+});
+
 interface DepcruiseRule {
   readonly name: string;
   readonly from: { readonly path: string };

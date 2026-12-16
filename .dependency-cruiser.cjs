@@ -228,6 +228,22 @@ module.exports = {
       },
     },
     {
+      name: 'http-never-own-infra',
+      comment:
+        'ADR-S-T8-14 (G-2): a core module http/ layer never imports its own infra/: handlers talk to the module app/ ports, and the composition root builds the adapters. (admin-http-never-db is the narrower rule for the admin database types.)',
+      severity: 'error',
+      from: { path: '^apps/core/src/modules/([^/]+)/http/' },
+      to: { path: '^apps/core/src/modules/$1/infra/' },
+    },
+    {
+      name: 'api-client-contracts-type-only',
+      comment:
+        'ADR-S-T8-14 (G-3): packages/api-client imports @prometheus/contracts as types only, so zod never reaches a browser bundle through it (the pay. island 110 KB gate). Tests are outside this rule; they may parse with the schemas.',
+      severity: 'error',
+      from: { path: '^packages/api-client/src/' },
+      to: { path: '^packages/contracts/', dependencyTypesNot: ['type-only'] },
+    },
+    {
       name: 'admin-http-never-db',
       comment:
         'architect M-C1 C1 A-4: the admin HTTP layer registers rows and parses wire input; every transaction, query and database type lives behind the admin app ports (the runner owns the transaction), so a handler cannot open its own',
