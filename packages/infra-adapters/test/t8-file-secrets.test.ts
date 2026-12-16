@@ -8,6 +8,7 @@ import {
   SecretAccessError,
   isPlaceholderSecret,
   isSecureSecretMode,
+  minimumSecretChars,
 } from '../file-secrets/index.js';
 import { FileSecretsAdapter as DevFileSecretsAdapter } from '../local/index.js';
 
@@ -104,6 +105,23 @@ describe.skipIf(!posix)('[ADR-S-T8-02] FileSecretsAdapter in production mode', (
     },
   );
 
+  it('[R1 M-3] SECRET_TOO_SHORT: a password or key shorter than 32 characters is refused by name; 32 passes; a name with no strength rule is unaffected (control)', async () => {
+    const strong = 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6';
+    const dir = make({
+      app_core_db_password: strong.slice(0, 31),
+      valkey_password: strong,
+      stripe_key: 'sk_x',
+    });
+    const secrets = new FileSecretsAdapter({
+      dir,
+      allowed: ['app_core_db_password', 'valkey_password', 'stripe_key'],
+      mode: 'production',
+    });
+    expect(await codeOf(secrets.getSecret('app_core_db_password'))).toBe('SECRET_TOO_SHORT');
+    await expect(secrets.getSecret('valkey_password')).resolves.toBe(strong);
+    await expect(secrets.getSecret('stripe_key')).resolves.toBe('sk_x');
+  });
+
   it('a missing file is not found', async () => {
     const secrets = new FileSecretsAdapter({ dir: make({}), allowed: ['stripe_key'], mode: 'production' });
     expect(await codeOf(secrets.getSecret('stripe_key'))).toBe('NOT_FOUND');
@@ -149,6 +167,21 @@ describe.skipIf(!posix)('[ADR-S-T8-02] FileSecretsAdapter in production mode', (
     const secrets = new FileSecretsAdapter({ dir, allowed: ['alias_one'], mode: 'production' });
     await expect(secrets.getSecret('alias_one')).resolves.toBe('inside-value');
   });
+});
+
+describe('[R1 M-3] minimumSecretChars', () => {
+  it.each([
+    'app_core_db_password',
+    'ops_api_server_db_password',
+    'pg_admin_password',
+    'valkey_password',
+    'identity_email_pepper',
+    'msg_recipient_hmac_key',
+  ])('%s needs 32 characters', (name) => expect(minimumSecretChars(name)).toBe(32));
+  it.each(['stripe_secret_key', 'jwt_es256_private_jwk', 'resend_webhook_secret', 'stripe_key'])(
+    '%s carries no length rule here (a vendor format or a loader owns it)',
+    (name) => expect(minimumSecretChars(name)).toBeUndefined(),
+  );
 });
 
 describe('[ADR-S-T8-02] dev-test mode and the legacy wrapper keep the dev stack working', () => {

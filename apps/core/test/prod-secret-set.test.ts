@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { loadProdCoreConfig } from '@prometheus/config';
-import { isPlaceholderSecret } from '@prometheus/infra-adapters/file-secrets';
+import { isPlaceholderSecret, minimumSecretChars } from '@prometheus/infra-adapters/file-secrets';
 import { SecretNotFoundError, type SecretsPort } from '@prometheus/infra-ports';
 import { readPromptKey } from '../src/composition/feedback.js';
 import { readMsgSecrets } from '../src/composition/msg-secrets.js';
@@ -213,5 +213,34 @@ describe('[P4/P5 c5] external secrets are marked, so init never overwrites them'
       out.mockRestore();
       err.mockRestore();
     }
+  });
+});
+
+describe('[R1 M-3] the generator does not trust its random source, and a strong secret is at least 32 characters', () => {
+  it('every generated secret that carries the strength rule meets it', () => {
+    for (const e of generateSecretSet(live)) {
+      const minimum = minimumSecretChars(e.name);
+      if (minimum !== undefined && e.value !== undefined)
+        expect(e.value.length, e.name).toBeGreaterThanOrEqual(minimum);
+    }
+    // the rule is not vacuous: it names the database, cache and key secrets of the stack
+    expect(minimumSecretChars('app_core_db_password')).toBe(32);
+    expect(minimumSecretChars('valkey_password')).toBe(32);
+    expect(minimumSecretChars('identity_email_pepper')).toBe(32);
+    expect(minimumSecretChars('stripe_secret_key')).toBeUndefined();
+  });
+
+  it('a source that returns fewer bytes than asked for is refused, naming the secret', () => {
+    const short: RandomBytes = (size) => randomBytes(Math.max(1, size - 3));
+    expect(() => generateSecretSet(rehearsal, short)).toThrow(/random source returned \d+ bytes/);
+  });
+
+  it('a source that returns a zero buffer (or any one repeated byte) is refused', () => {
+    expect(() => generateSecretSet(rehearsal, (size) => Buffer.alloc(size))).toThrow(/identical bytes/);
+    expect(() => generateSecretSet(rehearsal, (size) => Buffer.alloc(size, 7))).toThrow(/identical bytes/);
+  });
+
+  it('CONTROL: the real source passes', () => {
+    expect(() => generateSecretSet(rehearsal, randomBytes)).not.toThrow();
   });
 });

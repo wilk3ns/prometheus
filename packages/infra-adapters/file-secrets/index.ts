@@ -3,6 +3,8 @@ export {
   SecretAccessError,
   isPlaceholderSecret,
   isSecureSecretMode,
+  minimumSecretChars,
+  MIN_STRONG_SECRET_CHARS,
   type FileSecretsOptions,
   type SecretsAccessCode,
 } from './file-secrets.js';

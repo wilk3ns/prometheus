@@ -9,7 +9,11 @@ import { SecretNotFoundError, type SecretsPort } from '@prometheus/infra-ports';
  * refused. In `dev-test` the mode and placeholder checks are off (Windows has no POSIX modes and the dev secrets are `dev_...` by design).
  */
 export type SecretsAccessCode =
-  'SECRET_PATH_ESCAPE' | 'SECRET_MODE_INSECURE' | 'SECRET_PLACEHOLDER' | 'SECRET_NOT_ALLOWED';
+  | 'SECRET_PATH_ESCAPE'
+  | 'SECRET_MODE_INSECURE'
+  | 'SECRET_PLACEHOLDER'
+  | 'SECRET_NOT_ALLOWED'
+  | 'SECRET_TOO_SHORT';
 
 export class SecretAccessError extends Error {
   override readonly name = 'SecretAccessError';
@@ -35,6 +39,42 @@ const PLACEHOLDER = /^(dev_|changeme|placeholder)/i;
 export function isSecureSecretMode(mode: number): boolean {
   const permissions = mode & 0o777;
   return permissions === 0o400 || permissions === 0o440;
+}
+
+/**
+ * R1 early read M-3: the secrets whose value is the whole protection (database and cache passwords, peppers, HMAC keys, the object-store keys) must be at least this many characters. The stack's own generator
+ * writes 32 characters (24 random bytes in base64url) or more, so a shorter value is an operator's typed word, not a key. JWKs are checked by their loaders; vendor secrets by their vendors' formats.
+ */
+export const MIN_STRONG_SECRET_CHARS = 32;
+const STRONG_SECRETS: ReadonlySet<string> = new Set([
+  'pg_admin_password',
+  'app_core_db_password',
+  'dbos_sys_db_password',
+  'wiki_writer_db_password',
+  'tel_ingest_login_db_password',
+  'ops_api_server_db_password',
+  'valkey_password',
+  's3_secret_access_key',
+  's3_ops_read_secret_access_key',
+  'identity_email_pepper',
+  'identity_anchor_pepper',
+  'identity_ip_pepper',
+  'commerce_signal_pepper',
+  'commerce_mrz_pepper',
+  'compliance_digest_key',
+  'feedback_prompt_hmac_key',
+  'msg_recipient_hmac_key',
+  'ops_audit_ip_hmac_key',
+  'unsubscribe_token_key',
+  'reminder_mute_key',
+  'telegram_webhook_secret',
+  'telegram_callback_hmac_key',
+  'voice_tool_shared_secret',
+]);
+
+/** The minimum length the strength rule demands of `name`, or `undefined` when the name carries no such rule. */
+export function minimumSecretChars(name: string): number | undefined {
+  return STRONG_SECRETS.has(name) ? MIN_STRONG_SECRET_CHARS : undefined;
 }
 
 /** A value that is a development leftover or an empty template line must never reach a production process. */
@@ -70,6 +110,9 @@ export class FileSecretsAdapter implements SecretsPort {
         throw new SecretNotFoundError(name);
       }
       if (production && isPlaceholderSecret(value)) throw new SecretAccessError('SECRET_PLACEHOLDER', name);
+      const minimum = minimumSecretChars(name);
+      if (production && minimum !== undefined && value.length < minimum)
+        throw new SecretAccessError('SECRET_TOO_SHORT', name);
       return value;
     } catch (error) {
       if (error instanceof SecretNotFoundError || error instanceof SecretAccessError) throw error;

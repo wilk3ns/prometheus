@@ -1,6 +1,6 @@
 import { generateKeyPairSync, randomBytes as cryptoRandomBytes } from 'node:crypto';
 import type { ProdCoreConfig } from '@prometheus/config';
-import { isPlaceholderSecret } from '@prometheus/infra-adapters/file-secrets';
+import { isPlaceholderSecret, minimumSecretChars } from '@prometheus/infra-adapters/file-secrets';
 import { coreSecretNames, OPS_API_SECRETS } from './prod-secrets.js';
 
 /**
@@ -96,11 +96,33 @@ const EXTERNAL: Readonly<Record<string, Format>> = {
 
 const MAX_ATTEMPTS = 8;
 
+/**
+ * The random source of one secret, with its answer checked: exactly the bytes asked for, and not one byte repeated (a zero buffer from a broken or stubbed source would otherwise become a key that
+ * passes every format check). A caller-supplied `RandomBytes` is untrusted input like any other.
+ */
+function checkedRandom(name: string, random: RandomBytes): RandomBytes {
+  return (size) => {
+    const bytes = random(size);
+    if (bytes.length !== size)
+      throw new RangeError(
+        `secret ${name}: the random source returned ${bytes.length} bytes, ${size} were asked for`,
+      );
+    if (size > 1 && bytes.every((b) => b === bytes[0]))
+      throw new RangeError(`secret ${name}: the random source returned ${size} identical bytes`);
+    return bytes;
+  };
+}
+
 /** A value that is not a development leftover: `FileSecretsAdapter` refuses `dev_...`, `changeme...` and `placeholder...`, and a random value starts so by chance once in 16 million. */
 function freshValue(name: string, format: Format, random: RandomBytes): string | undefined {
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
-    const value = format(random);
-    if (value === undefined || !isPlaceholderSecret(value)) return value;
+    const value = format(checkedRandom(name, random));
+    if (value === undefined || !isPlaceholderSecret(value)) {
+      const minimum = minimumSecretChars(name);
+      if (value !== undefined && minimum !== undefined && value.length < minimum)
+        throw new RangeError(`secret ${name}: generated ${value.length} characters, the rule is ${minimum}`);
+      return value;
+    }
   }
   throw new RangeError(`secret ${name}: the random source keeps producing placeholder-looking values`);
 }
