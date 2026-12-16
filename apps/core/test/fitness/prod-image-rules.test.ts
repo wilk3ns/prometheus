@@ -10,6 +10,7 @@ import {
   checkConfig,
   checkContent,
   checkPath,
+  checkWebBuildPair,
   needsContent,
 } from '../../../../scripts/prod-image-rules.mjs';
 import { readTar } from '../../../../scripts/tar-stream.mjs';
@@ -45,6 +46,11 @@ describe('[ADR-S-T8-03] prod-image rules', () => {
         'app/packages/runtime-config/dev/x.js',
         'app/cassettes/a.json',
       ].flatMap((p) => checkPath(p).map((v) => v.code)),
+      ...checkPath('app/web/client/index.html', 'web-ssr').map((v) => v.code),
+      ...checkWebBuildPair({
+        edge: { label: 'a', id: 'x' },
+        ssr: { label: 'b', id: 'x' },
+      }).map((v) => v.code),
       ...content('app/dist-prod/a.js', "'/api/v1/dev/x' dev_app_core stripe-fake"),
     ]);
     expect([...raised].sort()).toEqual([...CODES].sort());
@@ -162,14 +168,20 @@ describe('[ADR-S-T8-03, T8 P5b-3] the edge image', () => {
   const edgeConfig = {
     ...goodConfig,
     User: '10013:10013',
-    Labels: { ...goodConfig.Labels, 'com.prometheus.edge.caddy.digest': CADDY },
+    Labels: {
+      ...goodConfig.Labels,
+      'com.prometheus.edge.caddy.digest': CADDY,
+      'com.prometheus.web-build': 'build-1',
+    },
   };
   const codes = (config: object, role = 'edge') =>
     checkConfig({ config, pinnedBase: PINNED, role, pinnedCaddy: CADDY }).map((v) => `${v.code} ${v.path}`);
 
   it('the edge role pins the Caddy digest too: a missing or different label is refused, other roles do not need it', () => {
     expect(codes(edgeConfig)).toEqual([]);
-    expect(codes(goodConfig)).toEqual(['IMAGE_UNPINNED Config.Labels.com.prometheus.edge.caddy.digest']);
+    expect(
+      codes({ ...goodConfig, Labels: { ...goodConfig.Labels, 'com.prometheus.web-build': 'build-1' } }),
+    ).toEqual(['IMAGE_UNPINNED Config.Labels.com.prometheus.edge.caddy.digest']);
     expect(
       codes({
         ...edgeConfig,
@@ -188,5 +200,68 @@ describe('[ADR-S-T8-03, T8 P5b-3] the edge image', () => {
     expect(content('srv/dist/app/assets/a.js', "export const ok = 'x';")).toEqual([]);
     expect(needsContent('srv/dist/app/assets/a.js')).toBe(true);
     expect(needsContent('srv/other/a.js')).toBe(false);
+  });
+});
+
+describe('[ADR-S-T8-03, T8 P5b-4a] the web-ssr image and the web-build identity', () => {
+  const ssrConfig = {
+    ...goodConfig,
+    User: '10015:10015',
+    Labels: { ...goodConfig.Labels, 'com.prometheus.web-build': 'build-1' },
+  };
+  const config = (c: object, role: string) =>
+    checkConfig({ config: c, pinnedBase: PINNED, role }).map((v) => `${v.code} ${v.path}`);
+
+  it('IMAGE_SSR_CLIENT_FILES: prerendered HTML or a client tree in the web-ssr image is refused; the server bundle, node_modules and other roles are not', () => {
+    for (const path of [
+      'app/web/client/index.html',
+      'app/web/client/_astro/Base.css',
+      'app/web/server/pages/az/index.html',
+      'app/dist/client/robots.txt',
+    ])
+      expect(
+        checkPath(path, 'web-ssr').map((v) => v.code),
+        path,
+      ).toEqual(['IMAGE_SSR_CLIENT_FILES']);
+    for (const path of [
+      'app/web/server/entry.mjs',
+      'app/web/server/chunks/WikiLayout_x.mjs',
+      'app/dist/main.js',
+      'app/node_modules/.pnpm/preact@11.3.0/node_modules/preact/README.html',
+      'app/node_modules/some-client/index.js',
+    ])
+      expect(checkPath(path, 'web-ssr'), path).toEqual([]);
+    // the same HTML is the edge's business: only the web-ssr role refuses it
+    expect(checkPath('srv/dist/public/az/index.html', 'edge')).toEqual([]);
+    expect(checkPath('app/web/client/index.html', 'core')).toEqual([]);
+  });
+
+  it('IMAGE_WEB_BUILD_MISMATCH (config): the edge and web-ssr roles need the web-build label, other roles do not', () => {
+    expect(config(ssrConfig, 'web-ssr')).toEqual([]);
+    expect(config(goodConfig, 'web-ssr')).toEqual([
+      'IMAGE_WEB_BUILD_MISMATCH Config.Labels.com.prometheus.web-build',
+    ]);
+    expect(
+      config({ ...ssrConfig, Labels: { ...ssrConfig.Labels, 'com.prometheus.web-build': '' } }, 'web-ssr'),
+    ).toEqual(['IMAGE_WEB_BUILD_MISMATCH Config.Labels.com.prometheus.web-build']);
+    expect(config(goodConfig, 'core')).toEqual([]);
+  });
+
+  it('IMAGE_WEB_BUILD_MISMATCH (pair): equal label and content id pass; a different label, a different id, or a missing one is refused', () => {
+    const a = { label: 'build-1', id: 'abc' };
+    expect(checkWebBuildPair({ edge: a, ssr: { ...a } })).toEqual([]);
+    expect(checkWebBuildPair({ edge: a, ssr: { ...a, label: 'build-2' } }).map((v) => v.path)).toEqual([
+      'Config.Labels.com.prometheus.web-build',
+    ]);
+    expect(checkWebBuildPair({ edge: a, ssr: { ...a, id: 'def' } }).map((v) => v.path)).toEqual([
+      'app/web-build.id',
+    ]);
+    expect(checkWebBuildPair({ edge: a, ssr: { label: undefined, id: undefined } })).toHaveLength(2);
+    expect(checkWebBuildPair({ edge: { label: '', id: '' }, ssr: a })).toHaveLength(2);
+  });
+
+  it('the content id file is read for the pair check; the web-build label is no secret-like label', () => {
+    expect(needsContent('app/web-build.id')).toBe(true);
+    expect(config(ssrConfig, 'web-ssr')).toEqual([]);
   });
 });

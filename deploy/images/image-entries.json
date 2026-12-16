@@ -18,5 +18,10 @@
     "cmd": "dist/main.js",
     "source": "apps/edge/src/main.ts",
     "from": "^apps/edge/src/"
+  },
+  "web-ssr": {
+    "cmd": "dist/main.js",
+    "source": "apps/web-ssr/src/main.ts",
+    "from": "^apps/web-ssr/src/"
   }
 }

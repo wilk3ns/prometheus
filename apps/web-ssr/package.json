@@ -11,6 +11,9 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint src test"
   },
+  "devDependencies": {
+    "@prometheus/edge-render": "workspace:*"
+  },
   "dependencies": {
     "@prometheus/contracts": "workspace:*",
     "@prometheus/runtime-config": "workspace:*",

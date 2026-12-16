@@ -2,6 +2,7 @@
 # The production images of the core (ADR-S-T8-03). Built from the repository root (the build context is `src/`; the allow-list is `Dockerfile.dockerignore`):
 #   docker build -f deploy/images/Dockerfile --target core    -t prometheus/core:<tag>    .
 #   docker build -f deploy/images/Dockerfile --target ops-api -t prometheus/ops-api:<tag> .
+#   docker build -f deploy/images/Dockerfile --target web-ssr --build-arg WEB_BUILD=<id> -t prometheus/web-ssr:<tag> .   (and the edge target with the SAME WEB_BUILD)
 # One build stage, one pruned production tree (`pnpm deploy --prod`), two runtime targets that differ only by their user and their command. The SAME image digests serve the self-hosted stack and Azure:
 # nothing in an image knows which. No secret is ever an ARG, an ENV or a label; secrets are files mounted at run time (`/run/prometheus/secrets`).
 #
@@ -34,22 +35,24 @@ LABEL org.opencontainers.image.base.digest="sha256:116b800c3754b440ee0aa3ed2f20f
 WORKDIR /app
 # root owns the code and nobody can write it: the service user owns nothing (every writable path is a tmpfs the compose file mounts)
 COPY --from=build --chown=0:0 /out/ /app/
+# the ONE health script of core, ops-api and web-ssr: https to the bind address, the server name and the stack CA verified (the listeners are TLS only, so a plain-HTTP probe could never pass)
+COPY --chown=0:0 deploy/images/healthcheck.mjs /app/healthcheck.mjs
 ENV NODE_ENV=production
 
 FROM runtime AS core
-ENV CORE_HTTP_PORT=8787
+ENV CORE_HTTP_PORT=8787 PROMETHEUS_SERVICE=core
 USER 10010:10010
 EXPOSE 8787
 HEALTHCHECK --interval=10s --timeout=3s --start-period=30s --retries=3 \
-  CMD ["node", "-e", "fetch('http://127.0.0.1:'+(process.env.CORE_HTTP_PORT||'8787')+'/readyz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+  CMD ["node", "/app/healthcheck.mjs"]
 CMD ["node", "dist-prod/server-prod.js"]
 
 FROM runtime AS ops-api
-ENV OPS_API_HTTP_PORT=8788
+ENV OPS_API_HTTP_PORT=8788 PROMETHEUS_SERVICE=ops-api
 USER 10011:10011
 EXPOSE 8788
 HEALTHCHECK --interval=10s --timeout=3s --start-period=30s --retries=3 \
-  CMD ["node", "-e", "fetch('http://127.0.0.1:'+(process.env.OPS_API_HTTP_PORT||'8788')+'/readyz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+  CMD ["node", "/app/healthcheck.mjs"]
 CMD ["node", "dist-prod/ops-server-prod.js"]
 
 # ---- migrate (ADR-S-T8-07): the one-shot that holds the database administrator's secret and is the ONLY image with SQL. dbmate (the pinned npm package ships its static Go binary), the DBOS schemas, role
@@ -96,22 +99,29 @@ COPY tests/ tests/
 COPY deploy/edge/ deploy/edge/
 COPY scripts/copy-assets.mjs scripts/copy-assets.mjs
 COPY scripts/vite/ scripts/vite/
-RUN pnpm install --frozen-lockfile --filter "@prometheus/edge..." --filter "@prometheus/web-public..." --filter "@prometheus/web-app..." --filter "@prometheus/web-ops..."
-RUN pnpm --filter "@prometheus/edge^..." --filter "@prometheus/web-public^..." --filter "@prometheus/web-app^..." --filter "@prometheus/web-ops^..." build
-RUN pnpm --filter "@prometheus/web-public" build && pnpm --filter "@prometheus/web-app" build && pnpm --filter "@prometheus/web-ops" build && pnpm --filter "@prometheus/edge" build
-RUN pnpm --filter "@prometheus/edge" deploy --prod /out
-RUN rm -rf /out/node_modules/@prometheus/config/dist/dev-core.* \
- && find /out /repo/apps/web-public/dist/client /repo/apps/web-app/dist /repo/apps/web-ops/dist -name '*.map' -delete \
- && find /out/node_modules/.pnpm -path '*/node_modules/@prometheus/*' -name '*.js' -exec sed -i '/^\/\/# sourceMappingURL=/d' {} +
+RUN pnpm install --frozen-lockfile --filter "@prometheus/edge..." --filter "@prometheus/web-ssr..." --filter "@prometheus/web-public..." --filter "@prometheus/web-app..." --filter "@prometheus/web-ops..."
+RUN pnpm --filter "@prometheus/edge^..." --filter "@prometheus/web-ssr^..." --filter "@prometheus/web-public^..." --filter "@prometheus/web-app^..." --filter "@prometheus/web-ops^..." build
+RUN pnpm --filter "@prometheus/web-public" build && pnpm --filter "@prometheus/web-app" build && pnpm --filter "@prometheus/web-ops" build && pnpm --filter "@prometheus/edge" build && pnpm --filter "@prometheus/web-ssr" build
+RUN pnpm --filter "@prometheus/edge" deploy --prod /out && pnpm --filter "@prometheus/web-ssr" deploy --prod /out-ssr
+RUN rm -rf /out/node_modules/@prometheus/config/dist/dev-core.* /out-ssr/node_modules/@prometheus/config/dist/dev-core.* \
+ && find /out /out-ssr /repo/apps/web-public/dist /repo/apps/web-app/dist /repo/apps/web-ops/dist -name '*.map' -delete \
+ && find /out/node_modules/.pnpm /out-ssr/node_modules/.pnpm -path '*/node_modules/@prometheus/*' -name '*.js' -exec sed -i '/^\/\/# sourceMappingURL=/d' {} +
+# the identity of the web-public build (its prerendered client AND its server bundle): the edge serves the client's hashed `/_astro` files and the SSR renders pages that link to them, so the two images
+# must come from this one build. `prod-image-check` compares this file (and the label) of both images (IMAGE_WEB_BUILD_MISMATCH).
+RUN cd /repo/apps/web-public/dist && find client server -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1 > /repo/web-build.id
 
 FROM node:24-alpine@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5 AS edge
+# WEB_BUILD: the caller's identity of the web build, the SAME value for the edge and web-ssr targets (a commit id in CI); /app/web-build.id is its content proof
+ARG WEB_BUILD
 LABEL org.opencontainers.image.base.digest="sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5" \
       org.opencontainers.image.source="prometheus/deploy/images/Dockerfile" \
-      com.prometheus.edge.caddy.digest="sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0"
+      com.prometheus.edge.caddy.digest="sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0" \
+      com.prometheus.web-build="${WEB_BUILD}"
 WORKDIR /app
 # root owns all of it and nobody can write it: the service user owns nothing; every writable path (/run/edge, /data, /config, /tmp) is a tmpfs or volume the compose file mounts
 COPY --from=caddy-bin --chown=0:0 /usr/bin/caddy /usr/bin/caddy
 COPY --from=build-edge --chown=0:0 /out/ /app/
+COPY --from=build-edge --chown=0:0 /repo/web-build.id /app/web-build.id
 # the CSP pins and the inline-block gate of the web-public build: the SAME file the build ran, so the entry's hash pass and the build cannot disagree
 COPY --from=build-edge --chown=0:0 /repo/apps/web-public/csp/inline-hashes.mjs /repo/apps/web-public/csp/inline-hashes.json /app/csp/
 COPY --from=build-edge --chown=0:0 /repo/apps/web-public/dist/client/ /srv/dist/public/
@@ -122,4 +132,24 @@ USER 10013:10013
 EXPOSE 8443 8080
 HEALTHCHECK --interval=10s --timeout=3s --start-period=20s --retries=3 \
   CMD ["node", "-e", "fetch('http://127.0.0.1:2020/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+CMD ["node", "dist/main.js"]
+
+# ---- web-ssr (ADR-S-T8-03, ruling P5b-4a): the server-rendered public wiki. It runs the web-public SERVER bundle (`dist/server`, from the SAME build stage as the edge, because the edge serves the hashed
+# `/_astro` files these pages link to) behind the shared managed server: TLS only, `/healthz`, `/readyz`, the 20 s drain. No `dist/client` (the bundle's own static handler finds nothing and the edge
+# serves every static file), no API credential, and no node_modules beyond what the bundle imports (`preact`) and what the entry needs (the serve, secrets-file, contracts and runtime-config packages).
+FROM node:24-alpine@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5 AS web-ssr
+ARG WEB_BUILD
+LABEL org.opencontainers.image.base.digest="sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5" \
+      org.opencontainers.image.source="prometheus/deploy/images/Dockerfile" \
+      com.prometheus.web-build="${WEB_BUILD}"
+WORKDIR /app
+COPY --from=build-edge --chown=0:0 /out-ssr/ /app/
+COPY --from=build-edge --chown=0:0 /repo/apps/web-public/dist/server/ /app/web/server/
+COPY --from=build-edge --chown=0:0 /repo/web-build.id /app/web-build.id
+COPY --chown=0:0 deploy/images/healthcheck.mjs /app/healthcheck.mjs
+ENV NODE_ENV=production WEB_SSR_HTTP_PORT=7111 PROMETHEUS_SERVICE=web-ssr
+USER 10015:10015
+EXPOSE 7111
+HEALTHCHECK --interval=10s --timeout=3s --start-period=20s --retries=3 \
+  CMD ["node", "/app/healthcheck.mjs"]
 CMD ["node", "dist/main.js"]

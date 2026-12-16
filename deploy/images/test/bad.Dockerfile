@@ -16,7 +16,10 @@ RUN set -e; \
     echo "export const x = 1;" > /app/packages/runtime-config/dev/index.js; \
     mkdir -p /srv/dist/public /srv/dist/app/assets; \
     echo "fetch('/api/v1/dev/reset');" > /srv/dist/public/leak.js; \
-    echo "const hook = 'x-test-user';" > /srv/dist/app/assets/leak.js
+    echo "const hook = 'x-test-user';" > /srv/dist/app/assets/leak.js; \
+    mkdir -p /app/web/client; \
+    echo "<html></html>" > /app/web/client/index.html
+# the web-ssr role: prerendered HTML in the image (IMAGE_SSR_CLIENT_FILES, `--expect-path app/web/client/index.html`) and no web-build label (IMAGE_WEB_BUILD_MISMATCH)
 # the edge role also scans the built web origins (/srv/dist): the two leaks above must be found there (`--expect-path srv/dist/public/leak.js,srv/dist/app/assets/leak.js`)
 # IMAGE_ROOT_USER: no USER instruction, the image runs as root
 CMD ["node", "-e", "process.exit(0)"]

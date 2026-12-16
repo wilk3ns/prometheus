@@ -6,6 +6,8 @@
 !/pnpm-workspace.yaml
 !/tsconfig.base.json
 !/scripts/copy-assets.mjs
+# the one health script of the core, ops-api and web-ssr images
+!/deploy/images/healthcheck.mjs
 # the sources the core is built from
 !/apps/core
 !/packages/ai
@@ -17,6 +19,9 @@
 !/packages/infra-adapters
 !/packages/infra-ports
 !/packages/kernel
+# the managed HTTP server (TLS listener, drain) and the file secrets reader: core, ops-api and web-ssr
+!/packages/serve
+!/packages/secrets-file
 # the migrate one-shot: its own app and the frozen migrations (the only image with SQL)
 !/apps/migrate
 !/db/migrations
@@ -24,6 +29,7 @@
 !/tsconfig.web.json
 !/scripts/vite
 !/apps/edge
+!/apps/web-ssr
 !/deploy/edge
 !/apps/web-public
 !/apps/web-app

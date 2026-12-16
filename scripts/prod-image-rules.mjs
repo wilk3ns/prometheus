@@ -14,7 +14,12 @@ export const CODES = Object.freeze([
   'IMAGE_CASSETTE',
   'IMAGE_TEST_HOOK',
   'IMAGE_RUNTIME_CONFIG_DEV',
+  'IMAGE_SSR_CLIENT_FILES',
+  'IMAGE_WEB_BUILD_MISMATCH',
 ]);
+
+/** Codes only a role-specific scan can raise (the web images): the all-roles control (`--all-codes`) leaves them to the web-ssr control run. */
+export const ROLE_ONLY_CODES = Object.freeze(['IMAGE_SSR_CLIENT_FILES', 'IMAGE_WEB_BUILD_MISMATCH']);
 
 /** The one exempt file: migration 0001 carries the public dev passwords and is frozen; `role-bootstrap` rotates them before any service starts (F-17). Exact path AND hash. */
 export const DEV_PASSWORD_EXEMPTION = Object.freeze({
@@ -47,10 +52,23 @@ const isFirstParty = (path) =>
 /** The edge image carries a second pinned base: Caddy's binary is copied from this image digest (`deploy/images/base-digests.json` `caddy`). */
 export const CADDY_DIGEST_LABEL = 'com.prometheus.edge.caddy.digest';
 
-/** Path rows. `path` is the in-image path without a leading slash. */
-export function checkPath(path) {
+/** The label both web images carry (the caller's identity of the one web build) and the file that is its content proof (P5b-4a). */
+export const WEB_BUILD_LABEL = 'com.prometheus.web-build';
+export const WEB_BUILD_ID_PATH = 'app/web-build.id';
+
+/** The SSR image renders from the server bundle only: prerendered HTML or a client tree in it means the wrong build stage was copied (the edge serves every static file). */
+const SSR_CLIENT_FILE = /^app\/(?!(?:.*\/)?node_modules\/)(?:.*\.html?$|(?:.*\/)?client(?:\/|$))/;
+
+/** Path rows. `path` is the in-image path without a leading slash; `role` is the image's role (`web-ssr` adds the client-files row). */
+export function checkPath(path, role) {
   const p = norm(path);
   const out = [];
+  if (role === 'web-ssr' && SSR_CLIENT_FILE.test(p))
+    out.push({
+      code: 'IMAGE_SSR_CLIENT_FILES',
+      path: p,
+      detail: 'prerendered HTML or a client tree is in the web-ssr image (it ships dist/server only)',
+    });
   if (
     /(?:^|\/)infra-adapters\/(?:.*\/)?local(?:\/|$)/.test(p) ||
     /(?:^|\/)composition\/dev[^/]*/.test(p) ||
@@ -124,6 +142,16 @@ export function checkConfig({ config, pinnedBase, role, pinnedCaddy }) {
       path: 'Config.Labels',
       detail: `base digest label is ${base ?? 'missing'}, pinned is ${pinnedBase}`,
     });
+  if (role === 'edge' || role === 'web-ssr') {
+    const build = config.Labels?.[WEB_BUILD_LABEL];
+    if (build === undefined || build === '')
+      out.push({
+        code: 'IMAGE_WEB_BUILD_MISMATCH',
+        path: `Config.Labels.${WEB_BUILD_LABEL}`,
+        detail:
+          'the web-build label is missing or empty (the edge and web-ssr must be built from one web build)',
+      });
+  }
   if (role === 'edge') {
     const caddy = config.Labels?.[CADDY_DIGEST_LABEL];
     if (caddy !== pinnedCaddy)
@@ -155,4 +183,33 @@ export function checkConfig({ config, pinnedBase, role, pinnedCaddy }) {
 }
 
 /** Which entries the CLI must read into memory (everything else is checked by path only). */
-export const needsContent = (path) => PASSWORD_SCANNED.test(norm(path)) && isFirstParty(norm(path));
+export const needsContent = (path) =>
+  norm(path) === WEB_BUILD_ID_PATH || (PASSWORD_SCANNED.test(norm(path)) && isFirstParty(norm(path)));
+
+/**
+ * The edge and web-ssr images must come from ONE web build: the edge serves the hashed `/_astro` files the SSR pages link to. Both the label (the caller's identity) and the content proof
+ * (`app/web-build.id`, computed in the shared build stage) must be present and equal. `edge` and `ssr` are `{ label, id }` (each a string, or `undefined` when absent).
+ */
+export function checkWebBuildPair({ edge, ssr }) {
+  const out = [];
+  for (const [what, key] of [
+    ['label', 'label'],
+    ['content id', 'id'],
+  ]) {
+    const a = edge[key];
+    const b = ssr[key];
+    if (a === undefined || a === '' || b === undefined || b === '')
+      out.push({
+        code: 'IMAGE_WEB_BUILD_MISMATCH',
+        path: key === 'label' ? `Config.Labels.${WEB_BUILD_LABEL}` : WEB_BUILD_ID_PATH,
+        detail: `the web-build ${what} is missing in the edge or the web-ssr image`,
+      });
+    else if (a !== b)
+      out.push({
+        code: 'IMAGE_WEB_BUILD_MISMATCH',
+        path: key === 'label' ? `Config.Labels.${WEB_BUILD_LABEL}` : WEB_BUILD_ID_PATH,
+        detail: `the edge and web-ssr images carry different web-build ${what}s`,
+      });
+  }
+  return out;
+}

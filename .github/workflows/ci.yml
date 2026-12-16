@@ -72,10 +72,10 @@ jobs:
       - name: Unit tests
         run: pnpm test
       # The Linux-only rows: POSIX file modes of the secrets adapter, and the real SIGTERM drain. On Windows they are skipped; here a skipped test is a failure of the job.
-      - name: Linux-only rows (file secrets modes, SIGTERM drain) must run, not skip
+      - name: Linux-only rows (file secrets modes, SIGTERM drain, the production listeners' boot rules) must run, not skip
         run: |
-          pnpm exec vitest run --project unit packages/infra-adapters/test/t8-file-secrets.test.ts apps/core/test/serve-drain.test.ts --reporter=json --outputFile=posix-rows.json
-          node -e "const r=JSON.parse(require('fs').readFileSync('posix-rows.json','utf8')); console.log(JSON.stringify({passed:r.numPassedTests,failed:r.numFailedTests,skipped:r.numPendingTests,files:r.testResults.length})); if (r.numPendingTests!==0||r.numFailedTests!==0||r.numPassedTests<45||r.testResults.length!==2) process.exit(1)"
+          pnpm exec vitest run --project unit packages/infra-adapters/test/t8-file-secrets.test.ts packages/serve/test/drain.test.ts apps/core/test/prod-entries.test.ts --reporter=json --outputFile=posix-rows.json
+          node -e "const r=JSON.parse(require('fs').readFileSync('posix-rows.json','utf8')); console.log(JSON.stringify({passed:r.numPassedTests,failed:r.numFailedTests,skipped:r.numPendingTests,files:r.testResults.length})); if (r.numPendingTests!==0||r.numFailedTests!==0||r.numPassedTests<45||r.testResults.length!==3) process.exit(1)"
       # The copy pack lives in the vault, which is not part of this repository: the check runs where PROMETHEUS_VAULT_DIR names a checkout of it (a self-hosted runner),
       # and is reported as skipped, never as passed, elsewhere.
       - name: Copy import drift (copy:check)
@@ -98,18 +98,21 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - name: Build core, ops-api, migrate and edge
+      # the edge and web-ssr images carry the SAME web build (one stage, one id): both get the same WEB_BUILD, and prod-image-check proves the pair
+      - name: Build core, ops-api, migrate, edge and web-ssr
         run: |
           docker build -f deploy/images/Dockerfile --target core -t prometheus/core:ci .
           docker build -f deploy/images/Dockerfile --target ops-api -t prometheus/ops-api:ci .
           docker build -f deploy/images/Dockerfile --target migrate -t prometheus/migrate:ci .
-          docker build -f deploy/images/Dockerfile --target edge -t prometheus/edge:ci .
+          docker build -f deploy/images/Dockerfile --target edge --build-arg WEB_BUILD=${{ github.sha }} -t prometheus/edge:ci .
+          docker build -f deploy/images/Dockerfile --target web-ssr --build-arg WEB_BUILD=${{ github.sha }} -t prometheus/web-ssr:ci .
       - name: prod-image-check
         run: |
           pnpm prod-image-check prometheus/core:ci --role core
           pnpm prod-image-check prometheus/ops-api:ci --role ops-api
           pnpm prod-image-check prometheus/migrate:ci --role migrate
           pnpm prod-image-check prometheus/edge:ci --role edge
+          pnpm prod-image-check prometheus/web-ssr:ci --role web-ssr --edge-image prometheus/edge:ci
       - name: The migration 0001 exemption belongs to the migrate role only (the same image under another role fails with IMAGE_DEV_PASSWORD)
         run: pnpm prod-image-check prometheus/migrate:ci --role core --codes IMAGE_DEV_PASSWORD --expect-violations 1
       - name: The edge role also pins the Caddy digest (another image under the edge role fails on the missing label)
@@ -118,7 +121,7 @@ jobs:
         run: pnpm prod-image-check:control
       - name: Each image refuses an empty configuration (exit 2, BOOT_REFUSED)
         run: |
-          for image in core ops-api migrate edge; do
+          for image in core ops-api migrate edge web-ssr; do
             set +e
             docker run --rm "prometheus/$image:ci" > /dev/null 2> refusal.json
             code=$?
@@ -134,6 +137,14 @@ jobs:
         run: |
           pnpm --filter @prometheus/edge exec playwright install --with-deps chromium
           pnpm test:edge-image
+      # T8 P5b-4a: the TLS-only listeners of core, ops-api and web-ssr as the images ship them, behind the real edge (other CA and wrong name give 502, plain HTTP fails, the wiki page, the drain).
+      - name: Listener image tests (TLS only, health script, boot refusals, SIGTERM drain)
+        env:
+          CORE_IMAGE: prometheus/core:ci
+          OPS_API_IMAGE: prometheus/ops-api:ci
+          EDGE_IMAGE: prometheus/edge:ci
+          WEB_SSR_IMAGE: prometheus/web-ssr:ci
+        run: pnpm test:web-ssr-image
 
   # Reviewer R3 M-1: the commerce transaction guard (lock order, no vendor call under L0, statement budget, hand-reviewed baselines in apps/core/test/sql-trace) runs on every push and pull request.
   # It needs Postgres, Valkey and MinIO only (the same pinned images as the compose file); nothing else of the stack is started. A baseline is never rewritten here:
