@@ -18,7 +18,7 @@ import {
   writeCassette,
   type Cassette,
 } from '@prometheus/ai';
-import { loadCoreConfig } from '@prometheus/config';
+import { loadCoreConfig } from '@prometheus/config/dev';
 import type { DocVlmResult, EssayReviewResult, PreviewFraming } from '@prometheus/contracts';
 import { HttpSandboxClient } from '@prometheus/infra-adapters/sandbox';
 import {

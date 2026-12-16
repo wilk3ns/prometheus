@@ -439,13 +439,12 @@ describe('[ADR-S-T8-02][F-26] the S3 and SMTP SDK owners moved with the code, an
 });
 
 describe('[ADR-S-T8-01][F-12] prod-entry-never-local can FAIL', () => {
-  it('the rule names the production entries (including the ones P4 creates), and not the dev entries', () => {
+  it('the rule names the production entries, and neither the dev entries nor the retired rehearsal entry (A1 H-1: rehearsal runs the production images)', () => {
     const rule = readRulesObject().find((r) => r.name === 'prod-entry-never-local');
     const from = new RegExp(rule?.from.path ?? '^$');
     for (const entry of [
       'apps/core/src/server-prod.ts',
       'apps/core/src/ops-server-prod.ts',
-      'apps/core/src/rehearsal/server-rehearsal.ts',
       'apps/wiki-curator/src/curator-server-prod.ts',
       'apps/core/src/prod-dc-fixture-entry.ts',
     ])
@@ -454,6 +453,7 @@ describe('[ADR-S-T8-01][F-12] prod-entry-never-local can FAIL', () => {
       'apps/core/src/server.ts',
       'apps/core/src/ops-server.ts',
       'apps/core/src/composition/dev.ts',
+      'apps/core/src/rehearsal/server-rehearsal.ts',
     ])
       expect(from.test(dev), dev).toBe(false);
   });
@@ -485,6 +485,14 @@ describe('[ADR-S-T8-01][F-12] prod-entry-never-local can FAIL', () => {
       ),
     );
     expect(clean.out).not.toContain('prod-entry-never-local');
+  }, 120_000);
+
+  it('the real production entries (server-prod, ops-server-prod) pass it: nothing local is reachable from them', () => {
+    for (const entry of ['apps/core/src/server-prod.ts', 'apps/core/src/ops-server-prod.ts']) {
+      const real = cruise(join(ROOT, entry));
+      expect(real.out, entry).not.toContain('prod-entry-never-local');
+      expect(real.status, real.out).toBe(0);
+    }
   }, 120_000);
 });
 

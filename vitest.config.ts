@@ -11,6 +11,7 @@ const workspaceSources = {
     alias: {
       '@prometheus/kernel': src('./packages/kernel/src/index.ts'),
       '@prometheus/claim-validator': src('./packages/claim-validator/src/index.ts'),
+      '@prometheus/config/dev': src('./packages/config/src/dev-core.ts'),
       '@prometheus/config': src('./packages/config/src/index.ts'),
       '@prometheus/contracts': src('./packages/contracts/src/index.ts'),
       '@prometheus/infra-ports/telegram': src('./packages/infra-ports/src/telegram.ts'),
@@ -21,6 +22,7 @@ const workspaceSources = {
       '@prometheus/infra-adapters/oidc': src('./packages/infra-adapters/oidc/index.ts'),
       '@prometheus/infra-adapters/google-oidc': src('./packages/infra-adapters/google-oidc/index.ts'),
       '@prometheus/infra-adapters/apple-oidc': src('./packages/infra-adapters/apple-oidc/index.ts'),
+      '@prometheus/infra-adapters/caddy': src('./packages/infra-adapters/caddy/index.ts'),
       '@prometheus/infra-adapters/cloudflare': src('./packages/infra-adapters/cloudflare/index.ts'),
       '@prometheus/infra-adapters/mail': src('./packages/infra-adapters/mail/index.ts'),
       '@prometheus/infra-adapters/elevenlabs': src('./packages/infra-adapters/elevenlabs/index.ts'),

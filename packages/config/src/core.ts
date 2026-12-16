@@ -1,17 +1,11 @@
 import { z } from 'zod';
 import { checkValkeyTls, ValkeyCaEnvShape } from './cache.js';
 import { EdgeModeEnv, resolveImprint, type EdgeMode, type Imprint } from './edge.js';
-import { AbsolutePath, CsvIds, HttpUrl, Port } from './env-types.js';
+import { AbsolutePath, HttpUrl, Port } from './env-types.js';
 import { ConfigError, Refusals } from './errors.js';
 import { loadDeploymentAiConfig, type AiConfig } from './ai.js';
 import { PgEnvShape, resolvePgTls, type PgTls } from './pg.js';
-import {
-  InfraProfileEnv,
-  isDevTestProfile,
-  isProduction,
-  type InfraProfile,
-  type ProductionProfile,
-} from './profile.js';
+import { isDevTestProfile, type InfraProfile, type ProductionProfile } from './profile.js';
 import { PublicBaseDomain, resolvePublicBaseDomain } from './public-base-domain.js';
 import { OriginUrl, resolveOpsOrigin, resolvePublicOrigins } from './public-origins.js';
 import { loadDeployment, type DeploymentFacts } from './rehearsal.js';
@@ -29,7 +23,8 @@ import { loadVendorCapabilities, type VendorCapabilities } from './vendors.js';
  */
 
 /** The variables both loaders read. The profile, the secrets location and the dev fakes are not in it. */
-const CommonShape = {
+/** Shared with `dev-core.ts` (the dev-test loader, which no production image contains); not re-exported by the package index. */
+export const CommonShape = {
   ...PgEnvShape,
   /** Direct (non-pooled) Postgres port of DBOS (LISTEN/NOTIFY + session SET need a session connection). */
   PG_DIRECT_PORT: Port.optional(),
@@ -269,7 +264,7 @@ export interface ProdCoreConfig extends CoreConfig {
   readonly imprint: Imprint | undefined;
 }
 
-function issues(error: z.ZodError, fallback: string): ConfigError {
+export function issues(error: z.ZodError, fallback: string): ConfigError {
   return new ConfigError(error.issues.map((i) => `${i.path.join('.') || fallback}: ${i.message}`));
 }
 
@@ -288,7 +283,7 @@ export function assertBreakerFxConfigured(profile: string, uahPerEur: number | u
 type Parsed = z.output<z.ZodObject<typeof CommonShape>>;
 
 /** Everything that is the same in both loaders, after the profile-specific rules have been applied by the caller. */
-function buildCommon(
+export function buildCommon(
   e: Parsed,
   profile: InfraProfile,
   tls: PgTls,
@@ -392,54 +387,6 @@ function buildCommon(
       driveTickMs: e.COMMERCE_DRIVE_TICK_MS,
       claimStaleAfterHours: e.COMMERCE_CLAIM_STALE_AFTER_HOURS,
       uahPerEur: e.BREAKER_UAH_PER_EUR,
-    },
-  };
-}
-
-const DevEnv = z.object({
-  INFRA_PROFILE: InfraProfileEnv,
-  ...CommonShape,
-  SECRETS_DIR: AbsolutePath,
-  MOCK_OIDC_URL: z.url({ protocol: /^http$/ }),
-  GOOGLE_OIDC_CLIENT_IDS: CsvIds,
-  APPLE_OIDC_CLIENT_IDS: CsvIds,
-  MAILPIT_SMTP_HOST: z.string().min(1).default('localhost'),
-  MAILPIT_SMTP_PORT: Port.default(1025),
-  /**
-   * LOCAL provider fake (TC-26 section 3): `auto` answers every accepted message with a signed delivery event, `off` does not. The event target is
-   * MAIL_FAKE_WEBHOOK_URL, or an in-process poster the composition injects (the IT harness), or the server's own port; `auto` with none of them fails at boot.
-   */
-  MAIL_FAKE_EVENTS: z.enum(['auto', 'off']).default('auto'),
-  MAIL_FAKE_WEBHOOK_URL: HttpUrl.optional(),
-});
-
-/** The dev-test loader (`INFRA_PROFILE=dev-test`, or its legacy name `local`). A production profile is refused here: it has its own loader. */
-export function loadCoreConfig(env: Readonly<Record<string, string | undefined>>): DevCoreConfig {
-  const profile = InfraProfileEnv.safeParse(env['INFRA_PROFILE']);
-  if (profile.success && isProduction(profile.data))
-    throw new ConfigError([
-      `INFRA_PROFILE: ${profile.data} is loaded by loadProdCoreConfig; this loader composes the dev-test profile only`,
-    ]);
-  const parsed = DevEnv.safeParse(env);
-  if (!parsed.success) throw issues(parsed.error, 'INFRA_PROFILE');
-  const e = parsed.data;
-  const refusals = new Refusals();
-  removedKeyRefusals(env, refusals);
-  const tls = resolvePgTls('dev-test', { sslmode: e.PG_SSLMODE, sslrootcert: e.PG_SSLROOTCERT }, refusals);
-  const common = buildCommon(e, 'dev-test', tls, undefined, refusals);
-  refusals.throwIfAny();
-  if (common === undefined)
-    throw new ConfigError(['unreachable: a refusal is recorded whenever the common part is absent']);
-  return {
-    ...common,
-    profile: 'dev-test',
-    secretsDir: e.SECRETS_DIR,
-    mockOidcUrl: e.MOCK_OIDC_URL,
-    oidcClientIds: { GOOGLE: e.GOOGLE_OIDC_CLIENT_IDS, APPLE: e.APPLE_OIDC_CLIENT_IDS },
-    mailpit: { host: e.MAILPIT_SMTP_HOST, port: e.MAILPIT_SMTP_PORT },
-    mailFake: {
-      events: e.MAIL_FAKE_EVENTS,
-      webhookUrl: e.MAIL_FAKE_EVENTS === 'auto' ? e.MAIL_FAKE_WEBHOOK_URL : undefined,
     },
   };
 }

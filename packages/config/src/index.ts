@@ -52,7 +52,6 @@ export {
 } from './vendors.js';
 export {
   assertBreakerFxConfigured,
-  loadCoreConfig,
   loadProdCoreConfig,
   type CoreConfig,
   type DevCoreConfig,
@@ -61,7 +60,6 @@ export {
   type CommerceSettings,
   type VatJurisdiction,
 } from './core.js';
-export { loadProdAdapterConfig, type ProdAdapterConfig } from './prod-adapter-legacy.js';
 export { loadOpsConfig, type OpsConfig } from './ops.js';
 export {
   loadOpsApiConfig,

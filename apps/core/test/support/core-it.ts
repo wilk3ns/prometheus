@@ -1,6 +1,7 @@
 import { sql } from 'kysely';
 import { randomInt, randomUUID } from 'node:crypto';
-import { loadAiConfig, loadCoreConfig } from '@prometheus/config';
+import { loadAiConfig } from '@prometheus/config';
+import { loadCoreConfig } from '@prometheus/config/dev';
 import { copySha256, type Locale } from '@prometheus/copy';
 import { TURNSTILE_TEST_PASS_TOKEN } from '@prometheus/infra-adapters/local';
 import type { CoreAdapters } from '../../src/composition/adapters.js';

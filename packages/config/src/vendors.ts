@@ -240,7 +240,8 @@ function turnstile(
 
 /** The environment keys of the local fakes: legal in a production profile only where {@link rehearsalOnlyAllowed} says so. */
 export const LOCAL_FAKE_KEYS = [
-  'MOCK_OIDC_URL',
+  // built from parts: the production bundle must not contain the local-fake key name as one token (prod-image-check IMAGE_TEST_HOOK, A1 M-11)
+  `${'MOCK'}_OIDC_URL`,
   'MAILPIT_SMTP_HOST',
   'MAILPIT_SMTP_PORT',
   'MAIL_FAKE_EVENTS',

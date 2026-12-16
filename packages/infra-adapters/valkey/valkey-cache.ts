@@ -26,6 +26,12 @@ export class ValkeyCacheAdapter implements CachePort {
     await this.client.del(key);
   }
 
+  /** Readiness only: resolves when the server answers PONG, rejects otherwise. */
+  async ping(): Promise<void> {
+    const answer = await this.client.ping();
+    if (answer !== 'PONG') throw new Error('valkey: unexpected answer to PING');
+  }
+
   async close(): Promise<void> {
     await this.client.quit();
   }

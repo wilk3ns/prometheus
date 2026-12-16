@@ -1,0 +1,102 @@
+import { spawn } from 'node:child_process';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import { liveSelfHostedEnv } from './support/prod-env.js';
+
+/**
+ * [ADR-S-T8-01][ADR-S-T8-03][ENG-T8 1.2] The production ENTRIES, started as real processes: a missing or half-set configuration is REFUSED (one `BOOT_REFUSED` JSON line with the codes, exit 2) and
+ * the process never falls back to a default. The IMPRINT gate (A1 H-9) is one of the refusals. Control: a complete configuration passes the configuration stage (the entry then fails LATER, on the
+ * missing secrets, with a different event and exit code, proving the refusal above came from the configuration and not from a broken entry).
+ */
+const SRC = join(dirname(fileURLToPath(import.meta.url)), '..', 'src');
+const ROOT = join(SRC, '..', '..', '..');
+
+interface Outcome {
+  readonly code: number | null;
+  readonly line: Record<string, unknown>;
+}
+
+const run = (entry: string, env: Record<string, string | undefined>): Promise<Outcome> =>
+  new Promise((resolve, reject) => {
+    const clean: Record<string, string> = {};
+    for (const [k, v] of Object.entries(env)) if (v !== undefined) clean[k] = v;
+    const p = spawn(process.execPath, ['--import', 'tsx', join(SRC, entry)], {
+      cwd: ROOT,
+      env: { PATH: process.env['PATH'] ?? '', SystemRoot: process.env['SystemRoot'] ?? '', ...clean },
+    });
+    let stderr = '';
+    p.stderr.on('data', (c: Buffer) => (stderr += c.toString()));
+    p.on('error', reject);
+    p.on('close', (code) => {
+      const last = stderr.trim().split('\n').at(-1) ?? '{}';
+      try {
+        resolve({ code, line: JSON.parse(last) as Record<string, unknown> });
+      } catch {
+        reject(
+          new Error(`the entry ended with code ${String(code)} and no JSON line: ${stderr.slice(-400)}`),
+        );
+      }
+    });
+  });
+
+describe('[ADR-S-T8-03] production entries refuse a missing or half-set configuration (exit 2, never a fallback)', () => {
+  it('core: an empty environment is refused with the missing keys named', async () => {
+    const r = await run('server-prod.ts', {});
+    expect(r.code).toBe(2);
+    expect(r.line['event']).toBe('BOOT_REFUSED');
+    expect(JSON.stringify(r.line['issues'])).toContain('INFRA_PROFILE');
+  }, 60_000);
+
+  it('core: a dev-test profile is refused by the production entry', async () => {
+    const r = await run('server-prod.ts', { ...liveSelfHostedEnv(), INFRA_PROFILE: 'dev-test' });
+    expect(r.code).toBe(2);
+    expect(r.line['event']).toBe('BOOT_REFUSED');
+  }, 60_000);
+
+  it('core: a live self-hosted configuration with the IMPRINT keys absent is refused with IMPRINT_REQUIRED_FOR_PUBLIC_DOMAIN', async () => {
+    const r = await run(
+      'server-prod.ts',
+      liveSelfHostedEnv({
+        IMPRINT_REGISTRY_CODE: undefined,
+        IMPRINT_REGISTERED_ADDRESS: undefined,
+        IMPRINT_VAT_NUMBER: undefined,
+      }),
+    );
+    expect(r.code).toBe(2);
+    expect(r.line['codes']).toContain('IMPRINT_REQUIRED_FOR_PUBLIC_DOMAIN');
+  }, 60_000);
+
+  it('core: a half-set imprint (the address missing) is refused', async () => {
+    const r = await run('server-prod.ts', liveSelfHostedEnv({ IMPRINT_REGISTERED_ADDRESS: undefined }));
+    expect(r.code).toBe(2);
+    expect(r.line['event']).toBe('BOOT_REFUSED');
+  }, 60_000);
+
+  it('core: live vendors with the rehearsal mail provider (a local fake in a live deployment) are refused', async () => {
+    const r = await run('server-prod.ts', liveSelfHostedEnv({ MAILPIT_SMTP_HOST: 'mailpit' }));
+    expect(r.code).toBe(2);
+    expect(r.line['event']).toBe('BOOT_REFUSED');
+  }, 60_000);
+
+  it('CONTROL: a complete configuration passes the configuration stage and stops later, on the first missing secret (SECRET_MISSING, never a configuration code)', async () => {
+    const empty = mkdtempSync(join(tmpdir(), 'prom-no-secrets-'));
+    const r = await run('server-prod.ts', liveSelfHostedEnv({ SECRETS_DIR: empty }));
+    const codes = (r.line['codes'] ?? []) as string[];
+    expect(codes).not.toContain('IMPRINT_REQUIRED_FOR_PUBLIC_DOMAIN');
+    expect(JSON.stringify(r.line['issues'] ?? [])).not.toContain('INFRA_PROFILE');
+    expect(r.code).toBe(2);
+    expect(r.line['codes']).toEqual(['SECRET_MISSING']);
+  }, 60_000);
+
+  it('ops-api: an empty environment, and a dev-test profile, are refused', async () => {
+    const empty = await run('ops-server-prod.ts', {});
+    expect(empty.code).toBe(2);
+    expect(empty.line['event']).toBe('BOOT_REFUSED');
+    const dev = await run('ops-server-prod.ts', { ...liveSelfHostedEnv(), INFRA_PROFILE: 'dev-test' });
+    expect(dev.code).toBe(2);
+    expect(dev.line['event']).toBe('BOOT_REFUSED');
+  }, 60_000);
+});

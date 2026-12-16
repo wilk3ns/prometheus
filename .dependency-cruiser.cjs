@@ -110,7 +110,8 @@ const VENDOR_OWNERS = [
     sdk: 'hono',
     path: '(^|/)node_modules/(hono|@hono)/',
     // apps/core HTTP adapters: the app shell, the route table and each module's http/ folder (ENG-T3 §1)
-    owner: '^apps/core/(src/(http/|server[.]ts|ops-server[.]ts|modules/[^/]+/http/)|test/)',
+    owner:
+      '^apps/core/(src/(http/|serve/lifecycle[.]ts|server[.]ts|ops-server[.]ts|modules/[^/]+/http/)|test/)',
   },
   {
     sdk: 'jose',
@@ -217,10 +218,10 @@ module.exports = {
     {
       name: 'prod-entry-never-local',
       comment:
-        'ADR-S-T8-01/-02 (F-12, F-26): a production ENTRYPOINT (the images of the self-hosted and azure profiles, and the rehearsal entry) never reaches a local adapter, a dev route or a compose mock, directly or transitively. server.ts and ops-server.ts are the dev entries and stay outside this rule. The entries are created in T8 P4; the rule is armed here so that no later file can be added before it.',
+        'ADR-S-T8-01/-02 (F-12, F-26): a production ENTRYPOINT (the images of the self-hosted and azure profiles; rehearsal runs the same images, A1 H-1) never reaches a local adapter, a dev route or a compose mock, directly or transitively. server.ts and ops-server.ts are the dev entries and stay outside this rule. The entries exist since T8 P4 (server-prod, ops-server-prod; curator-server-prod arrives with P6).',
       severity: 'error',
       from: {
-        path: '^apps/[^/]+/src/(server-prod|ops-server-prod|curator-server-prod|rehearsal/server-rehearsal|prod-[a-z0-9-]+)[.]ts$',
+        path: '^apps/[^/]+/src/(server-prod|ops-server-prod|curator-server-prod|prod-[a-z0-9-]+)[.]ts$',
       },
       to: {
         path: '^(packages/infra-adapters/(local|testing)/|apps/core/src/composition/(dev|dev-routes)[.]ts$|deploy/)|mock-oidc',

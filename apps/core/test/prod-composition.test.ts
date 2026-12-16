@@ -1,151 +1,114 @@
 import { describe, expect, it } from 'vitest';
-import { ConfigError, loadProdAdapterConfig } from '@prometheus/config';
+import { ConfigError, loadProdCoreConfig } from '@prometheus/config';
 import { SecretNotFoundError, type SecretsPort } from '@prometheus/infra-ports';
+import { CaddyEdgeContext } from '@prometheus/infra-adapters/caddy';
+import { CloudflareTurnstile } from '@prometheus/infra-adapters/cloudflare';
 import { ElevenLabsVoiceAgent } from '@prometheus/infra-adapters/elevenlabs';
-import { CloudflareEdgeContext, CloudflareTurnstile } from '@prometheus/infra-adapters/cloudflare';
-import { StripePayments } from '@prometheus/infra-adapters/stripe';
-import { OidcIdTokenVerifier } from '@prometheus/infra-adapters/oidc';
 import { ResendMailTransport } from '@prometheus/infra-adapters/mail';
+import { S3VaultBlobStore } from '@prometheus/infra-adapters/s3-vault';
+import { StripePayments } from '@prometheus/infra-adapters/stripe';
 import { TelegramBotApi } from '@prometheus/infra-adapters/telegram';
+import {
+  RehearsalBotPolicy,
+  UnavailableMailTransport,
+  UnavailablePayments,
+  UnavailableTelegram,
+  UnavailableVoiceAgent,
+} from '@prometheus/infra-adapters/unavailable';
 import { ValkeyCacheAdapter, ValkeyStream } from '@prometheus/infra-adapters/valkey';
+import { OidcIdTokenVerifier } from '@prometheus/infra-adapters/oidc';
 import { buildProdAdapters } from '../src/composition/prod.js';
+import { coreSecretNames } from '../src/composition/prod-secrets.js';
 import { readMsgSecrets } from '../src/composition/msg-secrets.js';
 import { WeakSecretError } from '../src/composition/weak-secret.js';
+import { liveSelfHostedEnv, rehearsalSelfHostedEnv } from './support/prod-env.js';
 import { msgSecretsWith } from './support/msg-secrets.js';
 
 /**
- * [T3-G1] composition/prod.ts wires the PRODUCTION adapters only (pinned Google / Apple OIDC, Cloudflare
- * Turnstile, TLS SMTP, ElevenLabs, TLS Valkey); dependency-cruiser `prod-composition-never-local` proves it cannot
- * reach infra-adapters/local/** (mock-oidc, Mailpit, fakes). Construction is lazy: no network is touched here.
+ * [T3-G1][ADR-S-T8-02] `buildProdAdapters(config, secrets)` over the capability toggles. A capability that is on gets its real adapter and reads exactly its vendor's secrets; one that is off gets the
+ * `unavailable` adapter and reads none; the secrets a process may read are the allow-list `coreSecretNames(config)`, so nothing reads a name outside it. Construction is lazy: no network is touched.
+ * dependency-cruiser `prod-composition-never-local` proves the file cannot reach infra-adapters/local/**.
  */
-const env = {
-  VALKEY_URL: 'rediss://cache.internal:6380',
-  GOOGLE_OIDC_CLIENT_IDS: 'web.apps.googleusercontent.com',
-  APPLE_OIDC_CLIENT_IDS: 'app.prometheus.web',
-  TURNSTILE_HOSTNAMES: 'prometheusedu.eu,pay.prometheusedu.eu',
-  MAIL_PROVIDER: 'RESEND',
-  MAIL_FROM: 'Prometheus <no-reply@prometheusedu.eu>',
-  ELEVENLABS_AGENT_ID_NO_AUDIO: 'agent_no_audio',
-  ELEVENLABS_AGENT_ID_NO_AUDIO_RETRY: 'agent_no_audio_retry',
-  ELEVENLABS_AGENT_ID_NO_AUDIO_BONUS: 'agent_no_audio_bonus',
-  ELEVENLABS_AGENT_ID_QA_AUDIO_30D: 'agent_qa_30d',
-  ELEVENLABS_AGENT_ID_QA_AUDIO_30D_RETRY: 'agent_qa_30d_retry',
-  ELEVENLABS_AGENT_ID_QA_AUDIO_30D_BONUS: 'agent_qa_30d_bonus',
+const msg = msgSecretsWith();
+const VENDOR_VALUES: Readonly<Record<string, string>> = {
+  resend_api_key: 're_test_not_a_real_key',
+  turnstile_secret_key: '0x4AAAAAAAAtestsecret',
+  elevenlabs_api_key: 'xi-test-not-a-real-key',
+  voice_webhook_hmac_secret: 'wsec_test_not_a_real_secret',
+  stripe_webhook_secret: 'whsec_test_not_a_real_secret',
+  stripe_secret_key: 'sk_test_never_used_offline',
+  s3_secret_access_key: 'minio-test-secret-not-real',
+  sandbox_job_signing_private_jwk: '{}',
 };
 
-const telegramSecrets = msgSecretsWith();
-const secrets: SecretsPort = {
-  getSecret: (name) =>
-    name === 'telegram_bot_token' || name === 'ops_alert_bot_token'
-      ? telegramSecrets.getSecret(name)
-      : [
-            'resend_api_key',
-            'turnstile_secret_key',
-            'elevenlabs_api_key',
-            'voice_webhook_hmac_secret',
-            'stripe_webhook_secret',
-          ].includes(name)
-        ? Promise.resolve(`test-${name}`)
-        : name === 'stripe_secret_key'
-          ? Promise.resolve('sk_test_never_used_offline')
-          : Promise.reject(new SecretNotFoundError(name)),
-};
+/** A port that answers the msg secrets and the vendor values, and records every name asked for. */
+function recordingSecrets(
+  over: Readonly<Record<string, string>> = {},
+): SecretsPort & { readonly asked: string[] } {
+  const asked: string[] = [];
+  return {
+    asked,
+    getSecret: (name) => {
+      asked.push(name);
+      const value = over[name] ?? VENDOR_VALUES[name];
+      return value !== undefined
+        ? Promise.resolve(value)
+        : msg.getSecret(name).catch(() => Promise.reject(new SecretNotFoundError(name)));
+    },
+  };
+}
 
-describe('[T3-G1][T4-G1] production composition', () => {
-  it('[CARRY-B3][Item4a] the six voice agent ids must be distinct (NO_AUDIO / QA_AUDIO_30D disjoint)', () => {
-    expect(() =>
-      loadProdAdapterConfig({ ...env, ELEVENLABS_AGENT_ID_QA_AUDIO_30D: 'agent_no_audio' }),
-    ).toThrow(/disjoint/);
-    expect(() =>
-      loadProdAdapterConfig({ ...env, ELEVENLABS_AGENT_ID_NO_AUDIO_BONUS: 'agent_no_audio_retry' }),
-    ).toThrow(/distinct/);
-  });
-
-  it('builds every production adapter from config + SecretsPort', async () => {
-    const eraser = (bucket: string) => ({
-      bucket,
-      deleteObject: () => Promise.resolve('ABSENT' as const),
-      listKeys: () => Promise.resolve([]),
-    });
-    const vaultBlobs = {
-      quarantine: eraser('quarantine'),
-      cleanVault: eraser('clean-vault'),
-      exports: eraser('exports'),
-    };
-    const adapters = await buildProdAdapters(loadProdAdapterConfig(env), secrets, vaultBlobs);
-    expect(adapters.vaultBlobs).toBe(vaultBlobs);
-    // [T6-M-C1][architect M-B2 C1] the parent-session nonce cache and the telemetry stream are REQUIRED adapters of the production composition
+describe('[ADR-S-T8-02][T3-G1][T4-G1] production composition: every capability on', () => {
+  it('builds the real adapters, and asks only for names of its allow-list', async () => {
+    const config = loadProdCoreConfig(liveSelfHostedEnv());
+    const secrets = recordingSecrets();
+    const adapters = await buildProdAdapters(config, secrets);
     expect(adapters.nonceCache).toBeInstanceOf(ValkeyCacheAdapter);
     expect(adapters.telemetryStream).toBeInstanceOf(ValkeyStream);
     expect(adapters.identityProviders.GOOGLE).toBeInstanceOf(OidcIdTokenVerifier);
     expect(adapters.identityProviders.APPLE.provider).toBe('APPLE');
     expect(adapters.bot).toBeInstanceOf(CloudflareTurnstile);
-    expect(adapters.mail).toBeInstanceOf(ResendMailTransport); // production mail is the Resend HTTP API only (TC-19 F-19)
+    expect(adapters.mail).toBeInstanceOf(ResendMailTransport);
     expect(adapters.voice).toBeInstanceOf(ElevenLabsVoiceAgent);
-    expect(adapters.voice.ledgerFamily).toBe('elevenlabs');
-    // [T4-G1] Stripe (official SDK, prod adapter only) and the Cloudflare edge headers
     expect(adapters.payments).toBeInstanceOf(StripePayments);
-    expect(adapters.edge).toBeInstanceOf(CloudflareEdgeContext);
-    // [T6-M-A2] the student bot and the separate ops alert bot are two production Bot API clients
+    expect(adapters.edge).toBeInstanceOf(CaddyEdgeContext);
     expect(adapters.telegram).toBeInstanceOf(TelegramBotApi);
     expect(adapters.opsAlertBot).toBeInstanceOf(TelegramBotApi);
     expect(adapters.opsAlertBot).not.toBe(adapters.telegram);
+    expect(adapters.vaultStore).toBeInstanceOf(S3VaultBlobStore);
+    expect(adapters.vaultStreams).toBe(adapters.vaultStore);
+    const allowed = new Set(coreSecretNames(config));
+    expect(secrets.asked.filter((n) => !allowed.has(n))).toEqual([]);
     await adapters.close();
   });
 
-  /**
-   * [T6-M-A2][DECISIONS 2026-12-09] real bot keys arrive later; until then a placeholder must never boot the production composition. CONTROL: the
-   * test above builds with well-formed tokens.
-   */
   it.each([
     ['telegram_bot_token', 'placeholder'],
     ['telegram_bot_token', 'test-telegram_bot_token'],
     ['telegram_bot_token', '123456789:changeme-changeme-changeme-change'],
     ['ops_alert_bot_token', ''],
     ['ops_alert_bot_token', '123456789:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'],
-  ])('[T6-M-A2] buildProdAdapters refuses %s = %j (fail closed at boot)', async (name, value) => {
-    const eraser = (bucket: string) => ({
-      bucket,
-      deleteObject: () => Promise.resolve('ABSENT' as const),
-      listKeys: () => Promise.resolve([]),
-    });
-    const withPlaceholder: SecretsPort = {
-      getSecret: (secret) => (secret === name ? Promise.resolve(value) : secrets.getSecret(secret)),
-    };
+  ])('[T6-M-A2] refuses %s = %j (fail closed at boot)', async (name, value) => {
     await expect(
-      buildProdAdapters(loadProdAdapterConfig(env), withPlaceholder, {
-        quarantine: eraser('quarantine'),
-        cleanVault: eraser('clean-vault'),
-        exports: eraser('exports'),
-      }),
+      buildProdAdapters(loadProdCoreConfig(liveSelfHostedEnv()), recordingSecrets({ [name]: value })),
     ).rejects.toBeInstanceOf(WeakSecretError);
   });
 
-  it('refuses plaintext Valkey and any mail provider but Resend (SMTP is a local adapter)', () => {
-    expect(() => loadProdAdapterConfig({ ...env, VALKEY_URL: 'redis://cache:6379' })).toThrow(ConfigError);
-    expect(() => loadProdAdapterConfig({ ...env, MAIL_PROVIDER: 'SMTP' })).toThrow(ConfigError);
-    expect(loadProdAdapterConfig(env).mail.provider).toBe('RESEND');
+  it('[CARRY-B3][Item4a] the six voice agent ids must be distinct (NO_AUDIO / QA_AUDIO_30D disjoint)', () => {
+    expect(() =>
+      loadProdCoreConfig(liveSelfHostedEnv({ ELEVENLABS_AGENT_ID_QA_AUDIO_30D: 'agent_no_audio' })),
+    ).toThrow(/disjoint/);
+    expect(() =>
+      loadProdCoreConfig(liveSelfHostedEnv({ ELEVENLABS_AGENT_ID_NO_AUDIO_BONUS: 'agent_no_audio_retry' })),
+    ).toThrow(/distinct/);
   });
 
-  /**
-   * [T6-M-A1][M-3] production reads the msg secrets through the very function `wireMsg` boots with (`readMsgSecrets`), from the secrets
-   * port the PRODUCTION adapters carry. Control: strong secrets pass. The boot of the whole composition is proven in `t6-msg-routes.it.ts`.
-   */
   it('[M-3] the production secrets port refuses a weak or empty msg secret and accepts a strong one', async () => {
-    const eraser = (bucket: string) => ({
-      bucket,
-      deleteObject: () => Promise.resolve('ABSENT' as const),
-      listKeys: () => Promise.resolve([]),
-    });
-    const prodSecrets = (over: Parameters<typeof msgSecretsWith>[0]): SecretsPort => {
-      const msg = msgSecretsWith(over);
-      return { getSecret: (name) => secrets.getSecret(name).catch(() => msg.getSecret(name)) };
-    };
+    const config = loadProdCoreConfig(liveSelfHostedEnv());
     const read = async (over: Parameters<typeof msgSecretsWith>[0]) => {
-      const adapters = await buildProdAdapters(loadProdAdapterConfig(env), prodSecrets(over), {
-        quarantine: eraser('quarantine'),
-        cleanVault: eraser('clean-vault'),
-        exports: eraser('exports'),
+      const strongOver = msgSecretsWith(over);
+      const adapters = await buildProdAdapters(config, {
+        getSecret: (name) => strongOver.getSecret(name).catch(() => recordingSecrets().getSecret(name)),
       });
       try {
         return await readMsgSecrets(adapters.secrets);
@@ -160,5 +123,81 @@ describe('[T3-G1][T4-G1] production composition', () => {
     );
     await expect(read({ resend_webhook_secret: 'whsec_AAAA' })).rejects.toThrow(/at least 24 bytes/);
     await expect(read({ msg_recipient_seal_key_1: 'changeme' })).rejects.toBeInstanceOf(WeakSecretError);
+  });
+});
+
+describe('[ADR-S-T8-02][A1 H-1] production composition: every capability off (a rehearsal)', () => {
+  it('builds only refusing adapters, reads no vendor secret, and the allow-list names none of them', async () => {
+    const config = loadProdCoreConfig(rehearsalSelfHostedEnv());
+    const secrets = recordingSecrets();
+    const adapters = await buildProdAdapters(config, secrets);
+    expect(adapters.bot).toBeInstanceOf(RehearsalBotPolicy);
+    expect(adapters.mail).toBeInstanceOf(UnavailableMailTransport);
+    expect(adapters.voice).toBeInstanceOf(UnavailableVoiceAgent);
+    expect(adapters.payments).toBeInstanceOf(UnavailablePayments);
+    expect(adapters.telegram).toBeInstanceOf(UnavailableTelegram);
+    expect(adapters.opsAlertBot).toBeUndefined();
+    await expect(adapters.identityProviders.GOOGLE.verifyIdToken('x')).rejects.toThrow(
+      /IDENTITY_PROVIDER_UNAVAILABLE/,
+    );
+    const vendor = [
+      'resend_api_key',
+      'turnstile_secret_key',
+      'elevenlabs_api_key',
+      'voice_webhook_hmac_secret',
+      'stripe_secret_key',
+      'stripe_webhook_secret',
+      'telegram_bot_token',
+      'ops_alert_bot_token',
+      'ops_alert_chat_id',
+      'openai_api_key',
+      'gemini_api_key',
+    ];
+    expect(secrets.asked.filter((n) => vendor.includes(n))).toEqual([]);
+    expect(coreSecretNames(config).filter((n) => vendor.includes(n))).toEqual([]);
+    await adapters.close();
+  });
+
+  it('[CONTROL] the same allow-list function names every vendor secret once the capabilities are on', () => {
+    const names = coreSecretNames(loadProdCoreConfig(liveSelfHostedEnv()));
+    for (const n of [
+      'resend_api_key',
+      'turnstile_secret_key',
+      'elevenlabs_api_key',
+      'stripe_secret_key',
+      'telegram_bot_token',
+      'openai_api_key',
+    ])
+      expect(names).toContain(n);
+  });
+
+  it('the Telegram-off msg secrets need no bot token; the control with Telegram on still refuses a missing one', async () => {
+    const without = msgSecretsWith();
+    const missing: SecretsPort = {
+      getSecret: (n) =>
+        n === 'telegram_bot_token' || n === 'ops_alert_bot_token'
+          ? Promise.reject(new SecretNotFoundError(n))
+          : without.getSecret(n),
+    };
+    const keys = await readMsgSecrets(missing, { telegram: false });
+    expect(keys.telegramBotToken).toBeUndefined();
+    await expect(readMsgSecrets(missing)).rejects.toBeInstanceOf(SecretNotFoundError);
+  });
+});
+
+describe('[ADR-S-T8-02] azure', () => {
+  it('is refused by name until the P16 adapters exist (no fallback)', async () => {
+    const azure = loadProdCoreConfig({
+      ...liveSelfHostedEnv(),
+      INFRA_PROFILE: 'azure',
+      SECRETS_DIR: undefined,
+      AZURE_KEY_VAULT_URL: 'https://kv.vault.azure.net',
+      S3_ENDPOINT: undefined,
+      S3_INTERNAL_ENDPOINT: undefined,
+      S3_SANDBOX_ENDPOINT: undefined,
+      S3_CA_PATH: undefined,
+      S3_ACCESS_KEY_ID: undefined,
+    });
+    await expect(buildProdAdapters(azure, recordingSecrets())).rejects.toBeInstanceOf(ConfigError);
   });
 });

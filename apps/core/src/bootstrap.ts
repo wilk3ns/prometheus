@@ -118,7 +118,7 @@ export interface CoreRuntime {
   /** T6 M-A1: the durable e-mail outbox, its dispatcher and the Resend delivery webhooks. */
   readonly msg: MsgWiring;
   /** T6 M-A2: pages the ops chat about new P0 / P1 tickets through the separate ops alert bot (the 60 s sweep runs it). */
-  readonly opsAlerts: TicketAlertDispatcher;
+  readonly opsAlerts: Pick<TicketAlertDispatcher, 'run'>;
   /** T6 M-C3 part 2: WF-15 (CB-01 .. CB-06) and the step-up assertion auditor (both run by the 60 s sweep). */
   readonly scheduled: ScheduledJobs;
   /** Stage 6 (`/applications`) and the vault routes, handed to `buildApp`. */
@@ -191,6 +191,11 @@ export interface CoreRuntimeOptions {
   readonly wrapModelAdapters?: (
     real: Readonly<Record<ModelFamily, ModelAdapterPort>>,
   ) => Readonly<Record<ModelFamily, ModelAdapterPort>>;
+  /**
+   * Checks that need the database and so cannot be made by the config loader (production entries: the rehearsal marker, `REHEARSAL_DATA_PRESENT`). They run right after the connection is
+   * verified and BEFORE anything else is composed; a throw ends the boot, and the pool is closed first.
+   */
+  readonly bootChecks?: (db: Database) => Promise<void>;
 }
 
 export async function openCoreRuntime(
@@ -212,6 +217,12 @@ export async function openCoreRuntime(
   });
   // production only: a local database holds the dev logins (ops_local) as ops_admin members by design
   if (!config.devEndpoints) await assertOpsAdminSealedIn(db);
+  try {
+    await options.bootChecks?.(db);
+  } catch (error) {
+    await db.destroy();
+    throw error;
+  }
   const clock = systemClock;
   const ids = createUuidV7Generator(clock);
   const economics = new KyselyEconomics(db, ids);

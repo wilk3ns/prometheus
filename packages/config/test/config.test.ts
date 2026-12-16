@@ -1,12 +1,12 @@
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { loadCoreConfig } from '../src/dev-core.js';
 import {
   ConfigError,
   LOCAL_PUBLIC_BASE_DOMAIN,
   loadAiConfig,
   assertBreakerFxConfigured,
-  loadCoreConfig,
   loadOpsAdminCliConfig,
   loadOpsApiConfig,
   normaliseOrigin,

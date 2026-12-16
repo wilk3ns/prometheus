@@ -29,8 +29,11 @@ export interface CoreAdapters {
   readonly mail: MailTransportPort;
   /** The student bot (@PrometheusEduBot): replies, media-firewall deletes, callback answers. */
   readonly telegram: TelegramPort;
-  /** The SEPARATE send-only ops alert bot (a second bot, never webhooked): enum-rendered ticket alerts only. */
-  readonly opsAlertBot: TelegramPort;
+  /**
+   * The SEPARATE send-only ops alert bot (a second bot, never webhooked): enum-rendered ticket alerts only. Present exactly when the Telegram capability is on (the production composition
+   * builds both bots or neither): absent, no token is read and no ops alert is paged through Telegram.
+   */
+  readonly opsAlertBot?: TelegramPort;
   readonly bot: BotProtectionPort;
   readonly voice: VoiceAgentPort;
   readonly rateLimit: RateLimitPort;

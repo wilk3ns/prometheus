@@ -1,6 +1,6 @@
 import { createHmac } from 'node:crypto';
 import type { OpsApiConfig } from '@prometheus/config';
-import { connectAsOpsApi, type Database } from '@prometheus/db';
+import { assertOpsAdminSealedIn, connectAsOpsApi, type Database } from '@prometheus/db';
 import { SimpleWebAuthnVerifier } from '@prometheus/infra-adapters/webauthn';
 import { StripeReadPayments } from '@prometheus/infra-adapters/stripe';
 import { ValkeyRateLimiter, ValkeyStream } from '@prometheus/infra-adapters/valkey';
@@ -70,6 +70,8 @@ import { readRecipientHmacKey } from './msg-secrets.js';
 
 export interface OpsApiRuntime extends BuiltOpsApp {
   readonly db: Database;
+  /** The readiness probe of the process's Valkey connection. */
+  readonly valkey: { ping(): Promise<void> };
   close(): Promise<void>;
 }
 
@@ -239,7 +241,16 @@ export async function openStripeReadPort(
  * and `ops_api`, holds NO `ops_admin` membership and is not a wiki_writer), the WebAuthn verifier, the Valkey rate limiter
  * and the `aud = 'ops'` session key. Nothing here is reachable from the public core's composition.
  */
-export async function openOpsApi(config: OpsApiConfig, secrets: SecretsPort): Promise<OpsApiRuntime> {
+export interface OpsApiOptions {
+  /** Checks that need the database (production entries: the rehearsal marker). Run right after the connection is verified; a throw closes the pool and ends the boot. */
+  readonly bootChecks?: (db: Database) => Promise<void>;
+}
+
+export async function openOpsApi(
+  config: OpsApiConfig,
+  secrets: SecretsPort,
+  options: OpsApiOptions = {},
+): Promise<OpsApiRuntime> {
   const db = await connectAsOpsApi({
     host: config.postgres.host,
     port: config.postgres.port,
@@ -247,11 +258,20 @@ export async function openOpsApi(config: OpsApiConfig, secrets: SecretsPort): Pr
     user: config.postgres.user,
     password: config.postgres.password,
     sslmode: config.postgres.sslmode,
+    ...(config.postgres.caPath === undefined ? {} : { caPath: config.postgres.caPath }),
     applicationName: 'ops-api',
     maxConnections: 5,
   });
-  const rateLimit = new ValkeyRateLimiter(config.valkeyUrl);
-  const telemetryStream = new ValkeyStream(config.valkeyUrl);
+  // production only (`deployment` exists for the production profiles): no ops_local / migrator_local login may hold ops_admin here, and the rehearsal marker is read (ADR-S-T8-02, A1 H-2)
+  try {
+    if (config.deployment !== undefined) await assertOpsAdminSealedIn(db);
+    await options.bootChecks?.(db);
+  } catch (error) {
+    await db.destroy();
+    throw error;
+  }
+  const rateLimit = new ValkeyRateLimiter(config.valkeyUrl, undefined, config.valkeyCaPath);
+  const telemetryStream = new ValkeyStream(config.valkeyUrl, undefined, config.valkeyCaPath);
   const clock = systemClock;
   const ids = createUuidV7Generator(clock);
   const store = new KyselyAdminStore(db);
@@ -323,6 +343,7 @@ export async function openOpsApi(config: OpsApiConfig, secrets: SecretsPort): Pr
   return {
     ...built,
     db,
+    valkey: rateLimit,
     async close() {
       purge.stop();
       rejectionWatch.stop();

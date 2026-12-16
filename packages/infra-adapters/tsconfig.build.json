@@ -16,6 +16,7 @@
     "oidc",
     "google-oidc",
     "apple-oidc",
+    "caddy",
     "cloudflare",
     "mail",
     "elevenlabs",

@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { AdmissionSeason, ApplicantMatchInput, Iso2 } from '@prometheus/contracts';
+import { AdmissionSeason, Iso2 } from '@prometheus/contracts';
 import type { EdgeContextPort } from '@prometheus/infra-ports';
 import {
   commerceRoutes,
@@ -32,7 +32,7 @@ import {
   type ProgramListingPort,
 } from '../modules/matching/index.js';
 import { publicWikiRoutes, type PublicWikiService } from '../modules/wikipub/index.js';
-import { readBody, readQuery } from './body.js';
+import { readQuery } from './body.js';
 import { installCommonHttp } from './common.js';
 import type { AppEnv, RouteSpec } from './context.js';
 import type { PublicReadThrottle } from './public-read-throttle.js';
@@ -43,18 +43,13 @@ import { RouteTable } from './route-table.js';
  * 15s Profile Gate and idempotency). Errors are RFC 9457 problem+json with a trace id; nothing logged carries
  * request bodies, tokens or applicant data.
  *   GET  /healthz
- *   GET  /api/v1/wiki/programs (public, read-only)       POST /api/v1/dev/match (local profile only)
+ *   GET  /api/v1/wiki/programs (public, read-only)
+ *   (the local-only dev routes are built in composition/dev-routes.ts, a file no production image contains)
  *   /api/v1/auth/*, /api/v1/profile*, /api/v1/account*   (identity)
  *   /api/v1/intake/*, /api/v1/webhooks/elevenlabs/*      (intake)
  *   /api/v1/matches*                                     (matching)
  *   /api/v1/cart/*, /orders*, /credits, /applications/*, /pay/*, /webhooks/stripe   (commerce, ENG-T4)
  */
-const MatchRequest = z.strictObject({
-  input: ApplicantMatchInput,
-  /** Fixed evaluation clock for tests / demos (ruling: Gate 7 profiles pin `asOf`). */
-  asOf: z.iso.datetime({ offset: true }).optional(),
-});
-
 const ProgramsQuery = z.strictObject({ season: AdmissionSeason, country: Iso2.optional() });
 
 export interface AppDeps {
@@ -152,19 +147,6 @@ export function buildApp(deps: AppDeps): BuiltApp {
 
   if (deps.devEndpoints) {
     for (const spec of deps.devRoutes ?? []) routes.add(spec);
-    routes.add({
-      method: 'POST',
-      path: '/api/v1/dev/match',
-      audience: 'public',
-      handler: async (c) => {
-        const body = await readBody(c, MatchRequest);
-        const result = await deps.matching.match(
-          body.input,
-          body.asOf === undefined ? {} : { asOf: new Date(body.asOf) },
-        );
-        return c.json(result);
-      },
-    });
   }
 
   return { app, routes, fetch: app.fetch };

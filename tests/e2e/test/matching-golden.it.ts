@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { sql } from 'kysely';
-import { loadAiConfig, loadCacheConfig, loadCoreConfig, loadWikiCuratorConfig } from '@prometheus/config';
+import { loadAiConfig, loadCacheConfig, loadWikiCuratorConfig } from '@prometheus/config';
+import { loadCoreConfig } from '@prometheus/config/dev';
 import type { SliceCard } from '@prometheus/contracts';
 import {
   openRuntime,

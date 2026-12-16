@@ -58,6 +58,12 @@ export class ValkeyRateLimiter implements RateLimitPort {
     await this.client.del(`${this.prefix}cd:${key}`);
   }
 
+  /** Readiness only: resolves when the server answers PONG, rejects otherwise. */
+  async ping(): Promise<void> {
+    const answer = await this.client.ping();
+    if (answer !== 'PONG') throw new Error('valkey: unexpected answer to PING');
+  }
+
   async close(): Promise<void> {
     await this.client.quit();
   }

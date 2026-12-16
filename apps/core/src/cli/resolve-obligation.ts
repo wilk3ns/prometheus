@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { composeObligationResolver } from '../composition/ops.js';
+import { composeObligationResolver } from '../composition/ops-cli.js';
 import { UsageError, execute, parseResolveArgs } from './resolve-args.js';
 
 /**
