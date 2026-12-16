@@ -829,3 +829,36 @@ pnpm smoke:selfhost                                           # the throwaway st
 - **Rules on the rendered form** (`deploy/selfhost/compose-rules.mjs`, pure; P5c's `up` calls it): `PUBLISHED_PORT_FORBIDDEN`, `PUBLISHED_BIND_FORBIDDEN`, `SECRET_NOT_NEEDED`, `SECRET_MOUNT_WRITABLE`, `SECRET_IN_ENVIRONMENT`, `SECRET_IN_COMMAND`, `MODE_FACT_DIVERGES`, `IMAGE_NOT_PINNED`, `NETWORK_NOT_ALLOWED`, `NETWORK_NOT_INTERNAL`, `HARDENING_MISSING`, `GRACE_TOO_SHORT`, `LISTEN_ADDRESS_MISMATCH`, `ORIGIN_PORT_MISMATCH`, `SERVICE_ESCAPES_ISOLATION`. First-party images have no default (`PROMETHEUS_{CORE,OPS_API,MIGRATE,EDGE,WEB_SSR}_IMAGE`, `name@sha256:...`); third-party images are pinned in the file.
 - **Environment the file reads** (all non-secret): `PUBLIC_BASE_DOMAIN`, `EDGE_MODE`, `EDGE_HTTPS_PORT` (443), `EDGE_HTTP_PORT` (80), `PUBLIC_PORT_SUFFIX` (`:<port>`, empty on 443), `BREAKER_UAH_PER_EUR`, the toggles (`PAYMENTS`, `TURNSTILE`, `VOICE`, `VOICE_REGION`, `TELEGRAM`, `GOOGLE_OIDC`, `APPLE_OIDC`), the imprint, the public values (`TURNSTILE_SITE_KEY`, `STRIPE_PUBLISHABLE_KEY`, `TELEGRAM_BOT_USERNAME`, `GOOGLE_OIDC_WEB_CLIENT_ID`, `APPLE_OIDC_WEB_CLIENT_ID`), `MAIL_PROVIDER`, `MAIL_FROM`, `OPS_ALERTS`, `AI_MODE`, `ACME_EMAIL`, `S3_APP_USER`, the subnets and fixed addresses (`SELFHOST_{DATA,FRONT,OPS_FRONT}_SUBNET`, `SELFHOST_{POSTGRES,VALKEY,MINIO,CORE,WEB_SSR,OPS_API}_ADDRESS`, defaults `172.29.40.0/24`, `172.29.42.0/24`, `172.29.43.0/24`). The live-only AI and vendor detail variables (`OPENAI_*`, `VERTEX_*`, `ELEVENLABS_*`, `GOOGLE_OIDC_CLIENT_IDS`, `TURNSTILE_HOSTNAMES`, `VAT_REGISTRATIONS_JSON`, `SMTP_*`) are not passed through yet: P5c adds them with the env file it writes.
 - **Smoke harness** (`tests/selfhost/`, throwaway, not the founder's init): `stage-secrets.mjs` draws the secret files from `generateSecretSet` over the environment Compose renders for core; `provision.sh` issues two throwaway PKIs in a network-less container and fills the labelled volumes; `provision.mjs` and `smoke.mjs` (phases `up origins signin leaks network datapw stop modes down`) run and prove the stack. Docker objects: project `prometheus-selfhost-smoke` and `prometheus-probe-p5b4b*` only, all removed by exact name; the project `prometheus-selfhost` is never started by it.
+
+## T8 P5c: run Prometheus on your own computer (`selfhost:init`, `selfhost:up`, `selfhost:down`, `selfhost:status`, `selfhost:trust`)
+
+For the founder. You need Windows 11 with Docker Desktop running, and nothing else: no cloud account, no key, no money. Open PowerShell in this folder (`projects\prometheus\src`).
+
+```powershell
+pnpm selfhost:init
+pnpm selfhost:up
+```
+
+**What `init` does** (about half a minute the first time): it creates the Docker volumes, generates every secret and two certificate authorities inside a Docker container (nothing secret is ever written to your Windows disk or shown on screen), and records that this is a rehearsal on `prometheusedu.localhost`. Run it again and it says `Nothing changed`. It never overwrites a secret. If it was interrupted, run it again: it carries on with the same set, or tells you in one sentence why it refuses.
+
+**What `up` does** (the first time it builds five images from the internet, 10 to 20 minutes; later starts take about a minute): it checks the settings, ports, free memory and Docker, starts everything, waits until every service is healthy and the database setup has exited cleanly, then prints the addresses to open. It is a rehearsal: practice mode with recorded AI answers, no real payment, no real email. Every email the system sends goes to **Mailpit**, a mailbox on your own computer (`https://127.0.0.1:8825/`), so you can sign in by reading the code there.
+
+**The browser warning is expected.** The site uses a certificate that only your computer made, so the browser says it is not secure. Click through it. If you prefer no warning, `pnpm selfhost:trust --show` explains the certificate and changes nothing; only if you decide to, `pnpm selfhost:trust` adds that one certificate for your Windows user (no administrator rights), and `pnpm selfhost:trust --remove` takes it away. No other command ever touches your certificate store, hosts file or firewall. The Mailpit page uses the stack's own certificate, so it keeps warning even after trusting.
+
+**Stop and look.**
+
+```powershell
+pnpm selfhost:status      # health of each service, mode, versions, certificate expiry (a warning 30 days before)
+pnpm selfhost:down        # stops everything; ALL your data stays
+pnpm selfhost:up          # starts it again with the same data
+```
+
+**Start over (deletes everything).** `pnpm selfhost:down --purge-data --confirm prometheus-selfhost` removes the database, the file store, the cache and the secrets together, never one without the others. It refuses without the typed name. It is never the default.
+
+**If something is refused**, the message has a code, one sentence and the next step. A taken port 443 or 80 names the program that holds it when Docker or Windows shows it, offers `pnpm selfhost:init --https-port 8443` (and `--http-port`), and stops nothing. Low memory can be accepted with `pnpm selfhost:up --accept-low-memory`. A different mode than the one `init` recorded is `DEPLOYMENT_FACTS_MISMATCH`: one deployment keeps its mode for life.
+
+**A live deployment** (`pnpm selfhost:init --no-rehearsal --domain <your domain> --edge-mode acme`) needs the live values named in its settings file (`deploy\selfhost\generated\prometheus-selfhost\stack.settings`: no secret goes there). `up` lists every missing one at once and starts nothing until they are all set.
+
+**Not here yet.** Documents and the curator: P6. Catalogue data, secrets set by command, backups and restore: P7.
+
+Tests: `pnpm exec vitest run --project unit deploy/selfhost` (rules, no daemon); `pnpm test:selfhost` (real Docker, `prometheus-probe-p5c-*` objects only, about ten minutes).

@@ -210,6 +210,30 @@ services:
       MAIL_PROVIDER: ${MAIL_PROVIDER:-none}
       MAIL_FROM: ${MAIL_FROM:-}
       AI_MODE: ${AI_MODE:-live}
+      # The live-only values (settings file, never secrets): empty means "not set", and a live start with any of them missing is refused with the COMPLETE list (selfhost:up), because the core's own loader
+      # would refuse it one value at a time. A rehearsal leaves them empty. The API keys themselves are secret FILES, not variables.
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
+      OPENAI_PII_ALLOWED_HOSTS: ${OPENAI_PII_ALLOWED_HOSTS:-}
+      GEMINI_MODE: ${GEMINI_MODE:-}
+      VERTEX_PROJECT: ${VERTEX_PROJECT:-}
+      VERTEX_LOCATION: ${VERTEX_LOCATION:-}
+      VERTEX_PII_ALLOWED_HOSTS: ${VERTEX_PII_ALLOWED_HOSTS:-}
+      GOOGLE_OIDC_CLIENT_IDS: ${GOOGLE_OIDC_CLIENT_IDS:-}
+      APPLE_OIDC_CLIENT_IDS: ${APPLE_OIDC_CLIENT_IDS:-}
+      TURNSTILE_HOSTNAMES: ${TURNSTILE_HOSTNAMES:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_CA_PATH: ${SMTP_CA_PATH:-}
+      ELEVENLABS_BASE_URL: ${ELEVENLABS_BASE_URL:-}
+      ELEVENLABS_AGENT_ID_NO_AUDIO: ${ELEVENLABS_AGENT_ID_NO_AUDIO:-}
+      ELEVENLABS_AGENT_ID_NO_AUDIO_RETRY: ${ELEVENLABS_AGENT_ID_NO_AUDIO_RETRY:-}
+      ELEVENLABS_AGENT_ID_NO_AUDIO_BONUS: ${ELEVENLABS_AGENT_ID_NO_AUDIO_BONUS:-}
+      ELEVENLABS_AGENT_ID_QA_AUDIO_30D: ${ELEVENLABS_AGENT_ID_QA_AUDIO_30D:-}
+      ELEVENLABS_AGENT_ID_QA_AUDIO_30D_RETRY: ${ELEVENLABS_AGENT_ID_QA_AUDIO_30D_RETRY:-}
+      ELEVENLABS_AGENT_ID_QA_AUDIO_30D_BONUS: ${ELEVENLABS_AGENT_ID_QA_AUDIO_30D_BONUS:-}
+      VAT_REGISTRATIONS_JSON: ${VAT_REGISTRATIONS_JSON:-{}}
+      AZ_VAT_REGIME: ${AZ_VAT_REGIME:-PRE_STS_BETA}
     volumes:
       - secrets_core:/run/prometheus/secrets:ro
       - pki_public:/run/prometheus/pki:ro

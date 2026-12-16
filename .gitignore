@@ -17,3 +17,6 @@ packages/db/test/support/*.generated.ts
 
 # T7 M-D1: the throwaway public root of an edge test run
 .edge-fixture/
+
+# T8 P5c: what the founder CLI writes on this disk (non-secret settings, the lock, the public CA certificate)
+deploy/selfhost/generated/

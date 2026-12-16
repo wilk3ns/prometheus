@@ -11,12 +11,16 @@
   ],
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "lint": "eslint test"
+    "lint": "eslint cli test"
   },
   "exports": {
     "./compose-rules.mjs": {
       "types": "./compose-rules.d.mts",
       "default": "./compose-rules.mjs"
     }
+  },
+  "dependencies": {
+    "@prometheus/config": "workspace:*",
+    "esbuild": "0.28.2"
   }
 }

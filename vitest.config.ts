@@ -73,12 +73,29 @@ export default defineConfig({
             'tests/e2e-web/fitness/**/*.test.ts',
             'deploy/selfhost/test/**/*.test.ts',
           ],
-          exclude: ['**/*.golden.test.ts', '**/node_modules/**', ...WEB_SURFACES.map((dir) => `${dir}/**`)],
+          exclude: [
+            '**/*.golden.test.ts',
+            '**/*.docker.test.ts',
+            '**/node_modules/**',
+            ...WEB_SURFACES.map((dir) => `${dir}/**`),
+          ],
           environment: 'node',
           // pure tests finish in milliseconds; the margin absorbs a stalled worker on a loaded host (138 files in parallel) and still catches a real hang.
           // Tests that start threads or processes set their own, larger timeout.
           testTimeout: 30_000,
           hookTimeout: 60_000,
+        },
+      },
+      {
+        // T8 P5c: the founder CLI against REAL Docker (volumes, helper containers; only objects named prometheus-probe-p5c*): `pnpm test:selfhost`, never part of `pnpm test`
+        ...workspaceSources,
+        test: {
+          name: 'selfhost',
+          include: ['deploy/selfhost/test/**/*.docker.test.ts'],
+          environment: 'node',
+          fileParallelism: false,
+          testTimeout: 600_000,
+          hookTimeout: 600_000,
         },
       },
       {
