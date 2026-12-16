@@ -95,31 +95,41 @@ export async function syncReadinessIn(
 }
 
 /**
- * A document leaves its slot for good (the Art. 9 consent withdrawal): every checklist item it satisfied on an application that may still change is OPEN again (MISSING, link dropped, no penalty) and
- * the readiness of those applications is recomputed (READY_TO_SUBMIT regresses to COLLECTING_DOCS). A WAIVED item keeps its waiver, and a SUBMITTED, handed-over or swap-locked application is frozen: its
- * status stays what it was. The CALLER holds the applicant's applications (L4, ascending) locked: the same order as `linkDocumentIn`. Returns the applications whose readiness changed.
+ * A document leaves its slot for good (the Art. 9 consent withdrawal): every checklist item it satisfied, on ANY application, is OPEN again (MISSING, link dropped, no penalty) and the readiness of
+ * those applications is recomputed (READY_TO_SUBMIT regresses to COLLECTING_DOCS). A WAIVED item keeps its waiver; a SUBMITTED, handed-over or swap-locked application keeps its status (a pack-locked
+ * one cannot take a re-upload: ops waives the item). The CALLER holds the applicant's applications (L4, ascending) locked: the same order as `linkDocumentIn`.
+ * Returns `changed` (readiness moved) and `frozen` (applications whose status cannot change although a non-waived item was reopened: a human must be told).
  */
-export async function reopenItemsOfDocumentIn(trx: Trx, documentId: string): Promise<readonly string[]> {
+export async function reopenItemsOfDocumentIn(
+  trx: Trx,
+  documentId: string,
+): Promise<{ readonly changed: readonly string[]; readonly frozen: readonly string[] }> {
+  // every application, whatever its status: the item stops pointing at an erased file (architect ruling M-4); `syncReadinessIn` leaves a SUBMITTED or pack-locked application's status alone
   const reopened = await trx
     .updateTable('apps.checklist_item')
-    .set({ status: 'MISSING', linked_document_id: null, updated_at: sql`now()` })
+    .set({
+      status: sql`CASE WHEN status = 'WAIVED' THEN 'WAIVED' ELSE 'MISSING' END`,
+      linked_document_id: null,
+      updated_at: sql`now()`,
+    })
     .where('linked_document_id', '=', documentId)
-    .where('status', '<>', 'WAIVED')
-    .where(
-      'application_id',
-      'in',
-      trx
-        .selectFrom('apps.application')
-        .select('id')
-        .where('status', 'in', [...LINKABLE_STATUSES])
-        .where('swap_locked_at', 'is', null),
-    )
-    .returning('application_id')
+    .returning(['application_id', 'status'])
     .execute();
+  const applicationIds = [...new Set(reopened.map((r) => r.application_id))].sort();
   const changed: string[] = [];
-  for (const applicationId of [...new Set(reopened.map((r) => r.application_id))].sort())
+  const frozen: string[] = [];
+  for (const applicationId of applicationIds) {
     if ((await syncReadinessIn(trx, applicationId)) !== undefined) changed.push(applicationId);
-  return changed;
+    const app = await trx
+      .selectFrom('apps.application')
+      .select(['status', 'swap_locked_at'])
+      .where('id', '=', applicationId)
+      .executeTakeFirst();
+    if (app !== undefined && (app.swap_locked_at !== null || !LINKABLE_STATUSES.includes(app.status)))
+      if (reopened.some((r) => r.application_id === applicationId && r.status !== 'WAIVED'))
+        frozen.push(applicationId);
+  }
+  return { changed, frozen };
 }
 
 /**

@@ -838,6 +838,8 @@ function assertT8Art9(db) {
     ['vault.api_override_document(uuid, char, uuid, text, text)', true, ['ops_api']],
     ['vault.withdraw_art9_upload(uuid, uuid, uuid)', true, ['app_core']],
     ['vault.is_art9_special_category(text, text)', false, []],
+    ['vault.art9_consent_required(text)', false, []],
+    ['ops.raise_ticket_once(uuid, text, text, text, jsonb)', true, ['app_core']],
     ['compliance.purge_erasure_ledger(integer)', true, []],
     ['compliance.guard_erasure_ledger()', false, []],
     ['econ.wiki_spend_gate()', true, ['wiki_writer']],

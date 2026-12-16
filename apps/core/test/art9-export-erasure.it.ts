@@ -8,6 +8,7 @@ import { testIds } from './support/ids.js';
 import { fileClock, retireStateSince } from './support/it-isolation.js';
 import { hex64 } from './support/money-fixtures.js';
 import { vaultIt } from './support/vault-it.js';
+import { holdWithdrawal } from './support/art9-withdrawal-hold.js';
 
 /**
  * [ENG-T8 P8a, H-4, F-6][guardrails: GDPR Art. 9(3) and Art. 17: a withdrawn health document is never exported and erasure is evidenced without keeping the person]
@@ -117,6 +118,43 @@ describe('[ENG-T8 P8a] Art. 9 withdrawal vs the handover export, and the erasure
     });
   });
 
+  describe('[M-2] an export recorded while a withdrawal is in flight', () => {
+    it('waits for the withdrawal and is refused DOCUMENT_WITHDRAWN: no export row survives that holds the erased document', async () => {
+      const { s, app } = await buyer('x-race');
+      const medical = await doc(s, app.id, 'MEDICAL_CERTIFICATE', true);
+      const transcript = await doc(s, app.id, 'TRANSCRIPT_OF_RECORDS', false);
+      const store = new KyselyHandoverStore(h.runtime.db, testIds());
+      const held = holdWithdrawal(h.runtime.db, s.applicantId, medical);
+      await held.ready;
+      const id = randomUUID();
+      let settled = false;
+      const insert = store
+        .insertExport(
+          {
+            id,
+            applicantId: s.applicantId,
+            exportBlob: `export/${id}/clean-handover.zip`,
+            sizeBytes: 10,
+            createdAt: new Date(),
+            expiresAt: new Date(Date.now() + 3_600_000),
+          },
+          [medical, transcript],
+        )
+        .then((r) => ((settled = true), r));
+      try {
+        await new Promise((r) => setTimeout(r, 400));
+        expect(settled, 'the insert must wait on the document the withdrawal holds').toBe(false);
+      } finally {
+        held.release();
+        await held.done;
+      }
+      expect(await insert).toBe('DOCUMENT_WITHDRAWN');
+      expect(q(`SELECT count(*) FROM vault.handover_export WHERE applicant_id = '${s.applicantId}'`)).toBe(
+        '0',
+      );
+    });
+  });
+
   describe('compliance.erasure_ledger', () => {
     it('account deletion writes ACCOUNT once, only when an applicant row was deleted (a nonexistent id writes nothing), and a second call keeps the first erased_at', async () => {
       const { s } = await buyer('x-account');
@@ -137,7 +175,7 @@ describe('[ENG-T8 P8a] Art. 9 withdrawal vs the handover export, and the erasure
       ).toBe(first);
     });
 
-    it('nobody but the owner and the superuser can read or write it: app_core, ops_api, ops_api_server, wiki_writer have no privilege; the table is append-only even for the superuser', () => {
+    it('nobody but the owner and the superuser can read or write it: app_core, ops_api, ops_api_server, wiki_writer have no privilege; the table is append-only for every session that has not set the purge setting', () => {
       for (const role of ['app_core', 'ops_api', 'ops_api_server', 'wiki_writer', 'telemetry_writer'])
         for (const priv of ['SELECT', 'INSERT', 'UPDATE', 'DELETE'])
           expect([
@@ -181,7 +219,25 @@ describe('[ENG-T8 P8a] Art. 9 withdrawal vs the handover export, and the erasure
       expect(ledger('ACCOUNT', fresh)).toBe(1);
     });
 
-    it('[the function-coverage rule] the ledger is append-only for everyone, a superuser included: UPDATE, DELETE and TRUNCATE are refused by trg_erasure_ledger_row / trg_erasure_ledger_truncate; only the purge definer removes rows', () => {
+    it('[M-5] the purge boundary is retention + 5 days exactly, and an invalid retention (0, negative, NULL, over 3650) is refused 22023 before any row is touched', () => {
+      const justOver = randomUUID();
+      const justUnder = randomUUID();
+      q(
+        `INSERT INTO compliance.erasure_ledger (kind, subject_id, erased_at) VALUES ('ACCOUNT', '${justOver}', now() - interval '35 days 1 minute'), ('ACCOUNT', '${justUnder}', now() - interval '34 days 23 hours')`,
+      );
+      expect(Number(q('SELECT compliance.purge_erasure_ledger(30)'))).toBeGreaterThanOrEqual(1);
+      expect(ledger('ACCOUNT', justOver)).toBe(0);
+      expect(ledger('ACCOUNT', justUnder)).toBe(1);
+      for (const bad of ['0', '-1', 'NULL', '3651'])
+        expect(() => q(`SELECT compliance.purge_erasure_ledger(${bad})`), bad).toThrow(
+          /ERASURE_LEDGER_RETENTION_INVALID/,
+        );
+      expect(ledger('ACCOUNT', justUnder)).toBe(1);
+      // CONTROL: the top of the range is accepted
+      expect(Number(q('SELECT compliance.purge_erasure_ledger(3650)'))).toBeGreaterThanOrEqual(0);
+    });
+
+    it('[the function-coverage rule] the ledger is append-only for every ordinary statement, superuser statements included: UPDATE, DELETE and TRUNCATE are refused by trg_erasure_ledger_row / trg_erasure_ledger_truncate; only the purge definer removes rows', () => {
       const id = randomUUID();
       q(`INSERT INTO compliance.erasure_ledger (kind, subject_id) VALUES ('ACCOUNT', '${id}')`);
       expect(() =>

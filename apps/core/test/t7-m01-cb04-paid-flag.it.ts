@@ -16,7 +16,7 @@ import { TicketIncidentSink } from '../src/modules/ops/index.js';
 import { allowAllLimiter } from './support/ops-api-it.js';
 import { seedBlueprintCatalog, SEASON, type BlueprintCatalog } from './support/blueprint-it.js';
 import { fileClock, retireStateSince } from './support/it-isolation.js';
-import { QUIET_AI_SPEND } from './support/ai-spend-fakes.js';
+import { QUIET_AI_SPEND, QUIET_ONCE } from './support/ai-spend-fakes.js';
 
 /**
  * [T7 M-0.1][plan ruling 5, docs/11 R3 L250 and L368][guardrails: CB-04 wiring, "free accounts have ZERO lock power", "paid sybil cards collapse to 1 household signal"] the paid-flag branch of CB-04 over the REAL
@@ -167,6 +167,7 @@ describe('[T7-M-0.1][CB-04 paid-flag] fb WRONG_WIKI_RULE -> program_season_spec 
       quarantine: new KyselyCb04Quarantine(db, ids, sink()),
       reaudit: new KyselyPaidFlagReaudit(db, ids, sink()),
       incidents: sink(),
+      onceIncidents: QUIET_ONCE,
       aiSpend: QUIET_AI_SPEND,
       rateLimit: allowAllLimiter,
       uahPerEur: null,

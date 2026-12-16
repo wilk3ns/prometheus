@@ -2139,7 +2139,9 @@ BEGIN
        AND (pg_catalog.starts_with(cb.call_key, 'baseline:') OR pg_catalog.starts_with(cb.call_key, 'verify:')))
   SELECT coalesce((SELECT pg_catalog.sum(b.usd) FROM budgeted b), 0)
        + coalesce((SELECT pg_catalog.sum(bk.usd) FROM booked bk
-                               WHERE bk.call_key IS NULL OR NOT EXISTS (SELECT 1 FROM econ.call_budget cb WHERE cb.call_key = bk.call_key)), 0)
+                               WHERE bk.call_key IS NULL OR NOT EXISTS (SELECT 1 FROM econ.call_budget cb WHERE cb.call_key = bk.call_key
+                                 AND cb.created_at > pg_catalog.now() - interval '24 hours'
+                                 AND (pg_catalog.starts_with(cb.call_key, 'baseline:') OR pg_catalog.starts_with(cb.call_key, 'verify:')))), 0)
     INTO v_spent;
   IF v_state IS NULL OR v_state = 'RED' OR v_flag IS NULL OR v_flag THEN
     RETURN QUERY SELECT false, 'SCALE_PAUSED'::text, v_spent, c_cap; RETURN; END IF;
@@ -2914,6 +2916,21 @@ END $$;
 
 
 --
+-- Name: raise_ticket_once(uuid, text, text, text, jsonb); Type: FUNCTION; Schema: ops; Owner: -
+--
+
+CREATE FUNCTION ops.raise_ticket_once(p_id uuid, p_priority text, p_category text, p_dedupe_key text, p_summary jsonb) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('ticket-once:' || p_dedupe_key, 0));
+  IF EXISTS (SELECT 1 FROM ops.discrepancy_ticket t WHERE t.dedupe_key = p_dedupe_key) THEN RETURN NULL; END IF;
+  RETURN ops.raise_ticket(p_id, p_priority, p_category, p_dedupe_key, NULL, NULL, NULL, NULL, p_summary, false);
+END $$;
+
+
+--
 -- Name: revoke_admin_credential(bytea); Type: FUNCTION; Schema: ops; Owner: -
 --
 
@@ -3138,7 +3155,7 @@ CREATE FUNCTION vault.api_override_document(p_admin_id uuid, p_challenge_sha cha
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
-DECLARE v_role text; v_sha text; v_status text; v_clean text; v_applicant uuid; v_code text; v_class text; v_granted boolean;
+DECLARE v_role text; v_sha text; v_status text; v_clean text; v_applicant uuid; v_code text; v_class text; v_granted boolean; v_has_consent boolean;
 BEGIN
   v_role := ops.assert_step_up_in_tx(p_admin_id, p_challenge_sha, 'DOC_OVERRIDE');
   IF p_decision IS NULL OR p_decision NOT IN ('APPROVE', 'REJECT') THEN
@@ -3158,12 +3175,15 @@ BEGIN
                     WHERE g.admin_user_id = p_admin_id AND g.target_kind = 'DOCUMENT' AND g.document_id = p_document_id
                       AND g.revoked_at IS NULL AND g.expires_at > pg_catalog.now()) THEN
       RAISE EXCEPTION 'ART9_BREAK_GLASS_REQUIRED' USING ERRCODE = '42501'; END IF;
-    SELECT c.granted INTO v_granted FROM identity.consent_record c
-     WHERE c.consent_kind = 'ART9_HEALTH_UPLOAD' AND c.document_id = p_document_id ORDER BY c.created_at DESC, c.id DESC LIMIT 1;
-    IF v_granted IS DISTINCT FROM true
-       OR EXISTS (SELECT 1 FROM identity.applicant a WHERE a.id = v_applicant AND a.deletion_requested_at IS NOT NULL)
-       OR (v_clean IS NOT NULL AND EXISTS (SELECT 1 FROM vault.blob_erasure_queue q WHERE q.bucket = 'clean-vault' AND q.object_key = v_clean)) THEN
-      RAISE EXCEPTION 'ART9_CONSENT_NOT_ACTIVE' USING ERRCODE = '42501'; END IF;
+    IF p_decision = 'APPROVE' THEN
+      SELECT c.granted INTO v_granted FROM identity.consent_record c
+       WHERE c.consent_kind = 'ART9_HEALTH_UPLOAD' AND c.document_id = p_document_id ORDER BY c.created_at DESC, c.id DESC LIMIT 1;
+      v_has_consent := FOUND;
+      IF ((v_has_consent OR vault.art9_consent_required(v_code)) AND v_granted IS DISTINCT FROM true)
+         OR EXISTS (SELECT 1 FROM identity.applicant a WHERE a.id = v_applicant AND a.deletion_requested_at IS NOT NULL)
+         OR (v_clean IS NOT NULL AND EXISTS (SELECT 1 FROM vault.blob_erasure_queue q WHERE q.bucket = 'clean-vault' AND q.object_key = v_clean)) THEN
+        RAISE EXCEPTION 'ART9_CONSENT_NOT_ACTIVE' USING ERRCODE = '42501'; END IF;
+    END IF;
   END IF;
   IF v_status <> 'NEEDS_HUMAN_GLANCE' THEN RAISE EXCEPTION 'OVERRIDE_STATE_%', v_status USING ERRCODE = '55000'; END IF;
   IF p_decision = 'APPROVE' THEN
@@ -3180,6 +3200,18 @@ BEGIN
   END IF;
   RETURN p_decision;
 END $$;
+
+
+--
+-- Name: art9_consent_required(text); Type: FUNCTION; Schema: vault; Owner: -
+--
+
+CREATE FUNCTION vault.art9_consent_required(p_requirement_code text) RETURNS boolean
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT p_requirement_code IS NULL OR (vault.is_art9_special_category(p_requirement_code, NULL)
+    AND pg_catalog.string_to_array(p_requirement_code, '_') && ARRAY['MEDICAL', 'HEALTH', 'VACCINATION', 'VACCINE', 'HIV', 'TB', 'TUBERCULOSIS', 'DISABILITY']::text[]) $$;
 
 
 --
@@ -3252,9 +3284,9 @@ CREATE FUNCTION vault.withdraw_art9_upload(p_applicant uuid, p_document uuid, p_
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
-DECLARE v_slot uuid; v_newest record; v_at timestamptz;
+DECLARE v_slot uuid; v_out text; v_prev text; v_newest record; v_at timestamptz;
 BEGIN
-  SELECT d.slot_group_id INTO v_slot FROM vault.document d WHERE d.id = p_document AND d.applicant_id = p_applicant FOR UPDATE;
+  SELECT d.slot_group_id, d.out_sha256, d.preview_sha256 INTO v_slot, v_out, v_prev FROM vault.document d WHERE d.id = p_document AND d.applicant_id = p_applicant FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'DOCUMENT_NOT_FOUND' USING ERRCODE = 'P0002'; END IF;
   SELECT c.granted, c.copy_key, c.copy_sha256, c.locale, c.created_at INTO v_newest FROM identity.consent_record c
    WHERE c.consent_kind = 'ART9_HEALTH_UPLOAD' AND c.document_id = p_document AND c.applicant_id = p_applicant ORDER BY c.created_at DESC, c.id DESC LIMIT 1;
@@ -3269,8 +3301,12 @@ BEGIN
     ON CONFLICT (bucket, object_key) DO NOTHING;
   UPDATE vault.document
      SET validation_status = 'REJECTED', quarantine_blob = NULL, clean_blob = NULL, preview_blob = NULL, extracted_text = NULL, expires_on = NULL, icao_mrz_hmac = NULL,
+         sha256 = NULL, out_sha256 = NULL, preview_sha256 = NULL,
          report_json = '{"reason_codes":["CONSENT_WITHDRAWN"]}'::jsonb, updated_at = pg_catalog.now()
    WHERE id = p_document;
+  -- the content hashes of the sanitised object and its preview go with the document, and so do their CDR rows unless another document still holds the same hash (the delete trigger only handles DELETE)
+  DELETE FROM vault.cdr_output c WHERE c.out_sha256 = v_out AND NOT EXISTS (SELECT 1 FROM vault.document d WHERE d.out_sha256 = v_out);
+  DELETE FROM vault.cdr_preview c WHERE c.preview_sha256 = v_prev AND NOT EXISTS (SELECT 1 FROM vault.document d WHERE d.preview_sha256 = v_prev);
   DELETE FROM vault.handover_export WHERE applicant_id = p_applicant;
   UPDATE ops.break_glass_grant SET revoked_at = pg_catalog.now()
    WHERE document_id = p_document AND revoked_at IS NULL AND expires_at > pg_catalog.now();
@@ -8354,6 +8390,13 @@ CREATE INDEX ix_break_glass_active ON ops.break_glass_grant USING btree (admin_u
 
 
 --
+-- Name: ix_ops_ticket_dedupe_any; Type: INDEX; Schema: ops; Owner: -
+--
+
+CREATE INDEX ix_ops_ticket_dedupe_any ON ops.discrepancy_ticket USING btree (dedupe_key);
+
+
+--
 -- Name: ix_ops_ticket_queue; Type: INDEX; Schema: ops; Owner: -
 --
 
@@ -11052,6 +11095,14 @@ GRANT ALL ON FUNCTION ops.raise_ticket(p_id uuid, p_priority text, p_category te
 
 
 --
+-- Name: FUNCTION raise_ticket_once(p_id uuid, p_priority text, p_category text, p_dedupe_key text, p_summary jsonb); Type: ACL; Schema: ops; Owner: -
+--
+
+REVOKE ALL ON FUNCTION ops.raise_ticket_once(p_id uuid, p_priority text, p_category text, p_dedupe_key text, p_summary jsonb) FROM PUBLIC;
+GRANT ALL ON FUNCTION ops.raise_ticket_once(p_id uuid, p_priority text, p_category text, p_dedupe_key text, p_summary jsonb) TO app_core;
+
+
+--
 -- Name: FUNCTION revoke_admin_credential(p_credential_id bytea); Type: ACL; Schema: ops; Owner: -
 --
 
@@ -11145,6 +11196,13 @@ GRANT ALL ON FUNCTION tel.snapshot_funnel_day(p_day date) TO app_core;
 
 REVOKE ALL ON FUNCTION vault.api_override_document(p_admin_id uuid, p_challenge_sha character, p_document_id uuid, p_decision text, p_reason text) FROM PUBLIC;
 GRANT ALL ON FUNCTION vault.api_override_document(p_admin_id uuid, p_challenge_sha character, p_document_id uuid, p_decision text, p_reason text) TO ops_api;
+
+
+--
+-- Name: FUNCTION art9_consent_required(p_requirement_code text); Type: ACL; Schema: vault; Owner: -
+--
+
+REVOKE ALL ON FUNCTION vault.art9_consent_required(p_requirement_code text) FROM PUBLIC;
 
 
 --

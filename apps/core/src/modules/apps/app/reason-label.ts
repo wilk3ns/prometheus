@@ -48,6 +48,8 @@ export const UNBOUND_PENDING_COPY: ReadonlySet<string> = new Set([
   'VLM_SLOT_CAP_REACHED',
   'VLM_APPLICANT_CAP_REACHED',
   'APPLICANT_PROFILE_INCOMPLETE',
+  // T8 P8a: a withdrawn Art. 9 upload; no approved text labels it (architect UPSTREAM flag 2), so it shows as the raw code until marketing supplies one
+  'CONSENT_WITHDRAWN',
 ]);
 
 export const isCopyBoundReason = (code: string): boolean => Object.hasOwn(COPY_KEY_OF_REASON, code);

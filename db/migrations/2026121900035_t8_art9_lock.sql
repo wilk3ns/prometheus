@@ -5,8 +5,10 @@
 --      and DocClass, so a registry row or a class without a line here fails the build.
 --   2  vault.api_override_document, 5 arguments (F-7: the signed DocOverridePayload carries `reason`, so the definer must receive it to recompute the hash). The 4-argument function is dropped.
 --      Checks, in order: 1 step-up consumed in this transaction, 2 payload hash recomputed in SQL (every document), then for an Article 9 document 3 role OPS_MANAGER / SUPER_ADMIN,
---      4 the admin's own live DOCUMENT break-glass grant on this document, 5 the newest ART9_HEALTH_UPLOAD consent of the document is granted, the applicant is not in deletion and the clean
---      object is not queued for erasure. Then the 0024 rules (state NEEDS_HUMAN_GLANCE, a clean object for an approval).
+--      4 the admin's own live DOCUMENT break-glass grant on this document, 5 (APPROVE only: a rejection destroys and never exposes) the document's consent: where the document carries an
+--      ART9_HEALTH_UPLOAD record, or its code is health (vault.art9_consent_required), the newest record must be granted; and for every approval the applicant is not in deletion and the clean
+--      object is not queued for erasure. Then the 0024 rules (state NEEDS_HUMAN_GLANCE, a clean object for an approval). The LOCK (who may decide) and the CONSENT (is it health) are two questions:
+--      an unregistered non-health code is locked but never carries a consent, so ops can decide it under a grant (reviewer H-3, architect ruling).
 --   3  vault.withdraw_art9_upload(applicant, document, consent id): the withdrawal of the Article 9 consent of ONE upload (A1 H-4). Appends the granted=false consent row, rejects the document and drops
 --      every object reference and derived field (so the lifecycle trigger queues the erasure), queues the three deterministic keys unconditionally, deletes the applicant's handover archives, revokes
 --      every live break-glass grant on the document and writes the erasure ledger. Idempotent. EXECUTE: app_core only (the student's own route).
@@ -16,6 +18,8 @@
 SET LOCAL ROLE migrator;
 
 -- 1. ------------------------------------------------------------------------------------------------------------------------------
+-- The class argument can only ADD a lock (a class outside the DocClass list is locked). A NULL class means "no model result" (the VLM said nothing), which is the normal state of an ordinary file
+-- parked for a human: it is NOT health, so NULL stays unlocked for a known non-health code (architect ruling M-1; the tranche signature is (requirement_code, doc_class)).
 CREATE FUNCTION vault.is_art9_special_category(p_requirement_code text, p_doc_class text) RETURNS boolean
   LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
   SELECT NOT (
@@ -30,12 +34,20 @@ CREATE FUNCTION vault.is_art9_special_category(p_requirement_code text, p_doc_cl
   ) $$;
 REVOKE ALL ON FUNCTION vault.is_art9_special_category(text, text) FROM PUBLIC;
 
+-- The consent question: does an upload of this code carry an Art. 9 consent? Equal to the TS `isHealthLike` (the registry's health rows, and an unclassified code with a health token): the apps tests iterate
+-- the registry and one sample per token. A NULL code is treated as health (fail closed).
+CREATE FUNCTION vault.art9_consent_required(p_requirement_code text) RETURNS boolean
+  LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
+  SELECT p_requirement_code IS NULL OR (vault.is_art9_special_category(p_requirement_code, NULL)
+    AND pg_catalog.string_to_array(p_requirement_code, '_') && ARRAY['MEDICAL', 'HEALTH', 'VACCINATION', 'VACCINE', 'HIV', 'TB', 'TUBERCULOSIS', 'DISABILITY']::text[]) $$;
+REVOKE ALL ON FUNCTION vault.art9_consent_required(text) FROM PUBLIC;
+
 -- 2. ------------------------------------------------------------------------------------------------------------------------------
 DROP FUNCTION vault.api_override_document(uuid, char, uuid, text);
 
 CREATE FUNCTION vault.api_override_document(p_admin_id uuid, p_challenge_sha char(64), p_document_id uuid, p_decision text, p_reason text) RETURNS text
   LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-DECLARE v_role text; v_sha text; v_status text; v_clean text; v_applicant uuid; v_code text; v_class text; v_granted boolean;
+DECLARE v_role text; v_sha text; v_status text; v_clean text; v_applicant uuid; v_code text; v_class text; v_granted boolean; v_has_consent boolean;
 BEGIN
   v_role := ops.assert_step_up_in_tx(p_admin_id, p_challenge_sha, 'DOC_OVERRIDE');
   IF p_decision IS NULL OR p_decision NOT IN ('APPROVE', 'REJECT') THEN
@@ -55,12 +67,15 @@ BEGIN
                     WHERE g.admin_user_id = p_admin_id AND g.target_kind = 'DOCUMENT' AND g.document_id = p_document_id
                       AND g.revoked_at IS NULL AND g.expires_at > pg_catalog.now()) THEN
       RAISE EXCEPTION 'ART9_BREAK_GLASS_REQUIRED' USING ERRCODE = '42501'; END IF;
-    SELECT c.granted INTO v_granted FROM identity.consent_record c
-     WHERE c.consent_kind = 'ART9_HEALTH_UPLOAD' AND c.document_id = p_document_id ORDER BY c.created_at DESC, c.id DESC LIMIT 1;
-    IF v_granted IS DISTINCT FROM true
-       OR EXISTS (SELECT 1 FROM identity.applicant a WHERE a.id = v_applicant AND a.deletion_requested_at IS NOT NULL)
-       OR (v_clean IS NOT NULL AND EXISTS (SELECT 1 FROM vault.blob_erasure_queue q WHERE q.bucket = 'clean-vault' AND q.object_key = v_clean)) THEN
-      RAISE EXCEPTION 'ART9_CONSENT_NOT_ACTIVE' USING ERRCODE = '42501'; END IF;
+    IF p_decision = 'APPROVE' THEN
+      SELECT c.granted INTO v_granted FROM identity.consent_record c
+       WHERE c.consent_kind = 'ART9_HEALTH_UPLOAD' AND c.document_id = p_document_id ORDER BY c.created_at DESC, c.id DESC LIMIT 1;
+      v_has_consent := FOUND;
+      IF ((v_has_consent OR vault.art9_consent_required(v_code)) AND v_granted IS DISTINCT FROM true)
+         OR EXISTS (SELECT 1 FROM identity.applicant a WHERE a.id = v_applicant AND a.deletion_requested_at IS NOT NULL)
+         OR (v_clean IS NOT NULL AND EXISTS (SELECT 1 FROM vault.blob_erasure_queue q WHERE q.bucket = 'clean-vault' AND q.object_key = v_clean)) THEN
+        RAISE EXCEPTION 'ART9_CONSENT_NOT_ACTIVE' USING ERRCODE = '42501'; END IF;
+    END IF;
   END IF;
   IF v_status <> 'NEEDS_HUMAN_GLANCE' THEN RAISE EXCEPTION 'OVERRIDE_STATE_%', v_status USING ERRCODE = '55000'; END IF;
   IF p_decision = 'APPROVE' THEN
@@ -135,9 +150,9 @@ END $$;
 -- through ON CONFLICT DO NOTHING), a sandbox PUT that lands after the drain is removed by the pipeline's `missing` clean-up (TS), and the applicant's archives (which may hold the document) go with their objects.
 CREATE FUNCTION vault.withdraw_art9_upload(p_applicant uuid, p_document uuid, p_consent_id uuid) RETURNS timestamptz
   LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-DECLARE v_slot uuid; v_newest record; v_at timestamptz;
+DECLARE v_slot uuid; v_out text; v_prev text; v_newest record; v_at timestamptz;
 BEGIN
-  SELECT d.slot_group_id INTO v_slot FROM vault.document d WHERE d.id = p_document AND d.applicant_id = p_applicant FOR UPDATE;
+  SELECT d.slot_group_id, d.out_sha256, d.preview_sha256 INTO v_slot, v_out, v_prev FROM vault.document d WHERE d.id = p_document AND d.applicant_id = p_applicant FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'DOCUMENT_NOT_FOUND' USING ERRCODE = 'P0002'; END IF;
   SELECT c.granted, c.copy_key, c.copy_sha256, c.locale, c.created_at INTO v_newest FROM identity.consent_record c
    WHERE c.consent_kind = 'ART9_HEALTH_UPLOAD' AND c.document_id = p_document AND c.applicant_id = p_applicant ORDER BY c.created_at DESC, c.id DESC LIMIT 1;
@@ -152,8 +167,12 @@ BEGIN
     ON CONFLICT (bucket, object_key) DO NOTHING;
   UPDATE vault.document
      SET validation_status = 'REJECTED', quarantine_blob = NULL, clean_blob = NULL, preview_blob = NULL, extracted_text = NULL, expires_on = NULL, icao_mrz_hmac = NULL,
+         sha256 = NULL, out_sha256 = NULL, preview_sha256 = NULL,
          report_json = '{"reason_codes":["CONSENT_WITHDRAWN"]}'::jsonb, updated_at = pg_catalog.now()
    WHERE id = p_document;
+  -- the content hashes of the sanitised object and its preview go with the document, and so do their CDR rows unless another document still holds the same hash (the delete trigger only handles DELETE)
+  DELETE FROM vault.cdr_output c WHERE c.out_sha256 = v_out AND NOT EXISTS (SELECT 1 FROM vault.document d WHERE d.out_sha256 = v_out);
+  DELETE FROM vault.cdr_preview c WHERE c.preview_sha256 = v_prev AND NOT EXISTS (SELECT 1 FROM vault.document d WHERE d.preview_sha256 = v_prev);
   DELETE FROM vault.handover_export WHERE applicant_id = p_applicant;
   UPDATE ops.break_glass_grant SET revoked_at = pg_catalog.now()
    WHERE document_id = p_document AND revoked_at IS NULL AND expires_at > pg_catalog.now();
@@ -217,5 +236,6 @@ END $$;
 REVOKE ALL ON FUNCTION vault.api_override_document(uuid, char, uuid, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION vault.api_override_document(uuid, char, uuid, text) TO ops_api;
 
+DROP FUNCTION vault.art9_consent_required(text);
 DROP FUNCTION vault.is_art9_special_category(text, text);
 RESET ROLE;

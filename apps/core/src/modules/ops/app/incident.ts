@@ -48,6 +48,7 @@ export function incidentKey(
   requestId: string,
 ): IncidentKey;
 export function incidentKey(kind: 'role-permission-changed', changeId: string): IncidentKey;
+export function incidentKey(kind: 'doc-erased', documentId: string): IncidentKey;
 export function incidentKey(kind: 'breaker', breakerId: string, state: string): IncidentKey;
 export function incidentKey(kind: 'ai-overspend' | 'voice-call-breach', callKey: string): IncidentKey;
 export function incidentKey(kind: 'wiki-discrepancy-lock', cb04DedupeKey: string): IncidentKey;
@@ -363,6 +364,13 @@ export type Incident =
       readonly summary: BreakerTrippedSummary;
     }
   | {
+      /** An Art. 9 withdrawal erased a document that an application already SUBMITTED (or locked as a pack) had used: the item is open again and a human must tell the student. Ids only. */
+      readonly priority: 'P2';
+      readonly category: 'SUBMITTED_DOCUMENT_ERASED';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: { readonly documentId: string; readonly applicationIds: readonly string[] };
+    }
+  | {
       /** WF-15 (T8 P8a): a call was booked above the cap of its budget row. One page per call key (ids and amounts only). */
       readonly priority: 'P1';
       readonly category: 'AI_BUDGET_OVERSPEND';
@@ -459,4 +467,12 @@ export interface IncidentSinkPort {
   resolveIn(tx: TxScope, dedupeKey: IncidentKey, reason: string): Promise<number>;
   /** The same close in its own statement (sweeps and workers only). */
   resolve(dedupeKey: IncidentKey, reason: string): Promise<number>;
+}
+
+/**
+ * Own transaction, ONCE EVER per `dedupeKey` (`ops.raise_ticket_once`): a key that already has a ticket of any status, resolved or not, raises nothing. For a page about a fact that cannot go away
+ * inside its window (a call's booked cost only grows), where re-paging a resolved ticket every five minutes would be a flood. A separate port: only WF-15's spend signals need it.
+ */
+export interface IncidentOncePort {
+  raiseOnce(incident: Incident): Promise<void>;
 }

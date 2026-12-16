@@ -31,7 +31,7 @@ import type {
   PaidFlagReauditPort,
 } from '../src/modules/econ/index.js';
 import type { Incident, IncidentSinkPort } from '../src/modules/ops/index.js';
-import { QUIET_AI_SPEND, aiSpendInputs } from './support/ai-spend-fakes.js';
+import { QUIET_AI_SPEND, QUIET_ONCE, aiSpendInputs, onceIncidents } from './support/ai-spend-fakes.js';
 
 /**
  * [T6-M-C3][P2 item 1][ENG-T6 section 6 M2/M6: CB-01..CB-06 thresholds, minimum samples, Yellow / Red, actions] the breaker table, one row per edge: the sample one below its
@@ -300,6 +300,7 @@ function harness(
   } = {},
 ) {
   const raised: Incident[] = [];
+  const once = onceIncidents();
   const recorded: BreakerEvaluation[] = [];
   const filed: SpecSignal[] = [];
   const reaudited: PaidFlagSignal[] = [];
@@ -324,6 +325,7 @@ function harness(
     } satisfies Cb04QuarantinePort,
     reaudit: { request: (f) => (reaudited.push(f), Promise.resolve()) } satisfies PaidFlagReauditPort,
     incidents: { raise: (i: Incident) => (raised.push(i), Promise.resolve()) } as unknown as IncidentSinkPort,
+    onceIncidents: once.port,
     aiSpend: over.aiSpend ?? QUIET_AI_SPEND,
     rateLimit: {
       startCooldown: () => Promise.resolve(over.claim ?? true),
@@ -332,7 +334,7 @@ function harness(
     uahPerEur: 40,
     log: (e) => logs.push(e),
   });
-  return { wf, raised, recorded, filed, reaudited, released: () => released, logs };
+  return { wf, raised, once: once.raised, recorded, filed, reaudited, released: () => released, logs };
 }
 
 describe('[WF-15] one pass', () => {
@@ -384,6 +386,7 @@ describe('[WF-15] one pass', () => {
       quarantine: { file: () => Promise.reject(new Error('unused')) },
       reaudit: { request: () => Promise.reject(new Error('unused')) },
       incidents: { raise: () => (order.push('raise'), Promise.resolve()) } as unknown as IncidentSinkPort,
+      onceIncidents: QUIET_ONCE,
       aiSpend: QUIET_AI_SPEND,
       rateLimit: {
         startCooldown: () => Promise.resolve(true),
@@ -404,7 +407,7 @@ describe('[ENG-T8 P8a][WF-15] AI_BUDGET_OVERSPEND and VOICE_CALL_BUDGET_BREACH',
   it('CONTROL: a quiet ledger raises nothing and reports zero', async () => {
     const h = harness();
     expect((await h.wf.run()).aiSpend).toEqual({ overspend: 0, voiceBreach: 0 });
-    expect(spendPages(h.raised)).toEqual([]);
+    expect(spendPages(h.once)).toEqual([]);
   });
   it('one P1 per overspent call and one per breached voice call, with the call key, what was booked and the limit, and a stable dedupe key per call', async () => {
     const spend = aiSpendInputs({
@@ -420,7 +423,7 @@ describe('[ENG-T8 P8a][WF-15] AI_BUDGET_OVERSPEND and VOICE_CALL_BUDGET_BREACH',
     const first = harness({ aiSpend: spend });
     const report = await first.wf.run();
     expect(report.aiSpend).toEqual({ overspend: 1, voiceBreach: 1 });
-    const pages = spendPages(first.raised);
+    const pages = spendPages(first.once);
     expect(pages.map((p) => [p.priority, p.category])).toEqual([
       ['P1', 'AI_BUDGET_OVERSPEND'],
       ['P1', 'VOICE_CALL_BUDGET_BREACH'],
@@ -432,7 +435,7 @@ describe('[ENG-T8 P8a][WF-15] AI_BUDGET_OVERSPEND and VOICE_CALL_BUDGET_BREACH',
     // the same facts on the next pass give the same dedupe keys (an open ticket absorbs them), another call gives another key
     const second = harness({ aiSpend: spend });
     await second.wf.run();
-    expect(spendPages(second.raised).map((p) => p.dedupeKey)).toEqual(pages.map((p) => p.dedupeKey));
+    expect(spendPages(second.once).map((p) => p.dedupeKey)).toEqual(pages.map((p) => p.dedupeKey));
     expect(new Set(pages.map((p) => p.dedupeKey)).size).toBe(2);
     expect(first.recorded.map((e) => e.state).every((st) => st === 'GREEN')).toBe(true);
   });

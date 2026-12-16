@@ -155,7 +155,7 @@ export function wireVault(deps: {
   const { incidents } = deps;
   // the withdrawal needs the database only: it is served even where the object store is not composed
   const withdrawalRoutes = art9WithdrawalRoutes(
-    new Art9WithdrawalService({ store: new KyselyArt9WithdrawalStore(db), ids, log }),
+    new Art9WithdrawalService({ store: new KyselyArt9WithdrawalStore(db, incidents), ids, log }),
   );
   const timerHandlers = {
     ...vaultPurgeHandlers({ store: documentStore, notices: deps.notices, log }),

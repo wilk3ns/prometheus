@@ -84,6 +84,15 @@ export class KyselyHandoverStore implements HandoverStore {
   ): Promise<'INSERTED' | 'APPLICANT_GONE' | 'DOCUMENT_WITHDRAWN'> {
     try {
       return await runTx(this.db, 'DEFAULT', async (trx) => {
+        // lock order L1 -> document -> export (architect ruling M-2): KEY SHARE on the applicant first (the export's foreign key would otherwise take it AFTER the documents and deadlock with an account
+        // deletion), then the documents ascending FOR SHARE, so a withdrawal either committed before this check (and is seen) or waits for this transaction
+        const gone = await sql<{
+          id: string;
+        }>`SELECT id FROM identity.applicant WHERE id = ${row.applicantId}::uuid FOR KEY SHARE`.execute(trx);
+        if (gone.rows.length === 0) return 'APPLICANT_GONE' as const;
+        await sql`SELECT id FROM vault.document WHERE id = ANY(${documentIds}::uuid[]) ORDER BY id FOR SHARE`.execute(
+          trx,
+        );
         // the plan was read before the object was built: a withdrawal that committed since deleted the applicant's archives, so a row recorded now would hold an erased document (A1 H-4)
         const withdrawn = await sql<{ id: string }>`
           SELECT d.id FROM vault.document d WHERE d.id = ANY(${documentIds}::uuid[]) AND NOT ${notWithdrawn()}`.execute(

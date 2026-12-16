@@ -73,16 +73,24 @@ export const ConfirmRequest = z.strictObject({ sha256: Sha256Hex });
 export type ConfirmRequest = z.infer<typeof ConfirmRequest>;
 
 /**
- * `POST /api/v1/me/consents/art9-health/withdraw` (T8 P8a, A1 H-4): the student withdraws the GDPR Art. 9 consent of ONE health upload. The document is rejected and erased, its derived data and
- * every archive that may hold it go too. Idempotent: a second call answers the same `withdrawn_at`. A document that is not the caller's (or has no health consent) is a 404.
+ * `POST /api/v1/me/consents/art9-health/withdraw` (T8 P8a, A1 H-4): the student withdraws the GDPR Art. 9 consent. With a `document_id`: of that ONE upload (a document that is not the caller's, or has no
+ * health consent, is a 404). Without: of EVERY upload of the caller that carries an Art. 9 consent, in one transaction (all or nothing); a student with none gets 200 `{withdrawn_at: null, withdrawn_count: 0}`.
+ * The documents are rejected and erased, their derived data and every archive that may hold them go too. Idempotent: a repeat answers the same instant and count.
  */
-export const Art9WithdrawRequest = z.strictObject({ document_id: z.uuid() });
+export const Art9WithdrawRequest = z.strictObject({ document_id: z.uuid().optional() });
 export type Art9WithdrawRequest = z.infer<typeof Art9WithdrawRequest>;
-export const Art9WithdrawResponse = z.strictObject({ withdrawn_at: z.iso.datetime() });
+export const Art9WithdrawResponse = z.strictObject({
+  /** The instant of the (latest) withdrawal record of the documents addressed; `null` when the student has no health document. */
+  withdrawn_at: z.iso.datetime().nullable(),
+  /** How many documents the request addressed (all of them are withdrawn afterwards; a repeat answers the same number). */
+  withdrawn_count: z.number().int().nonnegative(),
+});
 export type Art9WithdrawResponse = z.infer<typeof Art9WithdrawResponse>;
 
 /** Why a document was refused or parked (stable codes; the UI text is a client-side COPY-U1 concern). */
 export const DocumentReasonCode = z.enum([
+  /** The student withdrew the Art. 9 consent of this upload: the file and everything derived from it are erased. */
+  'CONSENT_WITHDRAWN',
   // sandbox
   'MAGIC_BYTES_MISMATCH',
   'INFECTED',

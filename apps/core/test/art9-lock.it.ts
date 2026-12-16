@@ -9,7 +9,11 @@ import { hex64 } from './support/money-fixtures.js';
 import { fileClock, retireStateSince } from './support/it-isolation.js';
 import { restoreRolePermissions } from './support/step-up-it.js';
 import { REQUIREMENT_REGISTRY } from '../src/modules/requirements/registry.js';
-import { handlingOf, isAdminArt9Locked } from '../src/modules/vault/domain/requirement-handling.js';
+import {
+  handlingOf,
+  isAdminArt9Locked,
+  isHealthLike,
+} from '../src/modules/vault/domain/requirement-handling.js';
 
 /**
  * [ENG-T8 P8a, ADR-S-T8-12 Article 9 lock, F-7][guardrails: GDPR Art. 9 special-category data is opened only by OPS_MANAGER / SUPER_ADMIN under a live 300 s DOCUMENT break-glass grant and an active
@@ -83,7 +87,7 @@ describe('[ENG-T8 P8a][Art. 9 lock] vault.api_override_document and the classifi
   const callOverride = (c: {
     readonly adminId: string;
     readonly doc: string;
-    readonly decision?: 'APPROVE' | 'REJECT';
+    readonly decision?: string;
     readonly reason?: string;
     readonly signed?: { readonly decision: string; readonly document_id: string; readonly reason: string };
   }): string => {
@@ -133,6 +137,35 @@ describe('[ENG-T8 P8a][Art. 9 lock] vault.api_override_document and the classifi
           (c) => REQUIREMENT_REGISTRY[c as keyof typeof REQUIREMENT_REGISTRY].kind === 'HEALTH_ART9',
         ),
       );
+    });
+
+    it('[M-1] the class can only ADD a lock: a class outside the DocClass list is locked, a NULL class (no model result) of a known non-health code is not', () => {
+      expect(classify('PASSPORT', 'MEDICAL_FORM')).toBe(true);
+      expect(classify('PASSPORT', null)).toBe(false);
+    });
+
+    it('[H-3] vault.art9_consent_required equals the TS isHealthLike: every registry row, one sample per health token, and the near misses; a NULL code requires consent (fail closed)', () => {
+      const required = (code: string | null): boolean =>
+        q(`SELECT vault.art9_consent_required(${code === null ? 'NULL' : `'${code}'`})::text`) === 'true';
+      for (const code of Object.keys(REQUIREMENT_REGISTRY))
+        expect([code, required(code)]).toEqual([code, isHealthLike(handlingOf(code))]);
+      for (const token of [
+        'MEDICAL',
+        'HEALTH',
+        'VACCINATION',
+        'VACCINE',
+        'HIV',
+        'TB',
+        'TUBERCULOSIS',
+        'DISABILITY',
+      ]) {
+        for (const code of [`ZZ_${token}`, `${token}_ZZ`, `A_${token}_B`])
+          expect([code, required(code)]).toEqual([code, isHealthLike(handlingOf(code))]);
+        expect(required(`ZZ_${token}`)).toBe(true);
+      }
+      for (const code of ['ZZ_MEDICALX', 'ZZ_TBX', 'MEDICALZZ', 'zz_medical', 'ZZ_OTHER', ''])
+        expect([code, required(code)]).toEqual([code, isHealthLike(handlingOf(code))]);
+      expect(required(null)).toBe(true);
     });
 
     it('fails closed: an unknown, NULL or empty code, a health-like unknown code, and any class that is not a DocClass are locked; every DocClass of a known code is not', () => {
@@ -276,6 +309,46 @@ describe('[ENG-T8 P8a][Art. 9 lock] vault.api_override_document and the classifi
       expect(callOverride({ adminId: ops(), doc })).toBe('42501 ART9_BREAK_GLASS_REQUIRED');
     });
 
+    it('[H-3] an UNREGISTERED non-health code (no consent was ever collected) is decided under a grant: APPROVE and REJECT pass for OPS_MANAGER; a health-looking unregistered code still needs its consent to APPROVE, but its REJECT passes', async () => {
+      const plainA = scenario('ZZ_UNREGISTERED_SAMPLE', 'NONE');
+      await openGrant('OPS_MANAGER', plainA.doc);
+      expect(callOverride({ adminId: ops(), doc: plainA.doc })).toBe('OK');
+      expect(docRow(plainA.doc)).toBe('VALIDATED|true');
+      const plainR = scenario('ZZ_UNREGISTERED_SAMPLE', 'NONE');
+      await openGrant('OPS_MANAGER', plainR.doc);
+      expect(callOverride({ adminId: ops(), doc: plainR.doc, decision: 'REJECT' })).toBe('OK');
+      expect(docRow(plainR.doc)).toBe('REJECTED|false');
+      // the walls that remain for a rejection too: role and grant
+      const noGrant = scenario('ZZ_UNREGISTERED_SAMPLE', 'NONE');
+      expect(callOverride({ adminId: ops(), doc: noGrant.doc, decision: 'REJECT' })).toBe(
+        '42501 ART9_BREAK_GLASS_REQUIRED',
+      );
+      expect(
+        callOverride({ adminId: h.admin('STUDENT_SUPPORT').id, doc: noGrant.doc, decision: 'REJECT' }),
+      ).toBe('42501 ART9_ROLE_FORBIDDEN');
+      // CONTROL: a health-looking unregistered code with no consent: APPROVE refused, REJECT passes
+      const medA = scenario('ZZ_MEDICAL', 'NONE');
+      await openGrant('OPS_MANAGER', medA.doc);
+      expect(callOverride({ adminId: ops(), doc: medA.doc })).toBe('42501 ART9_CONSENT_NOT_ACTIVE');
+      expect(docRow(medA.doc)).toBe('NEEDS_HUMAN_GLANCE|true');
+      expect(callOverride({ adminId: ops(), doc: medA.doc, decision: 'REJECT' })).toBe('OK');
+      // CONTROL: an unregistered code that DOES carry a consent record is held to it (withdrawn consent blocks the approval)
+      const withdrawnPlain = scenario('ZZ_UNREGISTERED_SAMPLE', 'NONE');
+      recordConsent(withdrawnPlain.s.id, withdrawnPlain.doc, withdrawnPlain.group, true, 30);
+      recordConsent(withdrawnPlain.s.id, withdrawnPlain.doc, withdrawnPlain.group, false, 10);
+      await openGrant('OPS_MANAGER', withdrawnPlain.doc);
+      expect(callOverride({ adminId: ops(), doc: withdrawnPlain.doc })).toBe('42501 ART9_CONSENT_NOT_ACTIVE');
+    });
+
+    it('an unknown decision and an unknown document are refused by the definer itself (OVERRIDE_DECISION_INVALID 22023, DOCUMENT_NOT_FOUND P0002) after the signature is valid', () => {
+      const { doc } = scenario('TRANSCRIPT_OF_RECORDS', 'NONE');
+      expect(callOverride({ adminId: ops(), doc, decision: 'MAYBE' })).toBe(
+        '22023 OVERRIDE_DECISION_INVALID',
+      );
+      expect(callOverride({ adminId: ops(), doc: randomUUID() })).toBe('P0002 DOCUMENT_NOT_FOUND');
+      expect(docRow(doc)).toBe('NEEDS_HUMAN_GLANCE|true');
+    });
+
     it('CONTROL: a document the classifier clears needs none of the three walls (STUDENT_SUPPORT, no grant, no consent)', () => {
       const { doc } = scenario('TRANSCRIPT_OF_RECORDS', 'NONE');
       expect(callOverride({ adminId: h.admin('STUDENT_SUPPORT').id, doc })).toBe('OK');
@@ -320,10 +393,20 @@ describe('[ENG-T8 P8a][Art. 9 lock] vault.api_override_document and the classifi
         'POST',
         `${base}/documents/${noConsent.doc}/override`,
         'DOC_OVERRIDE',
-        override(noConsent.doc, 'REJECT'),
+        override(noConsent.doc, 'APPROVE'),
       );
       expect([res.status, res.body['detail']]).toEqual([403, 'ART9_CONSENT_NOT_ACTIVE']);
       expect(docRow(noConsent.doc)).toBe('NEEDS_HUMAN_GLANCE|true');
+      // a REJECTION never needs the consent (it destroys, it never exposes): the same document, same grant
+      const rejected = await h.signed(
+        'SUPER_ADMIN',
+        'POST',
+        `${base}/documents/${noConsent.doc}/override`,
+        'DOC_OVERRIDE',
+        override(noConsent.doc, 'REJECT'),
+      );
+      expect(rejected.status, JSON.stringify(rejected.body)).toBe(200);
+      expect(docRow(noConsent.doc)).toBe('REJECTED|false');
     });
   });
 

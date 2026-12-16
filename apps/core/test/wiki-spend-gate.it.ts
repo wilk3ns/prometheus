@@ -12,7 +12,7 @@ describe('[ENG-T8 P8a][F-8] econ.wiki_spend_gate: per call key GREATEST(reserved
   const ledgerRow = (
     callKey: string | null,
     subsystem: string,
-    usd: number,
+    usd: number | string,
     basis: 'MEASURED' | 'RESERVATION',
     age = '0 seconds',
   ): string =>
@@ -87,8 +87,8 @@ describe('[ENG-T8 P8a][F-8] econ.wiki_spend_gate: per call key GREATEST(reserved
   it("a budget row of another family (no baseline:/verify: prefix) is not the Wiki's, even with a Wiki-subsystem ledger row against it", () => {
     const k = key('intake:tt-');
     expect(delta(budgetRow(k, 9, 5))).toBe(0);
-    // its ledger row has a budget row, so the orphan arm skips it and the budgeted arm does not take its prefix: the documented boundary
-    expect(delta(budgetRow(k, 9, 0), ledgerRow(k, 'WIKI_BASELINE', 4, 'MEASURED'))).toBe(0);
+    // [M-7] its ledger row has a budget row the budgeted arm does not take (another family): the dollar is counted once, as a ledger row without a taken budget row
+    expect(delta(budgetRow(k, 9, 0), ledgerRow(k, 'WIKI_BASELINE', 4, 'MEASURED'))).toBe(4);
   });
 
   it('rows older than 24 h are outside the window (budget row and ledger row alike)', () => {
@@ -105,25 +105,69 @@ describe('[ENG-T8 P8a][F-8] econ.wiki_spend_gate: per call key GREATEST(reserved
     );
   });
 
-  it('the answer closes at the USD 100 cap (WIKI_SPEND_CAP) once the booked spend reaches it, with the cap and the spent amount reported', () => {
+  it('[M-7] a call whose budget row is 25 h old but whose ledger rows are 1 h old is counted once (it was in neither arm before)', () => {
+    const k = key('baseline:tt-stale-budget-');
+    expect(
+      delta(budgetRow(k, 5, 2, '25 hours'), ledgerRow(k, 'WIKI_BASELINE', 1.5, 'MEASURED', '1 hour')),
+    ).toBe(1.5);
+    // CONTROL: the same call with a budget row inside the window is counted once too (greatest, not the sum)
+    const k2 = key('baseline:tt-fresh-budget-');
+    expect(
+      delta(budgetRow(k2, 5, 2, '1 hour'), ledgerRow(k2, 'WIKI_BASELINE', 1.5, 'MEASURED', '1 hour')),
+    ).toBe(2);
+  });
+
+  it('[M-7] the 24 h edge is strict: a ledger row exactly 24 h old is outside, one a minute younger is inside', () => {
+    expect(delta(ledgerRow(key('baseline:tt-edge-out-'), 'WIKI_BASELINE', 2, 'MEASURED', '24 hours'))).toBe(
+      0,
+    );
+    expect(
+      delta(ledgerRow(key('baseline:tt-edge-in-'), 'WIKI_BASELINE', 2, 'MEASURED', '23 hours 59 minutes')),
+    ).toBe(2);
+  });
+
+  /** The gate's answer after `statements`, with the pause switch and the CB-06 breaker set as the test says (rolled back with everything else). */
+  const gate = (
+    state: { paused: boolean; breaker: 'GREEN' | 'RED' },
+    topUp: boolean,
+  ): { open: string; reason: string; spent: number; cap: number; before: number } => {
     let message = '';
     try {
       adminSql(
         `DO $x$ DECLARE r record; a record; BEGIN
+           SET LOCAL session_replication_role = replica;
+           UPDATE ops.system_feature_flag SET enabled = ${state.paused} WHERE flag_key = 'scale_pause';
+           UPDATE econ.breaker_state SET state = '${state.breaker}', tripped_at = CASE WHEN '${state.breaker}' = 'GREEN' THEN NULL ELSE now() END WHERE breaker_id = 'CB-06';
            SELECT * INTO a FROM econ.wiki_spend_gate();
-           ${ledgerRow(null, 'WIKI_BASELINE', 100, 'MEASURED')};
+           IF a.spent_usd >= 100 THEN RAISE EXCEPTION 'PRECONDITION spent already %', a.spent_usd; END IF;
+           ${topUp ? ledgerRow(null, 'WIKI_BASELINE', '(100 - a.spent_usd)', 'MEASURED') : ledgerRow(null, 'WIKI_BASELINE', '(100 - a.spent_usd - 0.000001)', 'MEASURED')};
            SELECT * INTO r FROM econ.wiki_spend_gate();
-           RAISE EXCEPTION 'GATE=%|%|%|%', r.open, r.reason, r.cap_usd, a.reason;
+           RAISE EXCEPTION 'GATE=%|%|%|%|%', r.open, r.reason, r.spent_usd, r.cap_usd, a.spent_usd;
          END $x$`,
       );
     } catch (e) {
       message = e instanceof Error ? e.message : String(e);
     }
-    const m = /GATE=(\w+)\|(\w+)\|([0-9.]+)\|(\w+)/.exec(message);
-    expect(m, message).not.toBeNull();
-    expect(m?.[1]).toBe('f');
-    // a switched-off cluster says SCALE_PAUSED before it says the cap; a running one says the cap
-    expect(m?.[2]).toBe(m?.[4] === 'SCALE_PAUSED' ? 'SCALE_PAUSED' : 'WIKI_SPEND_CAP');
-    expect(Number(m?.[3])).toBe(100);
+    const m = /GATE=(\w+)\|(\w+)\|([0-9.]+)\|([0-9.]+)\|([0-9.]+)/.exec(message);
+    if (m === null) throw new Error(`the gate probe failed: ${message}`);
+    return {
+      open: m[1] ?? '',
+      reason: m[2] ?? '',
+      spent: Number(m[3]),
+      cap: Number(m[4]),
+      before: Number(m[5]),
+    };
+  };
+
+  it('[M-7] with the switches set by the test itself (not whatever the cluster holds): OPEN one micro-dollar under the cap, WIKI_SPEND_CAP at the cap, SCALE_PAUSED over everything', () => {
+    const under = gate({ paused: false, breaker: 'GREEN' }, false);
+    expect([under.open, under.reason, under.cap]).toEqual(['t', 'OPEN', 100]);
+    expect(under.spent).toBeCloseTo(99.999999, 6);
+    const at = gate({ paused: false, breaker: 'GREEN' }, true);
+    expect([at.open, at.reason, at.spent, at.cap]).toEqual(['f', 'WIKI_SPEND_CAP', 100, 100]);
+    const paused = gate({ paused: true, breaker: 'GREEN' }, true);
+    expect([paused.open, paused.reason]).toEqual(['f', 'SCALE_PAUSED']);
+    const red = gate({ paused: false, breaker: 'RED' }, false);
+    expect([red.open, red.reason]).toEqual(['f', 'SCALE_PAUSED']);
   });
 });

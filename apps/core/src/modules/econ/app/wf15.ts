@@ -1,5 +1,5 @@
 import type { RateLimitPort } from '@prometheus/infra-ports';
-import type { IncidentSinkPort } from '../../ops/index.js';
+import type { IncidentOncePort, IncidentSinkPort } from '../../ops/index.js';
 import { incidentKey } from '../../ops/index.js';
 import { overspentCalls, voiceCallBreaches, type SpendSignal } from '../domain/ai-spend-signals.js';
 import {
@@ -37,6 +37,8 @@ export interface Wf15Deps {
   /** CB-04's paid-flag branch: the re-audit request of a spec that 3 paid households called wrong. */
   readonly reaudit: PaidFlagReauditPort;
   readonly incidents: IncidentSinkPort;
+  /** The once-ever page of the spend signals (`ops.raise_ticket_once`). */
+  readonly onceIncidents: IncidentOncePort;
   /** The measured per-call spend that `AI_BUDGET_OVERSPEND` and `VOICE_CALL_BUDGET_BREACH` judge. */
   readonly aiSpend: AiSpendInputsPort;
   /** The cluster-wide claim of one pass (`SET NX PX`): N replicas evaluate once per period. */
@@ -114,7 +116,7 @@ export class Wf15 {
     kind: 'ai-overspend' | 'voice-call-breach',
     s: SpendSignal,
   ): Promise<void> {
-    return this.d.incidents.raise({
+    return this.d.onceIncidents.raiseOnce({
       priority: 'P1',
       category,
       dedupeKey: incidentKey(kind, s.callKey),
