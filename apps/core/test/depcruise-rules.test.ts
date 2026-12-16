@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { dirname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, describe, expect, it, vi } from 'vitest';
@@ -391,15 +392,109 @@ module.exports = { ...base, forbidden: base.forbidden.map((r) => r.name === 'pro
   });
 });
 
+describe('[ADR-S-T8-02][F-26] the S3 and SMTP SDK owners moved with the code, and the old owners are no longer owners', () => {
+  it.each([
+    [
+      '@aws-sdk',
+      'packages/infra-adapters/test',
+      "import { S3Client } from '@aws-sdk/client-s3';\nexport const x = S3Client;\n",
+    ],
+    [
+      '@aws-sdk',
+      'packages/infra-adapters/local',
+      "import { S3Client } from '@aws-sdk/client-s3';\nexport const x = S3Client;\n",
+    ],
+    [
+      'nodemailer',
+      'packages/infra-adapters/test',
+      "import { createTransport } from 'nodemailer';\nexport const x = createTransport;\n",
+    ],
+    [
+      'nodemailer',
+      'packages/infra-adapters/local',
+      "import { createTransport } from 'nodemailer';\nexport const x = createTransport;\n",
+    ],
+    [
+      'nodemailer',
+      'packages/infra-adapters/smtp',
+      "import { createTransport } from 'nodemailer';\nexport const x = createTransport;\n",
+    ],
+  ])('%s imported from a non-owner file in %s fails vendor-sdk-confined', (sdk, dir, source) => {
+    const result = cruise(fixture(dir, `dc-fixture-owner-${sdk.replace(/\W/g, '')}.ts`, source));
+    expect(result.status, result.out).not.toBe(0);
+    expect(result.out).toContain(`vendor-sdk-confined:${sdk}`);
+  });
+
+  it('CONTROL: the new owners pass, and the thin local re-exports (which import no SDK) pass too', () => {
+    for (const owner of [
+      'packages/infra-adapters/s3-vault/s3-client.ts',
+      'packages/infra-adapters/s3-vault/s3-vault-store.ts',
+      'packages/infra-adapters/s3-vault/s3-blob-store.ts',
+      'packages/infra-adapters/smtp/smtp-mail.ts',
+      'packages/infra-adapters/local/s3-vault-store.ts',
+      'packages/infra-adapters/local/smtp-mail.ts',
+    ])
+      expect(cruise(join(ROOT, owner)).out, owner).not.toContain('vendor-sdk-confined');
+  });
+});
+
+describe('[ADR-S-T8-01][F-12] prod-entry-never-local can FAIL', () => {
+  it('the rule names the production entries (including the ones P4 creates), and not the dev entries', () => {
+    const rule = readRulesObject().find((r) => r.name === 'prod-entry-never-local');
+    const from = new RegExp(rule?.from.path ?? '^$');
+    for (const entry of [
+      'apps/core/src/server-prod.ts',
+      'apps/core/src/ops-server-prod.ts',
+      'apps/core/src/rehearsal/server-rehearsal.ts',
+      'apps/wiki-curator/src/curator-server-prod.ts',
+      'apps/core/src/prod-dc-fixture-entry.ts',
+    ])
+      expect(from.test(entry), entry).toBe(true);
+    for (const dev of [
+      'apps/core/src/server.ts',
+      'apps/core/src/ops-server.ts',
+      'apps/core/src/composition/dev.ts',
+    ])
+      expect(from.test(dev), dev).toBe(false);
+  });
+
+  it('an entry that imports a local adapter, or reaches one transitively through the dev composition, is refused; an entry on the production adapters passes', () => {
+    const direct = cruise(
+      fixture(
+        'apps/core/src',
+        'prod-dc-fixture-entry-direct.ts',
+        "import { LocalEdgeContext } from '@prometheus/infra-adapters/local';\nexport const x = LocalEdgeContext;\n",
+      ),
+    );
+    expect(direct.status, direct.out).not.toBe(0);
+    expect(direct.out).toContain('prod-entry-never-local');
+    const transitive = cruise(
+      fixture(
+        'apps/core/src',
+        'prod-dc-fixture-entry-transitive.ts',
+        "import { openDevRuntime } from './composition/dev.js';\nexport const x = openDevRuntime;\n",
+      ),
+    );
+    expect(transitive.status, transitive.out).not.toBe(0);
+    expect(transitive.out).toContain('prod-entry-never-local');
+    const clean = cruise(
+      fixture(
+        'apps/core/src',
+        'prod-dc-fixture-entry-clean.ts',
+        "import { S3VaultBlobStore } from '@prometheus/infra-adapters/s3-vault';\nimport { FileSecretsAdapter } from '@prometheus/infra-adapters/file-secrets';\nexport const x = [S3VaultBlobStore, FileSecretsAdapter];\n",
+      ),
+    );
+    expect(clean.out).not.toContain('prod-entry-never-local');
+  }, 120_000);
+});
+
 interface DepcruiseRule {
   readonly name: string;
   readonly from: { readonly path: string };
 }
 function readRulesObject(): readonly DepcruiseRule[] {
-  const config = join(ROOT, '.dependency-cruiser.cjs');
-  const text = readFileSync(config, 'utf8');
-  const out: DepcruiseRule[] = [];
-  for (const m of text.matchAll(/name: '([^']+)'[\s\S]*?from: \{ path: '([^']+)'/g))
-    out.push({ name: m[1] ?? '', from: { path: m[2] ?? '' } });
-  return out;
+  const loaded = createRequire(import.meta.url)(join(ROOT, '.dependency-cruiser.cjs')) as {
+    forbidden: readonly { name: string; from: { path?: string } }[];
+  };
+  return loaded.forbidden.map((r) => ({ name: r.name, from: { path: r.from.path ?? '' } }));
 }

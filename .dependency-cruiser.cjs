@@ -32,7 +32,7 @@ const VENDOR_OWNERS = [
   {
     sdk: '@aws-sdk',
     path: '(^|/)node_modules/@aws-sdk/',
-    owner: '^packages/infra-adapters/local/s3-(blob|vault)-store[.]ts$',
+    owner: '^packages/infra-adapters/s3-vault/',
   },
   {
     sdk: 'iovalkey',
@@ -127,7 +127,7 @@ const VENDOR_OWNERS = [
   {
     sdk: 'nodemailer',
     path: '(^|/)node_modules/nodemailer/',
-    owner: '^packages/infra-adapters/local/smtp-mail[.]ts$',
+    owner: '^packages/infra-adapters/smtp/smtp-mail[.]ts$',
   },
 ];
 
@@ -213,6 +213,19 @@ module.exports = {
       severity: 'error',
       from: { path: '^apps/core/src/composition/(prod|ops-api)[.]ts$' },
       to: { path: '^(packages/infra-adapters/local/|deploy/)|mock-oidc', reachable: true },
+    },
+    {
+      name: 'prod-entry-never-local',
+      comment:
+        'ADR-S-T8-01/-02 (F-12, F-26): a production ENTRYPOINT (the images of the self-hosted and azure profiles, and the rehearsal entry) never reaches a local adapter, a dev route or a compose mock, directly or transitively. server.ts and ops-server.ts are the dev entries and stay outside this rule. The entries are created in T8 P4; the rule is armed here so that no later file can be added before it.',
+      severity: 'error',
+      from: {
+        path: '^apps/[^/]+/src/(server-prod|ops-server-prod|curator-server-prod|rehearsal/server-rehearsal|prod-[a-z0-9-]+)[.]ts$',
+      },
+      to: {
+        path: '^(packages/infra-adapters/(local|testing)/|apps/core/src/composition/(dev|dev-routes)[.]ts$|deploy/)|mock-oidc',
+        reachable: true,
+      },
     },
     {
       name: 'admin-http-never-db',
