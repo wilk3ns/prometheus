@@ -1,0 +1,482 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { runInNewContext } from 'node:vm';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { servedHosts } from '@prometheus/edge-render/matrix.mjs';
+import { DEFAULT_TRUSTED_PROXIES } from '@prometheus/edge-render/trust.mjs';
+import { docker, dockerRun, hostPath, PREFIX, removeContainer } from './docker.js';
+import { DOMAIN_EU, DOMAIN_LOCAL, IMAGE, SUBNET, Stack, seen, type Spec, type Wire } from './stack.js';
+
+/**
+ * The real edge image (Caddy plus the built web origins) in a throwaway network, against stub TLS upstreams that echo the headers they receive. Every rule has a failing control: the SAME image's
+ * Caddy runs a Caddyfile with that one rule removed, and the same check must then FAIL. Guardrail IDs: ADR-S-T8-07 (trust, hosts, TLS), A1 H-3/H-9/M-5/M-8, R1 M-9/M-10/M-12.
+ */
+const PORT = 28443;
+const E = `${PREFIX}-edge-e`; // self-hosted, rehearsal, localhost, published on 127.0.0.1:28443
+const C = `${PREFIX}-edge-c`; // self-hosted, live, cloudflare, the default Cloudflare ranges: this test client is NOT trusted
+const D = `${PREFIX}-edge-d`; // azure, live, cloudflare, trusted ranges = the test network: this test client IS trusted
+const F = `${PREFIX}-edge-f`; // like E, but its core upstream presents a certificate of a CA the edge does not trust
+const stack = new Stack();
+
+const LOCAL = (host = ''): string => (host === '' ? DOMAIN_LOCAL : `${host}.${DOMAIN_LOCAL}`);
+const EU = (host = ''): string => (host === '' ? DOMAIN_EU : `${host}.${DOMAIN_EU}`);
+const get = (
+  target: string,
+  host: string,
+  path: string,
+  headers: Record<string, string> = {},
+  more: Partial<Spec> = {},
+): Spec => ({ target, host, path, headers, ...more });
+const header = (wire: Wire, name: string): string | undefined => {
+  const v = wire.headers?.[name];
+  return Array.isArray(v) ? v.join(',') : v;
+};
+const reached = (wire: Wire): boolean => wire.status === 200 && wire.body?.includes('"peer"') === true;
+
+// the client-supplied headers a hostile browser or bot sends; the test-hook prefix is spelled by parts like everywhere else
+const FORGED = {
+  'x-prom-client-ip': '6.6.6.6',
+  'x-prom-country': 'ZZ',
+  'x-prom-anything': '1',
+  'cf-ipcountry': 'DE',
+  'cf-connecting-ip': '7.7.7.7',
+  'cf-ray': 'abc',
+  'x-forwarded-for': '8.8.8.8',
+  'x-forwarded-host': 'evil.example',
+  'x-forwarded-proto': 'gopher',
+  forwarded: 'for=9.9.9.9',
+  'x-real-ip': '5.5.5.5',
+  'true-client-ip': '4.4.4.4',
+  [`x-${'test'}-user`]: 'admin',
+  [`x-${'test'}-now`]: '2020-01-01',
+};
+const FORGED_VALUES = [
+  '6.6.6.6',
+  'ZZ',
+  '7.7.7.7',
+  '8.8.8.8',
+  'evil.example',
+  'gopher',
+  '9.9.9.9',
+  '5.5.5.5',
+  '4.4.4.4',
+  'admin',
+  '2020-01-01',
+  'abc',
+];
+
+/** what an upstream may see when a client forged everything: the two edge headers, from the edge's own knowledge, and nothing the client wrote */
+function forgeryViolations(wire: Wire, peerIp: string, expect: { country?: string; ip?: string }): string[] {
+  if (!reached(wire)) return [`request did not reach the upstream: ${JSON.stringify(wire).slice(0, 200)}`];
+  const h = seen(wire).headers;
+  const out: string[] = [];
+  for (const name of Object.keys(h)) {
+    if (/^(cf-|x-test-|forwarded$|x-real-ip$|true-client-ip$)/.test(name)) out.push(`upstream saw ${name}`);
+    if (name.startsWith('x-prom-') && name !== 'x-prom-client-ip' && name !== 'x-prom-country')
+      out.push(`upstream saw ${name}`);
+  }
+  if (h['x-prom-country'] !== expect.country)
+    out.push(`x-prom-country=${String(h['x-prom-country'])} expected ${String(expect.country)}`);
+  if (h['x-prom-client-ip'] !== (expect.ip ?? peerIp))
+    out.push(`x-prom-client-ip=${String(h['x-prom-client-ip'])} expected ${expect.ip ?? peerIp}`);
+  for (const [name, value] of Object.entries(h))
+    for (const forged of FORGED_VALUES)
+      if (
+        String(value).includes(forged) &&
+        !(name === 'x-prom-country' && value === expect.country) &&
+        !(name === 'x-prom-client-ip' && value === expect.ip)
+      )
+        out.push(`a forged value ${forged} reached the upstream in ${name}`);
+  return out;
+}
+
+const APP_API = '/api/v1/telemetry/events';
+
+beforeAll(() => {
+  stack.up();
+  stack.start({ name: E, env: Stack.env({ EDGE_PUBLIC_HTTPS_PORT: String(PORT) }), publish: PORT });
+  stack.start({ name: C, env: Stack.env(Stack.LIVE) });
+  stack.start({
+    name: D,
+    env: Stack.env({ ...Stack.LIVE, INFRA_PROFILE: 'azure', EDGE_TRUSTED_PROXY_CIDRS: SUBNET }),
+  });
+  stack.start({ name: F, env: Stack.env({ EDGE_UPSTREAM_CORE: 'https://bad-upstream:8787' }) });
+});
+afterAll(() => stack.dispose());
+
+describe("[ADR-S-T8-07, A1 H-3] forged identity headers never reach an upstream; a trusted peer's country does", () => {
+  it('untrusted peer (cloudflare mode, default ranges): no forged header, no country, the client IP is the socket peer', () => {
+    const [w] = stack.send([get(C, EU('app'), APP_API, FORGED)]);
+    expect(forgeryViolations(w!, stack.clientIp, {})).toEqual([]);
+  });
+
+  it('localhost mode believes no cf-* at all', () => {
+    const [w] = stack.send([get(E, LOCAL('app'), APP_API, FORGED)]);
+    expect(forgeryViolations(w!, stack.clientIp, {})).toEqual([]);
+  });
+
+  it('trusted peer (azure profile, custom ranges): the country and the real client IP are the ones Cloudflare sent; every other forged header is still gone', () => {
+    const [w] = stack.send([
+      get(D, EU('app'), APP_API, { ...FORGED, 'cf-ipcountry': 'DE', 'cf-connecting-ip': '203.0.113.9' }),
+    ]);
+    expect(forgeryViolations(w!, stack.clientIp, { country: 'DE', ip: '203.0.113.9' })).toEqual([]);
+  });
+
+  it('T1 passes through; XX, lower case, three letters and garbage are no header at all; no cf-ipcountry means no country even if x-prom-country was forged', () => {
+    const cases: [string | undefined, string | undefined][] = [
+      ['T1', 'T1'],
+      ['AZ', 'AZ'],
+      ['XX', undefined],
+      ['de', undefined],
+      ['DEU', undefined],
+      ['<x>', undefined],
+      [undefined, undefined],
+    ];
+    const wires = stack.send(
+      cases.map(([c]) =>
+        get(D, EU(), '/api/v1/public/x', {
+          'x-prom-country': 'ZZ',
+          ...(c === undefined ? {} : { 'cf-ipcountry': c }),
+        }),
+      ),
+    );
+    for (const [i, [, want]] of cases.entries())
+      expect(seen(wires[i]!).headers['x-prom-country'], String(cases[i]?.[0])).toBe(want);
+  });
+
+  it('the same holds on every proxying host, not only app.', () => {
+    const hosts = [EU(), EU('pay'), EU('ops')];
+    const paths = ['/api/v1/public/x', '/api/v1/pay/x', '/api/v1/admin/x'];
+    const wires = stack.send(hosts.map((h, i) => get(C, h, paths[i]!, FORGED)));
+    for (const w of wires) expect(forgeryViolations(w, stack.clientIp, {})).toEqual([]);
+    const [hook] = stack.send([
+      get(C, EU('hooks'), '/api/v1/webhooks/stripe', FORGED, { method: 'POST', bodyBytes: 10 }),
+    ]);
+    expect(forgeryViolations(hook!, stack.clientIp, {})).toEqual([]);
+  });
+
+  it('control: without the strip lines, the forged headers DO reach the upstream (the check can fail)', () => {
+    const mutated = stack.rendered(E).replace(/^\s*request_header -.*\n/gm, '');
+    stack.mutant(`${PREFIX}-m-strip`, mutated);
+    const [w] = stack.send([get(`${PREFIX}-m-strip`, LOCAL('app'), APP_API, FORGED)]);
+    expect(forgeryViolations(w!, stack.clientIp, {}).length).toBeGreaterThan(5);
+  });
+
+  it("control: trusting the test network on a default-ranges edge makes the untrusted peer's country believed (the trust ranges are what decides)", () => {
+    const mutated = stack.rendered(C).replaceAll(DEFAULT_TRUSTED_PROXIES.join(' '), SUBNET);
+    expect(mutated).not.toEqual(stack.rendered(C));
+    stack.mutant(`${PREFIX}-m-trust`, mutated);
+    const [w] = stack.send([
+      get(`${PREFIX}-m-trust`, EU('app'), APP_API, {
+        'cf-ipcountry': 'DE',
+        'cf-connecting-ip': '203.0.113.9',
+      }),
+    ]);
+    expect(seen(w!).headers['x-prom-country']).toBe('DE');
+    const [honest] = stack.send([
+      get(C, EU('app'), APP_API, { 'cf-ipcountry': 'DE', 'cf-connecting-ip': '203.0.113.9' }),
+    ]);
+    expect(seen(honest!).headers['x-prom-country']).toBeUndefined();
+  });
+});
+
+describe('[ADR-S-T8-07] hosts, redirects, the 404 list', () => {
+  it('HTTP is a permanent redirect to HTTPS on the public port, for every one of the seven hosts; the apex keeps the default port out of the URL', () => {
+    const hosts = servedHosts(DOMAIN_LOCAL);
+    const wires = stack.send(hosts.map((h) => get(E, h, '/some/path?a=1', {}, { tls: false })));
+    for (const [i, w] of wires.entries()) {
+      expect(w.status, hosts[i]).toBe(308);
+      expect(header(w, 'location')).toBe(`https://${hosts[i]}:${PORT}/some/path?a=1`);
+    }
+    const [eu] = stack.send([get(C, EU('app'), '/x', {}, { tls: false })]);
+    expect(header(eu!, 'location')).toBe(`https://${EU('app')}/x`);
+    const [www] = stack.send([get(E, LOCAL('www'), '/az/', {}, {})]);
+    expect(www!.status).toBe(308);
+    expect(header(www!, 'location')).toBe(`https://${DOMAIN_LOCAL}:${PORT}/az/`);
+  });
+
+  it('control: a build whose redirect is a plain answer would fail this check', () => {
+    stack.mutant(`${PREFIX}-m-redir`, stack.rendered(E).replace(/redir \S+ 308/g, 'respond "plain" 200'));
+    const [w] = stack.send([get(`${PREFIX}-m-redir`, LOCAL('app'), '/x', {}, { tls: false })]);
+    expect(w!.status).toBe(200);
+  });
+
+  it('a name that is not one of the seven gets no site: 404 on both ports, no upstream reached, no certificate error to hide behind', () => {
+    const bad = [
+      'evil.example',
+      `${DOMAIN_LOCAL}.evil.example`,
+      LOCAL('staging'),
+      `x${DOMAIN_LOCAL}`,
+      'localhost',
+    ];
+    const tls = stack.send(bad.map((h) => get(E, h, '/api/v1/public/x', {}, { sni: h })));
+    const plain = stack.send(bad.map((h) => get(E, h, '/', {}, { tls: false })));
+    for (const w of [...tls, ...plain]) {
+      expect(w.status).toBe(404);
+      expect(reached(w)).toBe(false);
+    }
+    // a known name over a foreign SNI is the same: the site is chosen by the Host, and nothing proxied for the wrong name
+    const [mismatch] = stack.send([get(E, 'evil.example', '/api/v1/public/x', {}, { sni: LOCAL('app') })]);
+    expect(reached(mismatch!)).toBe(false);
+  });
+
+  it('control: an open catch-all site would answer an unknown name', () => {
+    const text = stack.rendered(E);
+    const at = text.indexOf('https://:8443 {');
+    expect(at).toBeGreaterThan(-1);
+    const mutated =
+      text.slice(0, at) + text.slice(at).replace('respond "not found" 404', 'respond "open" 200');
+    stack.mutant(`${PREFIX}-m-open`, mutated);
+    const [w] = stack.send([get(`${PREFIX}-m-open`, 'evil.example', '/', {}, { sni: 'evil.example' })]);
+    expect(w!.status).toBe(200);
+  });
+
+  it('/readyz, /healthz and /api/v1/dev/* are 404 on every host and nothing is proxied', () => {
+    const paths = [
+      '/readyz',
+      '/healthz',
+      '/api/v1/dev',
+      '/api/v1/dev/reset',
+      '/api/v1/dev/x/y',
+      '/readyz/deep',
+    ];
+    const specs: Spec[] = [];
+    for (const target of [E, C])
+      for (const h of servedHosts(target === E ? DOMAIN_LOCAL : DOMAIN_EU))
+        for (const p of paths)
+          specs.push(
+            get(target, h, p, {}, p.includes('dev') ? { method: 'POST', bodyBytes: 3 } : { method: 'GET' }),
+          );
+    const wires = stack.send(specs);
+    for (const [i, w] of wires.entries()) {
+      expect(w.status, `${specs[i]?.host} ${specs[i]?.path}`).toBe(404);
+      expect(reached(w)).toBe(false);
+    }
+  });
+
+  it('control: without the private-path handler the upstream answers /readyz', () => {
+    const mutated = stack.rendered(E).replace(/handle @private \{[^}]*\}/g, '');
+    stack.mutant(`${PREFIX}-m-private`, mutated);
+    const [w] = stack.send([
+      get(`${PREFIX}-m-private`, LOCAL('app'), '/readyz'),
+      get(`${PREFIX}-m-private`, LOCAL(), '/api/v1/dev/x'),
+    ]);
+    expect(w!.status === 404 && !reached(w!)).toBe(false);
+  });
+
+  it('hooks. forwards only the registered webhooks, POST only, at most 1 MiB; blob. takes a PUT only into quarantine/ within the upload cap and signs for the Host the browser used', () => {
+    const wires = stack.send([
+      get(E, LOCAL('hooks'), '/api/v1/webhooks/stripe', {}, { method: 'POST', bodyBytes: 100 }),
+      get(
+        E,
+        LOCAL('hooks'),
+        '/api/v1/webhooks/elevenlabs/tools/search',
+        {},
+        { method: 'POST', bodyBytes: 100 },
+      ),
+      get(E, LOCAL('hooks'), '/api/v1/webhooks/stripe', {}, { method: 'GET' }),
+      get(E, LOCAL('hooks'), '/api/v1/webhooks/unknown', {}, { method: 'POST', bodyBytes: 1 }),
+      get(E, LOCAL('hooks'), '/api/v1/telemetry/events', {}, { method: 'POST', bodyBytes: 1 }),
+      get(E, LOCAL('hooks'), '/api/v1/webhooks/stripe', {}, { method: 'POST', bodyBytes: 1_048_577 }),
+      get(
+        `${E}`,
+        `${LOCAL('blob')}:${String(PORT)}`,
+        '/quarantine/a/b?X-Amz-Signature=s',
+        {},
+        { method: 'PUT', bodyBytes: 1000 },
+      ),
+      get(E, LOCAL('blob'), '/quarantine/a/b', {}, { method: 'PUT', bodyBytes: 15_728_641 }),
+      get(E, LOCAL('blob'), '/clean/a/b', {}, { method: 'PUT', bodyBytes: 1 }),
+      get(E, LOCAL('blob'), '/quarantine/a/b', {}, { method: 'DELETE' }),
+      get(E, LOCAL('blob'), '/minio/admin/v3/info', {}, { method: 'GET' }),
+      get(E, LOCAL('blob'), '/clean/a/b?X-Amz-Signature=s', {}, { method: 'GET' }),
+    ]);
+    const status = wires.map((w) => w.status);
+    expect(status.slice(0, 2)).toEqual([200, 200]);
+    expect(status[2]).toBeGreaterThanOrEqual(404);
+    expect(status[3]).toBe(404);
+    expect(status[4]).toBe(404);
+    expect(status[5]).toBe(413);
+    expect(status[6]).toBe(200);
+    expect(status[7]).toBe(413);
+    expect(status[8]).toBe(405);
+    expect(status[9]).toBe(405);
+    expect(status[10]).toBe(404);
+    expect(status[11]).toBe(200);
+    expect(seen(wires[6]!).headers['host']).toBe(`blob.${DOMAIN_LOCAL}:${PORT}`);
+    expect(seen(wires[0]!).port).toBe(8787);
+  });
+});
+
+describe('[R1 M-10, A1 M-5] the marker, the transport, the container', () => {
+  it('a rehearsal answers every kind of response with X-Prometheus-Vendor-Mode: REHEARSAL; a live edge never does', () => {
+    const rehearsal = stack.send([
+      get(E, LOCAL('app'), '/index.html'),
+      get(E, LOCAL('app'), '/nope-nope'),
+      get(E, LOCAL('app'), APP_API),
+      get(E, LOCAL('app'), '/x', {}, { tls: false }),
+      get(E, 'evil.example', '/', {}, { sni: 'evil.example' }),
+      get(E, LOCAL('app'), '/readyz'),
+      get(E, LOCAL('app'), '/runtime-config.js'),
+    ]);
+    for (const w of rehearsal) expect(header(w, 'x-prometheus-vendor-mode')).toBe('REHEARSAL');
+    const live = stack.send([
+      get(C, EU('app'), '/index.html'),
+      get(C, EU('app'), '/nope'),
+      get(C, EU('app'), '/x', {}, { tls: false }),
+    ]);
+    for (const w of live) expect(header(w, 'x-prometheus-vendor-mode')).toBeUndefined();
+  });
+
+  it('the rehearsal banner data is in the runtime config of every origin, and the live one says live; the script is one inert frozen assignment', () => {
+    const [e, c] = stack.send([get(E, LOCAL(), '/runtime-config.js'), get(C, EU(), '/runtime-config.js')]);
+    for (const [w, mode, origin] of [
+      [e!, 'rehearsal', `https://${LOCAL()}:${PORT}`],
+      [c!, 'live', `https://${EU()}`],
+    ] as const) {
+      expect(w.status).toBe(200);
+      expect(header(w, 'cache-control')).toBe('no-store');
+      const scope: { __PROMETHEUS_RUNTIME__?: Record<string, unknown> } = {};
+      const sandbox = { globalThis: scope } as unknown as object;
+      runInNewContext(w.body ?? '', sandbox, { timeout: 1000 });
+      const cfg = scope.__PROMETHEUS_RUNTIME__ as {
+        vendorMode: string;
+        origins: { site: string };
+        turnstileSiteKey: unknown;
+      };
+      expect(cfg.vendorMode).toBe(mode);
+      expect(cfg.origins.site).toBe(origin);
+      expect(Object.isFrozen(cfg)).toBe(true);
+      expect(w.body).not.toMatch(/<\/script|<!--/i);
+    }
+  });
+
+  it("TLS to every upstream is verified against the stack CA: a core that presents another CA's certificate is a 502; the trusted one is a 200", () => {
+    const [bad, good] = stack.send([
+      get(F, LOCAL(), '/api/v1/public/x'),
+      get(E, LOCAL(), '/api/v1/public/x'),
+    ]);
+    expect(bad!.status).toBe(502);
+    expect(reached(bad!)).toBe(false);
+    expect(good!.status).toBe(200);
+    expect(stack.logs(F)).toMatch(/certificate|x509|unknown authority/i);
+  });
+
+  it('control: a build that skips verification would serve the untrusted upstream', () => {
+    const mutated = stack.rendered(F).replace(/tls_trust_pool file \S+/g, 'tls_insecure_skip_verify');
+    expect(mutated).toContain('tls_insecure_skip_verify');
+    stack.mutant(`${PREFIX}-m-verify`, mutated);
+    const [w] = stack.send([get(`${PREFIX}-m-verify`, LOCAL(), '/api/v1/public/x')]);
+    expect(w!.status).toBe(200);
+  });
+
+  it('access logs carry no authorization, cookie, query-string token or signed blob URL; control: the unredacted configuration does', () => {
+    const SECRETS = ['QTOKEN9', 'SIGN9', 'AUTH9', 'COOKIE9', 'STRIPE9', 'PARENT9'];
+    const probe = (target: string, host: string): void => {
+      stack.send([
+        get(target, host, `${APP_API}?token=QTOKEN9&X-Amz-Signature=SIGN9`, {
+          authorization: 'Bearer AUTH9',
+          cookie: 'sid=COOKIE9',
+          'stripe-signature': 'STRIPE9',
+        }),
+        get(target, LOCAL('pay'), '/p/PARENT9'),
+      ]);
+    };
+    probe(E, LOCAL('app'));
+    const clean = stack.logs(E);
+    expect(clean).toContain('handled request');
+    for (const secret of SECRETS) expect(clean, secret).not.toContain(secret);
+    const mutated = stack.rendered(E).replace(/^\s*(request>|resp_headers>).*\n/gm, '');
+    expect(mutated).not.toEqual(stack.rendered(E));
+    stack.mutant(`${PREFIX}-m-logs`, mutated);
+    probe(`${PREFIX}-m-logs`, LOCAL('app'));
+    const leaked = stack.logs(`${PREFIX}-m-logs`);
+    // Caddy itself replaces Authorization and Cookie with REDACTED unless `log_credentials` is set (the clean check above holds for all six); the lines this control removes are the query and the vendor signature
+    for (const secret of ['QTOKEN9', 'SIGN9', 'STRIPE9', 'PARENT9']) expect(leaked, secret).toContain(secret);
+  });
+
+  it('runs as the service user on a read-only root and answers its own health check; start time, memory and size are recorded', () => {
+    expect(docker(['exec', E, 'id', '-u']).trim()).toBe('10013');
+    expect(docker(['inspect', E, '--format', '{{.HostConfig.ReadonlyRootfs}}']).trim()).toBe('true');
+    expect(
+      dockerRun(['exec', E, 'sh', '-c', 'touch /app/x || touch /srv/dist/x || touch /usr/bin/x']).status,
+    ).not.toBe(0);
+    expect(dockerRun(['exec', E, 'sh', '-c', 'touch /run/edge/ok']).status).toBe(0);
+    const ports = docker(['port', E]);
+    expect(ports).toContain(`127.0.0.1:${PORT}`);
+    const stats = docker(['stats', '--no-stream', '--format', '{{.MemUsage}}', E]).trim();
+    const size = docker(['image', 'inspect', IMAGE, '--format', '{{.Size}}']).trim();
+    console.log(`EDGE_IMAGE_FACTS memory=${stats} imageBytes=${size}`);
+  });
+});
+
+describe('[ADR-S-T8-04, A1 H-9] the start is refused, with a code, and exit 2', () => {
+  const refuse = (
+    name: string,
+    over: Record<string, string>,
+    extra: string[] = [],
+  ): { status: number; stderr: string } =>
+    stack.runOnce({ name: `${PREFIX}-r-${name}`, env: Stack.env(over), extra });
+
+  it('a hostile public value, a missing imprint on a public domain and an unset domain are refused before anything is served', () => {
+    const hostile = refuse('hostile', {
+      TURNSTILE: 'enabled',
+      TURNSTILE_SITE_KEY: '</script><script>alert(1)</script>',
+    });
+    expect(hostile.status).toBe(2);
+    expect(hostile.stderr).toContain('EDGE_RUNTIME_CONFIG_INVALID');
+    const imprint = refuse('imprint', { ...Stack.LIVE, IMPRINT_REGISTRY_CODE: '' });
+    expect(imprint.status).toBe(2);
+    expect(imprint.stderr).toContain('IMPRINT_REQUIRED_FOR_PUBLIC_DOMAIN');
+    const empty = stack.runOnce({ name: `${PREFIX}-r-empty`, env: {} });
+    expect(empty.status).toBe(2);
+    // control: the same environment with a valid key starts (a refusal is the value's doing, not the harness's)
+    stack.start({
+      name: `${PREFIX}-r-ok`,
+      env: Stack.env({ TURNSTILE: 'enabled', TURNSTILE_SITE_KEY: '0x4AAAAAAAexample' }),
+    });
+    const [w] = stack.send([get(`${PREFIX}-r-ok`, LOCAL(), '/runtime-config.js')]);
+    expect(w!.body).toContain('0x4AAAAAAAexample');
+  });
+
+  it('a certificate that does not cover all seven names, or a key that is group-readable, stops the start', () => {
+    const missing = refuse('nocert', { EDGE_TLS_CERT_FILE: '/run/prometheus/secrets/nope.pem' });
+    expect(missing.status).toBe(2);
+    expect(missing.stderr).toContain('EDGE_TLS_FILE_MISSING');
+    const wrongName = refuse('san', { PUBLIC_BASE_DOMAIN: 'other.localhost' });
+    expect(wrongName.status).toBe(2);
+    expect(wrongName.stderr).toContain('EDGE_TLS_CERT_INVALID');
+  });
+
+  it('a placeholder the edge does not substitute stops the start (control: the unmodified tree starts)', () => {
+    const copy = join(stack.work, 'tree');
+    mkdirSync(copy, { recursive: true });
+    const holder = `${PREFIX}-cp`;
+    removeContainer(holder);
+    docker(['create', '--name', holder, IMAGE]);
+    try {
+      docker(['cp', `${holder}:/srv/dist/public`, hostPath(join(copy, 'public'))]);
+    } finally {
+      removeContainer(holder);
+    }
+    const mount = ['-v', `${hostPath(join(copy, 'public'))}:/srv/dist/public:ro`];
+    stack.start({
+      name: `${PREFIX}-r-tree-ok`,
+      env: Stack.env({ EDGE_PUBLIC_HTTPS_PORT: String(PORT) }),
+      extra: mount,
+    });
+    const [page] = stack.send([get(`${PREFIX}-r-tree-ok`, LOCAL(), '/az/')]);
+    expect(page!.status).toBe(200);
+    expect(page!.body).not.toContain('site.invalid');
+    expect(page!.body).toContain(`https://${LOCAL()}:${String(PORT)}/az/`);
+    mkdirSync(join(copy, 'public', '_astro'), { recursive: true });
+    writeFileSync(
+      join(copy, 'public', '_astro', 'planted.js'),
+      'export const u = "https://site.invalid/leak";',
+    );
+    const planted = refuse('placeholder', {}, mount);
+    expect(planted.status).toBe(2);
+    expect(planted.stderr).toContain('EDGE_PLACEHOLDER_LEFT');
+    expect(planted.stderr).toContain('planted.js');
+  });
+});

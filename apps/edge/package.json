@@ -11,6 +11,9 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint src test"
   },
+  "devDependencies": {
+    "@playwright/test": "1.65.1"
+  },
   "dependencies": {
     "@prometheus/config": "workspace:*",
     "@prometheus/contracts": "workspace:*",

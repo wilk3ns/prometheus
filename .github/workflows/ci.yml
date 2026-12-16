@@ -98,23 +98,27 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - name: Build core, ops-api and migrate
+      - name: Build core, ops-api, migrate and edge
         run: |
           docker build -f deploy/images/Dockerfile --target core -t prometheus/core:ci .
           docker build -f deploy/images/Dockerfile --target ops-api -t prometheus/ops-api:ci .
           docker build -f deploy/images/Dockerfile --target migrate -t prometheus/migrate:ci .
+          docker build -f deploy/images/Dockerfile --target edge -t prometheus/edge:ci .
       - name: prod-image-check
         run: |
           pnpm prod-image-check prometheus/core:ci --role core
           pnpm prod-image-check prometheus/ops-api:ci --role ops-api
           pnpm prod-image-check prometheus/migrate:ci --role migrate
+          pnpm prod-image-check prometheus/edge:ci --role edge
       - name: The migration 0001 exemption belongs to the migrate role only (the same image under another role fails with IMAGE_DEV_PASSWORD)
         run: pnpm prod-image-check prometheus/migrate:ci --role core --codes IMAGE_DEV_PASSWORD --expect-violations 1
-      - name: prod-image-check fails on the bad image (every code reported)
+      - name: The edge role also pins the Caddy digest (another image under the edge role fails on the missing label)
+        run: pnpm prod-image-check prometheus/core:ci --role edge --codes IMAGE_UNPINNED --expect-path com.prometheus.edge.caddy.digest
+      - name: prod-image-check fails on the bad image (every code reported, the web roots under srv/dist scanned)
         run: pnpm prod-image-check:control
       - name: Each image refuses an empty configuration (exit 2, BOOT_REFUSED)
         run: |
-          for image in core ops-api migrate; do
+          for image in core ops-api migrate edge; do
             set +e
             docker run --rm "prometheus/$image:ci" > /dev/null 2> refusal.json
             code=$?
@@ -123,6 +127,13 @@ jobs:
             test "$code" -eq 2
             grep -q '"event":"BOOT_REFUSED"' refusal.json
           done
+      # T8 P5b-3: the real edge image in a throwaway network against stub TLS upstreams (every rule with its failing control), and one page of each web origin in headless Chromium.
+      - name: Edge image tests (forged headers, trusted peer, hosts, 404 list, TLS to upstreams, refusals, CSP in a browser)
+        env:
+          EDGE_IMAGE: prometheus/edge:ci
+        run: |
+          pnpm --filter @prometheus/edge exec playwright install --with-deps chromium
+          pnpm test:edge-image
 
   # Reviewer R3 M-1: the commerce transaction guard (lock order, no vendor call under L0, statement budget, hand-reviewed baselines in apps/core/test/sql-trace) runs on every push and pull request.
   # It needs Postgres, Valkey and MinIO only (the same pinned images as the compose file); nothing else of the stack is started. A baseline is never rewritten here:
