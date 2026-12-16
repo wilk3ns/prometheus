@@ -263,16 +263,13 @@ function devSecret(name, fallback) {
 const ROLES_LOCK = 'SELECT pg_advisory_xact_lock(7240001);';
 
 /**
- * Role-level bounds of the ops-api login (reviewer R3 M-4). Any login can take the L0 advisory lock (7401, 1) and 0034 lets ops_api run the api_lock_* definers, so a stuck or hostile
- * ops-api session that holds L0 would freeze every checkout. The app bounds its own transactions through the prelude (`SET LOCAL`, packages/db/src/tx.ts); a raw connection never sends it,
- * so the bounds must also live on the role. Each value is the LARGEST bound a legitimate ops transaction sets for itself, so no legitimate route is cut earlier than its own prelude would cut it:
- *   statement_timeout                    10s   DEFAULT-class prelude 10 s (COMMERCE 5 s); also the bound of the autonomous reads outside a transaction (slowest observed ops statement: see README, T8 P9b M-4)
- *   lock_timeout                         5s    COMMERCE prelude 3 s, REJECTED_GATE 2 s; DEFAULT-class ops transactions set none and wait on a row lock at most this long
- *   idle_in_transaction_session_timeout  5s    every class's prelude: 5 s. The L0 lock of a session that stops talking is released by the server killing the session
- * NOT set: transaction_timeout. `connectAs*` refuses a login whose session value is not 0 (factory.ts `assertNoSessionTransactionTimeout`: a running timer cannot be shortened by `SET LOCAL`
- * under PG17, so a role-level value would loosen the COMMERCE class). The consequence is a residual the architect must rule on: a session that keeps issuing statements never goes idle and
- * holds L0 for as long as it does (pinned by `ops-api-role-timeouts.it.ts`, KNOWN RESIDUAL).
- * Production provisioning (T8 P5) applies the same three settings to the production ops-api login.
+ * Role-level bounds of the ops-api login (reviewer R3 M-4). They bound STUCK CODE, not a compromised login: any session can `SET` these timeouts to 0 for itself, so they are no defence against an attacker
+ * (ARCHITECT-D1-L0-RULING.md; the answer to a hostile holder of L0 is the core watchdog of P13b / 0041). What they do: the app bounds its own transactions through the prelude (`SET LOCAL`, packages/db/src/tx.ts),
+ * a raw connection never sends it, so a buggy or hung ops-api session that takes the L0 advisory lock (7401, 1) is still cut off by the server. Each value is the LARGEST bound a legitimate ops transaction sets for itself:
+ *   statement_timeout                    10s   DEFAULT-class prelude 10 s (COMMERCE 5 s)
+ *   lock_timeout                         5s    COMMERCE prelude 3 s, REJECTED_GATE 2 s; DEFAULT-class ops transactions set none
+ *   idle_in_transaction_session_timeout  5s    every class's prelude: 5 s. A session that stops talking while holding L0 is killed by the server
+ * NOT set: transaction_timeout (`connectAs*` refuses a login whose session value is not 0: factory.ts `assertNoSessionTransactionTimeout`). Production provisioning (T8 P5) applies the same three settings.
  */
 const OPS_API_SERVER_TIMEOUTS_SQL = `ALTER ROLE ops_api_server SET statement_timeout = '10s';
      ALTER ROLE ops_api_server SET lock_timeout = '5s';

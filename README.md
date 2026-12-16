@@ -711,9 +711,11 @@ COMMERCE: lock 3 s; every class: idle 5 s), so no legitimate route is cut earlie
 the L0 advisory lock `(7401, 1)` that every checkout waits on, and a session that goes quiet while holding it is now killed by the server after 5 s, which releases L0
 (`apps/core/test/ops-api-role-timeouts.it.ts`, with a control login without the bounds that keeps L0).
 
+These bounds stop STUCK CODE only. A compromised login can `SET` them to 0 for its own session, so they are not a defence against an attacker (ARCHITECT-D1-L0-RULING.md); that is the job of the core watchdog planned in P13b (0041).
+
 Not set, on purpose: `transaction_timeout`. `connectAs*` refuses a login whose session value is not `0` (`assertNoSessionTransactionTimeout`; a running timer cannot be shortened by
 `SET LOCAL` on PG17). So a session that keeps issuing statements keeps L0 for as long as it does. The IT pins that as a KNOWN RESIDUAL; closing it needs an architect ruling
-(either allow a role-level `transaction_timeout` for this login only, or an external watchdog on `pg_locks`).
+(ruled: no role-level value; a core watchdog on `pg_locks` in P13b).
 
 What T8 P5 must do in production provisioning: apply the same three `ALTER ROLE <ops-api login> SET ...` statements to the production ops-api login (roles are cluster-wide, so they are
 provisioned with the roles, not by a migration), and run `ops-api-role-timeouts.it.ts`-equivalent verification (`SELECT rolconfig FROM pg_roles WHERE rolname = '<login>'`) as a deploy gate.

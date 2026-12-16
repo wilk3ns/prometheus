@@ -103,10 +103,14 @@ jobs:
       - run: pnpm build
       - name: Local secrets (generated on the runner)
         run: pnpm secrets:init-local
-      - name: Postgres, Valkey, MinIO (pinned images from the compose file; nothing else)
+      - name: Postgres, Valkey, MinIO, mock-oidc (images from the compose file; nothing else)
         run: |
-          docker compose -f deploy/compose/compose.yaml up -d --wait postgres valkey minio
+          docker compose -f deploy/compose/compose.yaml up -d --wait postgres valkey minio mock-oidc
           docker compose -f deploy/compose/compose.yaml run --rm minio-init
+      - name: Roles and logins of a fresh cluster (migrate, then the local logins; the guard files reset their own _it database)
+        run: |
+          pnpm db:migrate
+          pnpm db:dev-roles
       - name: Guard (unit controls, then the guard integration files)
         run: pnpm trace:check
       - name: Baselines unchanged

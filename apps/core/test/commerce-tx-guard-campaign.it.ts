@@ -16,14 +16,15 @@ const SEED = FOUNDING_BETA_ID;
 describe('[ADR-S-T8-14][ADR-S-T7-23b] commerceTx structural guard (campaign seats)', () => {
   let h: Harness;
   let cat: Catalog;
-  let foundCap = 50;
+  let foundCap: number | undefined;
   beforeAll(async () => {
     foundCap = readSeatCap();
     h = await openHarness({ PRICING_CATALOG: 'BETA_PRE_VAT', CAMPAIGNS_ENABLED: 'true' });
     cat = await seedCatalog(randomUUID().slice(0, 6));
   });
   afterAll(async () => {
-    setSeatCap(foundCap); // as found, not a hard-coded 50: a file that ran earlier may have left it changed
+    // as found, not a hard-coded 50 (a file that ran earlier may have left it changed), and only when it was read: a failed beforeAll must show ITS error, not a write of undefined
+    if (foundCap !== undefined && Number.isFinite(foundCap)) setSeatCap(foundCap);
     await h?.close();
   });
   const { c, items, buyer } = guardKit(
