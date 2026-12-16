@@ -1,4 +1,4 @@
-import { endProcessOnSignals, startManagedServer } from '../../src/serve/lifecycle.js';
+import { endProcessOnSignals, fetchApp, plainHttp, startManagedServer } from '../../src/index.js';
 
 /**
  * The child of `serve-drain.it.ts`: the REAL lifecycle (`startManagedServer` + `endProcessOnSignals`, the code the production entries run) around a stub app and a stub runtime, so a real SIGTERM
@@ -16,7 +16,8 @@ const server = await startManagedServer({
   port: Number(process.env['DRAIN_PORT'] ?? '0'),
   hostname: process.env['DRAIN_HOST'] ?? '127.0.0.1',
   drainDeadlineMs: deadline,
-  fetch: async (request) => {
+  transport: plainHttp,
+  app: fetchApp(async (request) => {
     const { pathname } = new URL(request.url);
     if (pathname === '/slow') {
       out({ event: 'SLOW_STARTED' });
@@ -25,7 +26,7 @@ const server = await startManagedServer({
       return new Response('done');
     }
     return new Response('ok');
-  },
+  }),
   checks: [{ name: 'stub', check: () => Promise.resolve() }],
   jobs: [
     {

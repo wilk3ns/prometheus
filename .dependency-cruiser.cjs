@@ -117,7 +117,7 @@ const VENDOR_OWNERS = [
     path: '(^|/)node_modules/(hono|@hono)/',
     // apps/core HTTP adapters: the app shell, the route table and each module's http/ folder (ENG-T3 §1)
     owner:
-      '^apps/core/(src/(http/|serve/lifecycle[.]ts|server[.]ts|ops-server[.]ts|modules/[^/]+/http/)|test/)',
+      '^(apps/core/(src/(http/|server[.]ts|ops-server[.]ts|modules/[^/]+/http/)|test/)|packages/serve/(src|test)/)',
   },
   {
     sdk: 'jose',
@@ -204,7 +204,26 @@ module.exports = {
       name: 'adapters-implement-ports-only',
       severity: 'error',
       from: { path: '^packages/infra-adapters/' },
-      to: { path: '^(packages|apps)/', pathNot: '^packages/(infra-adapters|infra-ports|contracts|kernel)/' },
+      to: {
+        path: '^(packages|apps)/',
+        pathNot: '^packages/(infra-adapters|infra-ports|contracts|kernel|secrets-file)/',
+      },
+    },
+    {
+      name: 'secrets-file-is-a-leaf',
+      comment:
+        'The hardened file secrets reader is its own package so the web-ssr image can carry it without every vendor SDK of infra-adapters (P5b-4a). It implements the secrets port and may import nothing but the port and the contracts.',
+      severity: 'error',
+      from: { path: '^packages/secrets-file/' },
+      to: { path: '^(packages|apps)/', pathNot: '^packages/(secrets-file|infra-ports|contracts)/' },
+    },
+    {
+      name: 'serve-is-a-leaf',
+      comment:
+        'The managed HTTP server (TLS listener, drain, readiness) is shared by core, ops-api and web-ssr: it may import the secrets port and nothing else of the workspace, so no service can leak into it (P5b-4a).',
+      severity: 'error',
+      from: { path: '^packages/serve/src/' },
+      to: { path: '^(packages|apps)/', pathNot: '^packages/(serve|infra-ports)/' },
     },
     {
       name: 'azure-and-local-adapters-isolated',

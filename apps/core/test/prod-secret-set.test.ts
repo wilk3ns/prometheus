@@ -9,7 +9,7 @@ import {
   type RandomBytes,
   type SecretSetEntry,
 } from '../src/composition/prod-secret-set.js';
-import { coreSecretNames, OPS_API_SECRETS } from '../src/composition/prod-secrets.js';
+import { coreSecretNames, LISTENER_TLS_SECRETS, OPS_API_SECRETS } from '../src/composition/prod-secrets.js';
 import { Es256AccessTokens } from '../src/modules/identity/infra/jwt-es256.js';
 import { Es256OpsSessionTokens } from '../src/modules/admin/infra/jwt-ops-session.js';
 import { liveSelfHostedEnv, rehearsalSelfHostedEnv } from './support/prod-env.js';
@@ -39,9 +39,25 @@ describe('[P4/P5 c2] the set covers every name of both processes, once', () => {
   it.each([
     ['rehearsal', rehearsal],
     ['live, every capability on', live],
-  ] as const)('%s: exactly the union of coreSecretNames(config) and OPS_API_SECRETS', (_label, config) => {
-    const set = generateSecretSet(config);
-    expect(names(set)).toEqual([...new Set([...coreSecretNames(config), ...OPS_API_SECRETS])].sort());
+  ] as const)(
+    '%s: exactly the union of coreSecretNames(config) and OPS_API_SECRETS, less the two listener leaves the stack PKI issues',
+    (_label, config) => {
+      const set = generateSecretSet(config);
+      const issuedByPki: readonly string[] = LISTENER_TLS_SECRETS;
+      expect(names(set)).toEqual(
+        [...new Set([...coreSecretNames(config), ...OPS_API_SECRETS])]
+          .filter((name) => !issuedByPki.includes(name))
+          .sort(),
+      );
+    },
+  );
+
+  it('[P5b-4a] both processes read http_tls_cert_pem and http_tls_key_pem; neither name is a random secret', () => {
+    for (const name of ['http_tls_cert_pem', 'http_tls_key_pem']) {
+      expect(coreSecretNames(live)).toContain(name);
+      expect(OPS_API_SECRETS).toContain(name);
+      expect(names(generateSecretSet(live))).not.toContain(name);
+    }
   });
 
   it('a name both processes read is ONE entry with ONE value, listing both services', () => {

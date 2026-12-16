@@ -4,10 +4,10 @@ import { openSecrets } from '@prometheus/infra-adapters/file-secrets';
 import { openOpsApi } from './composition/ops-api.js';
 import { opsApiSecretNames } from './composition/prod-secrets.js';
 import { deploymentMarkerCheck } from './serve/boot-checks.js';
-import { CONTAINER_BIND, runEntry } from './serve/entry.js';
-import { endProcessOnSignals, startManagedServer } from './serve/lifecycle.js';
+import { runEntry } from './serve/entry.js';
 import { databaseCheck, valkeyCheck } from './serve/readiness.js';
 import { withValkeyPassword } from './serve/valkey-credentials.js';
+import { endProcessOnSignals, fetchApp, productionListener, startManagedServer } from '@prometheus/serve';
 
 /**
  * The PRODUCTION ops-api entry (ADR-S-T8-05): a SECOND process, never the public core. Its own login `ops_api_server` takes its password from the `ops_api_server_db_password` secret FILE (the database
@@ -28,14 +28,22 @@ async function main(): Promise<void> {
     },
     secrets,
   );
+  // the listener rules need no connection, so they refuse before the database is opened
+  const listener = await productionListener({
+    service: 'ops-api',
+    profile: loaded.infraProfile === 'azure' ? 'azure' : 'self-hosted',
+    bindAddress: process.env['HTTP_BIND_ADDRESS'],
+    secrets,
+  });
   const runtime = await openOpsApi(config, secrets, {
     bootChecks: deploymentMarkerCheck(deployment.vendorMode),
   });
   const server = await startManagedServer({
     service: 'ops-api',
-    fetch: runtime.fetch,
+    app: fetchApp(runtime.fetch),
+    transport: listener.transport,
     port: config.httpPort,
-    hostname: CONTAINER_BIND,
+    hostname: listener.hostname,
     checks: [databaseCheck(runtime.db), valkeyCheck(runtime.valkey)],
     jobs: [],
     closeRuntime: () => runtime.close(),

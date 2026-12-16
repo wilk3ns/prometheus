@@ -16,7 +16,7 @@ import {
 import { buildApp } from './http/app.js';
 import { coreJobs } from './serve/core-jobs.js';
 import { devReadiness } from './serve/readiness.js';
-import { endProcessOnSignals, startManagedServer } from './serve/lifecycle.js';
+import { endProcessOnSignals, fetchApp, plainHttp, startManagedServer } from '@prometheus/serve';
 
 /**
  * apps/core entry: Hono on @hono/node-server, loopback only. Before T8 only the local composition (dev.ts) is
@@ -48,9 +48,11 @@ async function main(): Promise<void> {
   runtime.commerce.driver.start();
   const server = await startManagedServer({
     service: 'core',
-    fetch,
+    app: fetchApp(fetch),
+    transport: plainHttp,
     port: config.httpPort,
     hostname: '127.0.0.1',
+    stopClaiming: () => runtime.commerce.driver.stop(),
     checks: devReadiness(runtime),
     jobs: coreJobs(runtime, config),
     closeRuntime: () => runtime.close(),

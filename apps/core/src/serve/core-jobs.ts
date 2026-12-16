@@ -1,6 +1,6 @@
 import type { CoreConfig } from '@prometheus/config';
 import type { CoreRuntime } from '../bootstrap.js';
-import type { BackgroundJob } from './lifecycle.js';
+import type { BackgroundJob } from '@prometheus/serve';
 
 /**
  * The recurring jobs of the core process (one schedule for the dev entry and the production entry): the 60 s sweep (voice reconcile / re-drive, TTL and tombstone purges, WF-21 due timers,

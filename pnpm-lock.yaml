@@ -265,6 +265,9 @@ importers:
       '@prometheus/kernel':
         specifier: workspace:*
         version: link:../../packages/kernel
+      '@prometheus/serve':
+        specifier: workspace:*
+        version: link:../../packages/serve
       hono:
         specifier: ^4.13.22
         version: 4.13.22
@@ -716,6 +719,9 @@ importers:
       '@prometheus/kernel':
         specifier: workspace:*
         version: link:../kernel
+      '@prometheus/secrets-file':
+        specifier: workspace:*
+        version: link:../secrets-file
       '@simplewebauthn/server':
         specifier: 13.3.3
         version: 13.3.3
@@ -745,6 +751,24 @@ importers:
   packages/kernel: {}
 
   packages/runtime-config: {}
+
+  packages/secrets-file:
+    dependencies:
+      '@prometheus/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@prometheus/infra-ports':
+        specifier: workspace:*
+        version: link:../infra-ports
+
+  packages/serve:
+    dependencies:
+      '@hono/node-server':
+        specifier: ^2.1.11
+        version: 2.1.11(hono@4.13.22)
+      '@prometheus/infra-ports':
+        specifier: workspace:*
+        version: link:../infra-ports
 
   packages/telemetry-core:
     dependencies:

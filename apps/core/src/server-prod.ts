@@ -7,11 +7,11 @@ import { coreSecretNames } from './composition/prod-secrets.js';
 import { buildApp } from './http/app.js';
 import { coreJobs } from './serve/core-jobs.js';
 import { deploymentMarkerCheck } from './serve/boot-checks.js';
-import { CONTAINER_BIND, runEntry } from './serve/entry.js';
-import { endProcessOnSignals, startManagedServer } from './serve/lifecycle.js';
+import { runEntry } from './serve/entry.js';
 import { capabilityNotices } from './serve/notices.js';
 import { databaseCheck, valkeyCheck } from './serve/readiness.js';
 import { withValkeyPassword } from './serve/valkey-credentials.js';
+import { endProcessOnSignals, fetchApp, productionListener, startManagedServer } from '@prometheus/serve';
 
 /**
  * The PRODUCTION core entry (ADR-S-T8-02/-03): the one process of the `core` image. It loads `loadProdCoreConfig` (every startup refusal of ADR-S-T8-01, the imprint gate included), reads its
@@ -22,7 +22,15 @@ async function main(): Promise<void> {
   const config = loadProdCoreConfig(process.env);
   const secrets = openSecrets(config.secrets, coreSecretNames(config));
   for (const notice of capabilityNotices('core', config.vendors)) console.log(JSON.stringify(notice));
-  const adapters = await buildProdAdapters(await withValkeyPassword(config, secrets), secrets);
+  const credentialed = await withValkeyPassword(config, secrets);
+  // the listener rules need no connection, so they refuse before anything is opened: a wildcard bind, a missing, expired or wrong certificate
+  const listener = await productionListener({
+    service: 'core',
+    profile: config.profile,
+    bindAddress: process.env['HTTP_BIND_ADDRESS'],
+    secrets,
+  });
+  const adapters = await buildProdAdapters(credentialed, secrets);
   const runtime = await openCoreRuntime(config, config.ai, adapters, {
     bootChecks: deploymentMarkerCheck(config.deployment.vendorMode),
   });
@@ -31,11 +39,14 @@ async function main(): Promise<void> {
   runtime.commerce.driver.start();
   const server = await startManagedServer({
     service: 'core',
-    fetch,
+    app: fetchApp(fetch),
+    transport: listener.transport,
     port: config.httpPort,
-    hostname: CONTAINER_BIND,
+    hostname: listener.hostname,
     checks: [databaseCheck(runtime.db), valkeyCheck(adapters.valkey)],
     jobs: coreJobs(runtime, config),
+    // R1 early read M-8: the settlement driver stops claiming when the drain starts, not after HTTP has drained
+    stopClaiming: () => runtime.commerce.driver.stop(),
     closeRuntime: () => runtime.close(),
     log: (event) => console.log(JSON.stringify(event)),
   });

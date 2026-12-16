@@ -33,6 +33,8 @@ const workspaceSources = {
       '@prometheus/infra-adapters/sandbox': src('./packages/infra-adapters/sandbox/index.ts'),
       '@prometheus/copy': src('./packages/copy/src/index.ts'),
       '@prometheus/runtime-config': src('./packages/runtime-config/src/index.ts'),
+      '@prometheus/secrets-file': src('./packages/secrets-file/src/index.ts'),
+      '@prometheus/serve': src('./packages/serve/src/index.ts'),
       '@prometheus/db/testing': src('./packages/db/test/testing.ts'),
       '@prometheus/db': src('./packages/db/src/index.ts'),
       '@prometheus/ai': src('./packages/ai/src/index.ts'),

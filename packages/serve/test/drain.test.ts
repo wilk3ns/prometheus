@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 
 /**
  * [ADR-S-T8-03][SIGTERM IT] The drain of the process that runs in the image, with a REAL SIGTERM sent to a real process (the child runs `startManagedServer` + `endProcessOnSignals`, the code
- * `server-prod.ts` and `ops-server-prod.ts` run). Linux only: Windows delivers no SIGTERM to node, it kills the process, so the proof runs in CI and in a container (`skipIf(win32)`).
+ * `server-prod.ts`, `ops-server-prod.ts` and `apps/web-ssr` run). Linux only: Windows delivers no SIGTERM to node, it kills the process, so the proof runs in CI and in a container (`skipIf(win32)`).
  * Proved: (1) readiness is 200 before the signal; (2) after it `/readyz` answers 503 `draining` while an in-flight request is still being served; (3) that request is answered in full;
  * (4) the background job finishes its run before the runtime closes, and the runtime closes after the last answer; (5) exit code 0 inside the 20 s deadline.
  * CONTROL: a runtime close that never returns ends the process with code 1 at the deadline, with `forced: true` in the log, instead of hanging.

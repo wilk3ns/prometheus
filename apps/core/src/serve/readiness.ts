@@ -1,5 +1,5 @@
 import { pingDatabase, type Database } from '@prometheus/db';
-import type { ReadinessCheck } from './lifecycle.js';
+import type { ReadinessCheck } from '@prometheus/serve';
 
 /** `SELECT 1` as the process's own login: the pool is up and the database answers. */
 export function databaseCheck(db: Database): ReadinessCheck {

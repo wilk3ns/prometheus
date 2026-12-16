@@ -1,7 +1,7 @@
 import { generateKeyPairSync, randomBytes as cryptoRandomBytes } from 'node:crypto';
 import type { ProdCoreConfig } from '@prometheus/config';
 import { isPlaceholderSecret, minimumSecretChars } from '@prometheus/infra-adapters/file-secrets';
-import { coreSecretNames, OPS_API_SECRETS } from './prod-secrets.js';
+import { coreSecretNames, LISTENER_TLS_SECRETS, OPS_API_SECRETS } from './prod-secrets.js';
 
 /**
  * The secret set `selfhost:init` writes (ruling P4/P5 correction 2 and 3): one entry for every name `coreSecretNames(config)` and `OPS_API_SECRETS` return, each in the format its real validator
@@ -132,8 +132,11 @@ export function generateSecretSet(
   random: RandomBytes = cryptoRandomBytes,
 ): readonly SecretSetEntry[] {
   const consumers = new Map<string, SecretConsumer[]>();
+  // the listener leaves (`http_tls_cert_pem`, `http_tls_key_pem`) are issued by the stack PKI per service, not drawn from a random source: the init writes them from its CA, not from this set
+  const issuedByPki: readonly string[] = LISTENER_TLS_SECRETS;
   const note = (names: readonly string[], who: SecretConsumer): void => {
-    for (const name of names) consumers.set(name, [...(consumers.get(name) ?? []), who]);
+    for (const name of names)
+      if (!issuedByPki.includes(name)) consumers.set(name, [...(consumers.get(name) ?? []), who]);
   };
   note(coreSecretNames(config), 'core');
   note(OPS_API_SECRETS, 'ops-api');

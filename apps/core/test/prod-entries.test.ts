@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { secretsDirFor, STRONG } from './support/listener-secrets.js';
 import { CA, liveSelfHostedEnv, rehearsalSelfHostedEnv } from './support/prod-env.js';
 
 /**
@@ -210,3 +211,86 @@ describe('[P4/P5 s2][P4/P5 c1] the ops-api entry', () => {
     expect(JSON.stringify(r.line)).not.toContain('LEAK');
   }, 60_000);
 });
+
+/**
+ * [P5b-4a] the LISTENER rules of the production entries, on Linux only (the secrets adapter needs POSIX modes 0400, which Windows cannot give): after the configuration and the first secrets, and
+ * before anything is opened, the entry refuses with `HTTP_BIND_WILDCARD` / `HTTP_TLS_INVALID` and never falls back to a wildcard or plain HTTP. CONTROL: a specific address and a valid leaf pass the stage and
+ * the entry stops LATER, on the next missing secret, with a different code.
+ */
+describe.skipIf(process.platform === 'win32')(
+  '[P5b-4a] production entries: the listener is one address and TLS only',
+  () => {
+    const coreEnv = (
+      dir: string,
+      over: Record<string, string | undefined> = {},
+    ): Record<string, string | undefined> =>
+      liveSelfHostedEnv({ SECRETS_DIR: dir, HTTP_BIND_ADDRESS: '127.0.0.1', ...over });
+    const opsEnv = (
+      dir: string,
+      over: Record<string, string | undefined> = {},
+    ): Record<string, string | undefined> =>
+      opsApiEnv({ SECRETS_DIR: dir, HTTP_BIND_ADDRESS: '127.0.0.1', ...over });
+    const coreDir = (tls: Parameters<typeof secretsDirFor>[2] = {}): string =>
+      secretsDirFor('core', { valkey_password: STRONG }, tls);
+    const opsDir = (tls: Parameters<typeof secretsDirFor>[2] = {}): string =>
+      secretsDirFor('ops-api', { valkey_password: STRONG, ops_api_server_db_password: STRONG }, tls);
+
+    it('CONTROL: core with one specific address and a valid leaf passes the listener stage and stops later on the next missing secret', async () => {
+      const r = await run('server-prod.ts', coreEnv(coreDir()));
+      expect(r.code).toBe(2);
+      expect(r.line['codes']).toEqual(['SECRET_MISSING']);
+      expect(JSON.stringify(r.line['issues'])).not.toContain('http_tls');
+    }, 60_000);
+
+    it('CONTROL: ops-api with one specific address and a valid leaf passes the listener stage and stops later (its database is not reachable)', async () => {
+      const r = await run('ops-server-prod.ts', opsEnv(opsDir()));
+      expect(r.line['codes'] ?? []).not.toContain('HTTP_TLS_INVALID');
+      expect(r.line['codes'] ?? []).not.toContain('HTTP_BIND_WILDCARD');
+    }, 60_000);
+
+    it.each([
+      ['unset', undefined],
+      ['0.0.0.0', '0.0.0.0'],
+      ['::', '::'],
+      ['empty', ''],
+    ])(
+      'core and ops-api refuse HTTP_BIND_ADDRESS %s with HTTP_BIND_WILDCARD',
+      async (_label, value) => {
+        const core = await run('server-prod.ts', coreEnv(coreDir(), { HTTP_BIND_ADDRESS: value }));
+        expect(core.code).toBe(2);
+        expect(core.line['codes']).toEqual(['HTTP_BIND_WILDCARD']);
+        const ops = await run('ops-server-prod.ts', opsEnv(opsDir(), { HTTP_BIND_ADDRESS: value }));
+        expect(ops.code).toBe(2);
+        expect(ops.line['codes']).toEqual(['HTTP_BIND_WILDCARD']);
+      },
+      120_000,
+    );
+
+    it.each([
+      ['no certificate or key', false, ['http_tls_cert_pem: missing', 'http_tls_key_pem: missing']],
+      [
+        "a key that is not the certificate's",
+        { foreignKey: true },
+        ['http_tls_key_pem: does not belong to the certificate'],
+      ],
+      [
+        'a leaf for another service',
+        { dns: 'web-ssr' },
+        ["http_tls_cert_pem: subjectAltName does not name the service '%s'"],
+      ],
+    ] as const)(
+      'core and ops-api refuse %s with HTTP_TLS_INVALID',
+      async (_label, tls, reasons) => {
+        const core = await run('server-prod.ts', coreEnv(coreDir(tls)));
+        expect(core.code).toBe(2);
+        expect(core.line['codes']).toEqual(['HTTP_TLS_INVALID']);
+        expect(core.line['issues']).toEqual(reasons.map((r) => r.replace('%s', 'core')));
+        const ops = await run('ops-server-prod.ts', opsEnv(opsDir(tls)));
+        expect(ops.code).toBe(2);
+        expect(ops.line['codes']).toEqual(['HTTP_TLS_INVALID']);
+        expect(ops.line['issues']).toEqual(reasons.map((r) => r.replace('%s', 'ops-api')));
+      },
+      120_000,
+    );
+  },
+);

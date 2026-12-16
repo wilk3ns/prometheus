@@ -1,4 +1,5 @@
 import type { OpsApiConfig, ProdCoreConfig } from '@prometheus/config';
+import { TLS_SECRET_NAMES } from '@prometheus/serve';
 
 /**
  * The secret NAMES each production process may read (ADR-S-T8-05). They are the allow-list handed to `FileSecretsAdapter`: a name outside it is `SECRET_NOT_ALLOWED` even when a file by that name
@@ -31,8 +32,14 @@ export const CORE_BASE_SECRETS = [
   'valkey_password',
 ] as const;
 
+/**
+ * The listener's own certificate and key (`http_tls_cert_pem`, `http_tls_key_pem`; ruling P5b-4a). Infrastructure secrets like the database password: every production process reads them, whatever the
+ * toggles say. They are NOT random bytes: the stack PKI issues them per service (leaf `core`, `ops-api`), so the secret-set generator skips them (`generateSecretSet`).
+ */
+export const LISTENER_TLS_SECRETS = TLS_SECRET_NAMES;
+
 export function coreSecretNames(config: ProdCoreConfig): readonly string[] {
-  const names: string[] = [...CORE_BASE_SECRETS];
+  const names: string[] = [...CORE_BASE_SECRETS, ...LISTENER_TLS_SECRETS];
   if (config.vaultBlobs !== undefined) names.push('s3_secret_access_key');
   if (config.sandboxUrl !== undefined) names.push('sandbox_job_signing_private_jwk');
   const v = config.vendors;
@@ -50,6 +57,7 @@ export function coreSecretNames(config: ProdCoreConfig): readonly string[] {
 /** The ops-api: its own login, the session key, and the keys of the audit and the directory search. Its Stripe read key and S3 read key are optional (read only when present). */
 export const OPS_API_SECRETS = [
   'ops_api_server_db_password',
+  ...TLS_SECRET_NAMES,
   'valkey_password',
   'ops_session_es256_private_jwk',
   'compliance_digest_key',
