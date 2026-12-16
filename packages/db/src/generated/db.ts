@@ -511,6 +511,12 @@ export interface ComplianceCheckoutAttestationLog {
   vos_55_email_delivered_at: Timestamp | null;
 }
 
+export interface ComplianceErasureLedger {
+  erased_at: Generated<Timestamp>;
+  kind: string;
+  subject_id: string;
+}
+
 export interface ComplianceNonEuVatEvidence {
   asn: number | null;
   attempt_id: string;
@@ -1758,6 +1764,7 @@ export interface DB {
   "compliance.applicant_vat_evidence_link": ComplianceApplicantVatEvidenceLink;
   "compliance.chain_head": ComplianceChainHead;
   "compliance.checkout_attestation_log": ComplianceCheckoutAttestationLog;
+  "compliance.erasure_ledger": ComplianceErasureLedger;
   "compliance.non_eu_vat_evidence": ComplianceNonEuVatEvidence;
   "compliance.privileged_redaction_guard": CompliancePrivilegedRedactionGuard;
   "econ.ai_usage_ledger": EconAiUsageLedger;

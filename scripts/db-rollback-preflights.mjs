@@ -371,6 +371,30 @@ function check0034(psql, database) {
   };
 }
 
+/**
+ * 0035 (`2026121900035`, T8 P8a): its `down` drops `compliance.erasure_ledger` (the memory a restore replays) and restores the 4-argument override. The rollback is refused outside a scratch database
+ * (an `_it` or `_migcheck` one) while the ledger holds a row or an Article 9 consent has been withdrawn (the withdrawal rows are the evidence of an erasure the older functions know nothing about). Counts only.
+ */
+export const CHECK_0035_QUERIES = [
+  ['ERASURE_LEDGER_ROWS', 'SELECT count(*) FROM compliance.erasure_ledger'],
+  [
+    'ART9_WITHDRAWALS',
+    "SELECT count(*) FROM identity.consent_record WHERE consent_kind = 'ART9_HEALTH_UPLOAD' AND NOT granted",
+  ],
+];
+
+function check0035(psql, database) {
+  if (/_it$/.test(database) || database.includes('_migcheck')) return undefined;
+  const hits = CHECK_0035_QUERIES.map(([name, sql]) => [name, Number(psql(database, sql))]).filter(
+    ([, n]) => n > 0,
+  );
+  if (hits.length === 0) return undefined;
+  return {
+    code: 'ROLLBACK_PREFLIGHT_0035_ERASURE_EVIDENCE_EXISTS',
+    detail: hits.map(([name, n]) => `${name}=${n}`).join(', '),
+  };
+}
+
 /** Migration version (the filename prefix) -> check. */
 export const PREFLIGHTS = {
   2026120700016: check0016,
@@ -388,6 +412,7 @@ export const PREFLIGHTS = {
   2026121800032: check0032,
   2026121800033: check0033,
   2026121900034: check0034,
+  2026121900035: check0035,
 };
 
 /** `undefined` when the rollback of `version` may proceed (no check registered, or the check passed). */

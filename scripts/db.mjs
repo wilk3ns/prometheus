@@ -581,7 +581,7 @@ function assertMc3ManualResolution(db) {
       `SELECT p.prosecdef AND pg_get_userbyid(p.proowner) = 'migrator' AND p.proconfig @> ARRAY['search_path=pg_catalog, pg_temp']
               AND has_function_privilege('ops_api', p.oid, 'EXECUTE') AND NOT has_function_privilege('public', p.oid, 'EXECUTE')
               AND NOT has_function_privilege('wiki_writer', p.oid, 'EXECUTE') AND NOT has_function_privilege('telemetry_writer', p.oid, 'EXECUTE')
-         FROM pg_proc p WHERE p.oid = 'vault.api_override_document(uuid, char, uuid, text)'::regprocedure`,
+         FROM pg_proc p WHERE p.oid = 'vault.api_override_document(uuid, char, uuid, text, text)'::regprocedure`,
     ) !== 't'
   )
     fail(
@@ -806,6 +806,67 @@ function assertT8OpsApi(db) {
     ) !== '2'
   )
     fail('ops.deployment_marker lacks its row and truncate triggers');
+}
+
+/**
+ * T8 P8a / 0035 + 0036: the Article 9 lock and the Wiki spend gate. Every function pins its search_path, is owned by the migrator and is revoked from PUBLIC; the 4-argument override is gone; the erasure
+ * ledger is granted to nobody (the definers write it as the owner) and the withdrawal definer is executable by app_core only.
+ */
+function assertT8Art9(db) {
+  const fail = (msg) => {
+    throw new Error(`0035/0036 assertion failed: ${msg}`);
+  };
+  const one = (sql) => psql(db, sql);
+  const definers = [
+    // [signature, SECURITY DEFINER, roles that may EXECUTE (the others may not)]
+    ['vault.api_override_document(uuid, char, uuid, text, text)', true, ['ops_api']],
+    ['vault.withdraw_art9_upload(uuid, uuid, uuid)', true, ['app_core']],
+    ['vault.is_art9_special_category(text, text)', false, []],
+    ['compliance.purge_erasure_ledger(integer)', true, []],
+    ['compliance.guard_erasure_ledger()', false, []],
+    ['econ.wiki_spend_gate()', true, ['wiki_writer']],
+  ];
+  for (const [sig, definer, allowed] of definers) {
+    const row = one(
+      `SELECT p.prosecdef || '/' || pg_get_userbyid(p.proowner) || '/' || coalesce(array_to_string(p.proconfig, ','), '') || '/' || has_function_privilege('public', p.oid, 'EXECUTE') FROM pg_proc p WHERE p.oid = to_regprocedure('${sig}')`,
+    );
+    if (!row.startsWith(`${definer}/migrator/search_path=pg_catalog`) || !row.endsWith('/false'))
+      fail(`${sig} is not owned by the migrator with a pinned search_path and no PUBLIC execute (${row})`);
+    for (const role of ['app_core', 'ops_api', 'ops_api_server', 'wiki_writer', 'telemetry_writer']) {
+      const may =
+        one(`SELECT has_function_privilege('${role}', to_regprocedure('${sig}'), 'EXECUTE')`) === 't';
+      // the ops-api login holds ops_api (and nothing of app_core, 0034), so it may execute what ops_api may
+      const expected = allowed.includes(role) || (role === 'ops_api_server' && allowed.includes('ops_api'));
+      if (may !== expected) fail(`${sig}: ${role} ${may ? 'may' : 'may not'} EXECUTE, expected the opposite`);
+    }
+  }
+  if (one(`SELECT to_regprocedure('vault.api_override_document(uuid, char, uuid, text)') IS NULL`) !== 't')
+    fail('the 4-argument vault.api_override_document still exists (F-7 dropped it)');
+  // the erasure ledger: kind and subject only, no grant to anyone but the owner
+  if (
+    one(
+      `SELECT string_agg(attname || ':' || format_type(atttypid, atttypmod), ',' ORDER BY attnum) FROM pg_attribute WHERE attrelid = 'compliance.erasure_ledger'::regclass AND attnum > 0 AND NOT attisdropped`,
+    ) !== 'kind:text,subject_id:uuid,erased_at:timestamp with time zone'
+  )
+    fail('compliance.erasure_ledger is not (kind, subject_id, erased_at)');
+  const ledgerReaders = one(
+    `SELECT string_agg(r.rolname, ',') FROM pg_roles r WHERE r.rolname !~ '^pg_' AND NOT r.rolsuper AND r.rolname <> 'migrator'
+        AND (has_any_column_privilege(r.oid, 'compliance.erasure_ledger', 'SELECT,INSERT,UPDATE,REFERENCES') OR has_table_privilege(r.oid, 'compliance.erasure_ledger', 'DELETE,TRUNCATE'))`,
+  );
+  if (ledgerReaders !== '' && ledgerReaders !== null)
+    fail(`${ledgerReaders} holds a privilege on compliance.erasure_ledger`);
+  if (
+    one(
+      `SELECT count(*) FROM pg_trigger WHERE tgrelid = 'compliance.erasure_ledger'::regclass AND NOT tgisinternal AND tgname IN ('trg_erasure_ledger_row', 'trg_erasure_ledger_truncate')`,
+    ) !== '2'
+  )
+    fail('compliance.erasure_ledger lacks its row and truncate guards');
+  if (
+    one(
+      `SELECT count(*) FROM pg_indexes WHERE schemaname = 'econ' AND indexname = 'ix_ai_usage_ledger_wiki_recent'`,
+    ) !== '1'
+  )
+    fail('the Wiki ledger index of the spend gate is missing');
 }
 
 /** T7 M-R2 R2+R4 / 0032+0033: the campaign table holds exactly the seed under its fixed id, one campaign is in force, the orders carry the frozen terms (and no longer the old founding-beta flag) and the core may read but not write them. */
@@ -1074,9 +1135,12 @@ if (command === 'migrate' || command === 'reset-local') {
     assertT7IntentConfirmation(scratch);
     assertT7Campaigns(scratch);
     assertT8OpsApi(scratch);
+    assertT8Art9(scratch);
     const first = dumpSchema(scratch);
     // each of the newest migrations in turn: its down alone must leave EXACTLY the schema of the migrations before it (compared with a database migrated only that far)
     for (const [label, before, previous] of [
+      ['0036', '2026121900036', '0035'],
+      ['0035', '2026121900035', '0034'],
       ['0034', '2026121900034', '0033'],
       ['0033', '2026121800033', '0032'],
       ['0032', '2026121800032', '0031'],
@@ -1123,7 +1187,7 @@ if (command === 'migrate' || command === 'reset-local') {
       throw new Error(
         'the 0017 down did not restore commerce.credit_before_insert_guard / identity.snapshot_quota_tombstone_before_delete byte-for-byte',
       );
-    for (let i = 18; i < migrationCount(); i += 1) rollbackOne(scratch); // 0034, 0033, 0032, 0031, 0030, 0029, 0028, 0027, 0026, 0025, 0024, 0023, 0022, 0021, 0020, 0019, 0018 and 0017 are already down
+    for (let i = 20; i < migrationCount(); i += 1) rollbackOne(scratch); // 0036, 0035, 0034, 0033, 0032, 0031, 0030, 0029, 0028, 0027, 0026, 0025, 0024, 0023, 0022, 0021, 0020, 0019, 0018 and 0017 are already down
     const leftover = psql(
       scratch,
       `SELECT count(*) FROM pg_namespace WHERE nspname IN (${APP_SCHEMAS_SQL}, 'dbos_core') AND nspname <> 'public'`,

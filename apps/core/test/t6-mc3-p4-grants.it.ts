@@ -87,7 +87,7 @@ describe('[T6-M-C3][P4] ops_api_server holds exactly the grants the M3 routes ne
   });
 
   it("0024: the override definer is executable by the ops-api role only (not PUBLIC, wiki_writer or telemetry_writer); the message guard is nobody's to call", () => {
-    const override = 'vault.api_override_document(uuid, char, uuid, text)';
+    const override = 'vault.api_override_document(uuid, char, uuid, text, text)';
     expect(fn('ops_api_server', override)).toBe(true);
     for (const role of ['wiki_writer', 'telemetry_writer', 'feedback_analyst_ro', 'wiki_reader'])
       expect(fn(role, override), role).toBe(false);

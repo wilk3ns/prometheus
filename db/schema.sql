@@ -1925,6 +1925,40 @@ END $$;
 
 
 --
+-- Name: guard_erasure_ledger(); Type: FUNCTION; Schema: compliance; Owner: -
+--
+
+CREATE FUNCTION compliance.guard_erasure_ledger() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF TG_OP = 'DELETE' AND pg_catalog.current_setting('prometheus.erasure_ledger_purge', true) = 'on' THEN RETURN OLD; END IF;
+  RAISE EXCEPTION 'ERASURE_LEDGER_APPEND_ONLY' USING ERRCODE = '42501';
+END $$;
+
+
+--
+-- Name: purge_erasure_ledger(integer); Type: FUNCTION; Schema: compliance; Owner: -
+--
+
+CREATE FUNCTION compliance.purge_erasure_ledger(p_backup_retention_days integer) RETURNS integer
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE v_n integer;
+BEGIN
+  IF p_backup_retention_days IS NULL OR p_backup_retention_days < 1 OR p_backup_retention_days > 3650 THEN
+    RAISE EXCEPTION 'ERASURE_LEDGER_RETENTION_INVALID' USING ERRCODE = '22023'; END IF;
+  PERFORM pg_catalog.set_config('prometheus.erasure_ledger_purge', 'on', true);
+  DELETE FROM compliance.erasure_ledger WHERE erased_at < pg_catalog.now() - pg_catalog.make_interval(days => p_backup_retention_days + 5);
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  PERFORM pg_catalog.set_config('prometheus.erasure_ledger_purge', 'off', true);
+  RETURN v_n;
+END $$;
+
+
+--
 -- Name: redact_for_account_delete(uuid); Type: FUNCTION; Schema: compliance; Owner: -
 --
 
@@ -2088,9 +2122,20 @@ DECLARE c_cap CONSTANT numeric(12,6) := 100.000000; v_state text; v_flag boolean
 BEGIN
   SELECT b.state INTO v_state FROM econ.breaker_state b WHERE b.breaker_id = 'CB-06';
   SELECT f.enabled INTO v_flag FROM ops.system_feature_flag f WHERE f.flag_key = 'scale_pause';
-  SELECT coalesce(sum(cb.reserved_usd), 0) INTO v_spent FROM econ.call_budget cb
-   WHERE cb.created_at > pg_catalog.now() - interval '24 hours'
-     AND (pg_catalog.starts_with(cb.call_key, 'baseline:') OR pg_catalog.starts_with(cb.call_key, 'verify:'));
+  WITH booked AS (
+    SELECT l.call_key, pg_catalog.sum(l.estimated_cost_usd) AS usd
+      FROM econ.ai_usage_ledger l
+     WHERE l.subsystem IN ('WIKI_BASELINE', 'WIKI_DEEP_VERIFY') AND l.created_at > pg_catalog.now() - interval '24 hours'
+     GROUP BY l.call_key),
+  budgeted AS (
+    SELECT greatest(cb.reserved_usd, coalesce(bk.usd, 0)) AS usd
+      FROM econ.call_budget cb LEFT JOIN booked bk ON bk.call_key = cb.call_key
+     WHERE cb.created_at > pg_catalog.now() - interval '24 hours'
+       AND (pg_catalog.starts_with(cb.call_key, 'baseline:') OR pg_catalog.starts_with(cb.call_key, 'verify:')))
+  SELECT coalesce((SELECT pg_catalog.sum(b.usd) FROM budgeted b), 0)
+       + coalesce((SELECT pg_catalog.sum(bk.usd) FROM booked bk
+                               WHERE bk.call_key IS NULL OR NOT EXISTS (SELECT 1 FROM econ.call_budget cb WHERE cb.call_key = bk.call_key)), 0)
+    INTO v_spent;
   IF v_state IS NULL OR v_state = 'RED' OR v_flag IS NULL OR v_flag THEN
     RETURN QUERY SELECT false, 'SCALE_PAUSED'::text, v_spent, c_cap; RETURN; END IF;
   IF v_spent >= c_cap THEN RETURN QUERY SELECT false, 'WIKI_SPEND_CAP'::text, v_spent, c_cap; RETURN; END IF;
@@ -2234,6 +2279,9 @@ BEGIN
   DELETE FROM identity.applicant WHERE id = p_applicant_id;
   GET DIAGNOSTICS v_deleted = ROW_COUNT;
   DELETE FROM identity.privileged_op_guard WHERE op = 'DELETE_ACCOUNT' AND target_id = p_applicant_id;
+  IF v_deleted > 0 THEN
+    INSERT INTO compliance.erasure_ledger (kind, subject_id) VALUES ('ACCOUNT', p_applicant_id) ON CONFLICT DO NOTHING;
+  END IF;
   RETURN v_deleted > 0;
 END $$;
 
@@ -3078,20 +3126,40 @@ END $$;
 
 
 --
--- Name: api_override_document(uuid, character, uuid, text); Type: FUNCTION; Schema: vault; Owner: -
+-- Name: api_override_document(uuid, character, uuid, text, text); Type: FUNCTION; Schema: vault; Owner: -
 --
 
-CREATE FUNCTION vault.api_override_document(p_admin_id uuid, p_challenge_sha character, p_document_id uuid, p_decision text) RETURNS text
+CREATE FUNCTION vault.api_override_document(p_admin_id uuid, p_challenge_sha character, p_document_id uuid, p_decision text, p_reason text) RETURNS text
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
-DECLARE v_status text; v_clean text;
+DECLARE v_role text; v_sha text; v_status text; v_clean text; v_applicant uuid; v_code text; v_class text; v_granted boolean;
 BEGIN
-  PERFORM ops.assert_step_up_in_tx(p_admin_id, p_challenge_sha, 'DOC_OVERRIDE');
+  v_role := ops.assert_step_up_in_tx(p_admin_id, p_challenge_sha, 'DOC_OVERRIDE');
   IF p_decision IS NULL OR p_decision NOT IN ('APPROVE', 'REJECT') THEN
     RAISE EXCEPTION 'OVERRIDE_DECISION_INVALID' USING ERRCODE = '22023'; END IF;
-  SELECT d.validation_status, d.clean_blob INTO v_status, v_clean FROM vault.document d WHERE d.id = p_document_id FOR UPDATE;
+  -- the hash the admin SIGNED (kernel canonicalJson of {decision, document_id, reason}: keys in code-point order, strings as JSON), recomputed from the arguments of THIS call
+  v_sha := pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(pg_catalog.format('{"decision":%s,"document_id":%s,"reason":%s}',
+             pg_catalog.to_json(p_decision)::text, pg_catalog.to_json(p_document_id::text)::text, pg_catalog.to_json(p_reason)::text), 'UTF8')), 'hex');
+  IF p_reason IS NULL OR NOT EXISTS (SELECT 1 FROM ops.admin_webauthn_challenge c WHERE c.challenge_sha256 = p_challenge_sha AND c.payload_sha256 = v_sha) THEN
+    RAISE EXCEPTION 'OVERRIDE_PAYLOAD_MISMATCH' USING ERRCODE = '42501'; END IF;
+  SELECT d.validation_status, d.clean_blob, d.applicant_id, g.requirement_code, d.report_json ->> 'doc_class'
+    INTO v_status, v_clean, v_applicant, v_code, v_class
+    FROM vault.document d JOIN apps.slot_group g ON g.id = d.slot_group_id WHERE d.id = p_document_id FOR UPDATE OF d;
   IF NOT FOUND THEN RAISE EXCEPTION 'DOCUMENT_NOT_FOUND' USING ERRCODE = 'P0002'; END IF;
+  IF vault.is_art9_special_category(v_code, v_class) THEN
+    IF v_role NOT IN ('OPS_MANAGER', 'SUPER_ADMIN') THEN RAISE EXCEPTION 'ART9_ROLE_FORBIDDEN' USING ERRCODE = '42501'; END IF;
+    IF NOT EXISTS (SELECT 1 FROM ops.break_glass_grant g
+                    WHERE g.admin_user_id = p_admin_id AND g.target_kind = 'DOCUMENT' AND g.document_id = p_document_id
+                      AND g.revoked_at IS NULL AND g.expires_at > pg_catalog.now()) THEN
+      RAISE EXCEPTION 'ART9_BREAK_GLASS_REQUIRED' USING ERRCODE = '42501'; END IF;
+    SELECT c.granted INTO v_granted FROM identity.consent_record c
+     WHERE c.consent_kind = 'ART9_HEALTH_UPLOAD' AND c.document_id = p_document_id ORDER BY c.created_at DESC, c.id DESC LIMIT 1;
+    IF v_granted IS DISTINCT FROM true
+       OR EXISTS (SELECT 1 FROM identity.applicant a WHERE a.id = v_applicant AND a.deletion_requested_at IS NOT NULL)
+       OR (v_clean IS NOT NULL AND EXISTS (SELECT 1 FROM vault.blob_erasure_queue q WHERE q.bucket = 'clean-vault' AND q.object_key = v_clean)) THEN
+      RAISE EXCEPTION 'ART9_CONSENT_NOT_ACTIVE' USING ERRCODE = '42501'; END IF;
+  END IF;
   IF v_status <> 'NEEDS_HUMAN_GLANCE' THEN RAISE EXCEPTION 'OVERRIDE_STATE_%', v_status USING ERRCODE = '55000'; END IF;
   IF p_decision = 'APPROVE' THEN
     IF v_clean IS NULL THEN RAISE EXCEPTION 'OVERRIDE_NO_CLEAN_OBJECT' USING ERRCODE = '55000'; END IF;
@@ -3148,6 +3216,61 @@ BEGIN
   INSERT INTO vault.blob_erasure_queue (bucket, object_key, not_before) VALUES ('exports', OLD.export_blob, now())
   ON CONFLICT (bucket, object_key) DO NOTHING;
   RETURN NULL;
+END $$;
+
+
+--
+-- Name: is_art9_special_category(text, text); Type: FUNCTION; Schema: vault; Owner: -
+--
+
+CREATE FUNCTION vault.is_art9_special_category(p_requirement_code text, p_doc_class text) RETURNS boolean
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT NOT (
+    coalesce(p_requirement_code = ANY (ARRAY[
+      'PASSPORT', 'PASSPORT_BIO', 'PASSPORT_PHOTO', 'PHOTO', 'STUDENT_PHOTO', 'CV_RESUME', 'MOTIVATION_LETTER', 'SOP',
+      'HIGH_SCHOOL_CERT_FINAL', 'TRANSCRIPT_OF_RECORDS', 'HAGUE_APOSTILLE_ON_ATTESTAT', 'ELIGIBILITY_STATEMENT', 'NAWA_RECOGNITION_STATEMENT',
+      'ONLINE_ENTRANCE_INTERVIEW_PASS', 'APP_FEE_PROOF_85_PLN', 'TUITION_WIRE_RECEIPT', 'BACHELOR_DIPLOMA_OR_ENROLLMENT', 'BACHELOR_TRANSCRIPT',
+      'OFFICIAL_TRANSLATION_DEGREE_TRANSCRIPT', 'CGPA_STATEMENT', 'COURSE_DESCRIPTIONS_SYLLABUS', 'RECOMMENDATION_LETTER', 'GRE_GENERAL',
+      'ENGLISH_B2_CERTIFICATE', 'ENGLISH_CERT_OR_EMI_LETTER', 'ALL_ORIGINAL_DOCS_AND_VISA', 'MINOR_PARENTAL_CONSENT_WUT', 'NFZ_PARENT_CONSENT',
+      'NAWA_SYRENA_GUARDIAN_DECLARATION']::text[]), false)
+    AND (p_doc_class IS NULL OR p_doc_class = ANY (ARRAY['PASSPORT_BIO', 'NATIONAL_ID', 'TRANSCRIPT', 'DIPLOMA', 'CERTIFICATE', 'LETTER', 'PHOTO', 'OTHER']::text[]))
+  ) $$;
+
+
+--
+-- Name: withdraw_art9_upload(uuid, uuid, uuid); Type: FUNCTION; Schema: vault; Owner: -
+--
+
+CREATE FUNCTION vault.withdraw_art9_upload(p_applicant uuid, p_document uuid, p_consent_id uuid) RETURNS timestamp with time zone
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE v_slot uuid; v_newest record; v_at timestamptz;
+BEGIN
+  SELECT d.slot_group_id INTO v_slot FROM vault.document d WHERE d.id = p_document AND d.applicant_id = p_applicant FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'DOCUMENT_NOT_FOUND' USING ERRCODE = 'P0002'; END IF;
+  SELECT c.granted, c.copy_key, c.copy_sha256, c.locale, c.created_at INTO v_newest FROM identity.consent_record c
+   WHERE c.consent_kind = 'ART9_HEALTH_UPLOAD' AND c.document_id = p_document AND c.applicant_id = p_applicant ORDER BY c.created_at DESC, c.id DESC LIMIT 1;
+  IF NOT FOUND THEN RAISE EXCEPTION 'DOCUMENT_NOT_FOUND' USING ERRCODE = 'P0002'; END IF;
+  IF NOT v_newest.granted THEN RETURN v_newest.created_at; END IF;   -- idempotent: already withdrawn
+  INSERT INTO identity.consent_record (id, applicant_id, consent_kind, granted, copy_key, copy_sha256, locale, document_id, slot_group_id)
+    VALUES (p_consent_id, p_applicant, 'ART9_HEALTH_UPLOAD', false, v_newest.copy_key, v_newest.copy_sha256, v_newest.locale, p_document, v_slot)
+    RETURNING created_at INTO v_at;
+  INSERT INTO vault.blob_erasure_queue (bucket, object_key, not_before)
+    VALUES ('quarantine', 'doc/' || p_document::text || '/q', pg_catalog.now()), ('clean-vault', 'doc/' || p_document::text || '/c', pg_catalog.now()),
+           ('clean-vault', 'doc/' || p_document::text || '/p', pg_catalog.now())
+    ON CONFLICT (bucket, object_key) DO NOTHING;
+  UPDATE vault.document
+     SET validation_status = 'REJECTED', quarantine_blob = NULL, clean_blob = NULL, preview_blob = NULL, extracted_text = NULL, expires_on = NULL, icao_mrz_hmac = NULL,
+         report_json = '{"reason_codes":["CONSENT_WITHDRAWN"]}'::jsonb, updated_at = pg_catalog.now()
+   WHERE id = p_document;
+  DELETE FROM vault.handover_export WHERE applicant_id = p_applicant;
+  UPDATE ops.break_glass_grant SET revoked_at = pg_catalog.now()
+   WHERE document_id = p_document AND revoked_at IS NULL AND expires_at > pg_catalog.now();
+  INSERT INTO compliance.erasure_ledger (kind, subject_id) VALUES ('ART9_DOCUMENT', p_document) ON CONFLICT DO NOTHING;
+  RETURN v_at;
 END $$;
 
 
@@ -3962,6 +4085,18 @@ CREATE TABLE compliance.checkout_attestation_log (
     record_sha256 character(64) NOT NULL,
     CONSTRAINT checkout_attestation_log_kind_check CHECK ((kind = ANY (ARRAY['ATTESTATION'::text, 'DELIVERY_PROOF'::text, 'STAGE6_SUBMITTED'::text]))),
     CONSTRAINT checkout_attestation_log_locale_check CHECK ((locale = ANY (ARRAY['az'::bpchar, 'ru'::bpchar, 'en'::bpchar])))
+);
+
+
+--
+-- Name: erasure_ledger; Type: TABLE; Schema: compliance; Owner: -
+--
+
+CREATE TABLE compliance.erasure_ledger (
+    kind text NOT NULL,
+    subject_id uuid NOT NULL,
+    erased_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT erasure_ledger_kind_check CHECK ((kind = ANY (ARRAY['ACCOUNT'::text, 'ART9_DOCUMENT'::text])))
 );
 
 
@@ -6671,6 +6806,14 @@ ALTER TABLE ONLY compliance.checkout_attestation_log
 
 
 --
+-- Name: erasure_ledger erasure_ledger_pkey; Type: CONSTRAINT; Schema: compliance; Owner: -
+--
+
+ALTER TABLE ONLY compliance.erasure_ledger
+    ADD CONSTRAINT erasure_ledger_pkey PRIMARY KEY (kind, subject_id);
+
+
+--
 -- Name: non_eu_vat_evidence non_eu_vat_evidence_pkey; Type: CONSTRAINT; Schema: compliance; Owner: -
 --
 
@@ -8003,6 +8146,13 @@ CREATE UNIQUE INDEX uq_vat_evidence_post_payment_order ON compliance.non_eu_vat_
 
 
 --
+-- Name: ix_ai_usage_ledger_wiki_recent; Type: INDEX; Schema: econ; Owner: -
+--
+
+CREATE INDEX ix_ai_usage_ledger_wiki_recent ON econ.ai_usage_ledger USING btree (created_at) WHERE (subsystem = ANY (ARRAY['WIKI_BASELINE'::text, 'WIKI_DEEP_VERIFY'::text]));
+
+
+--
 -- Name: ix_call_budget_created_at; Type: INDEX; Schema: econ; Owner: -
 --
 
@@ -8763,6 +8913,20 @@ CREATE TRIGGER trg_chain_attestation BEFORE INSERT ON compliance.checkout_attest
 --
 
 CREATE TRIGGER trg_chain_vat_evidence BEFORE INSERT ON compliance.non_eu_vat_evidence FOR EACH ROW EXECUTE FUNCTION compliance.chain_before_insert();
+
+
+--
+-- Name: erasure_ledger trg_erasure_ledger_row; Type: TRIGGER; Schema: compliance; Owner: -
+--
+
+CREATE TRIGGER trg_erasure_ledger_row BEFORE DELETE OR UPDATE ON compliance.erasure_ledger FOR EACH ROW EXECUTE FUNCTION compliance.guard_erasure_ledger();
+
+
+--
+-- Name: erasure_ledger trg_erasure_ledger_truncate; Type: TRIGGER; Schema: compliance; Owner: -
+--
+
+CREATE TRIGGER trg_erasure_ledger_truncate BEFORE TRUNCATE ON compliance.erasure_ledger FOR EACH STATEMENT EXECUTE FUNCTION compliance.guard_erasure_ledger();
 
 
 --
@@ -10627,6 +10791,20 @@ GRANT ALL ON FUNCTION compliance.api_redact_order_pii(p_admin_id uuid, p_challen
 
 
 --
+-- Name: FUNCTION guard_erasure_ledger(); Type: ACL; Schema: compliance; Owner: -
+--
+
+REVOKE ALL ON FUNCTION compliance.guard_erasure_ledger() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION purge_erasure_ledger(p_backup_retention_days integer); Type: ACL; Schema: compliance; Owner: -
+--
+
+REVOKE ALL ON FUNCTION compliance.purge_erasure_ledger(p_backup_retention_days integer) FROM PUBLIC;
+
+
+--
 -- Name: FUNCTION redact_for_account_delete(p_applicant_id uuid); Type: ACL; Schema: compliance; Owner: -
 --
 
@@ -10957,11 +11135,11 @@ GRANT ALL ON FUNCTION tel.snapshot_funnel_day(p_day date) TO app_core;
 
 
 --
--- Name: FUNCTION api_override_document(p_admin_id uuid, p_challenge_sha character, p_document_id uuid, p_decision text); Type: ACL; Schema: vault; Owner: -
+-- Name: FUNCTION api_override_document(p_admin_id uuid, p_challenge_sha character, p_document_id uuid, p_decision text, p_reason text); Type: ACL; Schema: vault; Owner: -
 --
 
-REVOKE ALL ON FUNCTION vault.api_override_document(p_admin_id uuid, p_challenge_sha character, p_document_id uuid, p_decision text) FROM PUBLIC;
-GRANT ALL ON FUNCTION vault.api_override_document(p_admin_id uuid, p_challenge_sha character, p_document_id uuid, p_decision text) TO ops_api;
+REVOKE ALL ON FUNCTION vault.api_override_document(p_admin_id uuid, p_challenge_sha character, p_document_id uuid, p_decision text, p_reason text) FROM PUBLIC;
+GRANT ALL ON FUNCTION vault.api_override_document(p_admin_id uuid, p_challenge_sha character, p_document_id uuid, p_decision text, p_reason text) TO ops_api;
 
 
 --
@@ -10976,6 +11154,21 @@ REVOKE ALL ON FUNCTION vault.document_blob_lifecycle() FROM PUBLIC;
 --
 
 REVOKE ALL ON FUNCTION vault.enqueue_export_erasure() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION is_art9_special_category(p_requirement_code text, p_doc_class text); Type: ACL; Schema: vault; Owner: -
+--
+
+REVOKE ALL ON FUNCTION vault.is_art9_special_category(p_requirement_code text, p_doc_class text) FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION withdraw_art9_upload(p_applicant uuid, p_document uuid, p_consent_id uuid); Type: ACL; Schema: vault; Owner: -
+--
+
+REVOKE ALL ON FUNCTION vault.withdraw_art9_upload(p_applicant uuid, p_document uuid, p_consent_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION vault.withdraw_art9_upload(p_applicant uuid, p_document uuid, p_consent_id uuid) TO app_core;
 
 
 --
@@ -13441,3 +13634,5 @@ ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA wiki GRANT SELECT,INSERT,UP
 -- 2026121800032
 -- 2026121800033
 -- 2026121900034
+-- 2026121900035
+-- 2026121900036
