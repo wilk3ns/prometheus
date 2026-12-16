@@ -11,6 +11,8 @@
     "typecheck": "turbo run typecheck",
     "lint": "turbo run lint && pnpm run lint:deps && pnpm run lint:fitness && pnpm run lint:css && pnpm run lint:web-fitness && pnpm run tokens:check && pnpm run psl:verify && pnpm run format:check",
     "lint:deps": "depcruise --config .dependency-cruiser.cjs packages apps",
+    "prod-image-check": "node scripts/prod-image-check.mjs",
+    "prod-image-check:control": "docker build -q -f deploy/images/test/bad.Dockerfile -t prometheus/probe-bad-image:local deploy/images/test && node scripts/prod-image-check.mjs prometheus/probe-bad-image:local --role core --all-codes",
     "trace:check": "node scripts/sql-trace.mjs check",
     "trace:update": "node scripts/sql-trace.mjs update",
     "format": "prettier --write .",

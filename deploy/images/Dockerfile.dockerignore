@@ -1,0 +1,33 @@
+# Allow-list build context (ADR-S-T8-03): nothing enters an image build unless it is named here. The LAST matching line decides, so the exclusions come
+# after the sources they carve out of, and the manifests the lockfile is checked against come last.
+*
+!/package.json
+!/pnpm-lock.yaml
+!/pnpm-workspace.yaml
+!/tsconfig.base.json
+!/scripts/copy-assets.mjs
+# the sources the core is built from
+!/apps/core
+!/packages/ai
+!/packages/claim-validator
+!/packages/config
+!/packages/contracts
+!/packages/copy
+!/packages/db
+!/packages/infra-adapters
+!/packages/infra-ports
+!/packages/kernel
+# never in any image: secrets, tests, fixtures, build output, maps, local state
+**/.env*
+**/.secrets
+**/node_modules
+**/dist
+**/dist-prod
+**/test
+**/tests
+**/*.map
+**/*.tsbuildinfo
+# the workspace manifests (the lockfile is verified against every importer)
+!/apps/*/package.json
+!/packages/*/package.json
+!/tests/*/package.json
