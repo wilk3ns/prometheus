@@ -224,7 +224,7 @@ module.exports = {
     {
       name: 'prod-entry-never-local',
       comment:
-        'ADR-S-T8-01/-02 (F-12, F-26): a production ENTRYPOINT (the images of the self-hosted and azure profiles; rehearsal runs the same images, A1 H-1) never reaches a local adapter, a dev route or a compose mock, directly or transitively. server.ts and ops-server.ts are the dev entries and stay outside this rule. The entries are listed in deploy/images/image-entries.json (core, ops-api, migrate); curator-server-prod arrives with P6.',
+        'ADR-S-T8-01/-02 (F-12, F-26): a production ENTRYPOINT (the images of the self-hosted and azure profiles; rehearsal runs the same images, A1 H-1) never reaches a local adapter, a dev route or a compose mock, directly or transitively. server.ts and ops-server.ts are the dev entries and stay outside this rule. The entries are listed in deploy/images/image-entries.json (core, ops-api, migrate, edge); curator-server-prod arrives with P6. `deploy/edge` is production code (the edge renderer the edge image runs): only the compose mocks and the bad-image fixture are barred.',
       severity: 'error',
       from: {
         path: [...IMAGE_ENTRY_SOURCES, '^apps/[^/]+/src/(curator-server-prod|prod-[a-z0-9-]+)[.]ts$'].join(
@@ -232,7 +232,7 @@ module.exports = {
         ),
       },
       to: {
-        path: '^(packages/infra-adapters/(local|testing)/|apps/core/src/composition/(dev|dev-routes)[.]ts$|packages/config/(src|dist)/dev-core[.]|deploy/)|mock-oidc',
+        path: '^(packages/infra-adapters/(local|testing)/|apps/core/src/composition/(dev|dev-routes)[.]ts$|packages/config/(src|dist)/dev-core[.]|deploy/(compose|images/test)/)|mock-oidc',
         reachable: true,
       },
     },

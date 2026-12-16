@@ -89,6 +89,22 @@ describe('[ADR-S-T8-07] the seven hosts', () => {
 });
 
 describe('[ADR-S-T8-07, P4/P5 ruling 4.6] what a request may say about itself', () => {
+  it('the scrub and every handler of a site are ONE route (Caddy sorts separate directives; only a route keeps the written order): nothing but tls, log, the response headers and handle_errors is outside it', () => {
+    for (const mode of [render(), localhost(), acme()]) {
+      for (const host of PROXYING) {
+        const block = site(mode, host);
+        const start = block.indexOf('\n\troute {\n');
+        const end = block.indexOf('\n\t}\n', start);
+        expect(start, host).toBeGreaterThan(-1);
+        const outside = block.slice(0, start) + block.slice(end);
+        expect(outside, host).not.toMatch(
+          /\n\t(handle|request_header|reverse_proxy|redir|respond|file_server|request_body)\b/,
+        );
+        expect(block.slice(start, end), host).toContain('request_header -X-Prom-*');
+      }
+    }
+  });
+
   it('every proxying host deletes x-prom-*, the test-hook prefix, x-forwarded-*, cf-*, forwarded and the IP aliases BEFORE the edge writes its two headers', () => {
     for (const mode of [render(), localhost(), acme()]) {
       for (const host of PROXYING) {
@@ -140,6 +156,7 @@ describe('[ADR-S-T8-07, P4/P5 ruling 4.6] what a request may say about itself', 
       expect(other).not.toContain(`request_header @cf ${EDGE_COUNTRY_HEADER}`);
       expect(other).not.toMatch(/request_header [^-].*CF-IPCountry/);
     }
+    for (const file of [cf, localhost(), acme()]) expect(file).toContain('\t\tprotocols h1 h2');
     const servers = /servers \{\n([\s\S]*?)\n\t\}/.exec(cf)?.[1] ?? '';
     expect(servers).toContain(`trusted_proxies static ${DEFAULT_TRUSTED_PROXIES.join(' ')}`);
     expect(servers).toContain('trusted_proxies_strict');
@@ -167,7 +184,7 @@ describe('[R1 early read M-9, ENG-T8 1.2] the public surface', () => {
     for (const host of SEVEN) {
       const block = site(render(), host);
       expect(block, host).toContain(`@private path ${PRIVATE_PATHS.join(' ')}`);
-      expect(block, host).toMatch(/handle @private \{\n\t\trespond "not found" 404\n\t\}/);
+      expect(block, host).toMatch(/handle @private \{\n\t\t\trespond "not found" 404\n\t\t\}/);
       const first = block.indexOf('handle @private');
       for (const later of ['reverse_proxy', 'file_server', 'redir'])
         if (block.includes(later)) expect(block.indexOf(later), `${host} ${later}`).toBeGreaterThan(first);
@@ -268,7 +285,7 @@ describe('[A1 M-6] hooks., blob. and www.', () => {
     expect(block).toContain('/api/v1/webhooks/elevenlabs/tools/*');
     expect(block).toContain('reverse_proxy https://core:8787');
     expect(block).not.toContain('ops-api');
-    expect(block).toMatch(/handle \{\n\t\trespond "not found" 404/);
+    expect(block).toMatch(/handle \{\n\t\t\trespond "not found" 404/);
     // the parent pay. and student app. hosts never proxy a webhook path
     for (const host of [`app.${DOMAIN}`, `pay.${DOMAIN}`, `ops.${DOMAIN}`, DOMAIN])
       expect(site(render(), host), host).not.toContain('/api/v1/webhooks');
@@ -276,7 +293,7 @@ describe('[A1 M-6] hooks., blob. and www.', () => {
 
   it('blob. passes reads, accepts a PUT only into quarantine/ with the upload cap, answers 405 to everything else and forwards the Host the browser signed', () => {
     const block = site(render(), `blob.${DOMAIN}`);
-    expect(block).toMatch(/@put_quarantine \{\n\t\tmethod PUT\n\t\tpath \/quarantine\/\*\n\t\}/);
+    expect(block).toMatch(/@put_quarantine \{\n\t\t\tmethod PUT\n\t\t\tpath \/quarantine\/\*\n\t\t\}/);
     expect(block).toContain('max_size 15728640');
     expect(block).toContain('@read method GET HEAD OPTIONS');
     expect(block).toContain('respond "method not allowed" 405');
@@ -377,7 +394,13 @@ describe('[IMAGE_TEST_HOOK] the renderer package carries no test-hook bytes into
     const dir = join(REPO, 'deploy', 'edge');
     for (const name of readdirSync(dir).filter((n) => /\.m?js$|\.mjs$/.test(n))) {
       const text = readFileSync(join(dir, name), 'utf8');
-      for (const needle of [`x-${'test'}-`, 'stripe-fake', 'turnstile-fake', `MOCK${'_'}OIDC`])
+      for (const needle of [
+        `x-${'test'}-`,
+        'stripe-fake',
+        'turnstile-fake',
+        `MOCK${'_'}OIDC`,
+        `/api/v1/${'dev'}/`,
+      ])
         expect(text.toLowerCase().includes(needle.toLowerCase()), `${name} ${needle}`).toBe(false);
     }
   });

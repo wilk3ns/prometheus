@@ -12,19 +12,22 @@ import { LISTEN } from './prod-options.mjs';
 
 /** @param {Prod} prod @returns {string[]} the global options block */
 export function globalOptions(prod) {
-  const servers =
-    prod.trustedProxies.length > 0
-      ? [
-          'servers {',
-          ...indent([
+  const servers = [
+    'servers {',
+    ...indent([
+      // HTTP/3 is never offered: its UDP port is not published, and an `Alt-Svc: h3=":8443"` would send browsers to the container's port instead of the public one
+      'protocols h1 h2',
+      ...(prod.trustedProxies.length > 0
+        ? [
             `trusted_proxies static ${prod.trustedProxies.join(' ')}`,
             // with several hops in a header, the right-most address that is not itself trusted is the client
             'trusted_proxies_strict',
             `client_ip_headers ${CF_CLIENT_IP_HEADER}`,
-          ]),
-          '}',
-        ]
-      : [];
+          ]
+        : []),
+    ]),
+    '}',
+  ];
   return [
     '{',
     ...indent([
@@ -52,6 +55,7 @@ export const tlsLines = (prod) => (prod.tls === undefined ? [] : [`tls ${prod.tl
  *     "unknown" and anything malformed is no header at all);
  *  3. `x-prom-client-ip` is the client address Caddy derives: the socket peer, or `CF-Connecting-IP` when the peer is trusted;
  *  4. the `cf-*` headers are deleted last, so no upstream ever sees one.
+ * Written order matters: emit inside `routed(...)` only.
  * @param {Prod} prod @param {{ setClientIp: boolean }} options
  */
 export function clientHeaderLines(prod, { setClientIp }) {
@@ -71,6 +75,8 @@ export function clientHeaderLines(prod, { setClientIp }) {
           `request_header @cf_country ${prod.headers.country} "{http.request.header.${CF_COUNTRY_HEADER}}"`,
         ]
       : [];
+  // The caller emits these lines inside the `route` that holds the whole body of the site (`routed`): Caddy sorts separate directives of a site (matched `request_header`s and `handle`s are not run in file order),
+  // and the country must be copied BEFORE the cf-* are deleted, after the x-prom-* are. Only a `route` keeps the written order.
   return [
     ...other.map(deleted),
     ...country,
@@ -78,6 +84,13 @@ export function clientHeaderLines(prod, { setClientIp }) {
     ...cf.map(deleted),
   ];
 }
+
+/**
+ * The body of a production site as ONE `route`: the client-header scrub first, then every handler, in the order written (see `clientHeaderLines`). `tls`, `log`, the response `header` block and
+ * `handle_errors` are site-level directives and stay outside it.
+ * @param {string[]} lines @returns {string[]}
+ */
+export const routed = (lines) => ['route {', ...indent(lines), '}'];
 
 /**
  * `reverse_proxy` to one upstream over TLS, verified against the stack CA (the server name defaults to the upstream's host, which the certificate must carry). A certificate the stack CA did

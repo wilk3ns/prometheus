@@ -423,7 +423,7 @@ export const EXTRA_HOSTS = Object.freeze({ hooks: 'hooks', blob: 'blob', www: 'w
 
 /**
  * Paths no outside client may reach on ANY host, answered 404 by the edge itself: liveness and readiness are for the orchestrator on the container's own network (R1 early read M-9: `/readyz` is
- * unauthenticated and makes backend calls), and the dev routes do not exist in a production image (`/api/v1/dev/*`). Caddy's `path` matcher is case-insensitive, and `%2e`-style tricks are
+ * unauthenticated and makes backend calls), and the dev routes do not exist in a production image (the `dev` subtree of the API prefix, see PRIVATE_PATHS). Caddy's `path` matcher is case-insensitive, and `%2e`-style tricks are
  * refused earlier by the unsafe-path guard.
  */
 export const PRIVATE_PATHS = Object.freeze([

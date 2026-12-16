@@ -12,7 +12,7 @@ import {
   servedHosts,
 } from './matrix.mjs';
 import { LISTEN } from './prod-options.mjs';
-import { clientHeaderLines, proxyLines, tlsLines } from './render-edge-security.mjs';
+import { clientHeaderLines, proxyLines, routed, tlsLines } from './render-edge-security.mjs';
 
 /** @typedef {ReturnType<import('./prod-options.mjs').resolveProdOptions>} Prod */
 
@@ -70,7 +70,7 @@ const httpsSite = (prod, host, body) => [
     '',
     ...headerBlock(apiHeaders(prod)),
     '',
-    ...body,
+    ...routed(body),
     ...errorRoute(apiHeaders(prod)),
   ]),
   '}',

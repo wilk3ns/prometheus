@@ -18,7 +18,7 @@ import {
   readInlineHashes,
 } from './matrix.mjs';
 import { LISTEN, resolveProdOptions } from './prod-options.mjs';
-import { clientHeaderLines, globalOptions, proxyLines, tlsLines } from './render-edge-security.mjs';
+import { clientHeaderLines, globalOptions, proxyLines, routed, tlsLines } from './render-edge-security.mjs';
 import { extraHostBlocks, vendorModeHeaders } from './render-extra-hosts.mjs';
 import { indent, patterns, quote } from './caddy-text.mjs';
 
@@ -187,7 +187,8 @@ function siteBlock(key, ctx) {
     ...(origin.robots ? {} : { 'X-Robots-Tag': 'noindex, nofollow' }),
     ...(prod === undefined ? {} : vendorModeHeaders(prod)),
   };
-  const body = [
+  // site-level directives: they stay outside the production `route`
+  const site = [
     ...(prod === undefined ? [] : [...tlsLines(prod), '']),
     'import redacted_log',
     '',
@@ -196,6 +197,8 @@ function siteBlock(key, ctx) {
     ...indent(Object.entries(headers).map(([name, value]) => `>${name} ${quote(value)}`)),
     '}',
     '',
+  ];
+  const body = [
     // production: nothing a client sent about itself is believed, and the edge writes the two headers the core reads (clientHeaderLines)
     ...(prod === undefined ? [] : [...clientHeaderLines(prod, { setClientIp: true }), '']),
     // an allow-list is only as good as its path normalisation: dot segments and encoded dots/separators/NUL in the PATH (not the query) are refused outright
@@ -305,7 +308,7 @@ function siteBlock(key, ctx) {
   }
 
   // an error raised inside a handler (file_server's 404 for a missing file) is answered by the error route, which never saw the headers above
-  body.push(
+  const errors = [
     '',
     'handle_errors {',
     ...indent([
@@ -316,12 +319,16 @@ function siteBlock(key, ctx) {
       'respond "{http.error.status_code} {http.error.status_text}" {http.error.status_code}',
     ]),
     '}',
-  );
+  ];
   const address =
     prod === undefined
       ? `http://${hostOf(key, profile)}`
       : `https://${hostOfDomain(key, prod.domain)}:${String(LISTEN.https)}`;
-  return [`${address} {`, ...indent(body), '}'];
+  return [
+    `${address} {`,
+    ...indent([...site, ...(prod === undefined ? body : routed(body)), ...errors]),
+    '}',
+  ];
 }
 
 /**
