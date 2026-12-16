@@ -304,10 +304,10 @@ describe('[P5b-2 H-3] a live profile must be operable: MAIL_REQUIRED_FOR_PAYMENT
   it.each(['self-hosted', 'azure'] as const)(
     '%s: payments on with no mail is MAIL_REQUIRED_FOR_PAYMENTS (an OIDC route does not replace the receipt mail)',
     (profile) => {
-      expect(codesOf(noMail(profile, { PAYMENTS: 'stripe', ...GOOGLE })).sort()).toEqual([
+      expect([...codesOf(noMail(profile, { PAYMENTS: 'stripe', ...GOOGLE }))].sort()).toEqual([
         'MAIL_REQUIRED_FOR_PAYMENTS',
       ]);
-      expect(codesOf(noMail(profile, { PAYMENTS: 'stripe' })).sort()).toEqual([
+      expect([...codesOf(noMail(profile, { PAYMENTS: 'stripe' }))].sort()).toEqual([
         'MAIL_REQUIRED_FOR_PAYMENTS',
         'SIGN_IN_UNAVAILABLE',
       ]);

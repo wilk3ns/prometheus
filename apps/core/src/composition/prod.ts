@@ -1,4 +1,9 @@
-import { ConfigError, type ProdCoreConfig } from '@prometheus/config';
+import {
+  assertGeoSourceForPayments,
+  ConfigError,
+  rehearsalOnlyAllowed,
+  type ProdCoreConfig,
+} from '@prometheus/config';
 import type { SecretsPort } from '@prometheus/infra-ports';
 import type { MailTransportPort } from '@prometheus/infra-ports/mail';
 import { appleIdentityProvider } from '@prometheus/infra-adapters/apple-oidc';
@@ -50,6 +55,14 @@ export async function buildProdAdapters(config: ProdCoreConfig, secrets: Secrets
     ]);
   const v = config.vendors;
   const ca = config.valkeyCaPath;
+  // the loader refuses these first; the composition does not trust the object it is handed (a hand-built configuration must not reach a bypass adapter or a payment without a country source)
+  if (v.turnstile === undefined && !rehearsalOnlyAllowed(config.deployment))
+    throw new ConfigError(
+      ['TURNSTILE: no bot protection is composed outside a rehearsal on a localhost edge'],
+      ['TURNSTILE_DISABLED_FORBIDDEN'],
+    );
+  const stripeSecretKey = v.payments ? await secrets.getSecret('stripe_secret_key') : undefined;
+  assertGeoSourceForPayments({ payments: v.payments, edgeMode: config.edgeMode }, stripeSecretKey ?? '');
 
   const mail = await buildMail(v.mail, secrets);
   const rateLimit = new ValkeyRateLimiter(config.valkeyUrl, undefined, ca);
@@ -126,12 +139,13 @@ export async function buildProdAdapters(config: ProdCoreConfig, secrets: Secrets
           }),
     rateLimit,
     counter,
-    payments: v.payments
-      ? new StripePayments({
-          secretKey: await secrets.getSecret('stripe_secret_key'),
-          webhookSecret: await secrets.getSecret('stripe_webhook_secret'),
-        })
-      : new UnavailablePayments(),
+    payments:
+      stripeSecretKey !== undefined
+        ? new StripePayments({
+            secretKey: stripeSecretKey,
+            webhookSecret: await secrets.getSecret('stripe_webhook_secret'),
+          })
+        : new UnavailablePayments(),
     edge: new CaddyEdgeContext(),
     vaultBlobs: { quarantine, cleanVault, exports: exportsEraser },
     vaultStore,
