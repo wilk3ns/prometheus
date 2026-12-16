@@ -3,7 +3,7 @@ import { ConfigError, Refusals } from './errors.js';
 import type { VendorMode } from './rehearsal.js';
 
 /**
- * Ruling P4/P5 section 2: the edge, the core and the ops-api each read the vendor mode, the edge mode and the public domain from their own environment. They must agree: an edge that
+ * Ruling P4/P5 section 2: the edge, the core and the ops-api each read the vendor mode, the edge mode and the public domain from their own environment. They must agree (vendor mode, edge mode, domain and the bind address): an edge that
  * thinks it is a rehearsal in front of a core that thinks it is live (or a different domain) is a stack nobody can reason about. Compose sets the four facts once in a shared block, so a
  * mismatch means an overlay changed one service. The CLI compares the three BEFORE `up` and refuses with `DEPLOYMENT_FACTS_MISMATCH`.
  */
@@ -15,6 +15,8 @@ export interface PartyFacts {
   readonly edgeMode: EdgeMode;
   /** The public base domain, lower-case and without a trailing dot. */
   readonly domain: string;
+  /** `EDGE_BIND_ADDRESS` as stated (`''` when the party does not state it). The edge publishes the ports, so core and ops-api can only check what the shared compose block tells them; a party that differs is an overlay that changed one service (R1 early read M-5). */
+  readonly bindAddress: string;
 }
 
 export type DeploymentFactName = keyof PartyFacts;
@@ -25,7 +27,7 @@ export interface DeploymentFactsMismatch {
   readonly values: Readonly<Record<DeploymentParty, string>>;
 }
 
-const FACTS: readonly DeploymentFactName[] = ['vendorMode', 'edgeMode', 'domain'];
+const FACTS: readonly DeploymentFactName[] = ['vendorMode', 'edgeMode', 'domain', 'bindAddress'];
 
 /** Every fact on which the three parties do not all agree (empty = they agree). Pure. */
 export function findDeploymentFactsMismatches(
@@ -75,5 +77,10 @@ export function readPartyFacts(env: Readonly<Record<string, string | undefined>>
     throw new ConfigError(
       problems.length > 0 ? problems : ['unreachable: a problem is recorded whenever a fact is absent'],
     );
-  return { vendorMode, edgeMode: edge.data, domain: rawDomain };
+  return {
+    vendorMode,
+    edgeMode: edge.data,
+    domain: rawDomain,
+    bindAddress: clean('EDGE_BIND_ADDRESS') ?? '',
+  };
 }

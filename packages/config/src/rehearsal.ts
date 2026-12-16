@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { EdgeModeEnv, type EdgeMode } from './edge.js';
+import { EdgeModeEnv, isLocalhostDomain, type EdgeMode } from './edge.js';
 import { Refusals } from './errors.js';
 import type { ProductionProfile } from './profile.js';
 
@@ -14,15 +14,23 @@ export interface DeploymentFacts {
   readonly vendorMode: VendorMode;
   /** `undefined` when the process does not read it (the ops-api and the curator need only the vendor mode). */
   readonly edgeMode: EdgeMode | undefined;
+  /** `PUBLIC_BASE_DOMAIN`, lower-case, without a trailing dot; `undefined` when the process does not state one. A rehearsal is local only when this is `localhost` or `*.localhost` too. */
+  readonly domain: string | undefined;
 }
 
 /**
  * THE rehearsal-only predicate. A toggle that is legal only in rehearsal (Turnstile off, replayed AI, a mail sink, local fakes) is allowed exactly when the vendor
- * mode is rehearsal, the profile is not `azure` AND the edge is on localhost: the edge check means a rehearsal flag cannot be smuggled onto a public edge by the
- * vendor mode alone (conditions P1a).
+ * mode is rehearsal, the profile is not `azure`, the edge is on localhost AND the public domain is `localhost` or `*.localhost` (R1 early read M-5: the edge mode is a label, the name a student
+ * would type is the fact): a rehearsal flag cannot be smuggled onto a public edge or a public name by the vendor mode alone (conditions P1a).
  */
 export function rehearsalOnlyAllowed(facts: DeploymentFacts): boolean {
-  return facts.profile !== 'azure' && facts.vendorMode === 'rehearsal' && facts.edgeMode === 'localhost';
+  return (
+    facts.profile !== 'azure' &&
+    facts.vendorMode === 'rehearsal' &&
+    facts.edgeMode === 'localhost' &&
+    facts.domain !== undefined &&
+    isLocalhostDomain(facts.domain)
+  );
 }
 
 const VendorModeEnv = z.enum(['live', 'rehearsal']);
@@ -52,6 +60,8 @@ export function loadDeployment(
       `EDGE_MODE: required when INFRA_PROFILE=${profile} ('localhost', 'acme' or 'cloudflare')`,
     );
   const edgeMode = edge?.success === true ? edge.data : undefined;
+  const rawDomain = env['PUBLIC_BASE_DOMAIN']?.trim().toLowerCase().replace(/\.$/, '');
+  const domain = rawDomain === undefined || rawDomain === '' ? undefined : rawDomain;
   if (vendorMode === 'rehearsal') {
     if (profile === 'azure')
       refusals.add(
@@ -63,6 +73,12 @@ export function loadDeployment(
         'REHEARSAL_REQUIRES_LOCALHOST_EDGE',
         `VENDOR_MODE=rehearsal requires EDGE_MODE=localhost (got ${edgeMode})`,
       );
+    // on a localhost edge the NAME must be local too; on any other edge the edge refusal above already says so
+    if (edgeMode === 'localhost' && (domain === undefined || !isLocalhostDomain(domain)))
+      refusals.add(
+        'REHEARSAL_REQUIRES_LOCALHOST_DOMAIN',
+        'VENDOR_MODE=rehearsal requires PUBLIC_BASE_DOMAIN to be localhost or a *.localhost name',
+      );
     const bind = env['EDGE_BIND_ADDRESS'];
     if (bind !== undefined && bind !== '' && bind !== LOOPBACK_BIND)
       refusals.add(
@@ -70,7 +86,7 @@ export function loadDeployment(
         `EDGE_BIND_ADDRESS: rehearsal binds ${LOOPBACK_BIND} only`,
       );
   }
-  return { profile, vendorMode, edgeMode };
+  return { profile, vendorMode, edgeMode, domain };
 }
 
 /**

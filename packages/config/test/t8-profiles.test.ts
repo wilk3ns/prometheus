@@ -92,7 +92,12 @@ describe('[ADR-S-T8-01] the live environments of both production profiles parse 
     const cfg = loadProdCoreConfig(live(profile));
     expect(cfg.profile).toBe(profile);
     expect(cfg.devEndpoints).toBe(false);
-    expect(cfg.deployment).toEqual({ profile, vendorMode: 'live', edgeMode: 'acme' });
+    expect(cfg.deployment).toEqual({
+      profile,
+      vendorMode: 'live',
+      edgeMode: 'acme',
+      domain: 'prometheusedu.eu',
+    });
     expect(cfg.postgres).toMatchObject({ sslmode: 'verify-full', caPath: CA });
     expect(cfg.vendors.turnstile?.hostnames).toEqual(['prometheusedu.eu', 'pay.prometheusedu.eu']);
     expect(cfg.vendors.mail).toEqual({ provider: 'resend', from: 'Prometheus <no-reply@prometheusedu.eu>' });
@@ -460,6 +465,7 @@ describe('[ADR-S-T8-01] FIXTURE_HOSTS_FORBIDDEN', () => {
       profile: 'self-hosted',
       vendorMode: 'live',
       edgeMode: undefined,
+      domain: 'prometheusedu.eu',
     });
   });
 });
@@ -522,18 +528,30 @@ describe('[A1 H-1][conditions P1a] the shared rehearsal-only predicate', () => {
   const modes = ['live', 'rehearsal'] as const;
   const edges = ['localhost', 'acme', 'cloudflare', undefined] as const;
 
-  it('is true exactly for rehearsal on a non-azure profile with a localhost edge (table over every combination)', () => {
+  const domains = [
+    'prometheusedu.localhost',
+    'localhost',
+    'prometheusedu.eu',
+    'localhost.evil.eu',
+    undefined,
+  ] as const;
+
+  it('is true exactly for rehearsal on a non-azure profile with a localhost edge AND a localhost name (table over every combination)', () => {
     let trueCount = 0;
     for (const profile of profiles)
       for (const vendorMode of modes)
-        for (const edgeMode of edges) {
-          const facts: DeploymentFacts = { profile, vendorMode, edgeMode };
-          const expected =
-            profile === 'self-hosted' && vendorMode === 'rehearsal' && edgeMode === 'localhost';
-          expect(rehearsalOnlyAllowed(facts), JSON.stringify(facts)).toBe(expected);
-          if (expected) trueCount += 1;
-        }
-    expect(trueCount).toBe(1);
+        for (const edgeMode of edges)
+          for (const domain of domains) {
+            const facts: DeploymentFacts = { profile, vendorMode, edgeMode, domain };
+            const expected =
+              profile === 'self-hosted' &&
+              vendorMode === 'rehearsal' &&
+              edgeMode === 'localhost' &&
+              (domain === 'prometheusedu.localhost' || domain === 'localhost');
+            expect(rehearsalOnlyAllowed(facts), JSON.stringify(facts)).toBe(expected);
+            if (expected) trueCount += 1;
+          }
+    expect(trueCount).toBe(2);
   });
 });
 
@@ -568,6 +586,12 @@ describe('[A1 H-3] refusal table: profile x vendor mode x edge mode x AI mode x 
         AI_CASSETTE_DIR: abs('cassettes'),
       };
     if (turnstile === 'disabled') env = without(env, 'TURNSTILE_HOSTNAMES');
+    if (vendor === 'rehearsal' && edge === 'localhost')
+      env = {
+        ...env,
+        PUBLIC_BASE_DOMAIN: 'prometheusedu.localhost',
+        APP_PUBLIC_ORIGIN: 'https://app.prometheusedu.localhost',
+      };
     if (mail === 'none') env = without(env, 'MAIL_PROVIDER', 'MAIL_FROM');
     if (mail === 'smtp-sink')
       env = { ...env, MAIL_PROVIDER: 'smtp', SMTP_HOST: 'mailpit', SMTP_PORT: '1025' };
@@ -627,6 +651,29 @@ describe('[A1 H-3] refusal table: profile x vendor mode x edge mode x AI mode x 
     expect(cfg.ai.mode).toBe('replay');
   });
 
+  it('[R1 M-5] a rehearsal on a localhost edge but a PUBLIC name is refused with REHEARSAL_REQUIRES_LOCALHOST_DOMAIN, and every rehearsal-only toggle with it', () => {
+    const rehearsal = envFor('self-hosted', 'rehearsal', 'localhost', 'replay', 'smtp-sink', 'disabled');
+    const publicName = {
+      ...rehearsal,
+      PUBLIC_BASE_DOMAIN: 'prometheusedu.eu',
+      APP_PUBLIC_ORIGIN: 'https://app.prometheusedu.eu',
+    };
+    expect([...codesOf(publicName)].sort()).toEqual(
+      [
+        'AI_REPLAY_FORBIDDEN',
+        'MAIL_SINK_FORBIDDEN',
+        'REHEARSAL_REQUIRES_LOCALHOST_DOMAIN',
+        'TURNSTILE_DISABLED_FORBIDDEN',
+      ].sort(),
+    );
+    // a lookalike is not a local name
+    expect(codesOf({ ...publicName, PUBLIC_BASE_DOMAIN: 'localhost.evil.eu' })).toContain(
+      'REHEARSAL_REQUIRES_LOCALHOST_DOMAIN',
+    );
+    // CONTROL: the same environment with the local name parses
+    expect(codesOf(rehearsal)).toEqual([]);
+  });
+
   it('the rehearsal bind is 127.0.0.1 only', () => {
     const rehearsal = envFor('self-hosted', 'rehearsal', 'localhost', 'replay', 'smtp-sink', 'disabled');
     expect(codesOf({ ...rehearsal, EDGE_BIND_ADDRESS: '0.0.0.0' })).toEqual([
@@ -666,6 +713,8 @@ describe('[ADR-S-T8-01] LOCAL_FAKE_FORBIDDEN', () => {
       ),
       VENDOR_MODE: 'rehearsal',
       EDGE_MODE: 'localhost',
+      PUBLIC_BASE_DOMAIN: 'prometheusedu.localhost',
+      APP_PUBLIC_ORIGIN: 'https://app.prometheusedu.localhost',
       AI_MODE: 'replay',
       AI_CASSETTE_DIR: abs('cassettes'),
       TURNSTILE: 'disabled',
@@ -891,6 +940,8 @@ const rehearsalEnv = (opsAlerts: string | undefined): Env => {
     ),
     VENDOR_MODE: 'rehearsal',
     EDGE_MODE: 'localhost',
+    PUBLIC_BASE_DOMAIN: 'prometheusedu.localhost',
+    APP_PUBLIC_ORIGIN: 'https://app.prometheusedu.localhost',
     AI_MODE: 'replay',
     AI_CASSETTE_DIR: abs('cassettes'),
     TURNSTILE: 'disabled',
@@ -960,6 +1011,7 @@ describe('[P4/P5 ruling s2] the ops-api states its edge mode, and a rehearsal ne
       profile: 'self-hosted',
       vendorMode: 'live',
       edgeMode: 'acme',
+      domain: 'prometheusedu.eu',
     });
   });
 

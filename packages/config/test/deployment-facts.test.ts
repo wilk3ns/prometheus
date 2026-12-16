@@ -15,6 +15,7 @@ const REHEARSAL: PartyFacts = {
   vendorMode: 'rehearsal',
   edgeMode: 'localhost',
   domain: 'prometheusedu.localhost',
+  bindAddress: '127.0.0.1',
 };
 const parties = (
   over: Partial<Record<DeploymentParty, Partial<PartyFacts>>> = {},
@@ -40,6 +41,9 @@ describe('[P4/P5 ruling s2] findDeploymentFactsMismatches', () => {
     ['edge', { domain: 'prometheusedu.eu' }, 'domain'],
     ['core', { domain: 'other.localhost' }, 'domain'],
     ['ops-api', { domain: 'other.localhost' }, 'domain'],
+    ['edge', { bindAddress: '0.0.0.0' }, 'bindAddress'],
+    ['core', { bindAddress: '' }, 'bindAddress'],
+    ['ops-api', { bindAddress: '0.0.0.0' }, 'bindAddress'],
   ])('one service that differs (%s %j) is reported under %s', (who, over, fact) => {
     const found = findDeploymentFactsMismatches(parties({ [who]: over }));
     expect(found.map((m) => m.fact)).toEqual([fact]);
@@ -67,10 +71,15 @@ describe('[P4/P5 ruling s2] readPartyFacts: one party from its own environment',
     VENDOR_MODE: 'rehearsal',
     EDGE_MODE: 'localhost',
     PUBLIC_BASE_DOMAIN: 'PrometheusEdu.localhost.',
+    EDGE_BIND_ADDRESS: '127.0.0.1',
   };
 
-  it('reads the three facts, lower-cases the domain and drops a trailing dot', () => {
+  it('reads the four facts, lower-cases the domain and drops a trailing dot', () => {
     expect(readPartyFacts(env)).toEqual(REHEARSAL);
+  });
+
+  it('an unstated bind address reads as the empty string, so the party that omits it differs from the one that states it', () => {
+    expect(readPartyFacts({ ...env, EDGE_BIND_ADDRESS: undefined }).bindAddress).toBe('');
   });
 
   it('an unset vendor mode is live, like the loaders', () => {
