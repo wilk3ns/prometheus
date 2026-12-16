@@ -47,10 +47,10 @@ describe('[ADR-S-T8-14][ADR-S-T7-23b] commerceTx structural guard (campaign seat
     setCap((await seatsTaken()) + free);
     const s = await buyer(tag);
     const q = await c.quoteOk(s, items(2));
-    const { value, txs } = await traceScenario(() => c.order(s, q['quote_id']));
+    const { value, txs, dropped } = await traceScenario(() => c.order(s, q['quote_id']));
     expect(value.status, JSON.stringify(value.body)).toBe(201);
     const order = await c.orderRow(String(value.body['order_id']));
-    return { txs, campaign: order.campaign_id };
+    return { txs, dropped, campaign: order.campaign_id };
   };
 
   const budget = { maxStatementsPerTx: 30, maxTxs: 2, growth: [] } as const;
@@ -62,7 +62,7 @@ describe('[ADR-S-T8-14][ADR-S-T7-23b] commerceTx structural guard (campaign seat
       run: async () => {
         const r = await createWithFreeSeats(1, 'seat-last');
         expect(r.campaign, 'the last seat carries the campaign').toBe(SEED);
-        return r.txs;
+        return { txs: r.txs, dropped: r.dropped };
       },
     },
     {
@@ -72,7 +72,7 @@ describe('[ADR-S-T8-14][ADR-S-T7-23b] commerceTx structural guard (campaign seat
       run: async () => {
         const r = await createWithFreeSeats(0, 'seat-full');
         expect(r.campaign, 'a full campaign prices the order at the bundle').toBeNull();
-        return r.txs;
+        return { txs: r.txs, dropped: r.dropped };
       },
     },
   ];

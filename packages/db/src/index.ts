@@ -49,7 +49,7 @@ export {
   PRELUDE_VALUES,
   isL0Held,
   currentTxScope,
-  type TxScopeInfo,
+  type TxScopeView,
   assertNoL0,
   VendorCallUnderL0Error,
   TxRetriesExhaustedError,

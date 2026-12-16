@@ -82,7 +82,7 @@ export const PRELUDE_VALUES = PRELUDES;
  * excluded), so a test probe can attribute statements to this transaction by construction. `vendorCalls` is written only by
  * {@link assertNoL0}; nothing in production reads it.
  */
-export interface TxScopeInfo {
+interface TxScopeInfo {
   readonly cls: TxClass;
   readonly label: string | undefined;
   held: boolean;
@@ -92,10 +92,22 @@ export interface TxScopeInfo {
   readonly outer: TxScopeInfo | undefined;
 }
 
+/**
+ * What a test probe may read of a scope: a read-only view, so no production caller of {@link currentTxScope} can clear `held`
+ * or `recording`. The state itself is private to this module.
+ */
+export interface TxScopeView {
+  readonly cls: TxClass;
+  readonly label: string | undefined;
+  readonly held: boolean;
+  readonly recording: boolean;
+  readonly vendorCalls: readonly string[];
+}
+
 const txScope = new AsyncLocalStorage<TxScopeInfo>();
 
 /** The scope of the transaction attempt the calling async context belongs to, or `undefined` outside any. */
-export function currentTxScope(): TxScopeInfo | undefined {
+export function currentTxScope(): TxScopeView | undefined {
   return txScope.getStore();
 }
 

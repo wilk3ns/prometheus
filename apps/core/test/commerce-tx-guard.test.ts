@@ -7,6 +7,7 @@ import type { TracedStatement, TracedTx } from '../../../packages/db/test/tx-tra
 import {
   baselineViolations,
   growthViolations,
+  LOCK_ORDER_EXEMPTIONS,
   shapeOf,
   readBaseline,
   structuralViolations,
@@ -23,6 +24,7 @@ const tx = (...statements: TracedStatement[]): TracedTx => ({
   cls: 'COMMERCE',
   label: undefined,
   vendorCalls: [],
+  connections: 1,
   statements: [{ sql: `SET LOCAL x = 1; ${L0_ACQUIRE_SQL}`, prelude: true, params: [] }, ...statements],
 });
 const L1 = st('select "id" from "identity"."applicant" where "id" = $1 for no key update', ['a']);
@@ -38,7 +40,7 @@ describe('[ADR-S-T8-14] lock rules over a trace', () => {
   });
   it('CONTROL (a) L1 after L2 and L2 after L6 are named with their statement numbers', () => {
     expect(structuralViolations([tx(L2, L1)])).toEqual([
-      'tx #0 (COMMERCE): lock order violated: L1 at statement #2 after L2 at statement #1 (order is L0 -> L1 -> L2 -> L6, and L3 -> L4 -> L5 between L2 and L6 where they are taken before the L6 fence)',
+      'tx #0 (COMMERCE): lock order violated: L1 at statement #2 after L2 at statement #1 (order is L0 -> L1 -> L2 -> L3 -> L4 -> L5 | L6; L4 / L5 after the L6 fence only in swap-delta, scenario-a-card-refund)',
     ]);
     expect(structuralViolations([tx(L1, L6, st(L2.sql, ['other']))])).toHaveLength(1);
   });
@@ -65,15 +67,45 @@ const ALL = readdirSync(join(dirname(fileURLToPath(import.meta.url)), 'sql-trace
   .filter((f) => f.endsWith('.json'))
   .map((f) => f.slice(0, -'.json'.length));
 
-describe('[ADR-S-T8-14] L3-L5 after the L6 fence, growth entries', () => {
+describe('[ADR-S-T8-14][architect 2026-12-16] L4 / L5 after the L6 fence, outside L0, second connections, growth entries', () => {
   const L4 = st('select "id" from "apps"."application" where "id" = $1 for update', ['p']);
   const L5 = st('select * from "commerce"."order_item" where "id" = $1 for update', ['i']);
-  it('the driver commits take L4 / L5 after the L6 fence: allowed; L2 or L1 after L6 is not; L4 after L5 is not', () => {
-    expect(structuralViolations([tx(L1, L2, L6, L4, L5)])).toEqual([]);
-    expect(structuralViolations([tx(L1, L2, L6, st(L1.sql, ['other']))])).toHaveLength(1);
-    expect(structuralViolations([tx(L1, L2, L5, L4)])[0]).toMatch(
-      /L4 at statement #4 after L5 at statement #3/,
+  const L3 = st('select "status" from "commerce"."parent_pay_link" where "id" = $1 for update', ['l']);
+  const dflt = (...statements: TracedStatement[]): TracedTx => ({
+    ...tx(...statements),
+    cls: 'DEFAULT',
+    statements: [{ sql: 'SET LOCAL x = 1', prelude: true, params: [] }, ...statements],
+  });
+
+  it('the exemption is pinned: exactly L4 and L5, in exactly the scenarios that measured it', () => {
+    expect([...LOCK_ORDER_EXEMPTIONS.levelsAfterL6]).toEqual(['L4', 'L5']);
+    expect([...LOCK_ORDER_EXEMPTIONS.scenarios]).toEqual(['swap-delta', 'scenario-a-card-refund']);
+  });
+  it('under L0, L4 / L5 after the L6 fence pass in an exempt scenario and fail anywhere else; L3 after L6 never passes', () => {
+    const t = tx(L1, L2, L6, L4, L5);
+    expect(structuralViolations([t], 'swap-delta')).toEqual([]);
+    expect(structuralViolations([t], 'scenario-a-card-refund')).toEqual([]);
+    expect(structuralViolations([t], 'paid-commit')).toHaveLength(2);
+    expect(structuralViolations([t])).toHaveLength(2);
+    expect(structuralViolations([tx(L1, L2, L6, L3)], 'swap-delta')[0]).toMatch(
+      /L3 at statement #4 after L6/,
     );
+  });
+  it('CONTROL (M-1) a transaction WITHOUT L0 is judged too: L6 while holding L4 / L5 fails, L2 after L6 fails', () => {
+    const found = structuralViolations([dflt(L1, L2, L4, L6)]);
+    expect(found).toEqual([
+      'tx #0 (DEFAULT): L6 at statement #4 taken while holding L4 (statement #3) outside L0: an AB-BA with the L6 -> L4 commits',
+    ]);
+    expect(structuralViolations([dflt(L1, L2, L6, st(L2.sql, ['other']))])).toHaveLength(1);
+    expect(structuralViolations([dflt(L1, L2, L4, L5)])).toEqual([]);
+    // under L0 the same L4 -> L6 order is the ratified one
+    expect(structuralViolations([tx(L1, L2, L4, L6)])).toEqual([]);
+  });
+  it('CONTROL (M-6) statements on more than one connection are named; a non-COMMERCE transaction needs no L0 prelude', () => {
+    expect(structuralViolations([{ ...tx(L1), connections: 2 }])).toEqual([
+      'tx #0 (COMMERCE): statements went out on 2 connections: a query inside the unit of work bypassed the transaction handle',
+    ]);
+    expect(structuralViolations([dflt(L1)])).toEqual([]);
   });
 
   const stmt = (sql: string): TracedTx['statements'][number] => st(sql);
@@ -132,19 +164,21 @@ describe('[ADR-S-T8-14] the committed baselines', () => {
     for (const s of ALL) expect(baselineViolations(load(s), load(s))).toEqual([]);
   });
 
-  it('are themselves lock-order clean', () => {
+  it('are themselves lock-order clean, money-touching DEFAULT transactions included (the campaign leaf is not checked here: a baseline carries no parameter values)', () => {
     for (const s of ALL) {
-      const traced: TracedTx[] = load(s).txs.map((t) => ({
-        cls: 'COMMERCE',
+      const b = load(s);
+      const traced: TracedTx[] = [...b.txs, ...b.otherMoneyTxs].map((t) => ({
+        cls: t.cls as TracedTx['cls'],
         label: undefined,
         vendorCalls: [],
+        connections: 1,
         statements: t.statements.map((text, i) => ({
-          sql: i === 0 ? L0_ACQUIRE_SQL : text.slice(text.indexOf('| ') + 2),
+          sql: i === 0 && t.cls === 'COMMERCE' ? L0_ACQUIRE_SQL : text.slice(text.indexOf('| ') + 2),
           prelude: i === 0,
           params: [],
         })),
       }));
-      expect(structuralViolations(traced)).toEqual([]);
+      expect(structuralViolations(traced, s), s).toEqual([]);
     }
   });
 

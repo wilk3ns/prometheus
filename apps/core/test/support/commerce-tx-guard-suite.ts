@@ -9,6 +9,7 @@ import {
   budgetViolations,
   commerceTxs,
   growthViolations,
+  otherMoneyTxs,
   readBaseline,
   statementCount,
   structuralViolations,
@@ -28,7 +29,13 @@ export interface GuardScenario {
   readonly name: string;
   readonly budget: ScenarioBudget;
   readonly sized: boolean;
-  readonly run: (items: number) => Promise<readonly TracedTx[]>;
+  readonly run: (items: number) => Promise<TraceOutcome>;
+}
+
+/** What a scenario run hands the suite: every transaction it opened, and the count of non-text queries the probe could not trace. */
+export interface TraceOutcome {
+  readonly txs: readonly TracedTx[];
+  readonly dropped: number;
 }
 
 export const SMALL = 2;
@@ -39,15 +46,27 @@ export function defineGuardScenarios(scenarios: readonly GuardScenario[]): void 
   for (const scenario of scenarios) {
     const sizes = scenario.sized ? `${String(SMALL)} vs ${String(LARGE)} items` : 'fixed size';
     it(`scenario ${scenario.name}: lock order, no vendor call under L0, budget, no N+1 (${sizes}), baseline`, async () => {
-      const small = await scenario.run(SMALL);
-      const large = scenario.sized ? await scenario.run(LARGE) : small;
+      const smallRun = await scenario.run(SMALL);
+      const largeRun = scenario.sized ? await scenario.run(LARGE) : smallRun;
+      expect(
+        smallRun.dropped + largeRun.dropped,
+        'queries without text were not traced: the trace is incomplete',
+      ).toBe(0);
+      const small = smallRun.txs;
+      const large = largeRun.txs;
       const smallCommerce = commerceTxs(small);
       const largeCommerce = commerceTxs(large);
       expect(
         smallCommerce.length,
         'the scenario opened no commerce transaction: the probe is blind',
       ).toBeGreaterThan(0);
-      expect(structuralViolations([...smallCommerce, ...largeCommerce])).toEqual([]);
+      // the COMMERCE transactions AND the other money-touching ones: only the latter hold no L0, so only they can really deadlock
+      expect(
+        structuralViolations(
+          [...smallCommerce, ...largeCommerce, ...otherMoneyTxs(small), ...otherMoneyTxs(large)],
+          scenario.name,
+        ),
+      ).toEqual([]);
       expect(budgetViolations(largeCommerce, scenario.budget)).toEqual([]);
       if (scenario.sized)
         expect(

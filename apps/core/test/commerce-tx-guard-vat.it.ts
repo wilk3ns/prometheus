@@ -87,7 +87,7 @@ describe('[ADR-S-T8-14][ADR-S-T5 Scenario A][R-14] commerceTx structural guard (
       run: async () => {
         const { s, orderId } = await paid('sa-credit');
         const app = await appOf(s.applicantId, cat.t3.program_id);
-        const { value, txs } = await traceScenario(async () => {
+        const { value, txs, dropped } = await traceScenario(async () => {
           await c.enterIneligible(app.id);
           const item = await h.runtime.db
             .selectFrom('commerce.order_item')
@@ -97,7 +97,7 @@ describe('[ADR-S-T8-14][ADR-S-T5 Scenario A][R-14] commerceTx structural guard (
           return choose(s, orderId, item.id, 'SWAP_CREDIT');
         });
         expect(value.status, JSON.stringify(value.body)).toBe(200);
-        return txs;
+        return { txs, dropped };
       },
     },
     {
@@ -107,7 +107,7 @@ describe('[ADR-S-T8-14][ADR-S-T5 Scenario A][R-14] commerceTx structural guard (
       run: async () => {
         const { s, orderId } = await paid('sa-card');
         const app = await appOf(s.applicantId, cat.t3.program_id);
-        const { value, txs } = await traceScenario(async () => {
+        const { value, txs, dropped } = await traceScenario(async () => {
           await c.enterIneligible(app.id);
           const r = await choose(s, orderId, app.order_item_id, 'CARD_REFUND');
           await c.settle();
@@ -116,7 +116,7 @@ describe('[ADR-S-T8-14][ADR-S-T5 Scenario A][R-14] commerceTx structural guard (
         });
         expect(value.status, JSON.stringify(value.body)).toBe(200);
         expect((await c.orderRow(orderId)).status).toBe('PARTIALLY_REFUNDED');
-        return txs;
+        return { txs, dropped };
       },
     },
     {
@@ -127,9 +127,9 @@ describe('[ADR-S-T8-14][ADR-S-T5 Scenario A][R-14] commerceTx structural guard (
         const { s } = await paid('swap-equal');
         const app = await appOf(s.applicantId, cat.t3.program_id);
         await c.eligible(s.applicantId, [cat.t3b]);
-        const { value, txs } = await traceScenario(() => swapCall(s, app.id, cat.t3b));
+        const { value, txs, dropped } = await traceScenario(() => swapCall(s, app.id, cat.t3b));
         expect(value.status, JSON.stringify(value.body)).toBe(200);
-        return txs;
+        return { txs, dropped };
       },
     },
     {
@@ -140,7 +140,7 @@ describe('[ADR-S-T8-14][ADR-S-T5 Scenario A][R-14] commerceTx structural guard (
         const { s } = await paid('swap-delta');
         const app = await appOf(s.applicantId, cat.t2.program_id);
         await c.eligible(s.applicantId, [cat.t3b]);
-        const { txs } = await traceScenario(async () => {
+        const { txs, dropped } = await traceScenario(async () => {
           const r = await swapCall(s, app.id, cat.t3b);
           expect(r.body['result'], JSON.stringify(r.body)).toBe('PAYMENT_REQUIRED');
           const q = await call(h, 'POST', '/api/v1/cart/quote', {
@@ -154,7 +154,7 @@ describe('[ADR-S-T8-14][ADR-S-T5 Scenario A][R-14] commerceTx structural guard (
           const row = await c.orderRow(String(o.body['order_id']));
           expect(await c.payStatus(row.provider_payment_intent_id ?? '')).toBe('PAID');
         });
-        return txs;
+        return { txs, dropped };
       },
     },
     {
@@ -163,9 +163,9 @@ describe('[ADR-S-T8-14][ADR-S-T5 Scenario A][R-14] commerceTx structural guard (
       budget: within(25, 1),
       run: async () => {
         const { orderId, intentId } = await withSwapCredit('disp-open');
-        const { txs } = await traceScenario(() => dispute(intentId, { amountCents: 3000n }));
+        const { txs, dropped } = await traceScenario(() => dispute(intentId, { amountCents: 3000n }));
         expect((await c.orderRow(orderId)).status).toBe('DISPUTED');
-        return txs;
+        return { txs, dropped };
       },
     },
     {
@@ -177,7 +177,7 @@ describe('[ADR-S-T8-14][ADR-S-T5 Scenario A][R-14] commerceTx structural guard (
         const signed = c.fake().signedDispute(intentId, { amountCents: 3000n });
         expect((await c.webhook(signed)).status).toBe(200);
         await c.settle();
-        const { txs } = await traceScenario(() =>
+        const { txs, dropped } = await traceScenario(() =>
           dispute(intentId, {
             type: 'charge.dispute.closed',
             status: 'won',
@@ -186,7 +186,7 @@ describe('[ADR-S-T8-14][ADR-S-T5 Scenario A][R-14] commerceTx structural guard (
           }),
         );
         expect((await c.orderRow(orderId)).status).toBe('PAID');
-        return txs;
+        return { txs, dropped };
       },
     },
     {
@@ -198,7 +198,7 @@ describe('[ADR-S-T8-14][ADR-S-T5 Scenario A][R-14] commerceTx structural guard (
         const signed = c.fake().signedDispute(intentId, { amountCents: 3000n });
         expect((await c.webhook(signed)).status).toBe(200);
         await c.settle();
-        const { txs } = await traceScenario(() =>
+        const { txs, dropped } = await traceScenario(() =>
           dispute(intentId, {
             type: 'charge.dispute.closed',
             status: 'lost',
@@ -207,7 +207,7 @@ describe('[ADR-S-T8-14][ADR-S-T5 Scenario A][R-14] commerceTx structural guard (
           }),
         );
         expect((await c.orderRow(orderId)).status).toBe('DISPUTED');
-        return txs;
+        return { txs, dropped };
       },
     },
   ];

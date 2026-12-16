@@ -9,15 +9,18 @@ import type { TracedStatement, TracedTx } from '../../../../packages/db/test/tx-
  * scenario; it never reads background traffic or connection setup, because those never reach the trace.
  *
  * Four checks, all pure over a trace:
- *  1. lock order: L0 (the prelude), then L1 -> L2 -> L3 -> L4 -> L5 -> L6 never going back down, and no L1 / L2 after the campaign leaf lock (ADR-S-T7-23b section 2.2);
+ *  1. lock order, of the COMMERCE transactions AND of the other transactions that touched money tables (the ones that hold no L0, and so the only ones that can really deadlock). The order is
+ *     L0 -> L1 -> L2 -> L3 -> {L4 -> L5 | L6} (architect ruling 2026-12-16): under L0 a driver commit may take L4 / L5 after its own L6 fence, in the scenarios of
+ *     {@link LOCK_ORDER_EXEMPTIONS} only; outside L0 L6 is never taken while L4 / L5 are held. No L1 / L2 after the campaign leaf lock (ADR-S-T7-23b section 2.2);
+ *     one connection per transaction attempt (a query on a second connection bypassed the transaction handle);
  *  2. no vendor call while L0 is held (the `assertNoL0` markers, kept even when the caller swallows the error);
  *  3. a declared statement budget per scenario, and no growth of the statement count with the item count (no N+1) between two runs of the same scenario;
  *  4. the ordered statements of every transaction, and the multiset of transactions, equal a hand-reviewed baseline (`test/sql-trace/<scenario>.json`).
  */
 
 // ---- the declared lock table: THE one place that knows what a lock statement looks like --------------------------------------------
-// Matched against the statement lower-cased with identifier quotes removed. Migration 0034 moves L1 / L2 behind SQL functions: change
-// the two `matches` lines below (and regenerate the baselines), nothing else.
+// Matched against the statement lower-cased with identifier quotes removed. Core statements stay byte-identical (A1 H-8: `directRowLocks`);
+// the ops-plane adapters of P2 lock through `commerce.api_lock_*` definers, which get rules ADDED next to these (never replacing them).
 export interface LockRule {
   readonly level: string;
   readonly rank: number;
@@ -47,12 +50,15 @@ export const CAMPAIGN_LEAF: Pick<LockRule, 'level' | 'matches'> = {
 };
 
 /**
- * Levels the driver commits take AFTER the L6 fence of their own obligation (`ports.ts` documents `L4, L5, L6`, the paid commit and
- * `finalizeItem` read the fence first): measured in the SWAP_DELTA paid commit (L4, L5) and the Scenario A refund commit (L5). Harmless
- * under L0, which every commerce transaction holds first, and recorded as a finding; the chain L0 -> L1 -> L2 -> L6 and L3 -> L4 -> L5
- * among themselves stay enforced. Shrink this set, never grow it.
+ * The one measured exception to the canonical order (architect ruling 2026-12-16): a driver commit takes L4 / L5 AFTER the L6 fence of
+ * its own obligation. Safe only because every COMMERCE transaction holds L0 first; removing L0 would make it an AB-BA. Exactly L4 and L5
+ * (no baseline has L3 after L6), and only in the scenarios that measured it: the SWAP_DELTA paid commit (L4, L5) and the Scenario A refund
+ * commit (L5). Shrink these, never grow them; a unit test pins them.
  */
-const TAKEN_AFTER_L6: ReadonlySet<string> = new Set(['L3', 'L4', 'L5']);
+export const LOCK_ORDER_EXEMPTIONS = {
+  levelsAfterL6: ['L4', 'L5'],
+  scenarios: ['swap-delta', 'scenario-a-card-refund'],
+} as const;
 
 const canonical = (sql: string): string => sql.toLowerCase().replaceAll('"', '');
 
@@ -88,21 +94,28 @@ const describeTx = (tx: TracedTx, i: number): string =>
   `tx #${String(i)} (${tx.cls}${tx.label ? ` ${tx.label}` : ''})`;
 
 /** Lock-order and vendor-under-L0 violations of a trace; empty when it is clean. */
-export function structuralViolations(txs: readonly TracedTx[]): string[] {
+export function structuralViolations(txs: readonly TracedTx[], scenario?: string): string[] {
   const out: string[] = [];
+  const exemptScenario =
+    scenario !== undefined && (LOCK_ORDER_EXEMPTIONS.scenarios as readonly string[]).includes(scenario);
   txs.forEach((tx, i) => {
     const where = describeTx(tx, i);
-    if (tx.cls === 'COMMERCE') {
+    const underL0 = tx.cls === 'COMMERCE';
+    if (tx.connections > 1)
+      out.push(
+        `${where}: statements went out on ${String(tx.connections)} connections: a query inside the unit of work bypassed the transaction handle`,
+      );
+    if (underL0) {
       const prelude = tx.statements[0];
       if (prelude === undefined || !prelude.prelude || !prelude.sql.includes(L0_ACQUIRE_SQL))
         out.push(`${where}: L0 is not taken by the prelude (statement #0)`);
+      if (tx.vendorCalls.length > 0)
+        out.push(`${where}: vendor call while L0 is held: ${tx.vendorCalls.join(', ')}`);
     }
-    if (tx.cls === 'COMMERCE' && tx.vendorCalls.length > 0)
-      out.push(`${where}: vendor call while L0 is held: ${tx.vendorCalls.join(', ')}`);
-    if (tx.cls !== 'COMMERCE') return;
     let highest: Acquisition | undefined;
     let highestBelowL6: Acquisition | undefined;
     let leaf: Acquisition | undefined;
+    let l4l5: Acquisition | undefined;
     for (const a of acquisitions(tx)) {
       if (leaf !== undefined && (a.level === 'L1' || a.level === 'L2'))
         out.push(
@@ -112,14 +125,21 @@ export function structuralViolations(txs: readonly TracedTx[]): string[] {
         leaf = a;
         continue;
       }
-      const before = TAKEN_AFTER_L6.has(a.level) ? highestBelowL6 : highest;
+      if (!underL0 && a.level === 'L6' && l4l5 !== undefined)
+        out.push(
+          `${where}: L6 at statement #${String(a.index)} taken while holding ${l4l5.level} (statement #${String(l4l5.index)}) outside L0: an AB-BA with the L6 -> ${l4l5.level} commits`,
+        );
+      const exempt =
+        exemptScenario && (LOCK_ORDER_EXEMPTIONS.levelsAfterL6 as readonly string[]).includes(a.level);
+      const before = exempt ? highestBelowL6 : highest;
       if (before !== undefined && a.rank < before.rank)
         out.push(
-          `${where}: lock order violated: ${a.level} at statement #${String(a.index)} after ${before.level} at statement #${String(before.index)} (order is L0 -> L1 -> L2 -> L6, and L3 -> L4 -> L5 between L2 and L6 where they are taken before the L6 fence)`,
+          `${where}: lock order violated: ${a.level} at statement #${String(a.index)} after ${before.level} at statement #${String(before.index)} (order is L0 -> L1 -> L2 -> L3 -> L4 -> L5 | L6; L4 / L5 after the L6 fence only in ${LOCK_ORDER_EXEMPTIONS.scenarios.join(', ')})`,
         );
       if (highest === undefined || a.rank > highest.rank) highest = a;
       if (a.level !== 'L6' && (highestBelowL6 === undefined || a.rank > highestBelowL6.rank))
         highestBelowL6 = a;
+      if (a.level === 'L4' || a.level === 'L5') l4l5 ??= a;
     }
   });
   return out;

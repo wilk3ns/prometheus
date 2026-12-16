@@ -61,9 +61,9 @@ describe('[ADR-S-T8-14][ADR-S-T4 L0->L1->L2->L6][ADR-S-T7-23b] commerceTx struct
       run: async (n) => {
         const s = await buyer('order-create');
         const q = await c.quoteOk(s, items(n));
-        const { value, txs } = await traceScenario(() => c.order(s, q['quote_id']));
+        const { value, txs, dropped } = await traceScenario(() => c.order(s, q['quote_id']));
         expect(value.status, JSON.stringify(value.body)).toBe(201);
-        return txs;
+        return { txs, dropped };
       },
     },
     {
@@ -73,9 +73,9 @@ describe('[ADR-S-T8-14][ADR-S-T4 L0->L1->L2->L6][ADR-S-T7-23b] commerceTx struct
       run: async (n) => {
         const s = await buyer('paid-commit');
         const placed = await c.placeOrder(s, items(n));
-        const { txs } = await traceScenario(() => c.pay(placed.intentId));
+        const { txs, dropped } = await traceScenario(() => c.pay(placed.intentId));
         expect(await c.orderRow(placed.orderId)).toMatchObject({ status: 'PAID' });
-        return txs;
+        return { txs, dropped };
       },
     },
     {
@@ -85,7 +85,7 @@ describe('[ADR-S-T8-14][ADR-S-T4 L0->L1->L2->L6][ADR-S-T7-23b] commerceTx struct
       run: async (n) => {
         const s = await buyer('parent-link');
         const q = await c.quoteOk(s, items(n));
-        const { value, txs } = await traceScenario(() =>
+        const { value, txs, dropped } = await traceScenario(() =>
           call(h, 'POST', '/api/v1/orders/parent-link', {
             token: s.accessToken,
             idem: true,
@@ -93,7 +93,7 @@ describe('[ADR-S-T8-14][ADR-S-T4 L0->L1->L2->L6][ADR-S-T7-23b] commerceTx struct
           }),
         );
         expect(value.status, JSON.stringify(value.body)).toBe(201);
-        return txs;
+        return { txs, dropped };
       },
     },
     {
@@ -104,7 +104,7 @@ describe('[ADR-S-T8-14][ADR-S-T4 L0->L1->L2->L6][ADR-S-T7-23b] commerceTx struct
         const s = await buyer('parent-checkout');
         const link = await parentLink(s, n);
         expect(link.r.status, JSON.stringify(link.r.body)).toBe(201);
-        const { value, txs } = await traceScenario(() =>
+        const { value, txs, dropped } = await traceScenario(() =>
           call(h, 'POST', '/api/v1/pay/checkout', {
             body: {
               token: link.token,
@@ -117,7 +117,7 @@ describe('[ADR-S-T8-14][ADR-S-T4 L0->L1->L2->L6][ADR-S-T7-23b] commerceTx struct
           }),
         );
         expect(value.status, JSON.stringify(value.body)).toBe(200);
-        return txs;
+        return { txs, dropped };
       },
     },
     {
@@ -127,13 +127,13 @@ describe('[ADR-S-T8-14][ADR-S-T4 L0->L1->L2->L6][ADR-S-T7-23b] commerceTx struct
       run: async (n) => {
         const s = await buyer('unpaid-close');
         const { orderId } = await c.placeOrder(s, items(n));
-        const { txs } = await traceScenario(async () => {
+        const { txs, dropped } = await traceScenario(async () => {
           const closeId = await h.runtime.commerce.orders.requestClose(orderId, 'OPS');
           if (closeId !== undefined) await h.runtime.commerce.driver.kick(closeId);
           await c.settle();
         });
         expect((await c.orderRow(orderId)).status).toBe('CANCELLED');
-        return txs;
+        return { txs, dropped };
       },
     },
     {
@@ -150,7 +150,7 @@ describe('[ADR-S-T8-14][ADR-S-T4 L0->L1->L2->L6][ADR-S-T7-23b] commerceTx struct
         if (found === undefined) throw new Error('order vanished');
         // a closed order whose view claims no attached intent: minting for it can never attach (the orphan path of CANCEL_INTENT)
         const view = { ...found, providerPaymentIntentId: null };
-        const { txs } = await traceScenario(async () => {
+        const { txs, dropped } = await traceScenario(async () => {
           await expect(h.runtime.commerce.intents.mint(view)).rejects.toMatchObject({
             code: 'STATE_CONFLICT',
           });
@@ -163,7 +163,7 @@ describe('[ADR-S-T8-14][ADR-S-T4 L0->L1->L2->L6][ADR-S-T7-23b] commerceTx struct
           await c.makeDue(ob?.id);
           await c.settle();
         });
-        return txs;
+        return { txs, dropped };
       },
     },
     {
@@ -185,12 +185,12 @@ describe('[ADR-S-T8-14][ADR-S-T4 L0->L1->L2->L6][ADR-S-T7-23b] commerceTx struct
         await sql`SELECT commerce.credit_transition(${head?.id ?? ''}::uuid, ${randomUUID()}::uuid, 'EXPIRED', 'EXPIRY')`.execute(
           h.runtime.db,
         );
-        const { txs } = await traceScenario(async () => {
+        const { txs, dropped } = await traceScenario(async () => {
           await c.pay(intentId);
           await c.approveRefunds();
         });
         expect((await c.orderRow(orderId)).status).toBe('FAILED');
-        return txs;
+        return { txs, dropped };
       },
     },
     {
@@ -201,11 +201,11 @@ describe('[ADR-S-T8-14][ADR-S-T4 L0->L1->L2->L6][ADR-S-T7-23b] commerceTx struct
         const s = await buyer('erase-paid');
         const placed = await c.placeOrder(s, items(n));
         expect(await c.payStatus(placed.intentId)).toBe('PAID');
-        const { value, txs } = await traceScenario(() =>
+        const { value, txs, dropped } = await traceScenario(() =>
           call(h, 'DELETE', '/api/v1/account', { token: s.accessToken, body: { confirm: true } }),
         );
         expect(value.status, JSON.stringify(value.body)).toBe(204);
-        return txs;
+        return { txs, dropped };
       },
     },
     {
@@ -215,11 +215,11 @@ describe('[ADR-S-T8-14][ADR-S-T4 L0->L1->L2->L6][ADR-S-T7-23b] commerceTx struct
       run: async (n) => {
         const s = await buyer('erase-open');
         await c.placeOrder(s, items(n));
-        const { value, txs } = await traceScenario(() =>
+        const { value, txs, dropped } = await traceScenario(() =>
           call(h, 'DELETE', '/api/v1/account', { token: s.accessToken, body: { confirm: true } }),
         );
         expect(value.status, JSON.stringify(value.body)).toBe(204);
-        return txs;
+        return { txs, dropped };
       },
     },
   ];
@@ -285,6 +285,40 @@ describe('[ADR-S-T8-14][ADR-S-T4 L0->L1->L2->L6][ADR-S-T7-23b] commerceTx struct
     );
     expect(swapped).toHaveLength(1);
     expect(swapped[0]).toMatch(/N\+1: \+6 x select 1 from commerce\.order_item/);
+  });
+
+  it('CONTROL (d) a query on a second connection inside a COMMERCE unit of work is flagged', async () => {
+    const { txs } = await traceScenario(() =>
+      runTx(h.runtime.db, 'COMMERCE', async () => {
+        // `db` instead of the transaction handle: another connection, outside the transaction's locks and rollback
+        await sql`SELECT 1`.execute(h.runtime.db);
+      }),
+    );
+    expect(structuralViolations(txs)).toEqual([
+      'tx #0 (COMMERCE): statements went out on 2 connections: a query inside the unit of work bypassed the transaction handle',
+    ]);
+  });
+
+  it('CONTROL (e) a transaction left running by the scenario is awaited (and a bound turns a stuck one into a failure)', async () => {
+    const tail = () =>
+      runTx(h.runtime.db, 'COMMERCE', async (trx) => {
+        await sql`SELECT pg_sleep(0.4)`.execute(trx);
+      });
+    const waited = await traceScenario(() => {
+      void tail(); // fire and forget: the scenario returns while the transaction is still open
+      return Promise.resolve();
+    });
+    expect(waited.txs).toHaveLength(1);
+    expect(waited.txs[0]?.statements.map((st) => st.sql)).toContain('SELECT pg_sleep(0.4)');
+    await expect(
+      traceScenario(
+        () => {
+          void tail();
+          return Promise.resolve();
+        },
+        { openAttemptWaitMs: 50 },
+      ),
+    ).rejects.toThrow(/still open 50 ms after the scenario returned/);
   });
 
   it('CONTROL (c) a vendor port called while L0 is held fails, even when the caller swallows the error', async () => {
