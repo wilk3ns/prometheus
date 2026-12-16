@@ -1,7 +1,12 @@
 import type { SqlSession } from '@prometheus/db';
 import { describe, expect, it } from 'vitest';
 import { MigrateRefusal } from '../src/errors.js';
-import { assertMayEnterRehearsal, SMOKE_PROJECT, STUDENT_DATA_TABLES } from '../src/marker.js';
+import {
+  assertMayEnterRehearsal,
+  setRehearsalMarker,
+  SMOKE_PROJECT,
+  STUDENT_DATA_TABLES,
+} from '../src/marker.js';
 import {
   assertRoleSettings,
   assertSealed,
@@ -86,6 +91,43 @@ describe('[R1 M-7][N-4 widened] REHEARSAL_ON_LIVE_DATA also for vault, identity 
     expect(
       refusal(() => assertMayEnterRehearsal({ ...some, markerSet: false, project: SMOKE_PROJECT })),
     ).toBeUndefined();
+  });
+});
+
+describe('[R1 M-7][N-4 widened] setRehearsalMarker reads every watched table before it writes', () => {
+  /** A session that answers the marker (false), no paid order, and `populated` for the tables named in `full`; it records every statement. */
+  const session = (full: readonly string[]): { client: SqlSession; sql: string[] } => {
+    const sql: string[] = [];
+    const client: SqlSession = {
+      query: (text: string) => {
+        sql.push(text);
+        if (text.includes('deployment_marker WHERE'))
+          return Promise.resolve({ rows: [{ rehearsal_ever: false }] as never[] });
+        if (text.includes('paid_at')) return Promise.resolve({ rows: [{ paid: false }] as never[] });
+        const populated = full.some((table) => text.includes(`FROM ${table})`));
+        return Promise.resolve({ rows: [{ populated }] as never[] });
+      },
+      end: () => Promise.resolve(),
+    };
+    return { client, sql };
+  };
+
+  it.each(STUDENT_DATA_TABLES)('a row in %s refuses and nothing is updated', async (table) => {
+    const { client, sql } = session([table]);
+    await expect(setRehearsalMarker(client, undefined)).rejects.toMatchObject({
+      code: 'REHEARSAL_ON_LIVE_DATA',
+      message: expect.stringContaining(table),
+    });
+    expect(sql.some((text) => text.startsWith('UPDATE'))).toBe(false);
+  });
+
+  it('CONTROL: with every table empty the marker is set, after one read of each watched table', async () => {
+    const { client, sql } = session([]);
+    await setRehearsalMarker(client, undefined);
+    expect(sql.filter((text) => text.includes('EXISTS (SELECT 1 FROM')).length).toBe(
+      STUDENT_DATA_TABLES.length + 1,
+    );
+    expect(sql.some((text) => text.startsWith('UPDATE ops.deployment_marker'))).toBe(true);
   });
 });
 
