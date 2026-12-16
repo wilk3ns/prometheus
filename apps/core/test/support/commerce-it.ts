@@ -27,6 +27,8 @@ export interface Catalog {
   readonly t3b: CartItem;
   readonly archived: CartItem;
   readonly closingSoon: CartItem;
+  /** Four more sellable T3 items, so a cart can hold the contract maximum of 8 (the N+1 guard scales a cart from 2 to 8 items). */
+  readonly more: readonly CartItem[];
 }
 
 const SEASON = '2027-FALL';
@@ -114,6 +116,12 @@ export async function seedCatalog(tag: string): Promise<Catalog> {
       t3b: await spec('d', 'T3', 'ACTIVE', far),
       archived: await spec('e', 'T2', 'ARCHIVED', far),
       closingSoon: await spec('f', 'T2', 'ACTIVE', new Date(Date.now() + 24 * 3_600_000).toISOString()),
+      more: [
+        await spec('g', 'T3', 'ACTIVE', far),
+        await spec('h', 'T3', 'ACTIVE', far),
+        await spec('i', 'T3', 'ACTIVE', far),
+        await spec('j', 'T3', 'ACTIVE', far),
+      ],
     };
   } finally {
     await writer.destroy();

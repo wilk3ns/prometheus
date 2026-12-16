@@ -48,6 +48,8 @@ export {
   preludeSql,
   PRELUDE_VALUES,
   isL0Held,
+  currentTxScope,
+  type TxScopeInfo,
   assertNoL0,
   VendorCallUnderL0Error,
   TxRetriesExhaustedError,

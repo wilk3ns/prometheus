@@ -11,6 +11,8 @@
     "typecheck": "turbo run typecheck",
     "lint": "turbo run lint && pnpm run lint:deps && pnpm run lint:fitness && pnpm run lint:css && pnpm run lint:web-fitness && pnpm run tokens:check && pnpm run psl:verify && pnpm run format:check",
     "lint:deps": "depcruise --config .dependency-cruiser.cjs packages apps",
+    "trace:check": "node scripts/sql-trace.mjs check",
+    "trace:update": "node scripts/sql-trace.mjs update",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "test": "vitest run --project unit --project web",
