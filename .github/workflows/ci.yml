@@ -205,6 +205,12 @@ jobs:
         run: pnpm exec playwright install --with-deps chromium
       - name: Browser guard suite
         run: pnpm test:e2e-web
+      # The local edge (pinned Caddy from the compose file, edge service only) in front of throwaway stub upstreams, in Chromium: per-origin headers and CSP, allow-lists, runtime config, pay. token
+      # redaction. No secrets: the local secret files below are generated dummies, as in trace-guard.
+      - name: Local secrets (generated, for compose interpolation only)
+        run: pnpm secrets:init-local
+      - name: Local edge suite (e2e:edge)
+        run: pnpm e2e:edge
       - name: Traces on failure
         if: failure()
         uses: actions/upload-artifact@v4
