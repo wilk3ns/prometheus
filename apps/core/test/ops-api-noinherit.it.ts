@@ -4,10 +4,18 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { sql } from 'kysely';
-import { connectAs, L0_ACQUIRE_SQL, pgErrorCode, type Database } from '@prometheus/db';
+import {
+  connectAs,
+  connectAsOpsApi,
+  L0_ACQUIRE_SQL,
+  OPS_API_OVERPRIVILEGED,
+  pgErrorCode,
+  type Database,
+} from '@prometheus/db';
 import { adminSql, itConnection } from '@prometheus/db/testing';
 import { KyselyDeploymentMarker } from '@prometheus/db';
 import { ADMIN_ROUTES } from '../src/modules/admin/domain/permissions.js';
+import { opsApiLoginOptions } from './support/ops-api-it.js';
 import { openRouteHarness, type RouteHarness } from './support/admin-route-it.js';
 import { fileClock, retireStateSince } from './support/it-isolation.js';
 import { restoreRolePermissions } from './support/step-up-it.js';
@@ -161,6 +169,36 @@ describe('[ENG-T8 P2] ops_api_server holds ops_api and nothing of app_core', () 
     retireStateSince(clock);
     await h?.close();
     await core?.destroy();
+  });
+
+  describe('the connection refuses a login with more rights than the ruling gives it (reviewer P2 M-4)', () => {
+    it('LIVE: a table-wide UPDATE on commerce.order, or a SELECT on identity.oidc_nonce, granted to ops_api makes connectAsOpsApi reject with OPS_API_OVERPRIVILEGED; the control connects once both are revoked', async () => {
+      const open = () => connectAsOpsApi(opsApiLoginOptions('it-ops-api-overprivileged', 1));
+      const attempt = async (): Promise<string> => {
+        try {
+          await (await open()).destroy();
+          return 'connected';
+        } catch (e) {
+          return e instanceof Error ? e.message : String(e);
+        }
+      };
+      expect(await attempt()).toBe('connected');
+      try {
+        q('GRANT UPDATE ON commerce."order" TO ops_api');
+        const writable = await attempt();
+        expect(writable).toContain(OPS_API_OVERPRIVILEGED);
+        expect(writable).toContain('commerce.order');
+        q('REVOKE UPDATE ON commerce."order" FROM ops_api');
+        q('GRANT SELECT ON identity.oidc_nonce TO ops_api');
+        const readable = await attempt();
+        expect(readable).toContain(OPS_API_OVERPRIVILEGED);
+        expect(readable).toContain('identity.oidc_nonce');
+      } finally {
+        q('REVOKE UPDATE ON commerce."order" FROM ops_api');
+        q('REVOKE SELECT ON identity.oidc_nonce FROM ops_api');
+      }
+      expect(await attempt()).toBe('connected');
+    });
   });
 
   describe('the catalog', () => {
@@ -385,11 +423,16 @@ describe('[ENG-T8 P2] ops_api_server holds ops_api and nothing of app_core', () 
         signatures.api_lock_order,
         sql`SELECT commerce.api_unlock_dispute_swap(${founder}::uuid, ${randomUUID()}::uuid)`,
         signatures.api_release_credits_after_settle,
+        signatures.api_release_held_credit, // reviewer P2 M-8: the L0 check runs BEFORE the step-up check, so it answers L0_NOT_HELD even with no consumed step-up
       ]) {
         const without = await call(statement, false);
         expect(without.message).toContain('L0_NOT_HELD');
         expect(without.code).toBe('55000');
       }
+      // the L0 assertion itself is an internal helper of the definers (not executable by ops_api: 42501); run it directly as the operator
+      expect((await call(sql`SELECT commerce.assert_l0_held()`, true)).code).toBe('42501');
+      expect(() => q('SELECT commerce.assert_l0_held()')).toThrow(/L0_NOT_HELD/);
+      expect(q(`${L0_ACQUIRE_SQL}; SELECT commerce.assert_l0_held()::text`)).toBeDefined();
       expect((await call(signatures.api_lock_applicant, true)).code).toBeUndefined();
       expect((await call(signatures.api_lock_order, true)).code).toBeUndefined();
     });

@@ -47,20 +47,38 @@ export const LOCK_RULES: readonly LockRule[] = [
 ];
 
 /**
- * Locks the order check deliberately does NOT model, each with the reason. A statement of these kinds is never an acquisition (it neither raises nor satisfies a rank); the baselines still pin
+ * Locks the order check deliberately does NOT model, each with the reason. A statement of these kinds is never an acquisition (the implicit write lock is NOT among them: see IMPLICIT_WRITE_LEVELS) (it neither raises nor satisfies a rank); the baselines still pin
  * every one of them statement by statement, so a new or moved one is a reviewed baseline diff, not silent. One synthetic unit test per entry (`commerce-tx-guard.test.ts`).
  */
+/**
+ * The implicit row lock of a write (reviewer P2 M-9): an UPDATE / DELETE of a ranked table locks the rows it writes. Under L0 (COMMERCE) every writer already holds the explicit lock, and the
+ * baselines pin the order. Outside L0 (DEFAULT-class transactions, the only ones that can deadlock) a bare write is an acquisition of its table's level UNLESS the same level was already
+ * acquired earlier in the transaction (the row was locked first), so a DEFAULT transaction that writes an obligation and then locks an application is the AB-BA it is.
+ */
+export const IMPLICIT_WRITE_LEVELS: readonly {
+  readonly level: string;
+  readonly rank: number;
+  readonly table: string;
+}[] = [
+  { level: 'L1', rank: 1, table: 'identity.applicant' },
+  { level: 'L2', rank: 2, table: 'commerce.order' },
+  { level: 'L3', rank: 3, table: 'commerce.parent_pay_link' },
+  { level: 'L4', rank: 4, table: 'apps.application' },
+  { level: 'L5', rank: 5, table: 'commerce.order_item' },
+  { level: 'L6', rank: 6, table: 'commerce.settlement_obligation' },
+];
+
+export function implicitWriteLevel(sql: string): (typeof IMPLICIT_WRITE_LEVELS)[number] | undefined {
+  return IMPLICIT_WRITE_LEVELS.find((l) =>
+    new RegExp(`^\\s*(update|delete from)\\s+${l.table.replace('.', '\\.')}(?![\\w])`).test(sql),
+  );
+}
+
 export const OUT_OF_SCOPE_LOCKS: readonly {
   readonly id: string;
   readonly reason: string;
   readonly matches: (sql: string) => boolean;
 }[] = [
-  {
-    id: 'IMPLICIT_ROW_LOCK',
-    reason:
-      'an UPDATE / DELETE locks the rows it writes, but in every money path the row is explicitly locked first (L1, L2, ... above) and the write order is the baseline; ranking writes would only restate the baselines',
-    matches: (sql) => /^\s*(update|delete from)\b/.test(sql),
-  },
   {
     id: 'L8_CREDIT_HEAD',
     reason:
@@ -117,8 +135,9 @@ interface Acquisition {
 }
 
 /** The lock acquisitions of one transaction, in order. A repeat of the identical statement with identical parameters is not a new lock. */
-function acquisitions(tx: TracedTx): Acquisition[] {
+function acquisitions(tx: TracedTx, withImplicit: boolean): Acquisition[] {
   const seen = new Set<string>();
+  const levels = new Set<string>();
   const out: Acquisition[] = [];
   tx.statements.forEach((st, index) => {
     if (st.prelude) return;
@@ -128,7 +147,15 @@ function acquisitions(tx: TracedTx): Acquisition[] {
     const rule = LOCK_RULES.find((r) => r.matches(sql, st.params));
     if (rule !== undefined) {
       seen.add(key);
+      levels.add(rule.level);
       out.push({ level: rule.level, rank: rule.rank, key, index });
+    } else if (withImplicit && implicitWriteLevel(sql) !== undefined) {
+      const w = implicitWriteLevel(sql);
+      if (w !== undefined && !levels.has(w.level)) {
+        seen.add(key);
+        levels.add(w.level);
+        out.push({ level: w.level, rank: w.rank, key, index });
+      }
     } else if (CAMPAIGN_LEAF.matches(sql, st.params)) {
       seen.add(key);
       out.push({ level: CAMPAIGN_LEAF.level, rank: Number.POSITIVE_INFINITY, key, index });
@@ -163,7 +190,7 @@ export function structuralViolations(txs: readonly TracedTx[], scenario?: string
     let highestBelowL6: Acquisition | undefined;
     let leaf: Acquisition | undefined;
     let l4l5: Acquisition | undefined;
-    for (const a of acquisitions(tx)) {
+    for (const a of acquisitions(tx, !underL0)) {
       if (leaf !== undefined && (a.level === 'L1' || a.level === 'L2'))
         out.push(
           `${where}: ${a.level} lock at statement #${String(a.index)} after the campaign leaf lock (statement #${String(leaf.index)})`,
@@ -177,7 +204,9 @@ export function structuralViolations(txs: readonly TracedTx[], scenario?: string
           `${where}: L6 at statement #${String(a.index)} taken while holding ${l4l5.level} (statement #${String(l4l5.index)}) outside L0: an AB-BA with the L6 -> ${l4l5.level} commits`,
         );
       const exempt =
-        exemptScenario && (LOCK_ORDER_EXEMPTIONS.levelsAfterL6 as readonly string[]).includes(a.level);
+        underL0 &&
+        exemptScenario &&
+        (LOCK_ORDER_EXEMPTIONS.levelsAfterL6 as readonly string[]).includes(a.level);
       const before = exempt ? highestBelowL6 : highest;
       if (before !== undefined && a.rank < before.rank)
         out.push(

@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 
 /**
  * [T6-G2][TC-18 5 / 18a R-C] the 0016 rollback preflight lives in `scripts/db-rollback-preflights.mjs` (never in a migration):
@@ -59,6 +59,19 @@ function psql(sql: string): string {
   ).trim();
 }
 
+/**
+ * The 0034 down (and `verify`, which goes through it) re-grants `app_core` to the ops-api login CLUSTER-wide, and the scratch database is dropped afterwards: nothing would take it back
+ * (reviewer P2 M-6). Whatever this file did, the cluster ends in the 0034 state: the login holds `ops_api` only, and `ops_api` does not inherit.
+ */
+afterAll(() => {
+  psql(
+    `DO $r$ BEGIN
+       IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ops_api_server') THEN REVOKE app_core FROM ops_api_server; END IF;
+       ALTER ROLE ops_api NOINHERIT;
+     END $r$`,
+  );
+});
+
 function seedDuplicatePair(): void {
   const spec = randomUUID();
   const rule = randomUUID();
@@ -75,7 +88,15 @@ function seedDuplicatePair(): void {
 describe('[T6-G2][F-23] 0016 rollback preflight', () => {
   it('(a) refuses to roll back 0016 over a referenced older compiler version, and 0016 stays applied; (b) the raw dbmate rollback fails 23505', () => {
     expect(db('reset').status).toBe(0);
+    expect(db('rollback').status).toBe(0); // 0036 (the wiki spend gate: a function, no state to protect)
+    expect(db('rollback').status).toBe(0); // 0035 (an empty database: its preflight counts no erasure ledger row and no Art. 9 withdrawal)
     expect(db('rollback').status).toBe(0); // 0034 (an empty database, a scratch one: its preflight lets the marker go)
+    // M-6: the down restores the T7 role state it removed (the login is a member of app_core again, ops_api inherits again)
+    expect(
+      psql(
+        `SELECT pg_has_role('ops_api_server', 'app_core', 'MEMBER')::text || '/' || (SELECT rolinherit::text FROM pg_roles WHERE rolname = 'ops_api')`,
+      ),
+    ).toBe('true/true');
     expect(db('rollback').status).toBe(0); // 0033 (an empty database: its preflight counts no order under another campaign)
     expect(db('rollback').status).toBe(0); // 0032 (an empty database: its preflight counts no back-office campaign and no order under another campaign)
     expect(db('rollback').status).toBe(0); // 0031 (the unknown-create retry queue: transient, no state to protect)
@@ -131,6 +152,8 @@ describe('[T6-G2][F-23] 0016 rollback preflight', () => {
   it('[T6-G2][TC-20 1.P] (e) the 0017 rollback is refused over an append-only audit row (counts only) and stays applied; the raw dbmate down destroys it (control); an empty database passes', () => {
     expect(db('reset').status).toBe(0);
     expect(db('rollback-check').status).toBe(0);
+    expect(db('rollback').status).toBe(0); // 0036 (the wiki spend gate: a function, no state to protect)
+    expect(db('rollback').status).toBe(0); // 0035 (an empty database: its preflight counts no erasure ledger row and no Art. 9 withdrawal)
     expect(db('rollback').status).toBe(0); // 0034 (an empty database, a scratch one: its preflight lets the marker go)
     expect(db('rollback').status).toBe(0); // 0033 (an empty database: its preflight counts no order under another campaign)
     expect(db('rollback').status).toBe(0); // 0032 (an empty database: its preflight counts no back-office campaign and no order under another campaign)
@@ -165,6 +188,8 @@ describe('[T6-G2][F-23] 0016 rollback preflight', () => {
 
   it('[T6-M-A3][TC-20 1.P] (f) the 0018 rollback is refused over an approval request (counts only) and stays applied; the raw dbmate down destroys the approval record (control)', () => {
     expect(db('reset').status).toBe(0);
+    expect(db('rollback').status).toBe(0); // 0036 (the wiki spend gate: a function, no state to protect)
+    expect(db('rollback').status).toBe(0); // 0035 (an empty database: its preflight counts no erasure ledger row and no Art. 9 withdrawal)
     expect(db('rollback').status).toBe(0); // 0034 (an empty database, a scratch one: its preflight lets the marker go)
     expect(db('rollback').status).toBe(0); // 0033 (an empty database: its preflight counts no order under another campaign)
     expect(db('rollback').status).toBe(0); // 0032 (an empty database: its preflight counts no back-office campaign and no order under another campaign)

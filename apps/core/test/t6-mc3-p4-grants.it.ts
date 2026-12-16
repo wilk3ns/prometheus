@@ -7,6 +7,8 @@ import { adminSql } from '@prometheus/db/testing';
  * reach is out: the `ops_admin` side, a write of a grant's lifetime or evidence, the definer for anyone but the ops-api. Each route has its own IT; this one pins the surface so a
  * revoke or a widening shows up as a failing line here and not as a 500 in an unrelated route.
  */
+/** Read by COLUMN since 0034 (the secret columns are not granted); every other relation of the 360 read is table-wide. */
+const BY_COLUMN = new Set(['identity.applicant', 'vault.document']);
 const can = (sql: string): boolean => adminSql(sql) === 't';
 const table = (priv: string, relation: string): boolean =>
   can(`SELECT has_table_privilege('ops_api_server', '${relation}', '${priv}')`);
@@ -43,9 +45,11 @@ describe('[T6-M-C3][P4] ops_api_server holds exactly the grants the M3 routes ne
       'msg.conversation_thread',
       'msg.conversation_message',
     ])
+      // strict: a table-wide SELECT, except the two relations that are read by column since 0034 (reviewer P2 M-2)
       expect(
-        table('SELECT', relation) ||
-          can(`SELECT has_any_column_privilege('ops_api_server', '${relation}', 'SELECT')`),
+        BY_COLUMN.has(relation)
+          ? can(`SELECT has_any_column_privilege('ops_api_server', '${relation}', 'SELECT')`)
+          : table('SELECT', relation),
         relation,
       ).toBe(true);
     // T8 0034: was a table-wide SELECT inherited from app_core; now identity.applicant and vault.document are read by column and the secret columns are out

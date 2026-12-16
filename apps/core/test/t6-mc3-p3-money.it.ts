@@ -559,6 +559,47 @@ describe('[T6-M-C3][M2/M6] POST /orders/:id/refund, /promos, /orders/:id/pii-red
       expect(q(`SELECT has_table_privilege('ops_api_server', 'commerce.promo_code', 'INSERT')`)).toBe('f');
     });
 
+    it('[reviewer P2 M-3] LIVE PROOF of the promo guards: with INSERT / UPDATE / DELETE granted to ops_api for this test, the triggers alone still refuse the login (PROMO_MINT_NEEDS_STEP_UP, PROMO_CODE_IMMUTABLE_FOR_OPS_API), and with each trigger disabled the statement goes through', async () => {
+      const code = `IT3G-${randomUUID().slice(0, 8).toUpperCase()}`;
+      const run = (statement: ReturnType<typeof sql>) =>
+        statement.execute(h.it$.db).then(
+          () => undefined,
+          (e: unknown) => e,
+        );
+      q('GRANT INSERT, UPDATE, DELETE ON commerce.promo_code TO ops_api');
+      try {
+        const insert = sql`INSERT INTO commerce.promo_code (code, kind, beneficiary_ref) VALUES (${code}, 'AMBASSADOR', 'x-partner')`;
+        const refusedInsert = await run(insert);
+        expect(pgErrorCode(refusedInsert)).toBe('42501');
+        expect((refusedInsert as Error).message).toContain('PROMO_MINT_NEEDS_STEP_UP');
+        q('ALTER TABLE commerce.promo_code DISABLE TRIGGER trg_promo_code_insert_guard');
+        try {
+          expect(await run(insert)).toBeUndefined(); // the control: without the trigger the grant alone lets the login mint
+          expect(row(code)).not.toBe('none');
+        } finally {
+          q('ALTER TABLE commerce.promo_code ENABLE TRIGGER trg_promo_code_insert_guard');
+        }
+        const refusedUpdate = await run(
+          sql`UPDATE commerce.promo_code SET active = false WHERE code = ${code}`,
+        );
+        expect(pgErrorCode(refusedUpdate)).toBe('42501');
+        expect((refusedUpdate as Error).message).toContain('PROMO_CODE_IMMUTABLE_FOR_OPS_API');
+        const refusedDelete = await run(sql`DELETE FROM commerce.promo_code WHERE code = ${code}`);
+        expect((refusedDelete as Error).message).toContain('PROMO_CODE_IMMUTABLE_FOR_OPS_API');
+        q('ALTER TABLE commerce.promo_code DISABLE TRIGGER trg_promo_code_rewrite_guard');
+        try {
+          expect(await run(sql`DELETE FROM commerce.promo_code WHERE code = ${code}`)).toBeUndefined();
+          expect(row(code)).toBe('none');
+        } finally {
+          q('ALTER TABLE commerce.promo_code ENABLE TRIGGER trg_promo_code_rewrite_guard');
+        }
+      } finally {
+        q('REVOKE INSERT, UPDATE, DELETE ON commerce.promo_code FROM ops_api');
+        q(`DELETE FROM commerce.promo_code WHERE code = '${code}'`);
+      }
+      expect(q(`SELECT has_table_privilege('ops_api_server', 'commerce.promo_code', 'INSERT')`)).toBe('f');
+    });
+
     it('a code that exists is never overwritten (409), a peer-referral prefix, a lower-case code, a bounty over EUR 35 and a name as beneficiary are refused before a challenge exists', async () => {
       const first = promo();
       expect((await h.signed('SUPER_ADMIN', 'POST', `${base}/promos`, 'PROMO_MINT', first)).status).toBe(201);
@@ -697,6 +738,31 @@ describe('[T6-M-C3][M2/M6] POST /orders/:id/refund, /promos, /orders/:id/pii-red
       expect(auditCountOf('OPS_MAIL_RESEND', obligationId)).toBe(1);
       expect(auditCountOf('OPS_MAIL_RESEND_REPLAY', obligationId)).toBe(1);
       expect(auditText('OPS_MAIL_RESEND', obligationId)).toContain('"template_code": "TEMPLATE_MANUAL"');
+      q(`DELETE FROM apps.due_timer WHERE target_id = '${mailId}'`);
+      q(`DELETE FROM commerce.settlement_obligation WHERE id = '${mailId}'`);
+    });
+
+    it('[reviewer P2 M-5] the failed-refund template succeeds as the real login too: ONE SEND_RECEIPT / FAILED_REFUND obligation with its drive timer, the same row on replay, and the manual template stays a different row', async () => {
+      const { obligationId } = fx.manualPayout({ kind: 'FULL_REFUND' });
+      const p = { source_obligation_id: obligationId, template: 'failed-refund' };
+      const path = `${base}/settlement-obligations/${obligationId}/mail-resend`;
+      const res = await h.signed('SUPER_ADMIN', 'POST', path, 'OPS_MAIL_RESEND', p);
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      expect(res.body['enqueued']).toBe(true);
+      const mailId = String(res.body['obligation_id']);
+      expect(
+        q(
+          `SELECT kind || '|' || status || '|' || reason_code || '|' || dedupe_key FROM commerce.settlement_obligation WHERE id = '${mailId}'`,
+        ),
+      ).toBe(`SEND_RECEIPT|PENDING|FAILED_REFUND|mail:failed-refund:${obligationId}`);
+      expect(
+        Number(q(`SELECT count(*) FROM apps.due_timer WHERE target_id = '${mailId}' AND fired_at IS NULL`)),
+      ).toBe(1);
+      const again = await h.signed('OPS_MANAGER', 'POST', path, 'OPS_MAIL_RESEND', p);
+      expect(again.body).toEqual({ obligation_id: mailId, enqueued: false });
+      expect(auditText('OPS_MAIL_RESEND', obligationId)).toContain(
+        '"template_code": "TEMPLATE_FAILED_REFUND"',
+      );
       q(`DELETE FROM apps.due_timer WHERE target_id = '${mailId}'`);
       q(`DELETE FROM commerce.settlement_obligation WHERE id = '${mailId}'`);
     });

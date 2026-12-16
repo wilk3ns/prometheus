@@ -186,19 +186,32 @@ describe('[T6-M-C3][R-STEPUP-1] the step-up proof auditor', () => {
     await drain();
     expect(verdictOf(guarded)).toBe('FAIL|SIGNATURE_INVALID');
 
+    // LIVE PROOF OF THE SECOND FENCE (reviewer P2 M-3): grant the login INSERT for the duration of the test. The trigger alone must still refuse; with the trigger disabled the forgery is
+    // waved through (so the trigger is what holds once a grant is ever wrong); the grant and the trigger are put back in a finally.
     const forged = await consumeSigned(who, true);
-    adminSql('ALTER TABLE ops.webauthn_assertion_verdict DISABLE TRIGGER trg_awv_insert_guard');
+    adminSql('GRANT INSERT ON ops.webauthn_assertion_verdict TO ops_api');
     try {
-      const stillRefused = await preWrite(forged).then(
+      const byTrigger = await preWrite(forged).then(
         () => undefined,
         (e: unknown) => e,
       );
-      expect(pgErrorCode(stillRefused)).toBe('42501'); // the control: without the trigger the grant alone still refuses the login
-      await drain();
-      expect(verdictOf(forged)).toBe('FAIL|SIGNATURE_INVALID');
+      expect(pgErrorCode(byTrigger)).toBe('42501');
+      expect((byTrigger as Error).message).toContain('VERDICT_WRITER_IS_NOT_AN_AUDITOR');
+      adminSql('ALTER TABLE ops.webauthn_assertion_verdict DISABLE TRIGGER trg_awv_insert_guard');
+      try {
+        await preWrite(forged);
+        await drain();
+        expect(verdictOf(forged)).toBe('PASS|SIGNATURE_VALID'); // the control: without the trigger the forgery is waved through
+        expect(p0(forged)).toBe('');
+      } finally {
+        adminSql('ALTER TABLE ops.webauthn_assertion_verdict ENABLE TRIGGER trg_awv_insert_guard');
+      }
     } finally {
-      adminSql('ALTER TABLE ops.webauthn_assertion_verdict ENABLE TRIGGER trg_awv_insert_guard');
+      adminSql('REVOKE INSERT ON ops.webauthn_assertion_verdict FROM ops_api');
     }
+    expect(
+      adminSql("SELECT has_table_privilege('ops_api_server', 'ops.webauthn_assertion_verdict', 'INSERT')"),
+    ).toBe('f');
   });
 
   it('an assertion whose credential row is gone cannot be verified: FAIL CREDENTIAL_UNKNOWN and a P0', async () => {

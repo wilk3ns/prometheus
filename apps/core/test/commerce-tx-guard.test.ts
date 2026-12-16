@@ -8,6 +8,7 @@ import {
   baselineViolations,
   growthViolations,
   LOCK_ORDER_EXEMPTIONS,
+  implicitWriteLevel,
   LOCK_RULES,
   OUT_OF_SCOPE_LOCKS,
   outOfScopeLock,
@@ -33,10 +34,19 @@ const tx = (...statements: TracedStatement[]): TracedTx => ({
 const L1 = st('select "id" from "identity"."applicant" where "id" = $1 for no key update', ['a']);
 const L2 = st('select "status" from "commerce"."order" where "id" = $1 for update', ['o']);
 const L6 = st('select "attempts" from "commerce"."settlement_obligation" where "id" = $1 for update', ['b']);
+const L4 = st('select "id" from "apps"."application" where "id" = $1 for update', ['p']);
+const L5 = st('select * from "commerce"."order_item" where "id" = $1 for update', ['i']);
+const L3 = st('select "status" from "commerce"."parent_pay_link" where "id" = $1 for update', ['l']);
+const dflt = (...statements: TracedStatement[]): TracedTx => ({
+  ...tx(...statements),
+  cls: 'DEFAULT',
+  statements: [{ sql: 'SET LOCAL x = 1', prelude: true, params: [] }, ...statements],
+});
 const CAMPAIGN = st('SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1, 0))', [
   'commerce.price_campaign:c',
 ]);
 
+const canon = (sql: string): string => sql.toLowerCase().replaceAll('"', '');
 const L1_DEFINER = st('SELECT commerce.api_lock_applicant($1::uuid) AS locked', ['a']);
 const L2_DEFINER = st('SELECT commerce.api_lock_order($1::uuid) AS status', ['o']);
 
@@ -55,13 +65,32 @@ describe('[ADR-S-T8-14][T8 P2] the definer lock forms and the declared out-of-sc
       /L2 lock at statement #2 after the campaign leaf lock/,
     );
   });
-  it('OUT OF SCOPE implicit row locks: an UPDATE / DELETE is never an acquisition, wherever it sits in the order', () => {
+  it('IMPLICIT write locks (reviewer P2 M-9): under L0 a bare write is not ranked (the explicit locks and the baselines pin the order); outside L0 it is an acquisition of its level', () => {
     const upd = st('UPDATE "commerce"."order" SET status = $1 WHERE id = $2', ['x', 'o']);
     const del = st('DELETE FROM commerce.settlement_obligation WHERE id = $1', ['b']);
-    expect(outOfScopeLock(upd.sql)).toBe('IMPLICIT_ROW_LOCK');
-    expect(outOfScopeLock(del.sql)).toBe('IMPLICIT_ROW_LOCK');
-    expect(structuralViolations([tx(L6, upd, del, L1, L2)])).toHaveLength(2); // L1 and L2 after L6 are still named: the writes in between changed nothing
+    const updApp = st('UPDATE "apps"."application" SET status = $1 WHERE id = $2', ['x', 'a']);
+    const updItem = st('update commerce.order_item set x = $1 where id = $2', ['x', 'i']);
+    expect(implicitWriteLevel(canon(upd.sql))?.level).toBe('L2');
+    expect(implicitWriteLevel(canon(del.sql))?.level).toBe('L6');
+    expect(implicitWriteLevel(canon(updItem.sql))?.level).toBe('L5'); // order_item is not order
+    expect(outOfScopeLock(upd.sql)).toBeUndefined();
+    // under L0: still unranked, so a write between locks changes nothing
     expect(structuralViolations([tx(L1, L2, L6, upd, del)])).toEqual([]);
+    expect(structuralViolations([tx(L6, upd, del, L1, L2)])).toHaveLength(2);
+    // outside L0: a bare obligation write is an unranked L6, then an application lock is the AB-BA it is (FAILING CONTROL)
+    expect(structuralViolations([dflt(del, L4)])[0]).toMatch(/L4 at statement #2 after L6 at statement #1/);
+    expect(structuralViolations([dflt(L1, L2, del, st(L2.sql, ['other']))])).toHaveLength(1);
+    // CONTROL: the same writes are clean when the row was locked first, or when they follow the order
+    expect(structuralViolations([dflt(L1, L2, L6, del)])).toEqual([]);
+    expect(structuralViolations([dflt(L1, L2, upd, updApp)])).toEqual([]);
+    expect(structuralViolations([dflt(L1, L2, L6, upd)])).toEqual([]);
+  });
+  it('M-1: the L4 / L5 after L6 exemption holds only under L0: a DEFAULT-class transaction of an exempt scenario still fails', () => {
+    expect(structuralViolations([tx(L1, L2, L6, L4, L5)], 'swap-delta')).toEqual([]);
+    const found = structuralViolations([dflt(L1, L2, L6, L4)], 'swap-delta');
+    expect(found.length).toBeGreaterThan(0);
+    expect(found.join('\n')).toMatch(/L4 at statement #\d+ after L6/);
+    expect(structuralViolations([dflt(L1, L2, L6, L5)], 'scenario-a-card-refund').length).toBeGreaterThan(0);
   });
   it('OUT OF SCOPE L8 (credit head) and L9 (payout row): not ranked, so neither raises nor hides an L1 / L2 violation', () => {
     const l8 = st('select "id" from "commerce"."credit_head" where "id" = $1 for update', ['h']);
@@ -81,7 +110,6 @@ describe('[ADR-S-T8-14][T8 P2] the definer lock forms and the declared out-of-sc
   });
   it('every declared out-of-scope kind has a reason and a test above; a modelled lock is never reported as out of scope', () => {
     expect(OUT_OF_SCOPE_LOCKS.map((o) => o.id)).toEqual([
-      'IMPLICIT_ROW_LOCK',
       'L8_CREDIT_HEAD',
       'L9_PAYOUT',
       'FOR_UPDATE_OF_JOIN',
@@ -126,15 +154,6 @@ const ALL = readdirSync(join(dirname(fileURLToPath(import.meta.url)), 'sql-trace
   .map((f) => f.slice(0, -'.json'.length));
 
 describe('[ADR-S-T8-14][architect 2026-12-16] L4 / L5 after the L6 fence, outside L0, second connections, growth entries', () => {
-  const L4 = st('select "id" from "apps"."application" where "id" = $1 for update', ['p']);
-  const L5 = st('select * from "commerce"."order_item" where "id" = $1 for update', ['i']);
-  const L3 = st('select "status" from "commerce"."parent_pay_link" where "id" = $1 for update', ['l']);
-  const dflt = (...statements: TracedStatement[]): TracedTx => ({
-    ...tx(...statements),
-    cls: 'DEFAULT',
-    statements: [{ sql: 'SET LOCAL x = 1', prelude: true, params: [] }, ...statements],
-  });
-
   it('the exemption is pinned: exactly L4 and L5, in exactly the scenarios that measured it', () => {
     expect([...LOCK_ORDER_EXEMPTIONS.levelsAfterL6]).toEqual(['L4', 'L5']);
     expect([...LOCK_ORDER_EXEMPTIONS.scenarios]).toEqual(['swap-delta', 'scenario-a-card-refund']);

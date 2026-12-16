@@ -1,0 +1,102 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+
+/**
+ * [ENG-T8 P8a follow-up] a plpgsql body is checked by the server only when it RUNS: a function that no integration test ever executes can ship a body that cannot (0036 shipped
+ * `pg_catalog.coalesce(`, which is no function, and `db:verify` passed). The image has no plpgsql_check, so the rule is structural: every function created by migration 0034 or later is
+ * executed by at least one integration test. A plain function must be CALLED (`name(`) by an `.it.ts`; a trigger function is executed by the trigger bound to it, so the test must name
+ * that trigger. A function with no such test fails here, by name.
+ */
+const HERE = fileURLToPath(new URL('.', import.meta.url));
+const MIGRATIONS = join(HERE, '../../../db/migrations');
+const FROM_VERSION = 2026121900034;
+const TEST_DIRS = [HERE, join(HERE, '../../../packages/db/test')];
+
+interface Created {
+  readonly name: string; // schema.name
+  readonly short: string;
+  readonly isTrigger: boolean;
+  readonly triggers: readonly string[];
+  readonly file: string;
+}
+
+/** The `-- migrate:up` part of one migration (the down drops what the up created, it is no creation). */
+const upPart = (sql: string): string => sql.split(/^-- migrate:down/m)[0] ?? sql;
+
+export function createdFunctions(file: string, sql: string): Created[] {
+  const up = upPart(sql);
+  const out: Created[] = [];
+  const re =
+    /CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+([a-z_][a-z0-9_]*)\.([a-z_][a-z0-9_]*)\s*\(([\s\S]*?)\)\s*RETURNS\s+([a-z]+)/gi;
+  for (const m of up.matchAll(re)) {
+    const [, schema, short, , returns] = m;
+    if (schema === undefined || short === undefined) continue;
+    const isTrigger = returns?.toLowerCase() === 'trigger';
+    const triggers = [
+      ...up.matchAll(
+        new RegExp(
+          `CREATE\\s+TRIGGER\\s+([a-z_][a-z0-9_]*)[\\s\\S]*?EXECUTE\\s+FUNCTION\\s+${schema}\\.${short}\\s*\\(`,
+          'gi',
+        ),
+      ),
+    ].map((t) => t[1] ?? '');
+    out.push({ name: `${schema}.${short}`, short, isTrigger, triggers, file });
+  }
+  return out;
+}
+
+/** The function names of `created` that no integration test source exercises. */
+export function unexecuted(created: readonly Created[], testSources: readonly string[]): string[] {
+  return created
+    .filter((c) => {
+      const needles = c.isTrigger
+        ? c.triggers.map((t) => new RegExp(`\\b${t}\\b`))
+        : [new RegExp(`\\b${c.short}\\s*\\(`)];
+      return !testSources.some((src) => needles.some((n) => n.test(src)));
+    })
+    .map((c) => `${c.name} (${c.file})`);
+}
+
+const itSources = (): string[] =>
+  TEST_DIRS.flatMap((dir) =>
+    readdirSync(dir)
+      .filter((f) => f.endsWith('.it.ts'))
+      .map((f) => readFileSync(join(dir, f), 'utf8')),
+  );
+
+const created = (): Created[] =>
+  readdirSync(MIGRATIONS)
+    .filter((f) => f.endsWith('.sql') && Number(f.split('_')[0]) >= FROM_VERSION)
+    .flatMap((f) => createdFunctions(f, readFileSync(join(MIGRATIONS, f), 'utf8')));
+
+describe('[ENG-T8] every function of migration 0034 and later is executed by an integration test', () => {
+  it('finds the functions of the migrations from 0034 on (the scan is not empty)', () => {
+    const names = created().map((c) => c.name);
+    expect(names).toContain('commerce.api_lock_applicant');
+    expect(names).toContain('commerce.guard_so_ops_insert');
+  });
+  it('no function of those migrations is left without an integration test that runs it', () => {
+    expect(unexecuted(created(), itSources())).toEqual([]);
+  });
+  it('FAILING CONTROL: a plain function nobody calls and a trigger nobody fires are named; a called function and a fired trigger are not', () => {
+    const fns = createdFunctions(
+      '0099_x.sql',
+      `CREATE FUNCTION a.never_called(p int) RETURNS int LANGUAGE sql AS $$ SELECT 1 $$;
+       CREATE FUNCTION a.called(p int) RETURNS int LANGUAGE sql AS $$ SELECT 1 $$;
+       CREATE FUNCTION a.guard_x() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$;
+       CREATE TRIGGER trg_x BEFORE INSERT ON a.t FOR EACH ROW EXECUTE FUNCTION a.guard_x();
+       -- migrate:down
+       DROP FUNCTION a.dropped(int);`,
+    );
+    expect(fns.map((f) => f.name)).toEqual(['a.never_called', 'a.called', 'a.guard_x']);
+    expect(unexecuted(fns, ['SELECT a.called(1)'])).toEqual([
+      'a.never_called (0099_x.sql)',
+      'a.guard_x (0099_x.sql)',
+    ]);
+    expect(unexecuted(fns, ['SELECT a.called(1); INSERT ... trg_x fires'])).toEqual([
+      'a.never_called (0099_x.sql)',
+    ]);
+  });
+});

@@ -180,5 +180,27 @@ describe('[ENG-T8 P8a] Art. 9 withdrawal vs the handover export, and the erasure
       expect(ledger('ACCOUNT', old)).toBe(0);
       expect(ledger('ACCOUNT', fresh)).toBe(1);
     });
+
+    it('[the function-coverage rule] the ledger is append-only for everyone, a superuser included: UPDATE, DELETE and TRUNCATE are refused by trg_erasure_ledger_row / trg_erasure_ledger_truncate; only the purge definer removes rows', () => {
+      const id = randomUUID();
+      q(`INSERT INTO compliance.erasure_ledger (kind, subject_id) VALUES ('ACCOUNT', '${id}')`);
+      expect(() =>
+        q(`UPDATE compliance.erasure_ledger SET erased_at = now() WHERE subject_id = '${id}'`),
+      ).toThrow(/ERASURE_LEDGER_APPEND_ONLY/);
+      expect(() => q(`DELETE FROM compliance.erasure_ledger WHERE subject_id = '${id}'`)).toThrow(
+        /ERASURE_LEDGER_APPEND_ONLY/,
+      );
+      expect(() => q('TRUNCATE compliance.erasure_ledger')).toThrow(/ERASURE_LEDGER_APPEND_ONLY/);
+      expect(ledger('ACCOUNT', id)).toBe(1);
+      // CONTROL: a row old enough goes through the purge definer, the one path the guard allows (the setting is local to that transaction)
+      q(
+        `INSERT INTO compliance.erasure_ledger (kind, subject_id, erased_at) VALUES ('ACCOUNT', '${randomUUID()}', now() - interval '4000 days')`,
+      );
+      expect(Number(q('SELECT compliance.purge_erasure_ledger(30)'))).toBeGreaterThanOrEqual(1);
+      expect(ledger('ACCOUNT', id)).toBe(1);
+      expect(() => q(`DELETE FROM compliance.erasure_ledger WHERE subject_id = '${id}'`)).toThrow(
+        /ERASURE_LEDGER_APPEND_ONLY/,
+      );
+    });
   });
 });

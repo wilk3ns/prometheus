@@ -5,6 +5,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ADMIN_ROLES, type AdminRole } from '@prometheus/contracts';
+import { recordRouteSuccess } from './route-success.js';
 import { connectAsMigratorCli, connectAsOpsApi, type Database } from '@prometheus/db';
 import { itConnection } from '@prometheus/db/testing';
 import { SoftAuthenticator } from '@prometheus/infra-adapters/testing';
@@ -127,6 +128,23 @@ const es256Jwk = (): string => {
 };
 
 /** The ops-api over the REAL database as `ops_api_server`, with provisioning through the real migrator CLI path and a software authenticator. */
+/** The real ops-api login's connection options (the IT database, the local secret): the one place an IT learns that login's password. */
+export function opsApiLoginOptions(
+  applicationName: string,
+  maxConnections: number,
+): Parameters<typeof connectAsOpsApi>[0] {
+  const conn = itConnection('app_core');
+  return {
+    host: conn.host,
+    port: conn.port,
+    database: conn.database,
+    user: 'ops_api_server',
+    password: secret('ops_api_server_db_password', 'dev_ops_api_server'),
+    applicationName,
+    maxConnections,
+  };
+}
+
 /** The vendor facts of the settlement rules: a test that resolves an obligation hands in the dispute and refund lists it wants the vendor to report (none by default). */
 export type VendorFactsFake = Pick<PaymentPort, 'listDisputes' | 'listRefunds'>;
 const noVendorFacts: VendorFactsFake = {
@@ -145,15 +163,7 @@ export async function openOpsApiIt(
 ): Promise<OpsApiIt> {
   execFileSync(process.execPath, [`${REPO}scripts/db.mjs`, 'dev-roles'], { env: process.env, stdio: 'pipe' });
   const conn = itConnection('app_core');
-  const db = await connectAsOpsApi({
-    host: conn.host,
-    port: conn.port,
-    database: conn.database,
-    user: 'ops_api_server',
-    password: secret('ops_api_server_db_password', 'dev_ops_api_server'),
-    applicationName: 'it-ops-api',
-    maxConnections: 6,
-  });
+  const db = await connectAsOpsApi(opsApiLoginOptions('it-ops-api', 6));
   const provisioning = await connectAsMigratorCli({
     host: conn.host,
     port: conn.port,
@@ -241,6 +251,7 @@ export async function openOpsApiIt(
       }),
     );
     const text = await res.text();
+    recordRouteSuccess(method, path, res.status);
     return {
       status: res.status,
       body: text === '' ? {} : (JSON.parse(text) as Record<string, unknown>),

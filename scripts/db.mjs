@@ -21,7 +21,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { runPreflight } from './db-rollback-preflights.mjs';
+import { assertMayRollBack0034, runPreflight } from './db-rollback-preflights.mjs';
 import { REPO_ROOT, adminUrl, applyLocalDefaults, required } from './env.mjs';
 
 applyLocalDefaults();
@@ -210,9 +210,25 @@ function assertRollbackAllowed(db, version) {
   if (refusal !== undefined) throw new Error(`${refusal.code}: ${refusal.detail}`);
 }
 
+const V0034 = '2026121900034';
+const OPS_API_LOGIN = 'ops_api_server';
+
+/** Puts the 0034 role state back (idempotent): used after a scratch run that went through the 0034 down, so an aborted run never leaves the cluster with the old rights. */
+function restoreOpsApiCut(db) {
+  psql(
+    db,
+    `DO $r$ BEGIN
+       IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${OPS_API_LOGIN}') THEN REVOKE app_core FROM ${OPS_API_LOGIN}; END IF;
+       ALTER ROLE ops_api NOINHERIT;
+     END $r$`,
+  );
+}
+
 /** ONE rollback step, guarded by the preflight of the migration it reverses (the only way `rollback` and `verify` go down). */
 function rollbackOne(db) {
-  assertRollbackAllowed(db, latestVersion(db));
+  const version = latestVersion(db);
+  if (version === V0034) assertMayRollBack0034();
+  assertRollbackAllowed(db, version);
   dbmate(db, 'rollback');
 }
 
@@ -869,6 +885,16 @@ function assertT8Art9(db) {
     fail('the Wiki ledger index of the spend gate is missing');
 }
 
+/** M-6: the 0034 down restores the T7 role state (checked on the real login name, not assumed): the login is a member of app_core again and ops_api inherits. */
+function assertOpsApiRolesRestoredBy0034Down(db) {
+  const row = psql(
+    db,
+    `SELECT CASE WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${OPS_API_LOGIN}') THEN pg_has_role('${OPS_API_LOGIN}', 'app_core', 'MEMBER')::text ELSE 'no-login' END || '/' || (SELECT rolinherit::text FROM pg_roles WHERE rolname = 'ops_api')`,
+  );
+  if (row !== 'true/true' && row !== 'no-login/true')
+    throw new Error(`the 0034 down did not restore the T7 role state (membership/inherit: ${row})`);
+}
+
 /** T7 M-R2 R2+R4 / 0032+0033: the campaign table holds exactly the seed under its fixed id, one campaign is in force, the orders carry the frozen terms (and no longer the old founding-beta flag) and the core may read but not write them. */
 function assertT7Campaigns(db) {
   const fail = (msg) => {
@@ -980,7 +1006,7 @@ function assertT7M02(db) {
     ) !== 't'
   )
     fail('fb.fn_enrich_feedback is not a closed definer (or app_core can UPDATE the answers)');
-  // R1: ops_api_server inherits app_core, so the definer itself refuses an ops-api login
+  // R1: the ops-api login is not a member of app_core any more (0034), so the grant is gone: the definer's own body still refuses an ops-api session (second fence)
   if (
     psql(
       db,
@@ -1109,6 +1135,7 @@ if (command === 'migrate' || command === 'reset-local') {
     process.exit(1);
   }
 } else if (command === 'verify') {
+  assertMayRollBack0034();
   const scratch = `${database}_migcheck`;
   dbmate(scratch, 'drop');
   try {
@@ -1160,6 +1187,7 @@ if (command === 'migrate' || command === 'reset-local') {
       ['0018', '2026120800018', '0017'],
     ]) {
       rollbackOne(scratch);
+      if (label === '0034') assertOpsApiRolesRestoredBy0034Down(scratch);
       const reference = `${scratch}_at${previous}`;
       dbmate(reference, 'drop');
       try {
@@ -1268,6 +1296,13 @@ if (command === 'migrate' || command === 'reset-local') {
     console.log('db:verify OK -> up/down/up clean; schema.sql and Kysely types match a fresh migration');
   } finally {
     dbmate(scratch, 'drop');
+    // the 0034 down flipped the ops-api roles cluster-wide: whatever happened above, leave the cluster in the 0034 state when the real database is at 0034 (reviewer P2 M-6)
+    try {
+      const at = latestVersion(database);
+      if (at === undefined || at >= V0034) restoreOpsApiCut(database);
+    } catch {
+      // the real database does not exist (nothing was migrated): there is no 0034 state to put back
+    }
   }
 } else {
   console.error(

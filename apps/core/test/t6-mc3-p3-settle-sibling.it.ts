@@ -144,6 +144,22 @@ describe('[T6-M-C3][M2/M6] POST /orders/:id/resolve-sibling-hold and POST /settl
       expect(String(JSON.stringify(again.body))).toContain('SIBLING_NOT_HELD');
     });
 
+    it('[P2 ruling B, reviewer M-2] a held order whose BUYER has no signal row is 409 SIBLING_NOT_HELD, moves nothing and writes no override (the login cannot read the e-mail fallback, and the decision never used it); the control with signal rows releases', async () => {
+      const referrerNoSignal = referrer();
+      const refereeNoSignal = fx.applicant(); // no fraud_identity_signal row for either side
+      const order = fx.order({ applicantId: refereeNoSignal, season: 'S2026' });
+      const root = fx.heldReward(referrerNoSignal, order);
+      const res = await call('OPS_MANAGER', order);
+      expect(res.status, JSON.stringify(res.body)).toBe(409);
+      expect(String(JSON.stringify(res.body))).toContain('SIBLING_NOT_HELD');
+      expect(headStatus(root)).toBe('HELD_SIBLING_REVIEW');
+      expect(Number(q(`SELECT count(*) FROM ops.sibling_card_override WHERE order_id = '${order}'`))).toBe(0);
+      expect(auditCountOf('SIBLING_HOLD_RESOLVE', order)).toBe(0);
+      // CONTROL: the same shape WITH the buyer's card and passport signals is released
+      const t = held(hex64());
+      expect((await call('OPS_MANAGER', t.order)).status).toBe(200);
+    });
+
     it('two concurrent third-passport releases cannot both be the second: of three held orders on one card, exactly two are released (the advisory lock of the cap trigger)', async () => {
       const card = hex64();
       const orders = [held(card), held(card), held(card)];

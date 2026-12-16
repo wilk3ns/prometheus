@@ -538,6 +538,32 @@ describe('[T6-M-C3][M3] POST /documents/:docId/override, /applicants/:id/message
       expect(pgErrorCode(error)).toBe('42501');
     });
 
+    it('[reviewer P2 M-3] LIVE PROOF of the profile guard: with UPDATE(dob) granted to ops_api for this test, a raw UPDATE of a completed profile is still refused by trg_applicant_completion_guard (23514), and with the trigger disabled it goes through', async () => {
+      const s = completed();
+      const update = sql`UPDATE identity.applicant SET dob = '2001-01-01' WHERE id = ${s.id}::uuid`;
+      const run = () =>
+        update.execute(h.it$.db).then(
+          () => undefined,
+          (e: unknown) => e,
+        );
+      q('GRANT UPDATE (dob) ON identity.applicant TO ops_api');
+      try {
+        expect(pgErrorCode(await run())).toBe('23514');
+        q('ALTER TABLE identity.applicant DISABLE TRIGGER trg_applicant_completion_guard');
+        try {
+          expect(await run()).toBeUndefined(); // the control: the trigger is what holds once a grant is wrong
+          expect(q(`SELECT dob FROM identity.applicant WHERE id = '${s.id}'`)).toBe('2001-01-01');
+        } finally {
+          q('ALTER TABLE identity.applicant ENABLE TRIGGER trg_applicant_completion_guard');
+        }
+      } finally {
+        q('REVOKE UPDATE (dob) ON identity.applicant FROM ops_api');
+      }
+      expect(q(`SELECT has_column_privilege('ops_api_server', 'identity.applicant', 'dob', 'UPDATE')`)).toBe(
+        'f',
+      );
+    });
+
     it('STUDENT_SUPPORT, WIKI_EDITOR and FINANCE_ANALYST are 403; an unknown applicant is 404; a citizenship inside the EU is 400 and rolls the challenge back', async () => {
       const s = completed();
       for (const role of ['STUDENT_SUPPORT', 'WIKI_EDITOR', 'FINANCE_ANALYST'] as const)

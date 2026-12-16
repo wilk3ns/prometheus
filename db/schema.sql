@@ -418,8 +418,8 @@ CREATE FUNCTION commerce.api_release_held_credit(p_admin uuid, p_challenge_sha c
     AS $$
 DECLARE v_order uuid;
 BEGIN
+  PERFORM commerce.assert_l0_held();   -- first (reviewer P2 M-8): the L0 refusal is reachable without a consumed step-up
   PERFORM ops.assert_step_up_in_tx(p_admin, p_challenge_sha, 'SIBLING_CARD_OVERRIDE');
-  PERFORM commerce.assert_l0_held();
   SELECT h.order_id INTO v_order FROM commerce.credit_head h WHERE h.id = p_head AND h.status = 'HELD_SIBLING_REVIEW';
   IF NOT FOUND THEN RAISE EXCEPTION 'CREDIT_NOT_HELD' USING ERRCODE = '55000'; END IF;
   IF NOT EXISTS (SELECT 1 FROM ops.sibling_card_override o
@@ -565,6 +565,11 @@ BEGIN
        OR pg_catalog.jsonb_typeof(v_leg -> 'order_id') IS DISTINCT FROM 'string'
        OR pg_catalog.jsonb_typeof(v_leg -> 'payment_intent_id') NOT IN ('string', 'null')
        OR pg_catalog.jsonb_typeof(v_leg -> 'card_cents') IS DISTINCT FROM 'number' THEN
+      RETURN 0;
+    END IF;
+    -- parity with parseLegs (reviewer P2 M-7): card_cents is a non-negative SAFE integer (Number.isSafeInteger)
+    IF (v_leg ->> 'card_cents')::numeric < 0 OR (v_leg ->> 'card_cents')::numeric <> pg_catalog.trunc((v_leg ->> 'card_cents')::numeric)
+       OR (v_leg ->> 'card_cents')::numeric > 9007199254740991 THEN
       RETURN 0;
     END IF;
     v_orders := v_orders || (v_leg ->> 'order_id')::uuid;

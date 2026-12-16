@@ -3,6 +3,7 @@ export declare const CHECK_0017_QUERIES: ReadonlyArray<readonly [string, string]
 export declare const CHECK_0018_QUERIES: ReadonlyArray<readonly [string, string]>;
 export declare const CHECK_0021_QUERIES: ReadonlyArray<readonly [string, string]>;
 export declare const CHECK_0022_QUERIES: ReadonlyArray<readonly [string, string]>;
+export declare const CHECK_0035_QUERIES: ReadonlyArray<readonly [string, string]>;
 export declare const PREFLIGHTS: Readonly<
   Record<
     string,
@@ -17,3 +18,4 @@ export declare function runPreflight(
   database: string,
   version: string,
 ): { code: string; detail: string } | undefined;
+export declare function assertMayRollBack0034(env?: Readonly<Record<string, string | undefined>>): void;
