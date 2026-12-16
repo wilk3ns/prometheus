@@ -32,6 +32,7 @@ const V0032 = '2026121800032';
 const V0033 = '2026121800033';
 
 import { adminUrl } from '../../../scripts/env.mjs';
+import { mayRollBack0034 } from '../../../scripts/db-rollback-preflights.mjs';
 
 const env = { ...process.env, PG_DATABASE: DB };
 const db = (...args: string[]) =>
@@ -64,6 +65,7 @@ function psql(sql: string): string {
  * (reviewer P2 M-6). Whatever this file did, the cluster ends in the 0034 state: the login holds `ops_api` only, and `ops_api` does not inherit.
  */
 afterAll(() => {
+  if (!MAY_ROLL_BACK) return;
   psql(
     `DO $r$ BEGIN
        IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ops_api_server') THEN REVOKE app_core FROM ops_api_server; END IF;
@@ -85,7 +87,18 @@ function seedDuplicatePair(): void {
       VALUES ('${randomUUID()}', '${randomUUID()}', '${randomUUID()}', '${randomUUID()}', 'p', '${spec}', '2027', '${old}')`);
 }
 
-describe('[T6-G2][F-23] 0016 rollback preflight', () => {
+/**
+ * The whole file rolls migrations back, 0034 included, which `db.mjs` refuses on the shared dev cluster (`ROLLBACK_0034_ON_SHARED_CLUSTER`): the SAME condition (`mayRollBack0034`,
+ * one function used by `db.mjs`) decides here, and the file skips visibly otherwise. Run it on a throwaway container (see src/README.md) or in CI; the safeguard is never overridden.
+ */
+const MAY_ROLL_BACK = mayRollBack0034(process.env);
+if (!MAY_ROLL_BACK) {
+  console.warn(
+    'rollback-preflight.it.ts SKIPPED: ROLLBACK_0034_ON_SHARED_CLUSTER condition (no PG_CONTAINER naming a throwaway container, not CI). See src/README.md "probe container".',
+  );
+}
+
+describe.skipIf(!MAY_ROLL_BACK)('[T6-G2][F-23] 0016 rollback preflight', () => {
   it('(a) refuses to roll back 0016 over a referenced older compiler version, and 0016 stays applied; (b) the raw dbmate rollback fails 23505', () => {
     expect(db('reset').status).toBe(0);
     expect(db('rollback').status).toBe(0); // 0036 (the wiki spend gate: a function, no state to protect)

@@ -435,9 +435,13 @@ export function runPreflight(psql, database, version) {
  * everything back), therefore refuse to run against the shared compose Postgres: a half-finished run left the dev ops-api with its old rights. Allowed when `PG_CONTAINER` names a throwaway
  * container, on a CI runner (`CI=true`: an ephemeral stack) or with the explicit override `ALLOW_SHARED_ROLE_ROLLBACK=1`.
  */
-export function assertMayRollBack0034(env = process.env) {
+export function mayRollBack0034(env = process.env) {
   const shared = env.PG_CONTAINER === undefined || env.PG_CONTAINER === '';
-  if (!shared || env.CI === 'true' || env.ALLOW_SHARED_ROLE_ROLLBACK === '1') return;
+  return !shared || env.CI === 'true' || env.ALLOW_SHARED_ROLE_ROLLBACK === '1';
+}
+
+export function assertMayRollBack0034(env = process.env) {
+  if (mayRollBack0034(env)) return;
   throw new Error(
     'ROLLBACK_0034_ON_SHARED_CLUSTER: rolling back 0034 (db:verify included) re-grants app_core to the ops-api login for EVERY database on the shared dev Postgres. ' +
       'Run it on a throwaway container (PG_PORT + PG_CONTAINER, see src/README.md), or set ALLOW_SHARED_ROLE_ROLLBACK=1 if you mean it.',

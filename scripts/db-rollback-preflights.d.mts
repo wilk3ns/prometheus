@@ -18,4 +18,5 @@ export declare function runPreflight(
   database: string,
   version: string,
 ): { code: string; detail: string } | undefined;
+export declare function mayRollBack0034(env?: Readonly<Record<string, string | undefined>>): boolean;
 export declare function assertMayRollBack0034(env?: Readonly<Record<string, string | undefined>>): void;

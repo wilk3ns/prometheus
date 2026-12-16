@@ -7,6 +7,7 @@ import { traceScenario } from '../../../packages/db/test/tx-trace.js';
 import { guardPaymentsAgainstL0 } from '../src/modules/commerce/infra/l0-guard.js';
 import { lockApplicant, lockOrder } from '../src/modules/commerce/infra/locks.js';
 import { call, openHarness, type Harness, type Session } from './support/core-it.js';
+import { openSeatHeadroom } from './support/campaign-seats-it.js';
 import { attestations, seedCatalog, type Catalog } from './support/commerce-it.js';
 import { growthViolations, structuralViolations } from './support/commerce-tx-guard.js';
 import {
@@ -31,11 +32,15 @@ import {
 describe('[ADR-S-T8-14][ADR-S-T4 L0->L1->L2->L6][ADR-S-T7-23b] commerceTx structural guard (default config)', () => {
   let h: Harness;
   let cat: Catalog;
+  let restoreSeatCap: () => void = () => undefined;
   beforeAll(async () => {
+    // the baselines carry the campaign statements: seats taken by earlier files must not turn the campaign off (room for the 2 + 8 item runs of every scenario)
+    restoreSeatCap = openSeatHeadroom(200);
     h = await openHarness();
     cat = await seedCatalog(randomUUID().slice(0, 6));
   });
   afterAll(async () => {
+    restoreSeatCap();
     await h?.close();
   });
   const { c, items, buyer } = guardKit(
