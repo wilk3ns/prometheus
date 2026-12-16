@@ -18,10 +18,17 @@ const stripeSpec = process.env['WEB_PUBLIC_STRIPE_SPEC'] === '1';
 // T7 M-A3R: the mockup comparison builds pay. with the local stand-in (the mockup's own card fields) into dist/mockup-compare/, never into
 // the dist/client that ships nor the dist/local-edge/ the local edge serves (tests/e2e-web/support/build-mockup-compare.ts)
 const mockupCompare = process.env['WEB_PUBLIC_MOCKUP_COMPARE'] === '1';
+// ADR-S-T8-04: one image for every target. Canonical, hreflang, the sitemap and the CTAs into app. are written with the placeholder origin
+// (`SITE_PLACEHOLDER` of @prometheus/runtime-config, pinned equal by test/runtime.test.ts); the edge substitutes the deployment's origins
+// at start, before its CSP hash pass, and the SSR wiki on each page (src/middleware.ts). No build ever bakes a real origin.
+const SITE_PLACEHOLDER = 'https://site.invalid';
+// `/runtime-config.js` is the edge's, never a build's: only `astro dev` serves the dev servers' own file (packages/runtime-config/dev)
+const dev = process.argv.includes('dev');
 
 export default defineConfig({
-  // absolute canonical + hreflang URLs (src/routing.ts); the local edge (M-D1) builds with its own origin
-  site: process.env['PUBLIC_SITE_ORIGIN'] ?? 'https://prometheusedu.eu',
+  // absolute canonical + hreflang URLs (src/routing.ts), on the placeholder origin above
+  site: SITE_PLACEHOLDER,
+  ...(dev ? { publicDir: '../../packages/runtime-config/dev' } : {}),
   // P-2 (ADR-S-T7-09): the CSP island probe page exists only in a probe build, which writes to dist-probe/ and never to dist/.
   outDir: probes
     ? './dist-probe'

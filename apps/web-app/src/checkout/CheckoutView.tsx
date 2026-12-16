@@ -10,7 +10,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { onForget, sessionEpoch, stillCurrent } from '../forget';
 import { paymentUi } from '../adapters/payment';
 import { ageOn } from '../age';
-import { PAY_ORIGIN, SITE_ORIGIN } from '../config';
+import { payOrigin, siteOrigin } from '../config';
 import { profileQuery } from '../data';
 import { m } from '../i18n';
 import { locale } from '../locale';
@@ -189,10 +189,10 @@ export interface ShownLink {
   readonly expires_at: string;
 }
 
-/** A parent share URL is used (shown, copied, shared, linked) only when it is exactly `{PAY_ORIGIN}/p/#<43-char token>`. */
+/** A parent share URL is used (shown, copied, shared, linked) only when it is exactly `{payOrigin}/p/#<43-char token>`. */
 export function safeShareUrl(value: unknown): string | null {
   if (typeof value !== 'string') return null;
-  const prefix = `${PAY_ORIGIN}/p/#`;
+  const prefix = `${payOrigin()}/p/#`;
   return value.startsWith(prefix) && SHARE_TOKEN.test(value.slice(prefix.length)) ? value : null;
 }
 
@@ -1364,7 +1364,7 @@ export function ParentPath(props: {
       : failure === null
         ? null
         : failureText(failure);
-  const host = new URL(PAY_ORIGIN).host.toUpperCase();
+  const host = new URL(payOrigin()).host.toUpperCase();
 
   const copyLink = (): void => {
     if (link === null || expired) return;
@@ -1670,7 +1670,7 @@ function PaidPanel(props: {
         <div class="postpay-ref-actions">
           {code !== null && (
             <a
-              href={`https://t.me/share/url?url=${encodeURIComponent(`${SITE_ORIGIN}/`)}&text=${encodeURIComponent(code ?? '')}`}
+              href={`https://t.me/share/url?url=${encodeURIComponent(`${siteOrigin()}/`)}&text=${encodeURIComponent(code ?? '')}`}
               class="btn-charcoal-sm"
               id="postpayTelegramRefBtn"
               target="_blank"

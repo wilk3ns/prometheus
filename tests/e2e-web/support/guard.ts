@@ -33,6 +33,12 @@ interface Guard {
    * an unused declaration fails. Every other violation still fails the test.
    */
   readonly expectCspViolation: (directive: string, blocked: RegExp) => void;
+  /**
+   * Declares ONE expected `console.error` line of the test's own scenario (T8 P3: an app reports a missing or invalid `/runtime-config.js`
+   * to the console before it shows its transport-failure state). Matched against the line's text; consumed once; an unused declaration
+   * fails. Every other console error still fails the test.
+   */
+  readonly expectConsoleError: (text: RegExp) => void;
 }
 
 interface GuardOptions {
@@ -153,6 +159,7 @@ export const test = base.extend<
     GuardOptions & {
       readonly expectedHttpErrors: ExpectedHttpError[];
       readonly expectedCspViolations: ExpectedCspViolation[];
+      readonly expectedConsoleErrors: RegExp[];
     }
 >({
   vendorProfile: ['none', { option: true }],
@@ -175,7 +182,19 @@ export const test = base.extend<
       expectedCspViolations.push({ directive, blocked });
     });
   },
-  page: async ({ page, expectedHttpErrors, expectedCspViolations, vendorProfile, appSession }, use) => {
+  // eslint-disable-next-line no-empty-pattern
+  expectedConsoleErrors: async ({}, use) => {
+    await use([]);
+  },
+  expectConsoleError: async ({ expectedConsoleErrors }, use) => {
+    await use((text) => {
+      expectedConsoleErrors.push(text);
+    });
+  },
+  page: async (
+    { page, expectedHttpErrors, expectedCspViolations, expectedConsoleErrors, vendorProfile, appSession },
+    use,
+  ) => {
     const problems: string[] = [];
     const declaredCsp = (line: string): boolean => {
       const url = CSP_CONSOLE.map((pattern) => pattern.exec(line)?.[1]).find((u) => u !== undefined);
@@ -197,6 +216,11 @@ export const test = base.extend<
       );
       if (at !== -1) {
         expectedHttpErrors.splice(at, 1);
+        return;
+      }
+      const declared = expectedConsoleErrors.findIndex((text) => text.test(message.text()));
+      if (declared !== -1) {
+        expectedConsoleErrors.splice(declared, 1);
         return;
       }
       problems.push(`console.error: ${message.text()}`);
@@ -262,6 +286,7 @@ export const test = base.extend<
     expect(problems, 'guarded page events').toEqual([]);
     expect(expectedHttpErrors, 'declared HTTP errors the page never produced').toEqual([]);
     expect(expectedCspViolations, 'declared CSP refusals the page never produced').toEqual([]);
+    expect(expectedConsoleErrors, 'declared console errors the page never produced').toEqual([]);
   },
   // Playwright requires an object pattern for the fixture argument, even when the fixture depends on nothing
   // eslint-disable-next-line no-empty-pattern

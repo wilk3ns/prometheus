@@ -1,3 +1,5 @@
+// ADR-S-T8-04: the page's /runtime-config.js, installed before any module under test reads it
+import './runtime';
 // R3a HIGH / ADR-S-T7-21 for app. Pay Myself (M-B3): the student app's thin prod PaymentUiPort (adapters/prod/payment-ui.ts) over the
 // shared SDK-free factory (@prometheus/ui-tokens/payment-ui), Stripe.js mocked. The same pins as pay.'s test/stripe-adapter.test.ts: load
 // order (`advancedFraudSignals: false` before any `loadStripe`), the pk_test_ key gate, the Elements options, the return URL, the outcome table.

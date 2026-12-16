@@ -28,6 +28,8 @@ export default defineConfig({
           {
             command: `node --import tsx support/build-stripe-pay.ts && node --import tsx support/static-server.ts ../../apps/web-public/dist/stripe-spec/client ${String(PORT.stripePay)} pay-prod`,
             port: PORT.stripePay,
+            // T8 P3: the key reaches pay. through the server's /runtime-config.js, not the build
+            env: { E2E_STRIPE_PUBLISHABLE_KEY: key },
             reuseExistingServer: false,
             timeout: 240_000,
           },

@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from '@tanstack/preact-query';
 import { Link, Outlet, useRouterState } from '@tanstack/react-router';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { ageOn } from '../age';
-import { SITE_ORIGIN } from '../config';
+import { siteOrigin } from '../config';
 import { meQuery, profileQuery } from '../data';
 import { m, t } from '../i18n';
 import { regulated } from '../regulated';
@@ -207,7 +207,7 @@ export function PortalShell() {
             <MenuIcon />
           </button>
           <a
-            href={`${SITE_ORIGIN}/${locale.value}/`}
+            href={`${siteOrigin()}/${locale.value}/`}
             class="brand-wordmark brand-wordmark-mobile"
             aria-label={copy.shell.aria.home}
           >
@@ -244,7 +244,7 @@ export function PortalShell() {
         >
           <div class="rail-top">
             <a
-              href={`${SITE_ORIGIN}/${locale.value}/`}
+              href={`${siteOrigin()}/${locale.value}/`}
               class="brand-wordmark rail-wordmark"
               aria-label={copy.shell.aria.home}
             >

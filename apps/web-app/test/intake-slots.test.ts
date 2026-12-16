@@ -1,3 +1,5 @@
+// ADR-S-T8-04: the page's /runtime-config.js, installed before any module under test reads it
+import './runtime';
 import { describe, expect, it } from 'vitest';
 import { INTAKE_COPY } from '../src/intake/copy';
 import {

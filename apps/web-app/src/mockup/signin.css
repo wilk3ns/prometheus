@@ -1298,7 +1298,8 @@
      scrolling inside itself (the portal sheet locks body scroll); no backdrop-filter (banned, ENG-T7 1.1) */
   :scope {
     position: fixed;
-    inset: 0;
+    /* T8 P3 (ADR-S-T8-04): below the REHEARSAL banner when one is shown; the custom property is absent in live, so this is inset: 0 */
+    inset: var(--prometheus-rehearsal-offset, 0px) 0 0;
     z-index: 80;
     display: flex;
     align-items: center;

@@ -25,7 +25,7 @@ const LOCAL_HOSTS: ReadonlySet<string> = new Set(['localhost', '127.0.0.1']);
 
 /**
  * M-B5 N-AD: a presigned DOWNLOAD link (Stage 6 pack, Stage 8 archive) must be on the document store's origin (the configured
- * `VAULT_UPLOAD_ORIGIN`, the same store the uploads go to), not any https host; `null` otherwise.
+ * `vaultUploadOrigin()`, the same store the uploads go to), not any https host; `null` otherwise.
  */
 export function storageHref(value: unknown, storageOrigin: string | null): string | null {
   const href = safeHttpsHref(value);
@@ -33,13 +33,16 @@ export function storageHref(value: unknown, storageOrigin: string | null): strin
   return new URL(href).origin === storageOrigin ? href : null;
 }
 
-/** The Telegram deep link of `POST /account/telegram-link`: only `https://t.me/<bot>?start=<token>` is opened. */
-export function telegramDeepLink(value: unknown): string | null {
+/**
+ * The Telegram deep link of `POST /account/telegram-link`: only `https://t.me/<bot>?start=<token>` is opened, and only for the deployment's
+ * own bot (`telegramBot` of the runtime config).
+ */
+export function telegramDeepLink(value: unknown, bot: string): string | null {
   const href = safeHttpsHref(value);
   if (href === null) return null;
   const url = new URL(href);
   if (url.protocol !== 'https:' || url.hostname !== 't.me') return null;
-  if (!/^\/[A-Za-z0-9_]{5,32}$/.test(url.pathname)) return null;
+  if (!/^\/[A-Za-z0-9_]{5,32}$/.test(url.pathname) || url.pathname !== `/${bot}`) return null;
   if (!/^[A-Za-z0-9_-]{16,128}$/.test(url.searchParams.get('start') ?? '')) return null;
   return href;
 }

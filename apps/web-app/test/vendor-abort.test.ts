@@ -1,3 +1,5 @@
+// ADR-S-T8-04: the page's /runtime-config.js, installed before any module under test reads it
+import './runtime';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { VendorStepError } from '../src/adapters/types';
 
@@ -5,14 +7,6 @@ import { VendorStepError } from '../src/adapters/types';
 // `cancelled` at once). The stubs below behave like the real SDKs where it matters: they render into the element they are given and
 // a pending step never answers. Failing controls: the pre-fix behaviour (render into the host itself, cleanup by `replaceChildren`)
 // is re-run through the same assertions and must fail them.
-
-vi.mock('../src/config', () => ({
-  GOOGLE_CLIENT_ID: 'google-client.apps.googleusercontent.com',
-  APPLE_CLIENT_ID: 'app.prometheus.test',
-  TURNSTILE_SITE_KEY: '0x4AAAAAAA-test',
-  SITE_ORIGIN: 'https://prometheusedu.eu',
-  VENDOR_ADAPTERS: 'prod',
-}));
 
 const { prodVendors, VENDOR_STEP_MS } = await import('../src/adapters/prod/vendors');
 

@@ -3202,6 +3202,15 @@ body.rail-collapsed .rail-student-row {
    PORT ADAPTATIONS (T7 M-B1) — each rule exists only because of an allowed change, named in its comment
    ========================================================================== */
 
+/* T8 P3 (ADR-S-T8-04): above 820px the body locks scroll at 100dvh, so the shell leaves room for the REHEARSAL banner above it instead
+   of being clipped; the custom property is absent in live (falls back to 0px), where this is exactly the ported 100dvh. Below 820px
+   the ported sheet lets the document scroll (`height: auto`), which this rule must not override. */
+@media (min-width: 821px) {
+  .portal-shell {
+    height: calc(100dvh - var(--prometheus-rehearsal-offset, 0px));
+  }
+}
+
 /* interim (no API yet in M-B1): the counselor composer and the portal feedback button render as designed but cannot be used until
    their routes exist (M-B5 counselor; portal free-text feedback is a CONTRACT_GAP); the mockup draws no disabled state */
 .counselor-input:disabled,

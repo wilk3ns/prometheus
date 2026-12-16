@@ -26,6 +26,9 @@ export interface OriginEntry {
   entry?: boolean;
 }
 
+/** ADR-S-T8-04: the runtime config path every origin serves, and its Cache-Control. */
+export const RUNTIME_CONFIG: { readonly path: '/runtime-config.js'; readonly cacheControl: 'no-store' };
+
 export interface InlineHashes {
   'script-src': string[];
   'style-src': string[];

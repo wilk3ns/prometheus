@@ -1,7 +1,7 @@
 import { apiPath } from '@prometheus/api-client';
 import { useQuery } from '@tanstack/preact-query';
 import { useState } from 'preact/hooks';
-import { SITE_ORIGIN } from '../config';
+import { siteOrigin } from '../config';
 import { m } from '../i18n';
 import { locale } from '../locale';
 import { eur, longDate } from '../matches/format';
@@ -69,7 +69,7 @@ export function ReferView() {
   const data = ledger.data;
   const code = data?.code ?? null;
   const shareText = code === null ? '' : copy.refer.shareText(code);
-  const landing = `${SITE_ORIGIN}/${shown}/`;
+  const landing = `${siteOrigin()}/${shown}/`;
   const figure = (cents: number | undefined): string => (cents === undefined ? '—' : eur(cents));
 
   return (

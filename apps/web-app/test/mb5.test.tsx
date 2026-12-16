@@ -1,3 +1,5 @@
+// ADR-S-T8-04: the page's /runtime-config.js, installed before any module under test reads it
+import './runtime';
 /* eslint-disable @typescript-eslint/require-await -- the stubs mirror the async API functions they replace */
 import { ApiProblemError } from '@prometheus/api-client';
 import { ENTRIES, copyString } from '@prometheus/copy/strings';
@@ -5,7 +7,6 @@ import { QueryClient, QueryClientProvider } from '@tanstack/preact-query';
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/preact';
 import type { ComponentChildren } from 'preact';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type * as Config from '../src/config';
 
 // T7 M-B5: Refer & Earn, Profile, the Scenario A preview, Stage 6 (pack, lock warning, COPY-U1 confirmation, mark submitted), reminders
 // and outcome (COPY-U1 mute prompt), Stage 8 archive by user action, the program change (server pricing, verbatim swap_quote_inputs), the
@@ -36,11 +37,7 @@ vi.mock('@tanstack/react-router', () => ({
   Link: (props: { readonly children?: ComponentChildren }) => <a>{props.children}</a>,
   useNavigate: () => vi.fn(),
 }));
-// N-AD: the configured document store (the build's VITE_VAULT_UPLOAD_ORIGIN): download links are drawn only on this origin
-vi.mock('../src/config', async (importOriginal) => ({
-  ...(await importOriginal<typeof Config>()),
-  VAULT_UPLOAD_ORIGIN: 'https://blob.example',
-}));
+// N-AD: the configured document store is the runtime config's `origins.blob` (test/runtime.ts: https://blob.example)
 vi.mock('../src/telemetry', () => ({ trackCheckoutStarted: () => undefined, applyPrivacy: () => undefined }));
 vi.mock('../src/adapters/payment', () => ({
   paymentUi: async () => ({
@@ -121,12 +118,16 @@ describe('links', () => {
     expect(safeHttpsHref('https://u:p@apply.example.edu/')).toBeNull();
     expect(safeHttpsHref(42)).toBeNull();
     const token = 'A'.repeat(43);
-    expect(telegramDeepLink(`https://t.me/PrometheusEduBot?start=${token}`)).toContain(
+    expect(telegramDeepLink(`https://t.me/PrometheusEduBot?start=${token}`, 'PrometheusEduBot')).toContain(
       't.me/PrometheusEduBot',
     );
-    expect(telegramDeepLink(`https://evil.example/PrometheusEduBot?start=${token}`)).toBeNull();
-    expect(telegramDeepLink(`https://t.me/PrometheusEduBot?start=bad token`)).toBeNull();
-    expect(telegramDeepLink('https://t.me/PrometheusEduBot')).toBeNull();
+    expect(
+      telegramDeepLink(`https://evil.example/PrometheusEduBot?start=${token}`, 'PrometheusEduBot'),
+    ).toBeNull();
+    expect(telegramDeepLink(`https://t.me/PrometheusEduBot?start=bad token`, 'PrometheusEduBot')).toBeNull();
+    expect(telegramDeepLink('https://t.me/PrometheusEduBot', 'PrometheusEduBot')).toBeNull();
+    // ADR-S-T8-04: only the deployment's own bot
+    expect(telegramDeepLink(`https://t.me/OtherEduBot?start=${token}`, 'PrometheusEduBot')).toBeNull();
   });
 });
 

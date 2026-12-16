@@ -8,6 +8,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } fr
 import { createConnection } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
 import { renderCaddyfile } from '../../deploy/edge/render-caddyfile.mjs';
+import { localEdge, prepareRoot } from '../../tests/e2e-web/support/runtime-config.ts';
 import { REPO_ROOT } from '../env.mjs';
 
 const COMPOSE = join(REPO_ROOT, 'deploy/compose/compose.yaml');
@@ -81,8 +82,9 @@ function down() {
 }
 
 /**
- * The public root of an edge TEST run: a copy of apps/web-public/dist/client, which must carry the real prerendered pay. shell (`pay/index.html`).
- * The real build output is never written to.
+ * The public root of an edge TEST run: a copy of apps/web-public/dist/client, which must carry the real prerendered pay. shell (`pay/index.html`),
+ * prepared as the edge image prepares its own (ADR-S-T8-04: `/runtime-config.js` written, the placeholder origins substituted). The real build
+ * output is never written to.
  */
 function prepareFixtureRoot() {
   rmSync(FIXTURE_ROOT, { recursive: true, force: true });
@@ -93,6 +95,7 @@ function prepareFixtureRoot() {
     throw new Error(
       'apps/web-public/dist/client/pay/index.html is missing: build web-public first (pnpm build)',
     );
+  prepareRoot(publicRoot, localEdge(edgePort()));
   return publicRoot.replaceAll('\\', '/');
 }
 

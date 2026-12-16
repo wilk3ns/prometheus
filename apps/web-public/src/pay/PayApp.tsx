@@ -304,6 +304,14 @@ function FailedCard(props: {
   );
 }
 
+/**
+ * ADR-S-T8-04: the shell without a valid `/runtime-config.js` knows no API origin rules, payment key or legal links, so it never boots;
+ * its main shows the transport-failure card (the shared network message), whose retry reloads the page and fetches the file again.
+ */
+export function PayUnconfigured(props: { readonly locale: UiLocale }) {
+  return <FailedCard failure={{ kind: 'network' }} locale={props.locale} onRetry={() => location.reload()} />;
+}
+
 /** The calm 24 h link countdown (mockup `.ttl-pill-calm`, ux/01 Block 1): mono, never red, never announced (aria-live off). */
 function TtlPill(props: {
   readonly expiresAt: string;

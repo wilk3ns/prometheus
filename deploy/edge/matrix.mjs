@@ -27,6 +27,14 @@ export const DOMAIN = { local: 'prometheusedu.localhost', prod: 'prometheusedu.e
 
 const API = '/api/v1';
 
+/**
+ * ADR-S-T8-04: every browser origin answers the deployment's public config at this path, never cached (a promoted image must never be
+ * served a stale config). The local profile serves the file from the origin's own root (the harness writes it into a TEST build root);
+ * the production edge renders it at start (`renderRuntimeConfigScript` of @prometheus/runtime-config) and names its directory with the
+ * `runtimeConfigRoot` render option.
+ */
+export const RUNTIME_CONFIG = { path: '/runtime-config.js', cacheControl: 'no-store' };
+
 /** Path of the pinned inline-hash source the CSP builder and the Astro build gate share. */
 export const INLINE_HASHES_FILE = new URL('../../apps/web-public/csp/inline-hashes.json', import.meta.url);
 

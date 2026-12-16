@@ -2,7 +2,8 @@
 // Caddy edge serving the four origins, real Chromium). It does not build the server: like smoke:t1..t6 it runs after `pnpm build`.
 // One ordered pass, on a FRESH scratch database it owns (dropped at the end):
 //   0. `pnpm test:e2e-web` over the production builds (landing, SEO wiki, pay. shell; no server);
-//   1. the local-adapter web builds the edge serves (web-app, web-public, web-ops; tests/e2e-web/dist/*, git-ignored);
+//   1. the local-adapter web builds the edge serves (web-app, web-public, web-ops; tests/e2e-web/dist/*, git-ignored), each root prepared
+//      as the edge image prepares its own (ADR-S-T8-04): `/runtime-config.js` written, the placeholder origins substituted;
 //   2. db reset + dev roles on PG_DATABASE (then the SEO wiki specs once more, SSR-rendered from this core: WIKI_E2E_API_ORIGIN, with
 //      the one programme they expect QUARANTINED quarantined for that step only) (must be a prometheus_*_it scratch name), the core and the ops-api on loopback ports,
 //      `pnpm e2e:seed` (catalogue), the edge (`pnpm edge:up`);
@@ -18,6 +19,7 @@ import { mkdirSync, openSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { assertLocalScratch } from './support/local-scratch.ts';
+import { localEdge, prepareRoot } from './support/runtime-config.ts';
 import { opsApiEnv } from './support/ops-stack.ts';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
@@ -182,23 +184,30 @@ try {
     'web-app build (local adapters)',
     'pnpm',
     ['exec', 'vite', 'build', '--outDir', '../../tests/e2e-web/dist/web-app-local-edge', '--emptyOutDir'],
-    { VITE_VENDOR_ADAPTERS: 'local', VITE_PUBLIC_SITE_ORIGIN: EDGE },
+    { VITE_VENDOR_ADAPTERS: 'local' },
     join(ROOT, 'apps/web-app'),
   );
   must(
     'web-public build (local payment UI)',
     'pnpm',
     ['exec', 'astro', 'build', '--outDir', 'dist/local-edge'],
-    { PUBLIC_PAYMENT_UI: 'local', PUBLIC_SITE_ORIGIN: EDGE },
+    { PUBLIC_PAYMENT_UI: 'local' },
     join(ROOT, 'apps/web-public'),
   );
   must(
-    'web-ops build (local document origin)',
+    'web-ops build (its own root: the runtime config names the local document store)',
     'pnpm',
     ['exec', 'vite', 'build', '--outDir', '../../tests/e2e-web/dist/web-ops-local-edge', '--emptyOutDir'],
-    { VITE_DOC_ORIGIN: 'http://localhost:9000' },
+    {},
     join(ROOT, 'apps/web-ops'),
   );
+  // ADR-S-T8-04: what the edge image does at start, on these test roots only (never on a dist/ that ships)
+  for (const root of [
+    'tests/e2e-web/dist/web-app-local-edge',
+    'apps/web-public/dist/local-edge/client',
+    'tests/e2e-web/dist/web-ops-local-edge',
+  ])
+    prepareRoot(join(ROOT, root), localEdge());
   // 2. a fresh scratch database, the servers, the catalogue, the edge
   must('db reset', process.execPath, ['scripts/db.mjs', 'reset'], { PG_DATABASE: DB });
   must('db dev roles', process.execPath, ['scripts/db.mjs', 'dev-roles'], { PG_DATABASE: DB });

@@ -1,6 +1,7 @@
-// Builds web-public with a Stripe TEST publishable key (ADR-S-T7-21, the env-gated Stripe spec) into apps/web-public/dist/stripe-spec/,
-// never into the dist/client that ships or that the fitness gates scan. The key comes from the environment only and is never written to
-// the repository; anything but a pk_test_ key is refused before the build starts.
+// Builds web-public's Stripe pay. shell (ADR-S-T7-21, the env-gated Stripe spec) into apps/web-public/dist/stripe-spec/, never into the
+// dist/client that ships or that the fitness gates scan. T8 P3 (ADR-S-T8-04): the key is no longer in the build; the spec's static server
+// serves it in `/runtime-config.js` (E2E_STRIPE_PUBLISHABLE_KEY, playwright.stripe.config.ts). It comes from the environment only and is
+// never written to the repository; anything but a pk_test_ key is refused before the build starts.
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { STRIPE_TEST_KEY } from './stripe-key.ts';
@@ -21,8 +22,6 @@ const result = spawnSync('pnpm exec astro build', {
     PUBLIC_PAYMENT_UI: 'stripe',
     WEB_PUBLIC_PROBES: '0',
     WEB_PUBLIC_STRIPE_SPEC: '1',
-    PUBLIC_STRIPE_PUBLISHABLE_KEY: key,
-    PUBLIC_SITE_ORIGIN: 'https://prometheusedu.eu',
     ASTRO_TELEMETRY_DISABLED: '1',
   },
 });

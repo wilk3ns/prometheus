@@ -1,3 +1,5 @@
+// ADR-S-T8-04: the page's /runtime-config.js, installed before any module under test reads it
+import './runtime';
 import {
   EXPERIMENT_PROTECTED_FRAGMENTS as CONTRACT_FRAGMENTS,
   EXPERIMENT_SAFE_SLOT_PREFIXES as CONTRACT_PREFIXES,

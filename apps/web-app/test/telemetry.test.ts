@@ -1,3 +1,5 @@
+// ADR-S-T8-04: the page's /runtime-config.js, installed before any module under test reads it
+import './runtime';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 // R4a M-1: the app.'s telemetry follows the account signed in NOW: off before that account's /me, off after its switch, off on sign-out

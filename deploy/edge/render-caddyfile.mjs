@@ -5,6 +5,7 @@ import {
   ENTRY,
   LOG_REDACT,
   MATRIX,
+  RUNTIME_CONFIG,
   ORIGIN_KEYS,
   commonHeaders,
   cspFor,
@@ -208,6 +209,19 @@ function siteBlock(key, profile, opts) {
     ]),
     '}',
   );
+  // ADR-S-T8-04: the runtime config, on every origin, never cached; a missing file is a 404 (the apps show their transport-failure state),
+  // never an SPA fallback to index.html
+  body.push(
+    `handle ${RUNTIME_CONFIG.path} {`,
+    ...indent([
+      `root * ${opts.runtimeConfigRoot ?? origin.root}`,
+      `header Cache-Control ${quote(RUNTIME_CONFIG.cacheControl)}`,
+      'file_server {',
+      ...indent(['hide .*']),
+      '}',
+    ]),
+    '}',
+  );
 
   if (origin.entry !== undefined) body.push(...entryHandler(profile, opts.countryHeader));
 
@@ -278,7 +292,7 @@ function siteBlock(key, profile, opts) {
 }
 
 /**
- * @param {{ profile?: import('./matrix.mjs').Profile, blobOrigin?: string, voiceRegion?: string, countryHeader?: string, hashes?: { 'script-src': string[], 'style-src': string[] } }} [options]
+ * @param {{ profile?: import('./matrix.mjs').Profile, blobOrigin?: string, voiceRegion?: string, countryHeader?: string, runtimeConfigRoot?: string, hashes?: { 'script-src': string[], 'style-src': string[] } }} [options]
  * @returns {string} the whole Caddyfile
  */
 export function renderCaddyfile(options = {}) {
@@ -287,6 +301,7 @@ export function renderCaddyfile(options = {}) {
     hashes: options.hashes ?? readInlineHashes(),
     ...(options.blobOrigin === undefined ? {} : { blobOrigin: options.blobOrigin }),
     ...(options.voiceRegion === undefined ? {} : { voiceRegion: options.voiceRegion }),
+    ...(options.runtimeConfigRoot === undefined ? {} : { runtimeConfigRoot: options.runtimeConfigRoot }),
     countryHeader: countryHeaderOf(profile, options),
   };
   const out = [

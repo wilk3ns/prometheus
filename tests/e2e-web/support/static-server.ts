@@ -3,12 +3,16 @@
 //   node --import tsx support/static-server.ts <dir> <port> <strict|astro-hashed|pay-prod> [spa]
 // `pay-prod` (ADR-S-T7-21, the env-gated Stripe spec only) sends the pay. PRODUCTION CSP and Permissions-Policy from deploy/edge/matrix.mjs,
 // less `upgrade-insecure-requests` (a TLS-only directive: this server is plain http on a loopback `.localhost` name, a secure context).
+// T8 P3 (ADR-S-T8-04): like the edge, it answers `/runtime-config.js` (support/runtime-config.ts LIVE; `E2E_STRIPE_PUBLISHABLE_KEY` sets the
+// key of the env-gated Stripe spec) and substitutes web-public's placeholder origins in every served .html/.xml/.txt. A spec swaps the file
+// per page (`page.route`) for the rehearsal, missing and invalid cases.
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { extname, join, normalize, resolve, sep } from 'node:path';
 import { HTTPONLY_COOKIE_CONTROL_PATH, STORAGE_PROBE_PATH } from './client-state.ts';
 import { cspFor, permissionsPolicyFor } from '../../../deploy/edge/matrix.mjs';
 import { csp } from './csp.ts';
+import { LIVE, runtimeConfigScript, substituted } from './runtime-config.ts';
 
 const TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -51,6 +55,13 @@ const policy =
 const permissions =
   profileArg === 'pay-prod' ? { 'Permissions-Policy': permissionsPolicyFor('pay', 'prod') } : {};
 const spa = spaArg === 'spa';
+const stripeKey = process.env['E2E_STRIPE_PUBLISHABLE_KEY'];
+const runtime = {
+  ...LIVE,
+  stripePublishableKey: stripeKey === undefined || stripeKey === '' ? null : stripeKey,
+};
+const RUNTIME_SCRIPT = runtimeConfigScript(runtime);
+const SUBSTITUTED = new Set(['.html', '.xml', '.txt']);
 const PRICE_QUOTE_PATH = '/api/v1/public/price-quote';
 const priceQuotes = JSON.parse(
   readFileSync(new URL('./fixtures/price-quote.json', import.meta.url), 'utf8'),
@@ -123,11 +134,20 @@ createServer((request, response) => {
       .end(JSON.stringify(recorded ?? MIN_CART_PROBLEM));
     return;
   }
+  if (path === '/runtime-config.js') {
+    response
+      .writeHead(200, { ...headers, 'Content-Type': 'text/javascript; charset=utf-8' })
+      .end(RUNTIME_SCRIPT);
+    return;
+  }
   if (file === null) {
     response.writeHead(404, { ...headers, 'Content-Type': 'text/plain; charset=utf-8' }).end('not found');
     return;
   }
+  const type = TYPES[extname(file)] ?? 'application/octet-stream';
   response
-    .writeHead(200, { ...headers, 'Content-Type': TYPES[extname(file)] ?? 'application/octet-stream' })
-    .end(readFileSync(file));
+    .writeHead(200, { ...headers, 'Content-Type': type })
+    .end(
+      SUBSTITUTED.has(extname(file)) ? substituted(readFileSync(file, 'utf8'), runtime) : readFileSync(file),
+    );
 }).listen(Number(portArg), '127.0.0.1');

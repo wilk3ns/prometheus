@@ -18,6 +18,7 @@
     "@prometheus/contracts": "workspace:*",
     "@prometheus/copy": "workspace:*",
     "@prometheus/feedback-whisper": "workspace:*",
+    "@prometheus/runtime-config": "workspace:*",
     "@prometheus/telemetry-core": "workspace:*",
     "@prometheus/ui-tokens": "workspace:*",
     "@stripe/stripe-js": "10.5.0",
