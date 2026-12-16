@@ -1,6 +1,6 @@
 import { ConfigError } from '@prometheus/config';
 import { SecretAccessError, SecretsLocationUnavailableError } from '@prometheus/infra-adapters/file-secrets';
-import { SecretNotFoundError } from '@prometheus/infra-ports';
+import { SecretFormatError, SecretNotFoundError } from '@prometheus/infra-ports';
 
 /** The container interface: the production services listen on all of it, and the compose file publishes none of them (only the edge is published). */
 export const CONTAINER_BIND = '0.0.0.0';
@@ -24,6 +24,11 @@ export function describeBootFailure(
       code: EXIT_REFUSED,
     };
   if (error instanceof SecretsLocationUnavailableError)
+    return {
+      line: { service, event: 'BOOT_REFUSED', codes: [error.code], issues: [error.message] },
+      code: EXIT_REFUSED,
+    };
+  if (error instanceof SecretFormatError)
     return {
       line: { service, event: 'BOOT_REFUSED', codes: [error.code], issues: [error.message] },
       code: EXIT_REFUSED,
