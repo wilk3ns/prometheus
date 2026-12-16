@@ -8,6 +8,7 @@ import {
   applyPrices,
   fillOffer,
   formatEur,
+  isPublicPriceQuote,
   offerOf,
   priceTexts,
   wirePrices,
@@ -198,6 +199,41 @@ describe('landing price slots and offer labels (GET /public/price-quote)', () =>
     expect(applyPrices(document, noAzn)).toBe(0);
     expect(document.body.innerHTML).toBe(before);
     expect(fillOffer('≈ {azn} AZN', {})).toBeNull();
+  });
+
+  it('an answer that is not a quote (partial, older, another service) keeps the prerendered page and never throws; control: the real shape is accepted', async () => {
+    const real = SEED_BETA_QUOTES.bundle as PublicPriceQuote;
+    expect(isPublicPriceQuote(real)).toBe(true);
+    expect(isPublicPriceQuote({ ...real, campaign: null })).toBe(true);
+    const { campaign: _campaign, ...noCampaign } = real;
+    for (const bad of [
+      noCampaign,
+      { ...real, campaign: 'x' },
+      { ...real, campaign: { percent: 30 } },
+      { ...real, lines: 'x' },
+      { ...real, lines: [{ pricing_tier: 'T9', unit_price_eur_cents: 1 }] },
+      { ...real, gross_eur_cents: '15050' },
+      { method: 'GET', url: '/api/v1/public/price-quote', headers: {}, body: '' },
+      null,
+      [],
+      'quote',
+    ])
+      expect(isPublicPriceQuote(bad), JSON.stringify(bad)).toBe(false);
+    mountPage();
+    const before = document.body.innerHTML;
+    const client = createApiClient({
+      origin: 'http://localhost:3000',
+      retryDelaysMs: [],
+      fetch: () =>
+        Promise.resolve(
+          new Response(JSON.stringify({ method: 'GET', url: '/x', headers: {}, body: '' }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+        ),
+    });
+    expect(await wirePrices(document, client)).toBe(0);
+    expect(document.body.innerHTML).toBe(before);
   });
 
   it('requests exactly the three carts, same-origin; a throttled cart keeps the prerendered page as a whole', async () => {
