@@ -79,10 +79,33 @@ export interface Observation {
   readonly inspected: Inspected;
 }
 
+/** What this program declares a deployment to be: its volumes (the table's) and the settings version its migrations lead to. */
+export interface PlanTarget {
+  readonly volumesFor: (mode: Mode) => readonly string[];
+  readonly settingsVersion: number;
+}
+
+/** The volumes the table declares that the record does not list, and whether a recorded deployment has anything to upgrade (a volume, an interrupted upgrade, a settings migration). Pure: `up` asks it too. */
+export function upgradeNeeded(state: InitState, target: PlanTarget): boolean {
+  return (
+    state.status === 'upgrading' ||
+    target.volumesFor(state.mode).some((volume) => !state.volumes.includes(volume)) ||
+    state.settingsVersion < target.settingsVersion
+  );
+}
+
 export type InitPlan =
   | { readonly kind: 'fresh'; readonly facts: ResolvedFacts }
   | { readonly kind: 'resume'; readonly state: InitState }
-  | { readonly kind: 'verify'; readonly state: InitState; readonly repairs: readonly string[] };
+  | {
+      readonly kind: 'verify';
+      readonly state: InitState;
+      readonly repairs: readonly string[];
+      /** Volumes the table declares that the record does not list: created, never a loss. */
+      readonly additions: readonly string[];
+      /** Something is added, an earlier upgrade was interrupted, or a settings migration is due: the "upgrading" intent is written first. */
+      readonly upgrade: boolean;
+    };
 
 const inconsistent = (sentence: string, details: readonly string[] = []): SelfhostError =>
   new SelfhostError(
@@ -93,14 +116,24 @@ const inconsistent = (sentence: string, details: readonly string[] = []): Selfho
   );
 
 /**
- * Decides what `init` does, from what it SEES. Pure. The invariants: a deployment is one generation (a run never adds files to volumes of another one), one mode for life (a different fact is
- * `DEPLOYMENT_FACTS_MISMATCH`), and a half-finished run is either resumed (its own intent record exists) or refused (volumes of unknown origin), never mixed.
+ * A volume the record lists and that is absent is a LOSS (R1 S-1): the secrets no longer match each other, or a database or its files are gone, and Compose would silently start a new empty one in
+ * its place. `init` and `up` both refuse here, before anything changes.
  */
-export function planInit(
-  observation: Observation,
-  flags: InitFlags,
-  requiredVolumes: (mode: Mode) => readonly string[],
-): InitPlan {
+export function assertRecordedVolumesPresent(state: InitState, present: ReadonlySet<string>): void {
+  const lost = state.volumes.filter((volume) => !present.has(volume));
+  if (lost.length > 0)
+    throw inconsistent(
+      'A volume that init created is gone, so the secrets no longer match each other.',
+      lost.map((volume) => `volume ${volume}`),
+    );
+}
+
+/**
+ * Decides what `init` and `up` do, from what they SEE. Pure. The invariants: a deployment is one generation (a run never adds files to volumes of another one), one mode for life (a different
+ * fact is `DEPLOYMENT_FACTS_MISMATCH`), a half-finished run is either resumed (its own intent record exists) or refused (volumes of unknown origin), never mixed, and the volume set is additive
+ * (R1 S-1): a RECORDED volume that is absent is a loss (refused); a volume the table declares that the record does not list is an addition (created).
+ */
+export function planInit(observation: Observation, flags: InitFlags, target: PlanTarget): InitPlan {
   const { state, volumes } = observation;
   if (observation.unlabelled.length > 0)
     throw inconsistent(
@@ -134,17 +167,26 @@ export function planInit(
 
   if (state.status === 'in_progress') return { kind: 'resume', state };
 
-  const missingVolumes = requiredVolumes(state.mode).filter((volume) => !volumes.has(volume));
-  if (missingVolumes.length > 0)
-    throw inconsistent(
-      'A volume that init created is gone, so the secrets no longer match each other.',
-      missingVolumes.map((volume) => `volume ${volume}`),
-    );
+  assertRecordedVolumesPresent(state, volumes);
   const findings = judgeManifest(state.files, observation.inspected);
   if (findings.missing.length > 0 || findings.contentChanged.length > 0)
     throw inconsistent('Secret files are missing or have been changed since init recorded them.', [
       ...findings.missing.map((path) => `missing: ${path}`),
       ...findings.contentChanged.map((path) => `changed: ${path}`),
     ]);
-  return { kind: 'verify', state, repairs: findings.permissionsWrong };
+  const additions = target.volumesFor(state.mode).filter((volume) => !state.volumes.includes(volume));
+  // an addition may exist already only because an upgrade that wrote its intent created it before it stopped; with no intent, its origin is unknown (the same rule as volumes with no record at all)
+  const strays = additions.filter((volume) => volumes.has(volume));
+  if (state.status === 'complete' && strays.length > 0)
+    throw inconsistent(
+      "A volume exists that this deployment's record does not list, and no upgrade of it is under way, so where it came from is unknown.",
+      strays.map((volume) => `volume ${volume}`),
+    );
+  return {
+    kind: 'verify',
+    state,
+    repairs: findings.permissionsWrong,
+    additions,
+    upgrade: upgradeNeeded(state, target),
+  };
 }

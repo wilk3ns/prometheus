@@ -98,9 +98,9 @@ export function violationLines(violations: readonly Violation[]): string[] {
   return violations.map((v) => `${v.code}${v.service === undefined ? '' : ` (${v.service})`}: ${v.detail}`);
 }
 
-/** The rendered-config rules of `compose-rules.mjs`, as a refusal. */
-export function assertComposeRules(config: Rendered): void {
-  const violations = checkRenderedCompose(config);
+/** The rendered-config rules of `compose-rules.mjs`, as a refusal (the table's services and volumes must all be in the definition, and it must have no other). */
+export function assertComposeRules(config: Rendered, mode: Mode): void {
+  const violations = checkRenderedCompose(config, { mode });
   if (violations.length > 0)
     throw new SelfhostError(
       'COMPOSE_RULES_VIOLATED',

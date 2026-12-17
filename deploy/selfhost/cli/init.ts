@@ -3,23 +3,23 @@ import { PLACEHOLDER_IMAGES, assertComposeRules, coreEnvironment, renderCompose 
 import { assertDockerUsable, type Docker } from './docker.js';
 import { bundleSecretGenerator } from './bundle.js';
 import { SelfhostError } from './errors.js';
+import { edgeServedNames } from './edge-names.js';
 import { containerScript, runHelper } from './helper.js';
 import { planInit, validatePort, type InitFlags, type InitPlan } from './init-plan.js';
-import type { InitState } from './init-state.js';
+import { INIT_STATE_FORMAT, type InitState } from './init-state.js';
 import {
   CADDY_VOLUME,
-  DATA_VOLUMES,
-  MANIFEST_VOLUMES,
+  LAYOUT,
   PKI_VOLUME,
   STATE_VOLUME,
   nodeBaseImage,
   postgresImage,
-  volumesFor,
   type Mode,
   type Paths,
+  type VolumeLayout,
 } from './layout.js';
 import { buildManifest, type Inspected } from './manifest.js';
-import { CADDY_OWNER, VOLUME_OWNERS } from './owners.js';
+import { CADDY_OWNER } from './owners.js';
 import { lastLines } from './redact.js';
 import {
   DEFAULT_HTTPS_PORT,
@@ -33,8 +33,24 @@ import {
 } from './settings.js';
 import { StackVolumes } from './volumes.js';
 import { liveSettingsMissing } from './live-settings.js';
+import {
+  SETTINGS_MIGRATIONS,
+  applySettingsMigrations,
+  latestSettingsVersion,
+  type SettingsMigration,
+} from './settings-migrations.js';
 
-export type InitStep = 'state-volume' | 'intent' | 'settings' | 'volumes' | 'secrets' | 'pki' | 'complete';
+/** The points a run can stop at, in order (tests crash after each: the next run resumes). `upgrade-intent` exists only when the deployment already existed and gains something. */
+export type InitStep =
+  | 'state-volume'
+  | 'intent'
+  | 'upgrade-intent'
+  | 'settings'
+  | 'volumes'
+  | 'secrets'
+  | 'pki'
+  | 'caddy'
+  | 'complete';
 
 export interface InitContext {
   readonly docker: Docker;
@@ -46,6 +62,12 @@ export interface InitContext {
   readonly afterStep?: (step: InitStep) => void | Promise<void>;
   /** Tests only: the validity of the leaf certificates in days (default 397; 0 issues an already expired one). */
   readonly leafDays?: number;
+  /** Tests only: another table (as a layout) than the real one, to prove what an addition does. */
+  readonly layout?: VolumeLayout;
+  /** Tests only: other settings migrations than the real (still empty) list. */
+  readonly migrations?: readonly SettingsMigration[];
+  /** True when `up` runs this routine: it does not say "Next: pnpm selfhost:up". */
+  readonly calledByUp?: boolean;
 }
 
 export interface InitOutcome {
@@ -62,8 +84,8 @@ interface Action {
 const count = (actions: readonly Action[], action: Action['action']): number =>
   actions.filter((a) => a.action === action).length;
 
-const ownersText = (): string =>
-  Object.entries(VOLUME_OWNERS)
+const ownersText = (layout: VolumeLayout): string =>
+  Object.entries(layout.owners)
     .map(([volume, owner]) => `${volume} ${String(owner.uid)} ${String(owner.gid)}`)
     .join('\n');
 
@@ -93,13 +115,15 @@ export async function runInit(
 ): Promise<InitOutcome> {
   await assertDockerUsable(ctx.docker);
   const helperImage = postgresImage();
+  const layout = ctx.layout ?? LAYOUT;
+  const migrations = ctx.migrations ?? SETTINGS_MIGRATIONS;
   const volumes = new StackVolumes(ctx.docker, ctx.project, helperImage);
   const after = async (step: InitStep): Promise<void> => {
     await ctx.afterStep?.(step);
   };
   const now = ctx.now ?? ((): Date => new Date());
 
-  // ---- 1. look
+  // ---- 1. look (nothing is written: every recorded file is verified here, before anything changes)
   const httpsPort = validatePort('--https-port', flags.httpsPort, DEFAULT_HTTPS_PORT);
   const httpPort = validatePort('--http-port', flags.httpPort, DEFAULT_HTTP_PORT);
   const existing = await volumes.existing();
@@ -107,16 +131,16 @@ export async function runInit(
   const inspected: Inspected =
     state === undefined && existing.size <= (existing.has(STATE_VOLUME) ? 1 : 0)
       ? { files: new Map(), directories: new Map(), certificates: new Map() }
-      : await volumes.inspect(MANIFEST_VOLUMES);
+      : await volumes.inspect(layout.manifest);
   const plan: InitPlan = planInit(
     {
       volumes: existing,
-      unlabelled: await volumes.unlabelled(volumesFor('rehearsal').concat(DATA_VOLUMES)),
+      unlabelled: await volumes.unlabelled(layout.every),
       state,
       inspected,
     },
     flags,
-    volumesFor,
+    { volumesFor: layout.volumesFor, settingsVersion: latestSettingsVersion(migrations) },
   );
   const facts = plan.kind === 'fresh' ? plan.facts : plan.state;
   const mode: Mode = facts.mode;
@@ -131,7 +155,7 @@ export async function runInit(
     if (!existing.has(STATE_VOLUME)) await volumes.create(STATE_VOLUME);
     await after('state-volume');
     current = {
-      format: 1,
+      format: INIT_STATE_FORMAT,
       generation: randomBytes(8).toString('hex'),
       status: 'in_progress',
       project: ctx.project,
@@ -140,6 +164,9 @@ export async function runInit(
       domain: plan.facts.domain,
       createdAt: now().toISOString(),
       completedAt: null,
+      volumes: [],
+      // a new deployment starts with the defaults of this version: every migration is already behind it
+      settingsVersion: latestSettingsVersion(migrations),
       files: {},
     };
     await volumes.writeState(current);
@@ -149,9 +176,28 @@ export async function runInit(
     current = plan.state;
     if (plan.kind === 'resume')
       ctx.say('An earlier setup was interrupted; continuing it (nothing already made is replaced).');
+    else if (plan.upgrade) {
+      if (plan.state.status === 'upgrading')
+        ctx.say('An earlier upgrade was interrupted; continuing it (nothing already made is replaced).');
+      else
+        ctx.say(
+          `Upgrading ${ctx.project}: ${
+            plan.additions.length > 0
+              ? `adding ${String(plan.additions.length)} volume${plan.additions.length === 1 ? '' : 's'} (${plan.additions.join(', ')})`
+              : 'bringing its settings up to date'
+          }. Every existing secret, certificate and setting is kept.`,
+        );
+      // the recorded files stay the OLD manifest while the upgrade runs: a resume verifies them all again
+      current = { ...plan.state, format: INIT_STATE_FORMAT, status: 'upgrading' };
+      if (plan.state.status !== 'upgrading') {
+        await volumes.writeState(current);
+        changed = true;
+      }
+      await after('upgrade-intent');
+    }
   }
 
-  // ---- 3. the settings file (non-secret)
+  // ---- 3. the settings file (non-secret), then the migrations not yet applied to it
   const previous = readSettings(ctx.paths.settings);
   const request: InitRequest = {
     mode,
@@ -166,11 +212,13 @@ export async function runInit(
         : validatePort('--mailpit-port', flags.mailpitPort, DEFAULT_MAILPIT_PORT),
   };
   const settings = initSettings(previous, request);
+  const migrated = applySettingsMigrations(settings, current.settingsVersion, migrations, mode);
   if (previous === undefined || !previous.equals(settings)) {
     writeSettings(ctx.paths.settings, settings);
     changed = true;
     ctx.say(`Settings ${previous === undefined ? 'written' : 'updated'}: ${ctx.paths.settings}`);
   }
+  for (const note of migrated.notes) ctx.say(note);
   await after('settings');
 
   // ---- 4. the stack's own configuration decides which secrets exist
@@ -186,8 +234,8 @@ export async function runInit(
       );
   }
 
-  // ---- 5. volumes
-  const wanted = volumesFor(mode);
+  // ---- 5. volumes: the ones the table declares and do not exist yet
+  const wanted = layout.volumesFor(mode);
   const missingVolumes = wanted.filter((volume) => !existing.has(volume) && volume !== STATE_VOLUME);
   for (const volume of missingVolumes) await volumes.create(volume);
   if (missingVolumes.length > 0) {
@@ -196,8 +244,8 @@ export async function runInit(
   }
   await after('volumes');
 
-  // ---- 6. secrets and certificates, each in its own container with no network
-  const secretVolumes = wanted.filter((volume) => volume in VOLUME_OWNERS);
+  // ---- 6. secrets and certificates, each in its own container with no network (a file that exists is kept, never overwritten)
+  const secretVolumes = wanted.filter((volume) => volume in layout.owners);
   const generator = await bundleSecretGenerator();
   const secretRun = await runHelper(ctx.docker, {
     project: ctx.project,
@@ -206,7 +254,7 @@ export async function runInit(
     args: ['-'],
     mounts: secretVolumes.map((volume) => ({ volume, readOnly: false })),
     env: {
-      OWNERS_JSON: JSON.stringify(VOLUME_OWNERS),
+      OWNERS_JSON: JSON.stringify(layout.owners),
       VOLUMES_JSON: JSON.stringify(secretVolumes),
       CORE_ENV_JSON: JSON.stringify(coreEnv),
     },
@@ -228,8 +276,9 @@ export async function runInit(
     mounts: [STATE_VOLUME, PKI_VOLUME, ...secretVolumes].map((volume) => ({ volume, readOnly: false })),
     env: {
       DOMAIN: current.domain,
+      EDGE_NAMES: edgeServedNames(current.domain).join(','),
       REHEARSAL: mode === 'rehearsal' ? '1' : '0',
-      OWNERS: ownersText(),
+      OWNERS: ownersText(layout),
       LEAF_DAYS: String(ctx.leafDays ?? 397),
     },
     input: containerScript('issue-pki.sh'),
@@ -245,17 +294,25 @@ export async function runInit(
 
   // ---- 7. caddy's own volume belongs to the edge's user
   await ensureCaddyVolume(ctx, helperImage);
+  await after('caddy');
 
-  // ---- 8. record what now exists
-  const seen = await volumes.inspect(MANIFEST_VOLUMES);
+  // ---- 8. record what now exists: the manifest, the volume set and the settings version, in one write that replaces the intent
+  const seen = await volumes.inspect(layout.manifest);
   const manifest = buildManifest(seen);
-  const sameManifest =
-    current.status === 'complete' && JSON.stringify(manifest) === JSON.stringify(current.files);
-  if (!sameManifest) {
+  const sameRecord =
+    current.status === 'complete' &&
+    JSON.stringify(manifest) === JSON.stringify(current.files) &&
+    current.settingsVersion === migrated.version &&
+    plan.kind === 'verify' &&
+    !plan.upgrade;
+  if (!sameRecord) {
     current = {
       ...current,
+      format: INIT_STATE_FORMAT,
       status: 'complete',
       completedAt: current.completedAt ?? now().toISOString(),
+      volumes: [...wanted],
+      settingsVersion: migrated.version,
       files: manifest,
     };
     await volumes.writeState(current);
@@ -286,7 +343,7 @@ export async function runInit(
         `Certificates renewed: ${String(renewed)}. A running stack must be restarted (pnpm selfhost:down, then pnpm selfhost:up) to use them.`,
       );
     if (repaired > 0) ctx.say(`File owners or modes put right: ${String(repaired)}.`);
-    ctx.say(`Done. Next: pnpm selfhost:up`);
+    if (ctx.calledByUp !== true) ctx.say(`Done. Next: pnpm selfhost:up`);
   }
   return { changed, state: current };
 }
@@ -320,7 +377,7 @@ async function coreEnvironmentFor(
     variables: { ...PLACEHOLDER_IMAGES, ...settings.toRecord(), ...liveFillers(mode, settings) },
     settingsKeys: settings.entries().map(([key]) => key),
   });
-  if (mode === 'rehearsal') assertComposeRules(rendered);
+  if (mode === 'rehearsal') assertComposeRules(rendered, mode);
   return coreEnvironment(rendered);
 }
 

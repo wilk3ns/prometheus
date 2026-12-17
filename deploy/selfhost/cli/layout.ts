@@ -2,6 +2,17 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SelfhostError } from './errors.js';
+import {
+  SERVICE_TABLE,
+  everyVolume,
+  manifestVolumes,
+  secretOwners,
+  volumesOf,
+  volumesOfKind,
+  type ServiceTable,
+  type VolumeKind,
+} from '../service-table.mjs';
+import type { VolumeOwner } from './owners.js';
 
 /** `src/` of the repository: the build context of the images and the base of every path below. */
 export const REPO_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
@@ -17,7 +28,8 @@ export const CONTAINER_SCRIPTS = fileURLToPath(new URL('./container/', import.me
 
 /** The one project of the founder. A second project name exists for the tests only, and only under the probe prefix. */
 export const DEFAULT_PROJECT = 'prometheus-selfhost';
-const ALLOWED_PROJECT = /^(prometheus-selfhost|prometheus-selfhost-smoke|prometheus-probe-p5c[a-z0-9-]*)$/;
+const ALLOWED_PROJECT =
+  /^(prometheus-selfhost|prometheus-selfhost-smoke|prometheus-probe-p(?:5c|61)[a-z0-9-]*)$/;
 
 export function resolveProject(requested: string | undefined): string {
   const project = requested ?? DEFAULT_PROJECT;
@@ -30,12 +42,14 @@ export function resolveProject(requested: string | undefined): string {
   return project;
 }
 
-/** Everything the CLI writes on the Windows disk, and nothing else, lives here (git-ignored): the non-secret settings file, the lock and the public CA certificate. */
+/** Everything the CLI writes on the Windows disk, and nothing else, lives here (git-ignored): the non-secret settings file, the lock, the public CA certificate and the thumbprint record of the last trust. */
 export interface Paths {
   readonly generated: string;
   readonly settings: string;
   readonly lock: string;
   readonly edgeCaCopy: string;
+  /** The thumbprint of the edge CA the last `trust` exported. It lives OUTSIDE the volumes and survives a purge, so `trust --remove` still knows what to remove afterwards. */
+  readonly trustRecord: string;
 }
 
 export function pathsFor(project: string, generatedRoot: string = join(SELFHOST_DIR, 'generated')): Paths {
@@ -45,44 +59,52 @@ export function pathsFor(project: string, generatedRoot: string = join(SELFHOST_
     settings: join(generated, 'stack.settings'),
     lock: join(generated, 'cli.lock'),
     edgeCaCopy: join(generated, 'edge-ca.pem'),
+    trustRecord: join(generated, 'trusted-ca.json'),
   };
 }
 
-/** The volumes of the project, as the compose file names them. `init_state` is the CLI's own and is not declared in the compose file. */
-export const DATA_VOLUMES = ['pg_data', 'minio_data', 'valkey_data'] as const;
-export const SECRET_VOLUMES = [
-  'secrets_pg',
-  'secrets_valkey',
-  'secrets_minio',
-  'secrets_migrate',
-  'secrets_core',
-  'secrets_ops_api',
-  'secrets_web_ssr',
-  'secrets_edge',
-] as const;
-export const REHEARSAL_SECRET_VOLUMES = ['secrets_mailpit'] as const;
+/** The names the CLI itself addresses (the rest of the volume layout is the table's: `service-table.mjs`). */
 export const STATE_VOLUME = 'init_state';
 export const PKI_VOLUME = 'pki_public';
 export const CADDY_VOLUME = 'caddy_data';
 
 export type Mode = 'rehearsal' | 'live';
 
-export function volumesFor(mode: Mode): readonly string[] {
-  return [
-    STATE_VOLUME,
-    PKI_VOLUME,
-    CADDY_VOLUME,
-    'pg_data',
-    'minio_data',
-    ...SECRET_VOLUMES,
-    ...(mode === 'rehearsal' ? REHEARSAL_SECRET_VOLUMES : []),
-  ];
+/**
+ * What a deployment is made of, as ONE value derived from ONE table (`service-table.mjs`): the volumes of each mode, every volume the project may own, the volumes the manifest covers and the owner
+ * of every secret volume. `init`, `up`, `status`, the purge and the owner table all read this; a test passes another table to prove what an addition does.
+ */
+export interface VolumeLayout {
+  readonly table: ServiceTable;
+  /** The volumes a deployment of this mode has, `init_state` first. */
+  readonly volumesFor: (mode: Mode) => readonly string[];
+  /** Every volume the project may own, in either mode (purge removes whatever of these exists, as one set). */
+  readonly every: readonly string[];
+  /** The volumes whose files the manifest covers: what `init`, `up` and `status` inspect. */
+  readonly manifest: readonly string[];
+  /** Who owns the files of each secret volume (the uid and gid of its service). */
+  readonly owners: Readonly<Record<string, VolumeOwner>>;
+  /** The volume `name` belongs to one of these kinds. */
+  readonly ofKind: (kind: VolumeKind) => readonly string[];
 }
 
-/** Every volume the project may own, in either mode (purge removes whatever of these exists, as one set). */
-export const EVERY_VOLUME: readonly string[] = [
-  ...new Set([...volumesFor('rehearsal'), ...volumesFor('live'), ...DATA_VOLUMES]),
-];
+export function layoutOf(table: ServiceTable): VolumeLayout {
+  return {
+    table,
+    volumesFor: (mode) => volumesOf(mode, table),
+    every: everyVolume(table),
+    manifest: manifestVolumes(table),
+    owners: secretOwners(table),
+    ofKind: (kind) => volumesOfKind(kind, table),
+  };
+}
+
+export const LAYOUT: VolumeLayout = layoutOf(SERVICE_TABLE);
+export const volumesFor = (mode: Mode): readonly string[] => LAYOUT.volumesFor(mode);
+/** Every volume the project may own, in either mode. */
+export const EVERY_VOLUME: readonly string[] = LAYOUT.every;
+/** The volumes whose files the manifest covers (the init record, the authorities and public certificates, every secret volume): what `init`, `up` and `status` inspect. */
+export const MANIFEST_VOLUMES: readonly string[] = LAYOUT.manifest;
 
 export const volumeName = (project: string, volume: string): string => `${project}_${volume}`;
 
@@ -124,11 +146,3 @@ export function nodeBaseImage(): string {
 
 /** The Postgres image carries `openssl`: it issues the certificates (no network, no package download). */
 export const postgresImage = (): string => pinnedImage(/pgvector\/pgvector@sha256:[0-9a-f]{64}/);
-
-/** The volumes whose files the manifest covers (the init record, the authorities and public certificates, every secret volume): what `init`, `up` and `status` inspect. */
-export const MANIFEST_VOLUMES: readonly string[] = [
-  STATE_VOLUME,
-  PKI_VOLUME,
-  ...SECRET_VOLUMES,
-  ...REHEARSAL_SECRET_VOLUMES,
-];

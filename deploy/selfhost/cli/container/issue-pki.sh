@@ -1,8 +1,8 @@
 #!/bin/sh
 # RUNS INSIDE A CONTAINER (the Postgres image: it carries openssl 3), as root, with NO network, reading this script on standard input. Mounts: /vol/init_state, /vol/pki_public and every secret volume.
-# Environment: DOMAIN, REHEARSAL (1|0), OWNERS (lines "<volume> <uid> <gid>"), LEAF_DAYS (default 397), RENEW_DAYS (default 30).
+# Environment: DOMAIN, EDGE_NAMES (comma separated: every name the edge serves, from the edge matrix), REHEARSAL (1|0), OWNERS (lines "<volume> <uid> <gid>"), LEAF_DAYS (default 397), RENEW_DAYS (default 30).
 # Two certificate authorities, both with their private keys ONLY in /vol/init_state (ADR-S-T8-05, A1 M-8): the stack CA signs the leaves of the internal TLS (SAN = service name), the edge CA is
-# name-constrained to the public domain and signs the one browser-facing leaf. A leaf is kept while it is valid, signed by the current CA, matches its key and names what it must, and has more than
+# name-constrained (DNS names and e-mail addresses to the public domain, every IP address excluded: P6-1, R1 phase A) and signs the one browser-facing leaf. A leaf is kept while it is valid, signed by the current CA, matches its key and names what it must, and has more than
 # RENEW_DAYS left; otherwise it is re-issued. Prints one line per file ("leaf <volume>/<path> <action> <notAfter epoch>"); no key and no secret is ever printed.
 set -eu
 umask 077
@@ -39,7 +39,9 @@ make_ca() { # <name> <subject> <extra -addext argument or empty>
   echo "ca $1 created"
 }
 make_ca stack-ca "/CN=Prometheus self-hosted stack CA" ""
-make_ca edge-ca "/CN=Prometheus self-hosted edge CA ($DOMAIN)" "nameConstraints=critical,permitted;DNS:$DOMAIN"
+# A constraint binds only the name TYPES it lists, so DNS alone left IP and e-mail names unconstrained. This applies to a NEW authority only: an existing one is never replaced (make_ca returns early), so a
+# deployment made before keeps its CA and the trust its owner gave it.
+make_ca edge-ca "/CN=Prometheus self-hosted edge CA ($DOMAIN)" "nameConstraints=critical,permitted;DNS:$DOMAIN,permitted;email:$DOMAIN,excluded;IP:0.0.0.0/0.0.0.0,excluded;IP:0:0:0:0:0:0:0:0/0:0:0:0:0:0:0:0"
 
 # ---- leaves
 san_extension() { # <comma separated names> -> subjectAltName value; "IP:x" tokens stay IP entries
@@ -109,7 +111,7 @@ if [ "$REHEARSAL" = 1 ]; then
   # Mailpit's TLS is read by the core (name `mailpit`, stack CA) and by the founder's browser on 127.0.0.1
   leaf stack-ca secrets_mailpit tls.crt tls.key "mailpit,localhost,IP:127.0.0.1" mailpit
 fi
-leaf edge-ca secrets_edge edge_tls_cert.pem edge_tls_key.pem "$DOMAIN,app.$DOMAIN,pay.$DOMAIN,ops.$DOMAIN,hooks.$DOMAIN,blob.$DOMAIN,www.$DOMAIN" "$DOMAIN"
+leaf edge-ca secrets_edge edge_tls_cert.pem edge_tls_key.pem "$EDGE_NAMES" "$DOMAIN"
 
 # ---- the public certificates: no key, readable by everyone
 mkdir -p /vol/pki_public

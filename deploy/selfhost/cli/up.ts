@@ -8,14 +8,18 @@ import {
   type Rendered,
 } from './compose.js';
 import { assertCassettesIntact } from './cassettes.js';
+import { runInit, type InitContext } from './init.js';
+import { assertRecordedVolumesPresent, upgradeNeeded } from './init-plan.js';
+import { SETTINGS_MIGRATIONS, latestSettingsVersion } from './settings-migrations.js';
 import { assertDockerUsable, type Docker } from './docker.js';
 import { SelfhostError } from './errors.js';
+import { oneShotServices } from '../service-table.mjs';
 import { IMAGE_ROLES, assertImagesCurrent, resolveImages, settingKey } from './images.js';
 import type { InitState } from './init-state.js';
 import {
   CASSETTES_DIR,
   CASSETTES_LIST,
-  MANIFEST_VOLUMES,
+  LAYOUT,
   composeHead,
   nodeBaseImage,
   postgresImage,
@@ -50,6 +54,8 @@ export interface UpContext {
   readonly probePort: PortProbe;
   readonly portOwner: PortOwner;
   readonly now?: () => Date;
+  /** Tests only: the seams of the additive routine `up` runs (a crash after a step, another table, other settings migrations). */
+  readonly additive?: Pick<InitContext, 'afterStep' | 'layout' | 'migrations' | 'leafDays'>;
 }
 
 export interface Loaded {
@@ -65,13 +71,25 @@ const notInitialised = (): SelfhostError =>
     'Run pnpm selfhost:init first.',
   );
 
-/** The two records `init` leaves: the settings file and the init state. A missing or unfinished one is `SELFHOST_NOT_INITIALISED`. */
-export async function loadDeployment(ctx: Pick<UpContext, 'docker' | 'project' | 'paths'>): Promise<Loaded> {
+/**
+ * The two records `init` leaves: the settings file and the init state. A missing or unfinished one is `SELFHOST_NOT_INITIALISED`. An interrupted UPGRADE of a deployment that existed
+ * (`upgrading`) is let through when the caller says it will finish it (`up` does; `status` only reports).
+ */
+export async function loadDeployment(
+  ctx: Pick<UpContext, 'docker' | 'project' | 'paths'>,
+  options: { readonly finishUpgrade?: boolean } = {},
+): Promise<Loaded> {
   const volumes = new StackVolumes(ctx.docker, ctx.project, postgresImage());
   const settings = readSettings(ctx.paths.settings);
   const state = await volumes.readState();
   if (settings === undefined || state === undefined) throw notInitialised();
-  if (state.status !== 'complete')
+  if (state.status === 'upgrading' && options.finishUpgrade !== true)
+    throw new SelfhostError(
+      'SELFHOST_NOT_INITIALISED',
+      'An upgrade of this deployment was interrupted and is not finished.',
+      'Run pnpm selfhost:up; it continues the upgrade where it stopped and starts the deployment.',
+    );
+  if (state.status === 'in_progress')
     throw new SelfhostError(
       'SELFHOST_NOT_INITIALISED',
       'The setup of this deployment was interrupted and is not finished.',
@@ -160,8 +178,12 @@ export interface HealthVerdict {
   readonly problems: readonly string[];
 }
 
-/** Every service must be running and healthy; the one-shot `migrate` must have exited with 0. */
-export function judgeHealth(rows: readonly ComposeRow[], expectedServices: readonly string[]): HealthVerdict {
+/** Every service must be running and healthy; a one-shot service of the table (`migrate`) must have exited with 0. */
+export function judgeHealth(
+  rows: readonly ComposeRow[],
+  expectedServices: readonly string[],
+  oneShot: readonly string[] = oneShotServices(),
+): HealthVerdict {
   const problems: string[] = [];
   for (const service of expectedServices) {
     const row = rows.find((r) => r.Service === service);
@@ -169,10 +191,10 @@ export function judgeHealth(rows: readonly ComposeRow[], expectedServices: reado
       problems.push(`${service}: not started`);
       continue;
     }
-    if (service === 'migrate') {
+    if (oneShot.includes(service)) {
       if (row.State !== 'exited' || row.ExitCode !== 0)
         problems.push(
-          `migrate: ${row.State ?? 'unknown'}, exit code ${String(row.ExitCode)} (it must finish with 0)`,
+          `${service}: ${row.State ?? 'unknown'}, exit code ${String(row.ExitCode)} (it must finish with 0)`,
         );
     } else if (
       row.State !== 'running' ||
@@ -256,7 +278,9 @@ export function assertSettingsComplete(settings: Settings, mode: Mode): void {
 export async function runUp(ctx: UpContext, options: UpOptions): Promise<void> {
   const now = ctx.now ?? ((): Date => new Date());
   await assertDockerUsable(ctx.docker);
-  const { settings, state, volumes } = await loadDeployment(ctx);
+  const first = await loadDeployment(ctx, { finishUpgrade: true });
+  const volumes = first.volumes;
+  let { settings, state } = first;
   const mode = state.mode;
   const keys = (): string[] => settings.entries().map(([key]) => key);
   const render = (variables: Record<string, string> = {}): Promise<Rendered> =>
@@ -269,14 +293,38 @@ export async function runUp(ctx: UpContext, options: UpOptions): Promise<void> {
       settingsKeys: keys(),
     });
 
-  // ---- 1. what is on disk: files, owners, modes, certificates
-  assertFilesIntact(state, await volumes.inspect(MANIFEST_VOLUMES), now().getTime(), ctx.say);
+  // ---- 1. what is on disk: files, owners, modes, certificates (every recorded file, before anything changes)
+  const layout = ctx.additive?.layout ?? LAYOUT;
+  assertRecordedVolumesPresent(state, await volumes.existing());
+  assertFilesIntact(state, await volumes.inspect(layout.manifest), now().getTime(), ctx.say);
 
   // ---- 2. the definition, before anything is built: the settings written by an earlier version, the live values, the safety rules, the four facts
   assertSettingsComplete(settings, mode);
   // R1 S-4: images built from older sources than the ones on this computer are refused here, with the command to run, before anything is rendered or started
   if (!options.build)
     await assertImagesCurrent({ docker: ctx.docker, project: ctx.project, say: ctx.say }, settings);
+
+  // ---- 2b. the same additive routine as `init`, only when the deployment gains something (a volume, a setting): it writes its intent first and a crash anywhere resumes. Everything above only read.
+  if (
+    upgradeNeeded(state, {
+      volumesFor: layout.volumesFor,
+      settingsVersion: latestSettingsVersion(ctx.additive?.migrations ?? SETTINGS_MIGRATIONS),
+    })
+  ) {
+    await runInit(
+      {
+        docker: ctx.docker,
+        project: ctx.project,
+        paths: ctx.paths,
+        say: ctx.say,
+        now,
+        calledByUp: true,
+        ...ctx.additive,
+      },
+      {},
+    );
+    ({ settings, state } = await loadDeployment(ctx));
+  }
   // a rehearsal plays the recorded answers of src/cassettes: they must be exactly the reviewed ones (A1 H-1); a live deployment mounts none
   if (mode === 'rehearsal') assertCassettesIntact(CASSETTES_DIR, CASSETTES_LIST);
   const placeholder = await render(PLACEHOLDER_IMAGES);
@@ -290,7 +338,7 @@ export async function runUp(ctx: UpContext, options: UpOptions): Promise<void> {
         missing,
       );
   }
-  assertComposeRules(placeholder);
+  assertComposeRules(placeholder, mode);
   assertFactsAgree(placeholder, state);
 
   // ---- 3. the machine: memory, ports, networks
@@ -315,7 +363,7 @@ export async function runUp(ctx: UpContext, options: UpOptions): Promise<void> {
 
   // ---- 5. the same checks on the real definition (real digests), then start
   const real = await render();
-  assertComposeRules(real);
+  assertComposeRules(real, mode);
   assertFactsAgree(real, state);
   const expected = Object.keys(real['services'] ?? {});
   ctx.say(`Starting ${ctx.project} (${mode})...`);

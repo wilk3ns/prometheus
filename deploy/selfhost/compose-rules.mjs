@@ -2,37 +2,26 @@
 // prints (every file merged, every variable and anchor resolved), so an overlay, a variable or a merge key cannot hide a violation the source file does not show. Output: a list of violations, empty when the
 // configuration is acceptable. Pure: no file, no Docker. The founder CLI (P5c) calls it before `up`; `test/compose-config.test.ts` pins every rule with a failing control.
 
+import {
+  SERVICE_TABLE,
+  allowedNetworks,
+  composeServices,
+  ownSecretVolumes,
+  volumeRows,
+  volumesOf,
+} from './service-table.mjs';
+
 /** The loopback address the stack publishes on, and the only one (no LAN listener). */
 export const LOOPBACK = '127.0.0.1';
 
 /** The container ports a service may publish, and nothing else. The edge: HTTPS and the HTTP redirect; Mailpit (the rehearsal overlay): its UI and API. */
 export const PUBLISHABLE = Object.freeze({ edge: [8443, 8080], mailpit: [8025] });
 
-/** The secret volume each service may mount (ADR-S-T8-05: "each service mounts only its own"). A service not listed mounts none. */
-export const OWN_SECRET_VOLUME = Object.freeze({
-  postgres: 'secrets_pg',
-  valkey: 'secrets_valkey',
-  minio: 'secrets_minio',
-  migrate: 'secrets_migrate',
-  core: 'secrets_core',
-  'ops-api': 'secrets_ops_api',
-  'web-ssr': 'secrets_web_ssr',
-  edge: 'secrets_edge',
-  mailpit: 'secrets_mailpit',
-});
+/** The secret volume each service may mount (ADR-S-T8-05: "each service mounts only its own"): derived from the table. A service not listed mounts none. */
+export const OWN_SECRET_VOLUME = Object.freeze(ownSecretVolumes(SERVICE_TABLE));
 
-/** The networks a service may join (ADR-S-T8-07 service table with the SSR-TLS ruling and A1 M-5; `mail_net` comes with the rehearsal overlay). A network a service is not listed for is refused. */
-export const ALLOWED_NETWORKS = Object.freeze({
-  postgres: ['data'],
-  valkey: ['data'],
-  minio: ['data', 'blob_net', 'sbx_internal'],
-  migrate: ['data'],
-  core: ['front', 'data', 'sbx_internal', 'core_out', 'mail_net'],
-  'ops-api': ['ops_front', 'data', 'core_out'],
-  'web-ssr': ['front'],
-  edge: ['edge_pub', 'front', 'ops_front', 'blob_net'],
-  mailpit: ['mail_net'],
-});
+/** The networks a service may join (ADR-S-T8-07 service table with the SSR-TLS ruling and A1 M-5; `mail_net` comes with the rehearsal overlay): derived from the table. A network a service is not listed for is refused. */
+export const ALLOWED_NETWORKS = Object.freeze(allowedNetworks(SERVICE_TABLE));
 
 /** The networks that carry no route out (`internal: true`), by the ruling. A change of this flag would give a service a path to the internet or the host. */
 export const MUST_BE_INTERNAL = Object.freeze(['front', 'ops_front', 'data', 'blob_net', 'sbx_internal']);
@@ -92,13 +81,39 @@ function mount(volume) {
 
 /**
  * @param {Record<string, any>} config the parsed output of `docker compose config --format json`
+ * @param {{ mode?: 'rehearsal' | 'live', table?: import('./service-table.mjs').ServiceTable }} [options] `mode`: the services and volumes the table lists for it must ALL be there (without it only "not in the table" is checked); `table`: tests only
  * @returns {{code: string, service: string | undefined, detail: string}[]}
  */
-export function checkRenderedCompose(config) {
+export function checkRenderedCompose(config, options = {}) {
   const out = [];
   const add = (code, service, detail) => out.push({ code, service, detail });
   const services = config.services ?? {};
   const networks = config.networks ?? {};
+  const table = options.table ?? SERVICE_TABLE;
+  const rows = new Map(table.filter((row) => row.service !== 'cli').map((row) => [row.service, row]));
+  const volumes = new Map(volumeRows(table).map((volume) => [volume.name, volume]));
+  const allowed = allowedNetworks(table);
+
+  // ---- the table and the definition describe the same stack, in both directions (R1 S-1/S-6)
+  for (const name of Object.keys(services))
+    if (!rows.has(name)) add('SERVICE_NOT_IN_TABLE', name, 'the service table has no row for this service');
+    else if (options.mode === 'live' && rows.get(name).rehearsalOnly)
+      add('SERVICE_NOT_IN_TABLE', name, 'the table lists this service for a rehearsal only');
+  for (const name of Object.keys(config.volumes ?? {}))
+    if (!volumes.has(name) || !volumes.get(name).declared)
+      add('VOLUME_NOT_IN_TABLE', undefined, `the service table has no declared volume ${name}`);
+  if (options.mode !== undefined) {
+    for (const name of composeServices(options.mode, table))
+      if (!(name in services))
+        add('TABLE_SERVICE_NOT_IN_COMPOSE', name, 'the table lists it, the definition has none');
+    for (const name of volumesOf(options.mode, table))
+      if (volumes.get(name).declared && !(name in (config.volumes ?? {})))
+        add(
+          'TABLE_VOLUME_NOT_IN_COMPOSE',
+          undefined,
+          `the table lists ${name}, the definition does not declare it`,
+        );
+  }
 
   for (const [name, definition] of Object.entries(networks)) {
     if (MUST_BE_INTERNAL.includes(name) && definition?.internal !== true)
@@ -123,15 +138,34 @@ export function checkRenderedCompose(config) {
     if (service.network_mode !== undefined || service.privileged === true || service.pid !== undefined)
       add('SERVICE_ESCAPES_ISOLATION', name, 'network_mode, privileged or pid is set');
 
-    // ---- one secret volume per service, read-only; no engine socket
-    const own = OWN_SECRET_VOLUME[name];
+    // ---- the user is the table's; a named volume is the service's own or one it may read (read-only); one secret volume per service, read-only; no engine socket
+    const row = rows.get(name);
+    if (row !== undefined && String(service.user) !== `${String(row.uid)}:${String(row.gid)}`)
+      add(
+        'USER_NOT_IN_TABLE',
+        name,
+        `user is ${String(service.user)}, the table says ${String(row.uid)}:${String(row.gid)}`,
+      );
     for (const raw of service.volumes ?? []) {
       const volume = mount(raw);
       const source = String(volume.source ?? '');
-      if (source.startsWith('secrets_') && source !== own)
-        add('SECRET_NOT_NEEDED', name, `mounts ${source}, its own is ${String(own)}`);
-      if (source.startsWith('secrets_') && volume.read_only !== true)
+      const entry = volumes.get(source);
+      const named = typeof raw === 'string' || raw.type === 'volume';
+      const secret = entry?.kind === 'secret' || source.startsWith('secrets_');
+      const mayRead = row?.reads.includes(source) === true;
+      const owned = entry !== undefined && entry.owner.service === name;
+      if (named && secret && !owned)
+        add(
+          'SECRET_NOT_NEEDED',
+          name,
+          `mounts ${source}, its own is ${String(ownSecretVolumes(table)[name])}`,
+        );
+      else if (named && !secret && entry !== undefined && !owned && !mayRead)
+        add('VOLUME_NOT_OWNED', name, `mounts ${source}, which belongs to ${entry.owner.service}`);
+      if (named && secret && volume.read_only !== true)
         add('SECRET_MOUNT_WRITABLE', name, `${source} is not read-only`);
+      if (named && mayRead && !owned && volume.read_only !== true)
+        add('READ_VOLUME_WRITABLE', name, `${source} is read-only for this service in the table`);
       if (/docker\.sock/.test(source)) add('SERVICE_ESCAPES_ISOLATION', name, 'mounts the engine socket');
     }
 
@@ -158,9 +192,8 @@ export function checkRenderedCompose(config) {
 
     // ---- networks
     const joined = Object.keys(service.networks ?? {});
-    const allowedNetworks = ALLOWED_NETWORKS[name] ?? [];
     for (const network of joined)
-      if (!allowedNetworks.includes(network)) add('NETWORK_NOT_ALLOWED', name, `joins ${network}`);
+      if (!(allowed[name] ?? []).includes(network)) add('NETWORK_NOT_ALLOWED', name, `joins ${network}`);
 
     // ---- hardening
     if (service.read_only !== true) add('HARDENING_MISSING', name, 'read_only is not true');

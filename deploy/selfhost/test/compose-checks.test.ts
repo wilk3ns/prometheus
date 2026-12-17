@@ -60,7 +60,7 @@ describe("[T8-P5c] the four deployment facts (assertDeploymentFactsAgree) and in
   it('the real rehearsal definition passes the safety rules and agrees with itself and with init', async () => {
     const rendered = await render('rehearsal', REHEARSAL);
     expect(() => {
-      assertComposeRules(rendered);
+      assertComposeRules(rendered, 'rehearsal');
       assertFactsAgree(rendered, INIT);
     }).not.toThrow();
   });
@@ -113,7 +113,7 @@ describe("[T8-P5c] the four deployment facts (assertDeploymentFactsAgree) and in
     }
     expect((caught as SelfhostError).code).toBe('DEPLOYMENT_FACTS_MISMATCH');
     expect((caught as SelfhostError).details.join(' ')).toMatch(/vendorMode|bindAddress/);
-    expect(() => assertComposeRules(rendered)).toThrow(/safety rule/);
+    expect(() => assertComposeRules(rendered, 'rehearsal')).toThrow(/safety rule/);
   });
 });
 

@@ -22,10 +22,7 @@ function fixture(running: boolean) {
     ]),
   );
   writeFileSync(paths.edgeCaCopy, 'public cert');
-  const volumes = [...EVERY_VOLUME]
-    .filter((v) => v !== 'valkey_data')
-    .map((v) => `${PROJECT}_${v}`)
-    .join('\n');
+  const volumes = [...EVERY_VOLUME].map((v) => `${PROJECT}_${v}`).join('\n');
   const docker = new FakeDocker([
     dockerRunning,
     when(['ps', '-a'], { stdout: running ? 'abc123\ndef456\n' : '' }),

@@ -7,14 +7,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { DockerCli } from '../cli/docker.js';
 import { runHelper } from '../cli/helper.js';
-import {
-  DEFAULT_PROJECT,
-  postgresImage,
-  REPO_ROOT,
-  SECRET_VOLUMES,
-  REHEARSAL_SECRET_VOLUMES,
-  STATE_VOLUME,
-} from '../cli/layout.js';
+import { DEFAULT_PROJECT, postgresImage, REPO_ROOT, LAYOUT, STATE_VOLUME } from '../cli/layout.js';
 
 const enabled = process.env['SELFHOST_LEAK_CHECK'] === '1';
 const docker = new DockerCli();
@@ -26,7 +19,7 @@ interface Needle {
 
 /** Every secret and key the deployment holds, as (name, value); a PEM or JWK contributes its base64 body and its private scalar too. */
 async function needles(): Promise<Needle[]> {
-  const volumes = [STATE_VOLUME, ...SECRET_VOLUMES, ...REHEARSAL_SECRET_VOLUMES];
+  const volumes = [STATE_VOLUME, ...LAYOUT.ofKind('secret')];
   const result = await runHelper(docker, {
     project: DEFAULT_PROJECT,
     image: postgresImage(),

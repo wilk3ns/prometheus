@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { SelfhostError } from '../cli/errors.js';
 import { serialiseInitState, type InitState } from '../cli/init-state.js';
-import { pathsFor } from '../cli/layout.js';
+import { pathsFor, volumesFor } from '../cli/layout.js';
 import { buildManifest, parseInspect } from '../cli/manifest.js';
 import { Settings, writeSettings } from '../cli/settings.js';
 import {
@@ -26,7 +26,7 @@ const EPOCH_2027_06 = String(Math.floor(Date.parse('2027-06-01T00:00:00Z') / 100
 const withCert = (epoch: string): string => `${FILES}\nC|secrets_core/http_tls_cert_pem|${epoch}|core`;
 
 const state = (over: Partial<InitState> = {}): InitState => ({
-  format: 1,
+  format: 2,
   generation: 'g1',
   status: 'complete',
   project: 'prometheus-selfhost',
@@ -35,6 +35,8 @@ const state = (over: Partial<InitState> = {}): InitState => ({
   domain: 'prometheusedu.localhost',
   createdAt: '2026-12-16T00:00:00.000Z',
   completedAt: '2026-12-16T00:01:00.000Z',
+  volumes: volumesFor('rehearsal'),
+  settingsVersion: 0,
   files: buildManifest(parseInspect(FILES)),
   ...over,
 });

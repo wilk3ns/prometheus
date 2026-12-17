@@ -4,6 +4,7 @@ import { EXIT, SelfhostError, renderRefusal, type SelfhostErrorCode } from '../c
 import { main } from '../cli/main.js';
 import { lastLines, redact } from '../cli/redact.js';
 import { VOLUME_OWNERS } from '../cli/owners.js';
+import { resolveProject } from '../cli/layout.js';
 
 const source = readFileSync(new URL('../cli/errors.ts', import.meta.url), 'utf8');
 const CODES = [...source.matchAll(/^\s+\| '([A-Z_]+)'/gm)].map((m) => m[1] as SelfhostErrorCode);
@@ -94,5 +95,21 @@ describe("[T8-P5c] the owner table is the compose files' uids", () => {
         'mailpit',
       ]),
     );
+  });
+});
+
+describe('[T8-P6-1] the CLI is pointed at a scratch project by SELFHOST_PROJECT, and by nothing else', () => {
+  it('a probe project of this part and of P5c resolve to themselves; any other name is refused with PROJECT_NAME_REFUSED', () => {
+    expect(resolveProject('prometheus-probe-p61-it-main')).toBe('prometheus-probe-p61-it-main');
+    expect(resolveProject('prometheus-probe-p5c-it-main')).toBe('prometheus-probe-p5c-it-main');
+    expect(resolveProject(undefined)).toBe('prometheus-selfhost');
+    for (const name of [
+      'prometheus-probe-p62',
+      'prometheus-probe-p6',
+      'prometheus',
+      'comfy-h3-webui',
+      'prometheus-selfhost-x',
+    ])
+      expect(() => resolveProject(name), name).toThrow(/not one this tool may touch/);
   });
 });
