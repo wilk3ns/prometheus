@@ -1,4 +1,5 @@
 import { rmSync } from 'node:fs';
+import { composeRunOptions } from './compose.js';
 import { assertDockerUsable, type Docker } from './docker.js';
 import { SelfhostError } from './errors.js';
 import { EVERY_VOLUME, composeHead, postgresImage, type Mode, type Paths } from './layout.js';
@@ -57,9 +58,7 @@ export async function runDown(ctx: DownContext, options: DownOptions): Promise<v
     ctx.say(`Stopping ${ctx.project}...`);
     const result = await ctx.docker.run(
       [...composeHead(ctx.project, mode, ctx.paths.settings), 'down', '--timeout', '60'],
-      {
-        hideEnv: settings.entries().map(([key]) => key),
-      },
+      composeRunOptions(mode, settings),
     );
     if (result.code !== 0)
       throw new Error(

@@ -2,6 +2,7 @@ import {
   PLACEHOLDER_IMAGES,
   assertComposeRules,
   assertFactsAgree,
+  composeRunOptions,
   coreEnvironment,
   renderCompose,
   type Rendered,
@@ -317,7 +318,7 @@ export async function runUp(ctx: UpContext, options: UpOptions): Promise<void> {
   ctx.say(`Starting ${ctx.project} (${mode})...`);
   const started = Date.now();
   const head = composeHead(ctx.project, mode, ctx.paths.settings);
-  const environment = { hideEnv: [...keys(), ...IMAGE_ROLES.map(settingKey)] };
+  const environment = composeRunOptions(mode, settings);
   const up = await ctx.docker.run(
     [...head, 'up', '-d', '--wait', '--wait-timeout', String(options.waitTimeoutSeconds)],
     environment,

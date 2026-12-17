@@ -4,7 +4,7 @@ import { IMAGE_ROLES, settingKey } from './images.js';
 import { MANIFEST_VOLUMES, composeHead, type Paths } from './layout.js';
 import { EXPIRY_WARNING_DAYS, judgeManifest, reportExpiry } from './manifest.js';
 import { parsePs, judgeHealth, loadDeployment, originsFor } from './up.js';
-import { PLACEHOLDER_IMAGES, renderCompose } from './compose.js';
+import { PLACEHOLDER_IMAGES, composeRunOptions, renderCompose } from './compose.js';
 
 export interface StatusContext {
   readonly docker: Docker;
@@ -34,7 +34,7 @@ export async function runStatus(ctx: StatusContext): Promise<ExitStatus> {
   say(`Set up       ${state.completedAt ?? state.createdAt} (generation ${state.generation})`);
 
   const head = composeHead(ctx.project, state.mode, ctx.paths.settings);
-  const environment = { hideEnv: settings.entries().map(([key]) => key) };
+  const environment = composeRunOptions(state.mode, settings);
   const ps = await ctx.docker.run([...head, 'ps', '--all', '--format', 'json'], environment);
   const rows = parsePs(ps.stdout);
   let status: ExitStatus = EXIT.ok;

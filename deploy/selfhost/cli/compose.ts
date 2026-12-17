@@ -7,10 +7,12 @@ import {
   type PartyFacts,
 } from '@prometheus/config';
 import { checkRenderedCompose, type Violation } from '../compose-rules.mjs';
-import type { Docker } from './docker.js';
+import type { Docker, RunOptions } from './docker.js';
 import { SelfhostError } from './errors.js';
+import { IMAGE_ROLES, settingKey } from './images.js';
 import type { InitState } from './init-state.js';
 import { composeFiles, composeHead, type Mode } from './layout.js';
+import type { Settings } from './settings.js';
 
 export type Rendered = Record<string, unknown>;
 interface RenderedService {
@@ -29,6 +31,19 @@ export function composeVariableNames(mode: Mode, settingsKeys: readonly string[]
     for (const match of readFileSync(file, 'utf8').matchAll(/\$\{([A-Z][A-Z0-9_]*)/g))
       names.add(match[1] ?? '');
   return [...names];
+}
+
+/**
+ * The options of EVERY `docker compose` call that reads the stack definition (up, ps, logs, down, status): the ONE list of variables hidden from the founder's shell (R1 MEDIUM). A shell that exports
+ * `PAYMENTS` or `SANDBOX_URL` changes what Compose starts, so the definition the rules checked would not be the one that runs. Nothing else builds a `hideEnv` (a fitness test reads the sources).
+ */
+export function composeRunOptions(mode: Mode, settings: Settings): RunOptions {
+  return {
+    hideEnv: composeVariableNames(mode, [
+      ...settings.entries().map(([key]) => key),
+      ...IMAGE_ROLES.map(settingKey),
+    ]),
+  };
 }
 
 /** Placeholders so a render that happens BEFORE the images exist (init, the live-settings check) can still resolve the required image variables. They are never started. */
