@@ -1,9 +1,10 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, join, relative, sep } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, describe, expect, it, vi } from 'vitest';
+import { createSandbox } from './support/depcruise-sandbox.js';
 
 // each case spawns dependency-cruiser over a growing module graph: the default 5 s is a load-dependent flake
 vi.setConfig({ testTimeout: 120_000 });
@@ -15,36 +16,22 @@ vi.setConfig({ testTimeout: 120_000 });
  * NON-owner module importing an SDK; depcruise must exit non-zero naming the rule. The paired control is the real owner file,
  * which must pass, so a rule that fires on everything would not pass either.
  */
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
-const BIN = join(ROOT, 'node_modules', 'dependency-cruiser', 'bin', 'dependency-cruiser.mjs');
+/** the repository, read-only here: the rules and the dependency-cruiser binary */
+const REAL_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+/**
+ * R1 HIGH-2b: every fixture is planted in, and every control cruised in, a PRIVATE COPY of the tree under the OS temp folder (see support/depcruise-sandbox.ts). A fixture used to be written
+ * into the real `apps/core/src`, where t8-vendor-ports-l0 scanned it at the same moment (CI run 49944874756) and where a parallel build could pick it up.
+ */
+const sandbox = createSandbox(REAL_ROOT);
+const ROOT = sandbox.root;
 
-const cruise = (file: string): { status: number; out: string } => {
-  const r = spawnSync(
-    process.execPath,
-    [
-      BIN,
-      '--config',
-      '.dependency-cruiser.cjs',
-      '--output-type',
-      'err',
-      relative(ROOT, file).split(sep).join('/'),
-    ],
-    { cwd: ROOT, encoding: 'utf8' },
-  );
-  return { status: r.status ?? -1, out: `${r.stdout}${r.stderr}` };
-};
+const cruise = (file: string): { status: number; out: string } => sandbox.cruise(file);
 
-const made: string[] = [];
 function fixture(dir: string, name: string, source: string): string {
-  const folder = join(ROOT, dir);
-  mkdirSync(folder, { recursive: true });
-  const file = join(folder, name);
-  writeFileSync(file, source);
-  made.push(file);
-  return file;
+  return sandbox.plant(dir, name, source);
 }
 afterAll(() => {
-  for (const f of made) rmSync(f, { force: true });
+  sandbox.dispose();
 });
 
 describe('[T5-M-B][HIGH-3] vendor-sdk-confined rules are live: a non-owner import of the SDK exits non-zero', () => {
@@ -369,22 +356,16 @@ describe('[T6-M-C2a][architect C2a-6] admin-http-never-db and prod-composition-n
       'dc-fixture-ops-composition.ts',
       "import { LocalEdgeContext } from '@prometheus/infra-adapters/local';\nexport const x = LocalEdgeContext;\n",
     );
-    const config = join(ROOT, 'node_modules', '.cache', 'dc-fixture-config.cjs');
-    mkdirSync(dirname(config), { recursive: true });
+    const config = join(ROOT, 'dc-fixture-config.cjs');
     writeFileSync(
       config,
       `const base = require(${JSON.stringify(join(ROOT, '.dependency-cruiser.cjs'))});
 module.exports = { ...base, forbidden: base.forbidden.map((r) => r.name === 'prod-composition-never-local'
   ? { ...r, from: { path: '^apps/core/src/composition/dc-fixture-ops-composition[.]ts$' } } : r) };`,
     );
-    made.push(config);
-    const r = spawnSync(
-      process.execPath,
-      [BIN, '--config', config, '--output-type', 'err', relative(ROOT, standIn).split(sep).join('/')],
-      { cwd: ROOT, encoding: 'utf8' },
-    );
-    expect(r.status, `${r.stdout}${r.stderr}`).not.toBe(0);
-    expect(`${r.stdout}${r.stderr}`).toContain('prod-composition-never-local');
+    const r = sandbox.cruise(standIn, config);
+    expect(r.status, r.out).not.toBe(0);
+    expect(r.out).toContain('prod-composition-never-local');
     // CONTROL: the real ops-api composition passes
     expect(cruise(join(ROOT, 'apps/core/src/composition/ops-api.ts')).out).not.toContain(
       'prod-composition-never-local',
@@ -575,3 +556,27 @@ function readRulesObject(): readonly DepcruiseRule[] {
   };
   return loaded.forbidden.map((r) => ({ name: r.name, from: { path: r.from.path ?? '' } }));
 }
+
+describe('[R1 HIGH-2b] fixtures live in a private copy of the tree and are never visible from the repository', () => {
+  it('a planted fixture exists in the copy only: not under the repository root, not in `git status` of the repository, and the copy is not inside the repository', () => {
+    expect(relative(REAL_ROOT, ROOT).startsWith('..')).toBe(true);
+    const planted = fixture('apps/core/src', 'dc-fixture-isolation-probe.ts', 'export const x = 1;\n');
+    try {
+      expect(existsSync(planted)).toBe(true);
+      expect(existsSync(join(REAL_ROOT, 'apps/core/src/dc-fixture-isolation-probe.ts'))).toBe(false);
+      const status = spawnSync('git', ['status', '--porcelain', '--untracked-files=all'], {
+        cwd: REAL_ROOT,
+        encoding: 'utf8',
+      }).stdout;
+      expect(status).not.toContain('dc-fixture');
+    } finally {
+      rmSync(planted, { force: true });
+    }
+  });
+
+  it("the copy's workspace links point into the copy, never at the real package", () => {
+    const link = realpathSync(join(ROOT, 'apps/core/node_modules/@prometheus/kernel'));
+    expect(link).toBe(realpathSync(join(ROOT, 'packages/kernel')));
+    expect(link).not.toBe(realpathSync(join(REAL_ROOT, 'packages/kernel')));
+  });
+});
