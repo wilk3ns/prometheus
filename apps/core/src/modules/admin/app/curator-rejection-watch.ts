@@ -11,8 +11,6 @@ export const REJECTION_WATCH_INTERVAL_MS = 60_000;
  * job, which runs where the ticket grants are, reads it. One ticket per request, ever: the source skips a request that has had a ticket in any status.
  */
 export class CuratorRejectionWatch {
-  private timer: NodeJS.Timeout | undefined;
-
   constructor(
     private readonly source: RejectedRequestSource,
     private readonly incidents: IncidentSinkPort,
@@ -87,16 +85,5 @@ export class CuratorRejectionWatch {
       }
     }
     return raised;
-  }
-
-  start(intervalMs: number = REJECTION_WATCH_INTERVAL_MS): void {
-    if (this.timer !== undefined) return;
-    this.timer = setInterval(() => void this.tick(), intervalMs);
-    this.timer.unref();
-  }
-
-  stop(): void {
-    if (this.timer !== undefined) clearInterval(this.timer);
-    this.timer = undefined;
   }
 }

@@ -15,7 +15,7 @@ import { openDevRuntime, type DevAdapters, type DevRuntime } from '../../src/com
 import { RecordingBlueprint } from './blueprint-recorder.js';
 import { buildApp, type BuiltApp } from '../../src/http/app.js';
 import type { AppEnv } from '../../src/http/context.js';
-import type { CoreRuntimeOptions } from '../../src/bootstrap.js';
+import type { CoreRuntimeOptions, SweepJobName } from '../../src/bootstrap.js';
 
 /**
  * Shared harness of the T3 core ITs: the LOCAL composition (mock-oidc, Mailpit, Turnstile test fake, voice fake)
@@ -67,7 +67,16 @@ async function quiesceOrphans(runtime: DevRuntime): Promise<void> {
              WHERE status IN ('QUEUED', 'SENDING', 'BOUNCED_SOFT')`.execute(runtime.db);
 }
 
+/**
+ * The sweep jobs that evaluate the WHOLE shared database and write what they find to global state (WF-15 trips breakers and flags from every row an earlier file left; the assertion
+ * auditor tickets every stored admin assertion). A harness `sweep()` leaves them out: a file that calls `sweep()` for another job must not be the one the five-minute WF-15 claim strikes.
+ * A file that tests one of them calls it directly (`scheduled.breakers.run()`) or names it in `HarnessOptions.sweepJobs`.
+ */
+export const GLOBAL_EVALUATOR_JOBS: readonly SweepJobName[] = ['breakers', 'assertionAudit'];
+
 export interface HarnessOptions {
+  /** Global-evaluator sweep jobs this file asks `sweep()` to run (see `GLOBAL_EVALUATOR_JOBS`). */
+  readonly sweepJobs?: readonly SweepJobName[];
   /**
    * `RECORD` (default): the settlement handlers' WF-02 start is recorded and NOT run, so ITs of commerce / swaps / erasure
    * keep their applications `PAID_RESOLVING_REQ` (their catalogs hold BASELINE nodes that WF-02 would wait on). `REAL`: the DBOS
@@ -122,6 +131,7 @@ export async function openHarness(
     ...(options.vaultWorkflow === undefined ? {} : { vaultWorkflow: options.vaultWorkflow }),
     ...(options.incidentSink === undefined ? {} : { incidentSink: options.incidentSink }),
     ...(options.wrapModelAdapters === undefined ? {} : { wrapModelAdapters: options.wrapModelAdapters }),
+    withoutSweepJobs: GLOBAL_EVALUATOR_JOBS.filter((job) => !(options.sweepJobs ?? []).includes(job)),
   });
   if (!orphansQuiesced && options.quiesceOrphans !== false) {
     orphansQuiesced = true;

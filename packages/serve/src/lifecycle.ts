@@ -133,6 +133,13 @@ class JobRunner {
   }
 }
 
+/** Starts the schedules of `jobs` (a process with no managed server, the dev ops-api entry); `stop()` ends them and waits for the runs in flight. */
+export function startBackgroundJobs(jobs: readonly BackgroundJob[]): { stop(): Promise<void> } {
+  const runners = jobs.map((j) => new JobRunner(j));
+  for (const r of runners) r.start();
+  return { stop: async () => void (await Promise.all(runners.map((r) => r.stop()))) };
+}
+
 interface ReadinessAnswer {
   readonly status: number;
   readonly body: Record<string, unknown>;
@@ -239,8 +246,7 @@ export async function startManagedServer(options: ManagedServerOptions): Promise
     });
   });
 
-  const runners = options.jobs.map((j) => new JobRunner(j));
-  for (const r of runners) r.start();
+  const schedule = startBackgroundJobs(options.jobs);
   options.log({
     service: options.service,
     event: 'LISTENING',
@@ -272,7 +278,7 @@ export async function startManagedServer(options: ManagedServerOptions): Promise
         }
       })();
       const requests = (async (): Promise<void> => {
-        await Promise.all(runners.map((r) => r.stop()));
+        await schedule.stop();
         const closed = new Promise<void>((resolve) => {
           listening.close(() => resolve());
         });

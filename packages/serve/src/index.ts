@@ -7,6 +7,7 @@ export {
   fetchApp,
   nodeApp,
   plainHttp,
+  startBackgroundJobs,
   startManagedServer,
   tlsOnly,
   type AppHandler,

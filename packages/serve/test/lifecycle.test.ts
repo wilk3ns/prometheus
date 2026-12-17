@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { fetchApp, plainHttp, startManagedServer, type ManagedServer } from '../src/index.js';
+import {
+  fetchApp,
+  plainHttp,
+  startBackgroundJobs,
+  startManagedServer,
+  type ManagedServer,
+} from '../src/index.js';
 
 /**
  * [ADR-S-T8-03] `/readyz` and the drain, in process (the real-SIGTERM proof is `drain.test.ts`, Linux). Readiness is 200 only while every check passes and the process is not draining; the answer
@@ -268,5 +274,44 @@ describe('[ADR-S-T8-03] the drain does not wait for idle keep-alive sockets', ()
     expect(await answered.text()).toBe('late');
     expect(code).toBe(0);
     expect(Date.now() - started).toBeLessThan(1_500);
+  });
+});
+
+describe('[R1 cycle 2] startBackgroundJobs (a process with no managed server runs its schedule through the same runner)', () => {
+  it('runs a job on its interval, never overlaps it, ignores a job with interval 0, and stop() waits for the run in flight', async () => {
+    let runs = 0;
+    let overlapped = false;
+    let inFlight = false;
+    let finished = false;
+    const schedule = startBackgroundJobs([
+      {
+        name: 'tick',
+        intervalMs: 10,
+        run: async () => {
+          if (inFlight) overlapped = true;
+          inFlight = true;
+          runs += 1;
+          await new Promise((resolve) => setTimeout(resolve, 35));
+          inFlight = false;
+          finished = true;
+        },
+        onError: () => undefined,
+      },
+      {
+        name: 'off',
+        intervalMs: 0,
+        run: () => Promise.reject(new Error('must not run')),
+        onError: () => undefined,
+      },
+    ]);
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    await schedule.stop();
+    expect(runs).toBeGreaterThanOrEqual(1);
+    expect(overlapped).toBe(false);
+    expect(inFlight).toBe(false);
+    expect(finished).toBe(true);
+    const after = runs;
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(runs).toBe(after);
   });
 });

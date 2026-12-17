@@ -3,6 +3,7 @@ import { serve } from '@hono/node-server';
 import { loadOpsApiConfig } from '@prometheus/config';
 import { FileSecretsAdapter } from '@prometheus/infra-adapters/local';
 import { noBootChecks } from './composition/dev-boot-checks.js';
+import { startBackgroundJobs } from '@prometheus/serve';
 import { openOpsApi } from './composition/ops-api.js';
 
 /**
@@ -22,9 +23,10 @@ async function main(): Promise<void> {
   const server = serve({ fetch: runtime.fetch, port: config.httpPort, hostname: '127.0.0.1' }, (info) =>
     console.log(JSON.stringify({ service: 'ops-api', listening: `http://127.0.0.1:${info.port}` })),
   );
+  const schedule = startBackgroundJobs(runtime.jobs);
   const stop = (): void => {
     server.close();
-    void runtime.close();
+    void schedule.stop().then(() => runtime.close());
   };
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);

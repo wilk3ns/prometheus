@@ -43,7 +43,7 @@ async function main(): Promise<void> {
     port: config.httpPort,
     hostname: listener.hostname,
     checks: [databaseCheck(runtime.db), valkeyCheck(runtime.valkey)],
-    jobs: [],
+    jobs: runtime.jobs,
     closeRuntime: () => runtime.close(),
     log: (event) => console.log(JSON.stringify(event)),
   });

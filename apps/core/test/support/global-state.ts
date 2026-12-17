@@ -1,4 +1,5 @@
 import { adminSql } from '@prometheus/db/testing';
+import { asMigrator } from './migrator-sql.js';
 
 /**
  * R1 HIGH-3: the integration files share ONE database and run in name order, so a file that leaves a circuit breaker tripped (or a feature flag flipped, or a price set scheduled) changes what the next
@@ -53,4 +54,16 @@ export function setBreakerGreen(breakerId: string): void {
   adminSql(
     `UPDATE econ.breaker_state SET state = 'GREEN', tripped_at = NULL, cleared_by_admin_id = NULL, cleared_at = NULL WHERE breaker_id = '${breakerId}'`,
   );
+}
+
+/** The feature flags a file may flip (a breaker trips its kill switch): their rows now, and the statements that put them back exactly as they were (as the migrator: the flag trigger exempts nobody else without a step-up). */
+export function flagSnapshot(): () => void {
+  const saved = rows(
+    `SELECT format('UPDATE ops.system_feature_flag SET enabled = %L, source = %L, updated_by_admin_id = %L, reason = %L WHERE flag_key = %L',
+              enabled, source, updated_by_admin_id, reason, flag_key)
+       FROM ops.system_feature_flag`,
+  );
+  return () => {
+    if (saved.length > 0) asMigrator(saved.join(';\n'));
+  };
 }
