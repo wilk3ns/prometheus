@@ -1,4 +1,4 @@
-/** A streaming reader for the tar that `docker export` writes (ustar, GNU long names `L`, pax `x` path records). Yields `{ path, type, size, read() }` one entry at a time. */
+/** A streaming reader for the tar that `docker export` writes (ustar, GNU long names `L`, pax `x` path records). Yields `{ path, type, size, content, offset }` one entry at a time; `offset` is where the entry's data starts in the stream. */
 const BLOCK = 512;
 
 function field(header, from, length) {
@@ -30,12 +30,13 @@ function paxPath(body) {
 /**
  * @param {AsyncIterable<Buffer>} source
  * @param {(path: string, type: string, size: number) => boolean} wantContent whether the entry's bytes are needed
- * @returns {AsyncGenerator<{ path: string, type: string, size: number, content: Buffer | undefined }>}
+ * @returns {AsyncGenerator<{ path: string, type: string, size: number, content: Buffer | undefined, offset: number }>}
  */
 export async function* readTar(source, wantContent) {
   const iterator = source[Symbol.asyncIterator]();
   let pending = Buffer.alloc(0);
   let ended = false;
+  let consumed = 0;
   const fill = async (bytes) => {
     while (pending.length < bytes && !ended) {
       const next = await iterator.next();
@@ -48,6 +49,7 @@ export async function* readTar(source, wantContent) {
     if (!(await fill(bytes))) throw new Error('tar: unexpected end of stream');
     const out = pending.subarray(0, bytes);
     pending = pending.subarray(bytes);
+    consumed += bytes;
     return out;
   };
   const skip = async (bytes) => {
@@ -57,6 +59,7 @@ export async function* readTar(source, wantContent) {
       const n = Math.min(left, pending.length);
       pending = pending.subarray(n);
       left -= n;
+      consumed += n;
     }
   };
   let longName;
@@ -80,12 +83,13 @@ export async function* readTar(source, wantContent) {
     const prefix = field(header, 345, 155);
     const name = longName ?? (prefix === '' ? field(header, 0, 100) : `${prefix}/${field(header, 0, 100)}`);
     longName = undefined;
+    const offset = consumed;
     let content;
     if ((type === '0' || type === '7') && wantContent(name, type, size)) {
       content = Buffer.from((await take(padded)).subarray(0, size));
     } else {
       await skip(padded);
     }
-    yield { path: name, type, size, content };
+    yield { path: name, type, size, content, offset };
   }
 }

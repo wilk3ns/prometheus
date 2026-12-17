@@ -4,6 +4,7 @@
  * (ADR-S-T8-03). For the image: `docker inspect` for its config, `docker create` + `docker export` for its files, then the rules of `prod-image-rules.mjs`.
  * Exit 0: no violation. Exit 1: violations (each printed as one JSON line with its code). Exit 3: the check itself failed (docker error, unreadable tar).
  * `--expect-violations <n>` / `--codes A,B` / `--rules a,b` / `--all-rules` (EVERY rule of the role-independent scope) / `--expect-path a,b` invert the check for the FAILING CONTROL: exit 0 only if at least n violations were found / EVERY listed code was reported / EVERY listed RULE was reported (a rule that shares its code with another is not covered by it) / EVERY listed substring is in the path of some violation.
+ * Layers: `docker save` of the image is read layer by layer (past the pinned base's own), and key material that a layer holds and a later layer removes or overwrites is `layer-residue`, although the exported filesystem no longer shows it.
  * What it compares with the real world, not with the Dockerfile's own claims: the base image's `RootFS.Layers`, `Entrypoint` and `Env` (`docker image inspect` of the pinned digest; pulled by digest when absent), the role's `Cmd` and environment from `deploy/images/image-entries.json`, and, for the edge, the sha256 of `/usr/bin/caddy` against the pinned caddy image's.
  * A first-party file over the scan limit is a violation (`file-unscanned`), never skipped.
  * `--role web-ssr` needs `--edge-image <image>`: the label and the content id (`/app/web-build.id`) of the two web images must be equal (IMAGE_WEB_BUILD_MISMATCH).
@@ -22,12 +23,14 @@ import {
   checkCaddyBinary,
   checkConfig,
   checkContent,
+  checkLayerResidue,
   checkPath,
   checkSize,
   checkWebBuildPair,
   needsContent,
   rulesOfScope,
 } from './prod-image-rules.mjs';
+import { readImageLayers, sharedLayerCount } from './image-layers.mjs';
 import { readTar } from './tar-stream.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -187,6 +190,17 @@ export async function scanImage({ image, role, edgeImage }) {
   } finally {
     docker(['rm', '-f', name]);
   }
+  // what the merged filesystem above cannot show: key material that one layer added and a later one removed is still in the earlier layer
+  violations.push(
+    ...checkLayerResidue({
+      layers: await readImageLayers({
+        image,
+        role,
+        skip: sharedLayerCount(base.layers, described.RootFS.Layers),
+        prefix: PREFIX,
+      }),
+    }),
+  );
   if (role === 'web-ssr') {
     const label = described.Config.Labels?.[WEB_BUILD_LABEL];
     violations.push(

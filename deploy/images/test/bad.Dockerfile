@@ -34,6 +34,9 @@ RUN set -e; \
     echo "inert" > /app/dist-prod/server.pem; \
     echo "INERT=1" > /app/.env.production; \
     { printf '%s%s\n' '-----BEGIN PRIVATE ' 'KEY-----'; echo "INERT"; printf '%s%s\n' '-----END PRIVATE ' 'KEY-----'; } > /app/dist-prod/key-material.json; \
+    printf '%s%s%s\n' '{"kty":"EC","crv":"P-256","d' '":"' 'INERTCONTROLPRIVATEMEMBER0123456789"}' > /app/dist-prod/private-jwk.json; \
+    printf '%s%s\n' 'const key = "sk_' 'live_INERTCONTROL0123";' > /app/dist-prod/stripe-live-key.js; \
+    printf '%s%s\n' 'const sig = "whsec' '_INERTCONTROL0123";' > /app/dist-prod/webhook-secret.js; \
     echo "app.post('/api/v1/dev/match', () => 1);" > /app/dist-prod/dev-route.js; \
     echo "const pw = 'dev_app_core';" > /app/dist-prod/dev-password.js; \
     echo "const h = 'x-test-user';" > /app/dist-prod/hook-x-test.js; \
@@ -47,9 +50,13 @@ RUN set -e; \
     mkdir -p /app/web/client; \
     echo "<html></html>" > /app/web/client/index.html; \
     echo "not-the-pinned-binary" > /usr/bin/caddy
+# RULE layer-residue: a key added by one instruction and deleted by the next. The merged filesystem no longer has it; the layer that added it still does (two layers of their own, below the plants above)
+RUN { printf '%s%s\n' '-----BEGIN PRIVATE ' 'KEY-----'; echo "INERT"; printf '%s%s\n' '-----END PRIVATE ' 'KEY-----'; } > /app/dist-prod/residue-key.json
+RUN rm /app/dist-prod/residue-key.json
 # the markers of the rules the plants above raise (the unit test compares this list with the rules):
 # RULE local-adapters-dir  RULE package-entry-unlisted  RULE dev-core-loader  RULE manifest-local-export  RULE dev-composition  RULE dev-routes-file  RULE mock-oidc-file
 # RULE source-map-file  RULE source-map-comment  RULE runtime-config-dev  RULE cassette-dir  RULE cassette-file  RULE key-file-path  RULE env-file-path  RULE private-key-bytes
+# RULE private-jwk-bytes  RULE stripe-live-key-bytes  RULE webhook-secret-bytes
 # RULE dev-route-bytes  RULE dev-password  RULE test-hook-x-test  RULE test-hook-stripe-fake  RULE test-hook-turnstile-fake  RULE test-hook-mock-oidc  RULE file-unscanned
 # RULE base-layers: the base is another image (above)
 # RULE entrypoint-mismatch  RULE cmd-mismatch: this image has no node entrypoint and a Cmd of its own (below)

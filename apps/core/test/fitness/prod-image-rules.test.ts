@@ -11,14 +11,18 @@ import {
   MAX_SCANNED_BYTES,
   RULES,
   RULE_IDS,
+  addLayerEntry,
   checkCaddyBinary,
   checkConfig,
   checkContent,
+  checkLayerResidue,
   checkPath,
   checkSize,
   checkWebBuildPair,
   needsContent,
+  newLayerSummary,
 } from '../../../../scripts/prod-image-rules.mjs';
+import { sharedLayerCount } from '../../../../scripts/image-layers.mjs';
 import { readTar } from '../../../../scripts/tar-stream.mjs';
 
 /**
@@ -43,6 +47,37 @@ const content = (path: string, text: string, role = 'core') =>
   contentViolations(path, text, role).map((v) => v.code);
 /** assembled from two pieces so the test source never holds a key header as one token */
 const PRIVATE_KEY_HEADER = ['-----BEGIN PRIVATE ', 'KEY-----'].join('');
+/** The literals the P6-2 rows look for, assembled at run time so that no scanner finds one in this repository (every value is invented). */
+const SK_LIVE = ['sk_', 'live_INERTTESTVALUE0123'].join('');
+const RK_LIVE = ['rk_', 'live_INERTTESTVALUE0123'].join('');
+const WHSEC = ['whsec', '_INERTTESTVALUE0123'].join('');
+const MEMBER = 'INERTTESTMEMBER0123456789abcdef';
+const jwk = (members: Record<string, string>): string => JSON.stringify(members);
+
+type LayerEntry = { path: string; type?: string; text?: string };
+/** Layers from hand-made tar entries: `text` are the bytes of a file (every path used here is a first-party one the content rows read). */
+function layersOf(...layers: LayerEntry[][]) {
+  return layers.map((entries) => {
+    const summary = newLayerSummary();
+    for (const e of entries) {
+      const content = e.text === undefined ? undefined : Buffer.from(e.text);
+      addLayerEntry(summary, {
+        role: 'core',
+        path: e.path,
+        type: e.type ?? '0',
+        size: content?.length ?? 0,
+        content,
+      });
+    }
+    return summary;
+  });
+}
+const KEY_PATH = 'app/dist-prod/residue-key.json';
+const residueLayers = () =>
+  layersOf(
+    [{ path: KEY_PATH, text: `${PRIVATE_KEY_HEADER}\nINERT\n` }],
+    [{ path: `app/dist-prod/.wh.residue-key.json` }],
+  );
 
 describe('[ADR-S-T8-03] prod-image rules', () => {
   it("every RULE has a hand-made case that raises it (a rule nothing can raise is a defect), and every code is some rule's", () => {
@@ -108,6 +143,11 @@ describe('[ADR-S-T8-03] prod-image rules', () => {
         sha256: 'x',
         content: Buffer.from('{"exports":{"./dev":"./x.js"}}'),
       }).map((v) => v.rule),
+      ...contentViolations(
+        'app/dist-prod/a.json',
+        `${jwk({ kty: 'EC', crv: 'P-256', d: MEMBER })} ${SK_LIVE} ${WHSEC}`,
+      ).map((v) => v.rule),
+      ...checkLayerResidue({ layers: residueLayers() }).map((v) => v.rule),
     ]);
     expect([...raised].sort()).toEqual([...RULE_IDS].sort());
     expect(new Set(RULES.map((r) => r.code))).toEqual(new Set(CODES));
@@ -223,6 +263,37 @@ describe('[ADR-S-T8-03] tar reader', () => {
       { path: 'app/a.js', text: 'alpha' },
       { path: 'app/dir/', text: undefined },
       { path: long, text: 'beta' },
+    ]);
+  });
+});
+
+describe('[T8-P6-2] tar entry offsets', () => {
+  it('every entry says where its data starts, so a member of an archive can be read by range', async () => {
+    const header = (name: string, body: string): Buffer => {
+      const h = Buffer.alloc(512);
+      h.write(name, 0, 100);
+      h.write(body.length.toString(8).padStart(11, '0'), 124, 12);
+      h.write('0', 156, 1);
+      return h;
+    };
+    const padded = (body: string): Buffer => {
+      const b = Buffer.alloc(Math.ceil(body.length / 512) * 512);
+      b.write(body);
+      return b;
+    };
+    const tar = Buffer.concat([
+      header('one', 'alpha'),
+      padded('alpha'),
+      header('two', 'b'.repeat(700)),
+      padded('b'.repeat(700)),
+      Buffer.alloc(1024),
+    ]);
+    const seen: Array<{ path: string; text: string }> = [];
+    for await (const e of readTar(Readable.from([tar.subarray(0, 600), tar.subarray(600)]), () => false))
+      seen.push({ path: e.path, text: tar.subarray(e.offset, e.offset + e.size).toString() });
+    expect(seen).toEqual([
+      { path: 'one', text: 'alpha' },
+      { path: 'two', text: 'b'.repeat(700) },
     ]);
   });
 });
@@ -545,5 +616,99 @@ describe('[R1 HIGH-2a] the Caddy binary rule reports, it never aborts', () => {
     ]);
     expect(checkCaddyBinary({ actual: 'b', expected: 'b' })).toEqual([]);
     expect(checkCaddyBinary({ actual: 'a', expected: 'b' }).map((v) => v.rule)).toEqual(['caddy-binary']);
+  });
+});
+
+describe('[T8-P6-2] private JWKs and Stripe literals in first-party files', () => {
+  const rulesOf = (path: string, text: string) => contentViolations(path, text).map((v) => v.rule);
+
+  it('a private JWK is refused as a JSON file, an object literal, JSON inside a JSON string and an oct key; a public JWK and a bare kty are not', () => {
+    const ec = { kty: 'EC', crv: 'P-256', x: MEMBER, y: MEMBER, d: MEMBER };
+    expect(rulesOf('app/dist-prod/k.json', jwk(ec))).toEqual(['private-jwk-bytes']);
+    expect(rulesOf('app/dist-prod/k.jwk', jwk(ec))).toEqual(['private-jwk-bytes']);
+    expect(rulesOf('app/dist-prod/k.js', `export const key = { kty: 'EC', d: '${MEMBER}' };`)).toEqual([
+      'private-jwk-bytes',
+    ]);
+    expect(rulesOf('app/dist-prod/k.json', JSON.stringify({ wrapped: jwk(ec) }))).toEqual([
+      'private-jwk-bytes',
+    ]);
+    expect(rulesOf('app/dist-prod/k.json', jwk({ kty: 'oct', k: MEMBER }))).toEqual(['private-jwk-bytes']);
+    expect(rulesOf('app/dist-prod/k.json', jwk({ kty: 'RSA', n: MEMBER, e: 'AQAB', d: MEMBER }))).toEqual([
+      'private-jwk-bytes',
+    ]);
+    // CONTROL: the same key without its private member, a `d` that is not a key, and a bare type are clean
+    expect(rulesOf('app/dist-prod/k.json', jwk({ kty: 'EC', crv: 'P-256', x: MEMBER, y: MEMBER }))).toEqual(
+      [],
+    );
+    expect(rulesOf('app/dist-prod/k.json', jwk({ kty: 'EC', d: 'short' }))).toEqual([]);
+    expect(rulesOf('app/dist-prod/k.json', jwk({ kty: 'EC', x: MEMBER, k: MEMBER }))).toEqual([]);
+    expect(rulesOf('app/dist-prod/k.json', '{"type":"module","kty":"EC"}')).toEqual([]);
+    // a third-party package is path-checked only
+    expect(rulesOf('app/node_modules/jose/dist/k.json', jwk({ kty: 'EC', d: MEMBER }))).toEqual([]);
+  });
+
+  it('a live Stripe key (secret or restricted) and a webhook secret are refused in js, json and html; the prefixes alone and a test key are not', () => {
+    expect(rulesOf('app/dist-prod/a.js', `const k = '${SK_LIVE}';`)).toEqual(['stripe-live-key-bytes']);
+    expect(rulesOf('app/dist-prod/a.json', `{"key":"${RK_LIVE}"}`)).toEqual(['stripe-live-key-bytes']);
+    expect(rulesOf('app/dist-prod/a.mjs', `signing = "${WHSEC}"`)).toEqual(['webhook-secret-bytes']);
+    expect(rulesOf('srv/dist/app/x.html', `<script>var s='${WHSEC}'</script>`)).toEqual([
+      'webhook-secret-bytes',
+    ]);
+    // CONTROL: how the production code names the shapes is not a literal of one
+    expect(
+      rulesOf('app/dist-prod/a.js', "if (!key.startsWith('sk_live_')) throw new Error('whsec_ expected');"),
+    ).toEqual([]);
+    expect(rulesOf('app/dist-prod/a.js', "const t = 'sk_test_INERTTESTVALUE0123';")).toEqual([]);
+    expect(rulesOf('app/node_modules/stripe/lib/a.js', `const k = '${SK_LIVE}';`)).toEqual([]);
+  });
+});
+
+describe('[T8-P6-2] key material that one layer adds and a later one removes', () => {
+  const rules = (...layers: LayerEntry[][]) =>
+    checkLayerResidue({ layers: layersOf(...layers) }).map((v) => `${v.rule}:${v.path}`);
+  const key = { path: KEY_PATH, text: `${PRIVATE_KEY_HEADER}\nINERT\n` };
+
+  it('a file deleted by a later layer, its directory deleted, its directory replaced, or the file overwritten with other bytes is residue', () => {
+    expect(rules([key], [{ path: 'app/dist-prod/.wh.residue-key.json' }])).toEqual([
+      `layer-residue:${KEY_PATH}`,
+    ]);
+    expect(rules([key], [{ path: 'app/.wh.dist-prod' }])).toEqual([`layer-residue:${KEY_PATH}`]);
+    expect(rules([key], [{ path: 'app/dist-prod/.wh..wh..opq' }])).toEqual([`layer-residue:${KEY_PATH}`]);
+    expect(rules([key], [{ path: KEY_PATH, text: '{}' }])).toEqual([`layer-residue:${KEY_PATH}`]);
+    // not the next layer only: any later one
+    expect(
+      rules([key], [{ path: 'app/x.js', text: '1' }], [{ path: 'app/dist-prod/.wh.residue-key.json' }]),
+    ).toEqual([`layer-residue:${KEY_PATH}`]);
+    // a private JWK and a Stripe literal are residue too, not only a PEM block
+    const jwkFile = { path: 'app/dist-prod/k.json', text: jwk({ kty: 'EC', d: MEMBER }) };
+    const stripeFile = { path: 'app/dist-prod/s.js', text: `const k = '${SK_LIVE}';` };
+    expect(
+      rules(
+        [jwkFile, stripeFile],
+        [{ path: 'app/dist-prod/.wh.k.json' }, { path: 'app/dist-prod/.wh.s.js' }],
+      ),
+    ).toEqual(['layer-residue:app/dist-prod/k.json', 'layer-residue:app/dist-prod/s.js']);
+  });
+
+  it('CONTROLS: a key that stays, the same bytes written again, a deletion before the add, and a deleted file with no key in it are not residue', () => {
+    expect(rules([key], [{ path: 'app/x.js', text: '1' }])).toEqual([]);
+    expect(rules([key], [{ path: KEY_PATH, text: key.text }])).toEqual([]);
+    expect(rules([{ path: 'app/dist-prod/.wh.residue-key.json' }], [key])).toEqual([]);
+    expect(
+      rules(
+        [{ path: 'app/dist-prod/cache.js', text: 'const a = 1;' }],
+        [{ path: 'app/dist-prod/.wh.cache.js' }],
+      ),
+    ).toEqual([]);
+    expect(
+      rules([{ path: 'var/cache/apk/index', text: 'x' }], [{ path: 'var/cache/apk/.wh.index' }]),
+    ).toEqual([]);
+  });
+
+  it("a layer shares the base when its diff ids start with the base's: only those leading layers are skipped", () => {
+    expect(sharedLayerCount(['a', 'b'], ['a', 'b', 'c', 'd'])).toBe(2);
+    expect(sharedLayerCount(['a', 'b'], ['a', 'x', 'c'])).toBe(1);
+    expect(sharedLayerCount(['a', 'b'], ['x', 'a', 'b'])).toBe(0);
+    expect(sharedLayerCount(['a', 'b', 'c'], ['a', 'b'])).toBe(2);
   });
 });

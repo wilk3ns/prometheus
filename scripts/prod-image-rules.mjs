@@ -4,6 +4,7 @@
  * Every violation carries a `code` (what an operator reads) AND a `rule` (the one check that raised it). A rule with nothing that can raise it is a defect (the test asserts it), and the
  * failing control (`pnpm prod-image-check:control`) must see EVERY rule of a scope reported against the bad image: deleting one rule fails the control even when another rule shares its code.
  */
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -32,6 +33,10 @@ export const RULES = Object.freeze([
   { id: 'key-file-path', code: 'IMAGE_KEY_MATERIAL', scope: 'any' },
   { id: 'env-file-path', code: 'IMAGE_KEY_MATERIAL', scope: 'any' },
   { id: 'private-key-bytes', code: 'IMAGE_KEY_MATERIAL', scope: 'any' },
+  { id: 'private-jwk-bytes', code: 'IMAGE_KEY_MATERIAL', scope: 'any' },
+  { id: 'stripe-live-key-bytes', code: 'IMAGE_KEY_MATERIAL', scope: 'any' },
+  { id: 'webhook-secret-bytes', code: 'IMAGE_KEY_MATERIAL', scope: 'any' },
+  { id: 'layer-residue', code: 'IMAGE_LAYER_RESIDUE', scope: 'any' },
   { id: 'dev-route-bytes', code: 'IMAGE_DEV_ROUTE', scope: 'any' },
   { id: 'dev-password', code: 'IMAGE_DEV_PASSWORD', scope: 'any' },
   { id: 'test-hook-x-test', code: 'IMAGE_TEST_HOOK', scope: 'any' },
@@ -85,7 +90,7 @@ export const DEV_PASSWORD_EXEMPTION = Object.freeze({
 export const MAX_SCANNED_BYTES = 16 * 1024 * 1024;
 
 const TEXT_SCANNED = /\.(?:m?js|cjs|html)$/;
-const PASSWORD_SCANNED = /\.(?:m?js|cjs|html|sql|json|ya?ml|env|sh)$/;
+const PASSWORD_SCANNED = /\.(?:m?js|cjs|html|sql|json|jwk|ya?ml|env|sh)$/;
 const DEV_ROUTE = Buffer.from('/api/v1/dev/');
 const SOURCE_MAP_URL = /sourceMappingURL=/;
 const DEV_PASSWORD = /\bdev_(?:app_core|wiki_writer|[a-z][a-z0-9_]{2,})\b/;
@@ -99,9 +104,28 @@ const TEST_HOOKS = [
 const SECRET_ENV_NAME = /(?:PASSWORD|PASSWD|SECRET|TOKEN|PRIVATE|API_?KEY|CREDENTIAL)/i;
 /** a name that only POINTS to a secret file (`X_FILE`) or states a path is not a secret */
 const ENV_POINTER = /(?:_FILE|_PATH|_DIR)$/;
+/** The literals of Stripe credentials, by value: a live secret or restricted key, and a webhook signing secret (the file rows below; `SECRET_VALUE` is the same shapes in an environment value). */
+const STRIPE_LIVE_KEY = /\b[sr]k_live_[A-Za-z0-9]{8,}/;
+const WEBHOOK_SECRET = /\bwhsec_[A-Za-z0-9]{8,}/;
 /** The shapes of credentials by VALUE, whatever the variable is called (names are free-form, values are not). */
 const SECRET_VALUE =
   /(?:\b[sr]k_(?:live|test)_[A-Za-z0-9]{8,}|\bwhsec_[A-Za-z0-9]{8,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|\bAKIA[0-9A-Z]{16}\b)/;
+/**
+ * A private JSON Web Key (RFC 7517) in a file: a `kty` member AND the private member of that type, whether the key is a JSON file, an object literal in a script or JSON inside a JSON string (the quotes may
+ * be escaped). `d` is the private part of an EC, OKP or RSA key, `k` the whole key of an `oct` one; a public JWK (`x`, `y` or `n`, `e`) has neither.
+ */
+const JWK_QUOTE = '\\\\?["\']';
+/** a member name, quoted (JSON) or bare (an object literal in a script) */
+const jwkName = (name) => `(?:${JWK_QUOTE})?${name}(?:${JWK_QUOTE})?`;
+const JWK_KTY = new RegExp(`${jwkName('kty')}\\s*:\\s*${JWK_QUOTE}(EC|RSA|OKP|oct)${JWK_QUOTE}`);
+const jwkMember = (name) =>
+  new RegExp(`(?<![A-Za-z0-9_$])${jwkName(name)}\\s*:\\s*${JWK_QUOTE}[A-Za-z0-9_-]{16,}${JWK_QUOTE}`);
+const JWK_PRIVATE_D = jwkMember('d');
+const JWK_SECRET_K = jwkMember('k');
+const hasPrivateJwk = (text) => {
+  const kty = JWK_KTY.exec(text)?.[1];
+  return kty !== undefined && (JWK_PRIVATE_D.test(text) || (kty === 'oct' && JWK_SECRET_K.test(text)));
+};
 /** A vendor or AI mode that only a rehearsal may have must never be baked in. */
 const MODE_VALUE = /(?:^|[^A-Za-z0-9])(?:rehearsal|replay|dev-test)(?:$|[^A-Za-z0-9])/i;
 /** Key and certificate files by name: anywhere in an image, except under the base image's own certificate stores. */
@@ -226,6 +250,33 @@ export function checkContent({ role, path, sha256, content }) {
     out.push(
       violation('private-key-bytes', p, 'private key bytes (a PEM private key block) in a first-party file'),
     );
+  if (PASSWORD_SCANNED.test(p)) {
+    const text = content.toString('latin1');
+    if (hasPrivateJwk(text))
+      out.push(
+        violation(
+          'private-jwk-bytes',
+          p,
+          'a private JSON Web Key (kty with its private member) in a first-party file',
+        ),
+      );
+    if (STRIPE_LIVE_KEY.test(text))
+      out.push(
+        violation(
+          'stripe-live-key-bytes',
+          p,
+          'a live Stripe key literal (sk_live_ or rk_live_) in a first-party file',
+        ),
+      );
+    if (WEBHOOK_SECRET.test(text))
+      out.push(
+        violation(
+          'webhook-secret-bytes',
+          p,
+          'a webhook signing secret literal (whsec_) in a first-party file',
+        ),
+      );
+  }
   if (TEXT_SCANNED.test(p)) {
     const text = content.toString('latin1');
     for (const [rule, needle] of TEST_HOOKS)
@@ -430,5 +481,91 @@ export function checkWebBuildPair({ edge, ssr }) {
     else if (a !== b)
       out.push(violation(rule, path, `the edge and web-ssr images carry different web-build ${what}s`));
   }
+  return out;
+}
+
+// ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// Layers. `docker export` is the MERGED filesystem: a key added by one instruction and deleted by a later one is not in it, but it is still in the earlier layer, which anyone holding the image can
+// read. Each layer of the image (past the pinned base's own) is summarised on its own, and what an earlier layer holds of key material that a later layer removes or replaces is `layer-residue`.
+
+const RESIDUE_CODE = 'IMAGE_KEY_MATERIAL';
+
+/**
+ * A file the key-material rows object to: by its path, or by its bytes when it is a first-party file the content rows read. `content` is `undefined` for a file that is not read.
+ * The rows that count are those of the KEY-MATERIAL code: a pruned cache or a deleted build tool is not residue, a deleted key is.
+ */
+export function keyMaterialRules({ role, path, size, content }) {
+  const sha256 = content === undefined ? undefined : createHash('sha256').update(content).digest('hex');
+  return [
+    ...checkPath(path, role),
+    ...checkSize({ path, size }),
+    ...(content === undefined ? [] : checkContent({ role, path, sha256, content })),
+  ]
+    .filter((v) => v.code === RESIDUE_CODE)
+    .map((v) => v.rule);
+}
+
+/** One layer, as `checkLayerResidue` reads it. */
+export function newLayerSummary() {
+  return { files: new Map(), removed: [], opaque: [], findings: [] };
+}
+
+/**
+ * Adds one tar entry of a layer. A whiteout (`dir/.wh.name`) removes `dir/name` (a file or a whole directory) from the layers below it; `dir/.wh..wh..opq` hides everything the layers below
+ * hold in `dir`. Directories carry no bytes and are not recorded.
+ */
+export function addLayerEntry(summary, { role, path, type, size, content }) {
+  const p = norm(path).replace(/\/$/, '');
+  const slash = p.lastIndexOf('/');
+  const dir = slash < 0 ? '' : p.slice(0, slash);
+  const base = p.slice(slash + 1);
+  if (base === '.wh..wh..opq') {
+    summary.opaque.push(dir);
+    return;
+  }
+  if (base.startsWith('.wh.')) {
+    summary.removed.push(dir === '' ? base.slice(4) : `${dir}/${base.slice(4)}`);
+    return;
+  }
+  if (type !== '0' && type !== '7') return;
+  const sha256 = content === undefined ? undefined : createHash('sha256').update(content).digest('hex');
+  summary.files.set(p, { size, sha256 });
+  for (const rule of keyMaterialRules({ role, path: p, size, content }))
+    summary.findings.push({ path: p, rule, size, sha256 });
+}
+
+/** How a later layer takes `finding` out of sight, or `undefined` when it does not. A file written again with the very same bytes is not residue (a `chown` does that). */
+function removedBy(later, finding) {
+  const { path } = finding;
+  if (later.removed.some((r) => path === r || path.startsWith(`${r}/`))) return 'deleted';
+  if (later.opaque.some((d) => d === '' || path.startsWith(`${d}/`))) return 'hidden by a replaced directory';
+  const again = later.files.get(path);
+  if (again !== undefined && (again.size !== finding.size || again.sha256 !== finding.sha256))
+    return 'overwritten with other bytes';
+  return undefined;
+}
+
+/**
+ * `layers` are the summaries of the image's own layers in order (the base's are left out). A key-material finding of layer `i` that a later layer removes, hides or overwrites is a violation: the
+ * layer still holds it. The detail names the rule and the two layers, never the bytes.
+ */
+export function checkLayerResidue({ layers }) {
+  const out = [];
+  layers.forEach((layer, i) => {
+    for (const finding of layer.findings) {
+      for (let j = i + 1; j < layers.length; j += 1) {
+        const how = removedBy(layers[j], finding);
+        if (how === undefined) continue;
+        out.push(
+          violation(
+            'layer-residue',
+            finding.path,
+            `${finding.rule} in layer ${String(i + 1)}, ${how} by layer ${String(j + 1)}: layer ${String(i + 1)} still holds it`,
+          ),
+        );
+        break;
+      }
+    }
+  });
   return out;
 }

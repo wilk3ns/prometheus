@@ -70,3 +70,29 @@ export declare function checkWebBuildPair(input: {
   ssr: { label: string | undefined; id: string | undefined };
 }): ImageViolation[];
 export declare const ROLE_ONLY_CODES: readonly string[];
+export interface LayerFile {
+  readonly size: number;
+  readonly sha256: string | undefined;
+}
+export interface LayerFinding extends LayerFile {
+  readonly path: string;
+  readonly rule: string;
+}
+export interface LayerSummary {
+  readonly files: Map<string, LayerFile>;
+  readonly removed: string[];
+  readonly opaque: string[];
+  readonly findings: LayerFinding[];
+}
+export declare function keyMaterialRules(entry: {
+  role: string;
+  path: string;
+  size: number;
+  content: Buffer | undefined;
+}): string[];
+export declare function newLayerSummary(): LayerSummary;
+export declare function addLayerEntry(
+  summary: LayerSummary,
+  entry: { role: string; path: string; type: string; size: number; content: Buffer | undefined },
+): void;
+export declare function checkLayerResidue(input: { layers: readonly LayerSummary[] }): ImageViolation[];
