@@ -571,6 +571,94 @@ function readRulesObject(): readonly DepcruiseRule[] {
   return loaded.forbidden.map((r) => ({ name: r.name, from: { path: r.from.path ?? '' } }));
 }
 
+describe('[R1 S-5] the boundaries of web-ssr, edge, migrate, serve and secrets-file can FAIL', () => {
+  it.each([
+    [
+      'web-ssr-db',
+      'apps/web-ssr/src',
+      "export { connectAs } from '../../../packages/db/src/index.js';\n",
+      'web-ssr-boundary',
+    ],
+    [
+      'web-ssr-core',
+      'apps/web-ssr/test',
+      "export * from '../../core/src/bootstrap.js';\n",
+      'web-ssr-boundary',
+    ],
+    [
+      'edge-db',
+      'apps/edge/src',
+      "export { connectAs } from '../../../packages/db/src/index.js';\n",
+      'edge-boundary',
+    ],
+    ['edge-core', 'apps/edge/src', "export * from '../../core/src/bootstrap.js';\n", 'edge-boundary'],
+    [
+      'migrate-core',
+      'apps/migrate/src',
+      "export * from '../../core/src/bootstrap.js';\n",
+      'migrate-boundary',
+    ],
+    [
+      'migrate-ai',
+      'apps/migrate/src',
+      "export * from '../../../packages/ai/src/index.js';\n",
+      'migrate-boundary',
+    ],
+    [
+      'edge-web',
+      'apps/edge/src',
+      "export * from '../../web-app/src/main.js';\n",
+      'backend-never-imports-web',
+    ],
+    [
+      'migrate-web',
+      'apps/migrate/src',
+      "export * from '../../web-ops/src/main.js';\n",
+      'backend-never-imports-web',
+    ],
+    [
+      'serve-web',
+      'packages/serve/src',
+      "export * from '../../ui-tokens/src/index.js';\n",
+      'backend-never-imports-web',
+    ],
+    [
+      'secrets-file-web',
+      'packages/secrets-file/src',
+      "export * from '../../api-client/src/index.js';\n",
+      'backend-never-imports-web',
+    ],
+    ['serve-config', 'packages/serve/src', "export * from '../../config/src/index.js';\n", 'serve-is-a-leaf'],
+    [
+      'secrets-file-db',
+      'packages/secrets-file/src',
+      "export * from '../../db/src/index.js';\n",
+      'secrets-file-is-a-leaf',
+    ],
+  ])('%s (planted in %s) is refused by the boundary rule', (name, dir, source, rule) => {
+    const result = cruise(fixture(dir, `dc-fixture-s5-${name}.ts`, source));
+    expect(result.status, result.out).not.toBe(0);
+    expect(result.out).toContain(rule);
+  });
+
+  it('CONTROL: the real entries of the five pass all of these rules, and the web-ssr may import what it uses', () => {
+    for (const real of [
+      'apps/web-ssr/src/main.ts',
+      'apps/web-ssr/src/server.ts',
+      'apps/web-ssr/src/config.ts',
+      'apps/edge/src/main.ts',
+      'apps/edge/src/web-root.ts',
+      'apps/edge/test/web-root.test.ts',
+      'apps/migrate/src/main.ts',
+      'packages/serve/src/index.ts',
+      'packages/secrets-file/src/index.ts',
+    ]) {
+      const result = cruise(join(ROOT, real));
+      expect(result.status, `${real}: ${result.out}`).toBe(0);
+    }
+  });
+});
+
 describe('[R1 HIGH-2b] fixtures live in a private copy of the tree and are never visible from the repository', () => {
   it('a planted fixture exists in the copy only: not under the repository root, not in `git status` of the repository, and the copy is not inside the repository', () => {
     expect(relative(REAL_ROOT, ROOT).startsWith('..')).toBe(true);

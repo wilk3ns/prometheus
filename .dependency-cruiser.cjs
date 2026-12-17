@@ -548,12 +548,50 @@ module.exports = {
     },
     {
       name: 'backend-never-imports-web',
-      comment: 'server code never depends on a browser surface or frontend package',
+      comment:
+        "server code never depends on a browser surface or frontend package. R1 S-5: the edge, migrate, serve and secrets-file are server code too. The one exception is the edge TEST that runs the web build's own CSP hash functions (apps/web-public/csp/inline-hashes.mjs), so that the edge and the build cannot disagree.",
       severity: 'error',
       from: {
-        path: '^(apps/(core|wiki-curator|doc-sandbox)|packages/(kernel|contracts|copy|db|ai|config|infra-ports|infra-adapters|claim-validator))/',
+        path: '^(apps/(core|wiki-curator|doc-sandbox|edge|migrate)|packages/(kernel|contracts|copy|db|ai|config|infra-ports|infra-adapters|claim-validator|serve|secrets-file))/',
       },
-      to: { path: '^(apps/web-|packages/(ui-tokens|telemetry-core|feedback-whisper|api-client)/)' },
+      to: {
+        path: '^(apps/web-|packages/(ui-tokens|telemetry-core|feedback-whisper|api-client)/)',
+        pathNot: '^apps/web-public/csp/inline-hashes[.]mjs$',
+      },
+    },
+    {
+      name: 'edge-boundary',
+      comment:
+        "R1 S-5 (A1): the edge process reads the shared configuration, the contracts (header names) and the runtime-config renderer, and runs the renderer of deploy/edge. It imports no other package and no other app (its web-root test reads the web build's CSP hash functions, the one exempt file).",
+      severity: 'error',
+      from: { path: '^apps/edge/' },
+      to: {
+        path: '^(packages|apps)/',
+        pathNot:
+          '^(apps/edge/|packages/(config|contracts|runtime-config)/|apps/web-public/csp/inline-hashes[.]mjs$)',
+      },
+    },
+    {
+      name: 'migrate-boundary',
+      comment:
+        'R1 S-5: the migrate one-shot imports the database package, the adapters of the infra ports and the ports; no application, no model, no domain module of the core.',
+      severity: 'error',
+      from: { path: '^apps/migrate/' },
+      to: {
+        path: '^(packages|apps)/',
+        pathNot: '^(apps/migrate/|packages/(db|infra-adapters|infra-ports)/)',
+      },
+    },
+    {
+      name: 'web-ssr-boundary',
+      comment:
+        'R1 S-5 (A1): the SSR process serves a build of web-public and imports only the contracts, the runtime-config renderer, the managed HTTP server and the file secrets reader; it reaches no backend module, no database and no model.',
+      severity: 'error',
+      from: { path: '^apps/web-ssr/' },
+      to: {
+        path: '^(packages|apps)/',
+        pathNot: '^(apps/web-ssr/|packages/(contracts|runtime-config|serve|secrets-file)/)',
+      },
     },
     {
       name: 'web-prod-adapters-never-local',
