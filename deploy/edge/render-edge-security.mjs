@@ -59,7 +59,7 @@ export const connectionLines = () => ['request_header -Connection', 'request_hea
 
 /**
  * What a request may say about itself, and what the edge says instead. In this order, on every request of every host:
- *  0. `Connection` is reduced to what the proxy may honour (`connectionLines`), so that no later header can be named away;
+ *  0. `Connection` and `Upgrade` are deleted (`connectionLines`), so that no later header can be named away;
  *  1. every header a client could use to pose as the edge, a proxy or a test is deleted (`x-prom-*`, `x-forwarded-*`, `cf-*`, the test-hook prefix, `forwarded`, ...);
  *  2. `cloudflare` mode only: the country Cloudflare sent is copied to `x-prom-country` IF the socket peer is in the trusted ranges AND it is a country (an ISO pair or Tor's `T1`; `XX`
  *     "unknown" and anything malformed is no header at all);
