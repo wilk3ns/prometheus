@@ -57,7 +57,10 @@ export declare function checkConfig(input: {
   base?: RealBase;
   layers?: readonly string[];
 }): ImageViolation[];
-export declare function checkCaddyBinary(input: { actual: string | undefined; expected: string }): ImageViolation[];
+export declare function checkCaddyBinary(input: {
+  actual: string | undefined;
+  expected: string;
+}): ImageViolation[];
 export declare function needsContent(path: string): boolean;
 export declare const CADDY_DIGEST_LABEL: string;
 export declare const WEB_BUILD_LABEL: string;
