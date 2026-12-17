@@ -180,6 +180,127 @@ describe("[ADR-S-T8-07, A1 H-3] forged identity headers never reach an upstream;
   });
 });
 
+describe('[R1 HIGH-1] a client cannot erase what the edge wrote by naming it in Connection', () => {
+  // every reverse_proxy block of the rendered file, by the upstream port the stub answers on: core (8787), ops-api (8788), web-ssr (7111), blob (9000)
+  const ROUTES: { host: string; path: string; port: number; spec?: Partial<Spec> }[] = [
+    { host: EU(), path: '/api/v1/public/x', port: 8787 },
+    { host: EU(), path: '/en/wiki/x', port: 7111 },
+    { host: EU('pay'), path: '/api/v1/pay/x', port: 8787 },
+    { host: EU('app'), path: '/api/v1/telemetry/events', port: 8787 },
+    { host: EU('ops'), path: '/api/v1/admin/x', port: 8788 },
+    {
+      host: EU('hooks'),
+      path: '/api/v1/webhooks/stripe',
+      port: 8787,
+      spec: { method: 'POST', bodyBytes: 10 },
+    },
+    { host: EU('blob'), path: '/clean/a/b?X-Amz-Signature=s', port: 9000 },
+  ];
+  const NAMED = 'X-Prom-Client-Ip, x-prom-country, X-Prom-Anything, X-Forwarded-For, Host, Authorization';
+  const attack = (target: string, connection: string): Wire[] =>
+    stack.send(
+      ROUTES.map((r) =>
+        get(
+          target,
+          r.host,
+          r.path,
+          {
+            connection,
+            'cf-ipcountry': 'DE',
+            'cf-connecting-ip': '203.0.113.9',
+            authorization: 'Bearer kept',
+          },
+          r.spec ?? {},
+        ),
+      ),
+    );
+
+  it('x-prom-client-ip and x-prom-country reach every upstream, on every host, whatever Connection names (a trusted peer)', () => {
+    for (const connection of [NAMED, 'X-Prom-Client-Ip', 'x-prom-country', 'close, X-Prom-Client-Ip']) {
+      const wires = attack(D, connection);
+      for (const [i, w] of wires.entries()) {
+        const route = ROUTES[i]!;
+        const h = seen(w).headers;
+        const what = `${route.host}${route.path} Connection: ${connection}`;
+        expect(w.status, what).toBe(200);
+        expect(seen(w).port, what).toBe(route.port);
+        if (route.host !== EU('blob')) {
+          expect(h['x-prom-client-ip'], what).toBe('203.0.113.9');
+          expect(h['x-prom-country'], what).toBe('DE');
+        }
+        // what the client names in Connection is its own business for its own headers, never for the edge's
+        expect(h['connection'], what).toBeUndefined();
+      }
+    }
+  });
+
+  it('the same for an untrusted peer: the socket address is still written', () => {
+    const wires = attack(C, 'X-Prom-Client-Ip, X-Prom-Country');
+    for (const [i, w] of wires.entries()) {
+      const route = ROUTES[i]!;
+      if (route.host === EU('blob')) continue;
+      expect(seen(w).headers['x-prom-client-ip'], `${route.host}${route.path}`).toBe(stack.clientIp);
+    }
+  });
+
+  it('control: without the Connection rule the client erases both headers (the check can fail)', () => {
+    const mutated = stack.rendered(D).replace(/^\s*request_header @(?:upgrade|plain) .*\n/gm, '');
+    expect(mutated).not.toEqual(stack.rendered(D));
+    stack.mutant(`${PREFIX}-m-conn`, mutated);
+    const wires = attack(`${PREFIX}-m-conn`, NAMED);
+    const erased = wires.filter(
+      (w, i) =>
+        ROUTES[i]!.host !== EU('blob') &&
+        (seen(w).headers['x-prom-client-ip'] === undefined ||
+          seen(w).headers['x-prom-country'] === undefined),
+    );
+    expect(erased.length).toBeGreaterThanOrEqual(5);
+  });
+
+  it('a protocol upgrade keeps exactly Connection: Upgrade and the Upgrade header; the headers it names are still not erased', () => {
+    const [w] = stack.send([
+      get(D, EU('app'), '/api/v1/telemetry/events', {
+        connection: 'Keep-Alive, UPGRADE, X-Prom-Client-Ip',
+        upgrade: 'websocket',
+        'cf-ipcountry': 'DE',
+      }),
+    ]);
+    const h = seen(w!).headers;
+    expect(h['connection']?.toLowerCase()).toBe('upgrade');
+    expect(h['upgrade']).toBe('websocket');
+    expect(h['x-prom-client-ip']).toBe(stack.clientIp);
+    expect(h['x-prom-country']).toBe('DE');
+  });
+
+  it('keep-alive and close are harmless: the request is served, the headers are written', () => {
+    const wires = stack.send(
+      ['keep-alive', 'close', 'Keep-Alive, close'].map((connection) =>
+        get(D, EU('app'), '/api/v1/telemetry/events', { connection, 'cf-ipcountry': 'DE' }),
+      ),
+    );
+    for (const w of wires) {
+      expect(w.status).toBe(200);
+      expect(seen(w).headers['x-prom-client-ip']).toBe(stack.clientIp);
+      expect(seen(w).headers['x-prom-country']).toBe('DE');
+    }
+  });
+
+  it('response direction: an upstream that names the edge security headers in its own Connection cannot make the edge drop them', () => {
+    const [plain, hostile] = stack.send([
+      get(C, EU('app'), APP_API, {}),
+      get(C, EU('app'), APP_API, {
+        'x-stub-reply-connection':
+          'Strict-Transport-Security, Content-Security-Policy, X-Content-Type-Options, Cache-Control',
+      }),
+    ]);
+    const names = ['strict-transport-security', 'content-security-policy', 'x-content-type-options'];
+    for (const name of names) {
+      expect(header(plain!, name), name).toBeDefined();
+      expect(header(hostile!, name), name).toBe(header(plain!, name));
+    }
+  });
+});
+
 describe('[ADR-S-T8-07] hosts, redirects, the 404 list', () => {
   it('HTTP is a permanent redirect to HTTPS on the public port, for every one of the seven hosts; the apex keeps the default port out of the URL', () => {
     const hosts = servedHosts(DOMAIN_LOCAL);

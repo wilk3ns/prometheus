@@ -48,8 +48,29 @@ export function globalOptions(prod) {
 /** @param {Prod} prod @returns {string[]} the `tls` line of one HTTPS site (none for ACME: the certificate is the site's own, obtained by Caddy) */
 export const tlsLines = (prod) => (prod.tls === undefined ? [] : [`tls ${prod.tls.cert} ${prod.tls.key}`]);
 
+/** A `Connection` value that names the `upgrade` token (RFC 9110 7.6.1), in any case, anywhere in the list. RE2 syntax, as Caddy reads it. */
+const UPGRADE_TOKEN = '(?i)(?:^|[\\s,])upgrade(?:[\\s,]|$)';
+
+/**
+ * R1 HIGH-1: `Connection` is a client-controlled list of headers that the reverse proxy removes from the request it sends on (RFC 9110 7.6.1), AFTER the edge wrote its own. A client that sends
+ * `Connection: X-Prom-Client-Ip` therefore erased the address the edge had just written. Nothing a client puts in `Connection` may reach the proxy: a request that asks for a protocol upgrade keeps exactly
+ * `Connection: Upgrade` (the token the proxy needs to relay a WebSocket), every other request has none.
+ * @returns {string[]}
+ */
+export const connectionLines = () => [
+  '@upgrade {',
+  ...indent([`header_regexp upgrade Connection ${UPGRADE_TOKEN}`]),
+  '}',
+  '@plain {',
+  ...indent([`not header_regexp upgrade Connection ${UPGRADE_TOKEN}`]),
+  '}',
+  'request_header @upgrade Connection Upgrade',
+  'request_header @plain -Connection',
+];
+
 /**
  * What a request may say about itself, and what the edge says instead. In this order, on every request of every host:
+ *  0. `Connection` is reduced to what the proxy may honour (`connectionLines`), so that no later header can be named away;
  *  1. every header a client could use to pose as the edge, a proxy or a test is deleted (`x-prom-*`, `x-forwarded-*`, `cf-*`, the test-hook prefix, `forwarded`, ...);
  *  2. `cloudflare` mode only: the country Cloudflare sent is copied to `x-prom-country` IF the socket peer is in the trusted ranges AND it is a country (an ISO pair or Tor's `T1`; `XX`
  *     "unknown" and anything malformed is no header at all);
@@ -78,6 +99,7 @@ export function clientHeaderLines(prod, { setClientIp }) {
   // The caller emits these lines inside the `route` that holds the whole body of the site (`routed`): Caddy sorts separate directives of a site (matched `request_header`s and `handle`s are not run in file order),
   // and the country must be copied BEFORE the cf-* are deleted, after the x-prom-* are. Only a `route` keeps the written order.
   return [
+    ...connectionLines(),
     ...other.map(deleted),
     ...country,
     ...(setClientIp ? [`request_header ${prod.headers.clientIp} "{client_ip}"`] : []),

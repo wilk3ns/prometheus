@@ -17,6 +17,9 @@ for (const port of ports) {
         return;
       }
       res.setHeader('content-type', 'application/json');
+      // R1 HIGH-1 (response direction): an upstream that names edge-written response headers in its own Connection must not make the proxy drop them
+      const reply = req.headers['x-stub-reply-connection'];
+      if (typeof reply === 'string') res.setHeader('connection', reply);
       res.end(
         JSON.stringify({
           port,

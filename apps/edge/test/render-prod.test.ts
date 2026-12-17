@@ -126,6 +126,25 @@ describe('[ADR-S-T8-07, P4/P5 ruling 4.6] what a request may say about itself', 
     }
   });
 
+  it('[R1 HIGH-1] Connection is reduced to Upgrade-or-nothing FIRST on every proxying host, before any header the edge writes (a client could otherwise name it away)', () => {
+    for (const mode of [render(), localhost(), acme()]) {
+      for (const host of PROXYING) {
+        const block = site(mode, host);
+        const at = (needle: string): number => block.indexOf(needle);
+        expect(at('request_header @upgrade Connection Upgrade'), host).toBeGreaterThan(at('\troute {'));
+        expect(at('request_header @plain -Connection'), host).toBeGreaterThan(-1);
+        expect(at('request_header @plain -Connection'), host).toBeLessThan(at('request_header -X-Prom-*'));
+        expect(at('request_header @plain -Connection'), host).toBeLessThan(
+          at(`request_header ${EDGE_CLIENT_IP_HEADER}`),
+        );
+        // the two matchers are complements of one pattern, so that no request is in neither
+        const patterns = [...block.matchAll(/header_regexp upgrade Connection (\S+)/g)].map((m) => m[1]);
+        expect(patterns, host).toHaveLength(2);
+        expect(patterns[0], host).toBe(patterns[1]);
+      }
+    }
+  });
+
   it('the header names are the shared constants of @prometheus/contracts, and nothing else is ever written under x-prom-', () => {
     expect(EDGE_CLIENT_IP_HEADER).toBe('x-prom-client-ip');
     expect(EDGE_COUNTRY_HEADER).toBe('x-prom-country');
