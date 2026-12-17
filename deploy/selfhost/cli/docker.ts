@@ -33,6 +33,24 @@ export class DockerCli implements Docker {
   }
 }
 
+/**
+ * The environment of a child: the inherited one, minus every name in `hideEnv` and minus any name `env` sets itself, compared WITHOUT regard to case. The Windows
+ * environment is case-insensitive (the child, and Compose reading it, sees `Payments` as `PAYMENTS`), while the copy in a Node process is a plain, case-sensitive object, so
+ * deleting `PAYMENTS` from it leaves a founder's `Payments` in place.
+ */
+export function childEnvironment(
+  inherited: Readonly<Record<string, string | undefined>>,
+  options: Pick<RunOptions, 'env' | 'hideEnv'>,
+): Record<string, string> {
+  // MSYS_NO_PATHCONV: Git Bash must not rewrite `/run/...` arguments that are container paths
+  const added: Readonly<Record<string, string>> = { MSYS_NO_PATHCONV: '1', ...options.env };
+  const removed = new Set([...(options.hideEnv ?? []), ...Object.keys(added)].map((n) => n.toLowerCase()));
+  const kept: Record<string, string> = {};
+  for (const [name, value] of Object.entries(inherited))
+    if (value !== undefined && !removed.has(name.toLowerCase())) kept[name] = value;
+  return { ...kept, ...added };
+}
+
 /** Runs one program with an argument vector. A program that is not installed is reported as exit code 127, never thrown. */
 export function runCommand(
   program: string,
@@ -40,12 +58,9 @@ export function runCommand(
   options: RunOptions = {},
 ): Promise<CommandResult> {
   return new Promise((resolve) => {
-    const inherited = { ...process.env };
-    for (const name of options.hideEnv ?? []) delete inherited[name];
     const child = spawn(program, [...args], {
       cwd: options.cwd,
-      // MSYS_NO_PATHCONV: Git Bash must not rewrite `/run/...` arguments that are container paths
-      env: { ...inherited, MSYS_NO_PATHCONV: '1', ...options.env },
+      env: childEnvironment(process.env, options),
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe'],
     });

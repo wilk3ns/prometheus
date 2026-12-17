@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { composeRunOptions, composeVariableNames } from '../cli/compose.js';
-import { runCommand } from '../cli/docker.js';
+import { childEnvironment, runCommand } from '../cli/docker.js';
 import { runDown } from '../cli/down.js';
 import { IMAGE_ROLES, settingKey } from '../cli/images.js';
 import { composeFiles, pathsFor, type Mode } from '../cli/layout.js';
@@ -67,6 +67,39 @@ describe('[R1 MEDIUM] one variable-hiding list for every compose call', () => {
       delete process.env['R1_UNRELATED_VARIABLE'];
       Object.assign(process.env, before);
     }
+  });
+
+  it('[R1 C2 MEDIUM 1] names are compared WITHOUT regard to case: a mixed-case shell variable (`Payments`, `Sandbox_Url`, `Prometheus_Core_Image`) never reaches the child either, nor does one that `env` overrides', async () => {
+    const mode: Mode = 'rehearsal';
+    const options = composeRunOptions(mode, new Settings([['SELFHOST_MODE', mode]]));
+    const hidden = new Set((options.hideEnv ?? []).map((name) => name.toUpperCase()));
+    const mixed: Record<string, string> = {
+      Payments: 'hostile',
+      Sandbox_Url: 'hostile',
+      Prometheus_Core_Image: 'evil.example/core@sha256:' + '0'.repeat(64),
+      pUbLiC_bAsE_dOmAiN: 'hostile',
+      R1c2_Unrelated_Variable: 'kept',
+    };
+    const before = { ...process.env };
+    Object.assign(process.env, mixed);
+    try {
+      const result = await runCommand(
+        process.execPath,
+        ['-e', 'process.stdout.write(JSON.stringify(process.env))'],
+        { ...options, env: { MSYS_NO_PATHCONV: '1', R1c2_set_by_env: 'x' } },
+      );
+      const seen = JSON.parse(result.stdout) as Record<string, string>;
+      expect(Object.keys(seen).filter((name) => hidden.has(name.toUpperCase()))).toEqual([]);
+      expect(seen['R1c2_Unrelated_Variable']).toBe('kept');
+    } finally {
+      for (const name of Object.keys(mixed)) delete process.env[name];
+      Object.assign(process.env, before);
+    }
+  });
+
+  it("[R1 C2 MEDIUM 1] a variable `env` sets replaces the inherited one of any case (a child gets one of each name, so the platform cannot pick the shell's)", () => {
+    const child = childEnvironment({ Foo: 'shell', FOO: 'shell2', keep: 'k' }, { env: { FOO: 'ours' } });
+    expect(child).toEqual({ keep: 'k', MSYS_NO_PATHCONV: '1', FOO: 'ours' });
   });
 
   it('control: the list `down` used before (the settings keys only) leaves compose variables visible, so the check can fail', () => {
