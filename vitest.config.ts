@@ -106,6 +106,8 @@ export default defineConfig({
           exclude: ['**/*.golden.it.ts', '**/node_modules/**'],
           environment: 'node',
           globalSetup: ['./scripts/it-global-setup.mjs'],
+          // R1 HIGH-3: a file that leaves a breaker, a flag or a scheduled price set changed fails by name
+          setupFiles: ['./apps/core/test/support/it-global-state-guard.ts'],
           env: itEnv(),
           // ITs share one database, bucket and fixture server; run files sequentially for determinism.
           fileParallelism: false,

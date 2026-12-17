@@ -428,10 +428,17 @@ describe('[T6-M-C2a][RBAC] the permission table, its locks and what rides on it'
       const was = state();
       await inStepUpTx(it$, founder, 'FLAG_SET', (tx) => write(founder).execute(toKysely(tx.scope)));
       expect(state()).toBe(was === 'true' ? 'false' : 'true');
-      asMigrator(
-        `UPDATE ops.system_feature_flag SET enabled = ${was}, source = 'BREAKER' WHERE flag_key = '${FLAG}'`,
-      );
-      expect(state()).toBe(was);
+      try {
+        asMigrator(
+          `UPDATE ops.system_feature_flag SET enabled = ${was}, source = 'BREAKER' WHERE flag_key = '${FLAG}'`,
+        );
+        expect(state()).toBe(was);
+      } finally {
+        // back to the seed row, not only to the old value: `source = 'BREAKER'` and the admin attribution would otherwise stay for every later file (R1 HIGH-3, caught by the global-state guard)
+        asMigrator(
+          `UPDATE ops.system_feature_flag SET enabled = ${was}, source = 'SEED', updated_by_admin_id = NULL, reason = NULL WHERE flag_key = '${FLAG}'`,
+        );
+      }
     });
 
     it('crawler.paused maps to CRAWLER_PAUSE_SET (SUPER_ADMIN and OPS_MANAGER), never to FLAG_SET: a FLAG_SET challenge cannot toggle it, a CRAWLER_PAUSE_SET one by OPS_MANAGER can; a role that lost CRAWLER_PAUSE_SET cannot consume it', async () => {
