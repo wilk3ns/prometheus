@@ -63,9 +63,9 @@ import { isMinor, type AccountEraser, type IdempotencyStore } from '../modules/i
 import type { CoreAdapters } from './adapters.js';
 
 /**
- * How long `driver.stop()` waits for in-flight settlement attempts. It must END INSIDE the process's own drain budget: the managed server cuts `stopClaiming` at `DRAIN_DEADLINE_MS - CLOSE_RESERVE_MS`, and
- * `runtime.close()` calls `stop()` a second time. With the driver's own 20 s wait the second call could wait a further 20 s after the first was cut off, past the 20 s deadline (R1 early read M-8). One second
- * under the cut-off, the first `stop()` has finished (and emptied the loops) before the budget ends, so the second returns at once.
+ * How long `driver.stop()` waits for in-flight settlement attempts. It must END INSIDE the process's own drain budget: the managed server cuts `stopClaiming` (the one `stop()` of the drain) at
+ * `DRAIN_DEADLINE_MS - CLOSE_RESERVE_MS`, and the runtime closes after it. With the driver's own 20 s wait the stop would run past that cut-off and the close would start late (R1 early read M-8). One second
+ * under the cut-off, `stop()` has finished (and emptied the loops) before the budget ends.
  */
 export const SETTLEMENT_DRAIN_MS = DRAIN_DEADLINE_MS - CLOSE_RESERVE_MS - 1_000;
 

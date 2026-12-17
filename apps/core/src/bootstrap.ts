@@ -576,8 +576,8 @@ export async function openCoreRuntime(
     sweepJobs,
     sweep: () => runSweepJobs(sweepJobs),
     async close() {
-      // SIGTERM drain: in-flight settlement attempts finish (<= 20 s) before the pools go away
-      await commerce.driver.stop();
+      // The settlement driver is NOT stopped here: the entry that starts it (`commerce.driver.start()`) stops it first, as `stopClaiming` of the managed server, so that in-flight attempts finish before this runs
+      // (`sigterm-core-drain.it.ts`). A second `stop()` here waited again for a driver that was already stopped, and once the first had been cut off it could add a whole drain to the deadline (R1 M-8).
       await shutdownCoreDurable();
       await adapters.close();
       await db.destroy();
