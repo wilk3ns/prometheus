@@ -2,6 +2,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { strictClientAddress } from '@prometheus/config';
 import { servedHosts } from '@prometheus/edge-render/matrix.mjs';
 import { DEFAULT_TRUSTED_PROXIES } from '@prometheus/edge-render/trust.mjs';
 import { docker, dockerRun, hostPath, PREFIX, removeContainer } from './docker.js';
@@ -24,7 +25,7 @@ const get = (
   target: string,
   host: string,
   path: string,
-  headers: Record<string, string> = {},
+  headers: Record<string, string | string[]> = {},
   more: Partial<Spec> = {},
 ): Spec => ({ target, host, path, headers, ...more });
 const header = (wire: Wire, name: string): string | undefined => {
@@ -197,7 +198,18 @@ describe('[R1 HIGH-1] a client cannot erase what the edge wrote by naming it in 
     { host: EU('blob'), path: '/clean/a/b?X-Amz-Signature=s', port: 9000 },
   ];
   const NAMED = 'X-Prom-Client-Ip, x-prom-country, X-Prom-Anything, X-Forwarded-For, Host, Authorization';
-  const attack = (target: string, connection: string): Wire[] =>
+  // what a client may put in Connection: one name, a list, two Connection fields (each naming one header), a tab inside the list, empty tokens around the name
+  const CONNECTION_VALUES: (string | string[])[] = [
+    NAMED,
+    'X-Prom-Client-Ip',
+    'x-prom-country',
+    'close, X-Prom-Client-Ip',
+    ['X-Prom-Client-Ip', 'x-prom-country'],
+    ['close', 'X-Prom-Client-Ip'],
+    'keep-alive,\tX-Prom-Client-Ip,\tx-prom-country',
+    ', X-Prom-Client-Ip, , x-prom-country,',
+  ];
+  const attack = (target: string, connection: string | string[]): Wire[] =>
     stack.send(
       ROUTES.map((r) =>
         get(
@@ -216,12 +228,12 @@ describe('[R1 HIGH-1] a client cannot erase what the edge wrote by naming it in 
     );
 
   it('x-prom-client-ip and x-prom-country reach every upstream, on every host, whatever Connection names (a trusted peer)', () => {
-    for (const connection of [NAMED, 'X-Prom-Client-Ip', 'x-prom-country', 'close, X-Prom-Client-Ip']) {
+    for (const connection of CONNECTION_VALUES) {
       const wires = attack(D, connection);
       for (const [i, w] of wires.entries()) {
         const route = ROUTES[i]!;
         const h = seen(w).headers;
-        const what = `${route.host}${route.path} Connection: ${connection}`;
+        const what = `${route.host}${route.path} Connection: ${JSON.stringify(connection)}`;
         expect(w.status, what).toBe(200);
         expect(seen(w).port, what).toBe(route.port);
         if (route.host !== EU('blob')) {
@@ -244,7 +256,7 @@ describe('[R1 HIGH-1] a client cannot erase what the edge wrote by naming it in 
   });
 
   it('control: without the Connection rule the client erases both headers (the check can fail)', () => {
-    const mutated = stack.rendered(D).replace(/^\s*request_header @(?:upgrade|plain) .*\n/gm, '');
+    const mutated = stack.rendered(D).replace(/^\s*request_header -(?:Connection|Upgrade)\n/gm, '');
     expect(mutated).not.toEqual(stack.rendered(D));
     stack.mutant(`${PREFIX}-m-conn`, mutated);
     const wires = attack(`${PREFIX}-m-conn`, NAMED);
@@ -257,19 +269,77 @@ describe('[R1 HIGH-1] a client cannot erase what the edge wrote by naming it in 
     expect(erased.length).toBeGreaterThanOrEqual(5);
   });
 
-  it('a protocol upgrade keeps exactly Connection: Upgrade and the Upgrade header; the headers it names are still not erased', () => {
-    const [w] = stack.send([
-      get(D, EU('app'), '/api/v1/telemetry/events', {
-        connection: 'Keep-Alive, UPGRADE, X-Prom-Client-Ip',
-        upgrade: 'websocket',
-        'cf-ipcountry': 'DE',
-      }),
-    ]);
-    const h = seen(w!).headers;
-    expect(h['connection']?.toLowerCase()).toBe('upgrade');
-    expect(h['upgrade']).toBe('websocket');
-    expect(h['x-prom-client-ip']).toBe(stack.clientIp);
-    expect(h['x-prom-country']).toBe('DE');
+  const UPGRADE_ASKS: Record<string, string | string[]>[] = [
+    { connection: 'Upgrade', upgrade: 'websocket' },
+    { connection: 'Keep-Alive, UPGRADE, X-Prom-Client-Ip', upgrade: 'websocket' },
+    {
+      connection: ['Upgrade', 'HTTP2-Settings'],
+      upgrade: 'h2c',
+      'http2-settings': 'AAMAAABkAARAAAAAAAIAAAAA',
+    },
+  ];
+  /** the rule as it was before gate R1 cycle 2: an upgrade request kept `Connection: Upgrade` and its Upgrade header (the control of the deletion) */
+  const OLD_RULE = [
+    '@upgrade {',
+    '  header_regexp upgrade Connection (?i)(?:^|[\\s,])upgrade(?:[\\s,]|$)',
+    '}',
+    '@plain {',
+    '  not header_regexp upgrade Connection (?i)(?:^|[\\s,])upgrade(?:[\\s,]|$)',
+    '}',
+    'request_header @upgrade Connection Upgrade',
+    'request_header @plain -Connection',
+  ].join('\n');
+
+  it('[R1 C2 MEDIUM 3] no upgrade is ever relayed: on every host an upgrade request reaches the upstream as a plain one (no Upgrade, no Connection), the upstream answers 200, no tunnel opens, and the edge headers are still written', () => {
+    for (const ask of UPGRADE_ASKS) {
+      const wires = stack.send(
+        ROUTES.map((r) => get(D, r.host, r.path, { ...ask, 'cf-ipcountry': 'DE' }, r.spec ?? {})),
+      );
+      for (const [i, w] of wires.entries()) {
+        const route = ROUTES[i]!;
+        const what = `${route.host}${route.path} ${JSON.stringify(ask)}`;
+        expect(w.upgraded, what).toBeUndefined();
+        expect(w.status, what).toBe(200);
+        const h = seen(w).headers;
+        expect(h['upgrade'], what).toBeUndefined();
+        expect(h['connection'], what).toBeUndefined();
+        if (route.host !== EU('blob')) expect(h['x-prom-client-ip'], what).toBe(stack.clientIp);
+      }
+    }
+  });
+
+  it("a path rule still applies to an upgrade request: /readyz with Upgrade is the edge's own 404, nothing is proxied", () => {
+    const [w] = stack.send([get(D, EU('app'), '/readyz', { connection: 'Upgrade', upgrade: 'websocket' })]);
+    expect(w!.status).toBe(404);
+    expect(w!.upgraded).toBeUndefined();
+  });
+
+  it('control: with the rule as it was (an upgrade request kept Connection: Upgrade) an upstream that answers 101 DOES open a tunnel through the edge', () => {
+    const rendered = stack.rendered(D);
+    expect(rendered).toContain('request_header -Upgrade');
+    const mutated = rendered.replace(
+      /^(\s*)request_header -Connection\n\s*request_header -Upgrade\n/gm,
+      `${OLD_RULE}\n`,
+    );
+    expect(mutated).not.toEqual(rendered);
+    stack.mutant(`${PREFIX}-m-upg`, mutated);
+    const wires = stack.send(
+      ROUTES.filter((r) => r.host !== EU('blob')).map((r) =>
+        get(`${PREFIX}-m-upg`, r.host, r.path, { connection: 'Upgrade', upgrade: 'websocket' }, r.spec ?? {}),
+      ),
+    );
+    expect(wires.filter((w) => w.upgraded === true && w.status === 101).length).toBeGreaterThanOrEqual(4);
+  });
+
+  it('keep-alive between the edge and an upstream is unchanged: two requests, one upstream connection (same source port), whatever Connection the client sent', () => {
+    for (const connection of [undefined, 'close', 'keep-alive']) {
+      const headers = connection === undefined ? {} : { connection };
+      const [first, second] = stack.send([
+        get(D, EU('app'), APP_API, headers),
+        get(D, EU('app'), APP_API, headers),
+      ]);
+      expect(seen(first!).peerPort, String(connection)).toBe(seen(second!).peerPort);
+    }
   });
 
   it('keep-alive and close are harmless: the request is served, the headers are written', () => {
@@ -298,6 +368,87 @@ describe('[R1 HIGH-1] a client cannot erase what the edge wrote by naming it in 
       expect(header(plain!, name), name).toBeDefined();
       expect(header(hostile!, name), name).toBe(header(plain!, name));
     }
+  });
+});
+
+describe('[ENG-T8 P6-0 proof 6, C2, C3] what core would make of the address the edge writes', () => {
+  // core refuses a public, app, pay or admin request unless `x-prom-client-ip` is exactly one IP literal (`strictClientAddress`, the function core's gate calls). The three journeys a visitor starts:
+  const JOURNEYS: { label: string; host: string; path: string; method: string; bodyBytes?: number }[] = [
+    { label: 'a public quote read', host: EU(), path: '/api/v1/public/campaign', method: 'GET' },
+    {
+      label: 'sign-in start',
+      host: EU('app'),
+      path: '/api/v1/auth/email/start',
+      method: 'POST',
+      bodyBytes: 20,
+    },
+    { label: 'parent pay', host: EU('pay'), path: '/api/v1/pay/resolve', method: 'POST', bodyBytes: 20 },
+  ];
+  const ask = (target: string, headers: Record<string, string | string[]>): Wire[] =>
+    stack.send(
+      JOURNEYS.map((j) =>
+        get(target, j.host, j.path, headers, {
+          method: j.method,
+          ...(j.bodyBytes === undefined ? {} : { bodyBytes: j.bodyBytes }),
+        }),
+      ),
+    );
+  const verdicts = (wires: Wire[]): string[] =>
+    wires.map((w) => {
+      const verdict = strictClientAddress(seen(w).headers['x-prom-client-ip']);
+      return verdict.fault ?? verdict.address ?? '?';
+    });
+
+  it('[proof 6] with Connection: X-Prom-Client-Ip the three journeys reach core with one valid address (they would not be this 503)', () => {
+    for (const connection of ['X-Prom-Client-Ip', ['x-prom-client-ip', 'close'], ', X-PROM-CLIENT-IP,\t']) {
+      const wires = ask(D, { connection });
+      for (const w of wires) expect(w.status).toBe(200);
+      expect(verdicts(wires), JSON.stringify(connection)).toEqual(JOURNEYS.map(() => stack.clientIp));
+    }
+  });
+
+  it('[proof 6] control: rendered without the Connection rule the same journeys reach core WITHOUT the header, which core refuses as `missing`', () => {
+    const mutated = stack.rendered(D).replace(/^\s*request_header -(?:Connection|Upgrade)\n/gm, '');
+    expect(mutated).not.toEqual(stack.rendered(D));
+    stack.mutant(`${PREFIX}-m-p60`, mutated);
+    expect(verdicts(ask(`${PREFIX}-m-p60`, { connection: 'X-Prom-Client-Ip' }))).toEqual(
+      JOURNEYS.map(() => 'missing'),
+    );
+  });
+
+  it("[C3] a malformed CF-Connecting-IP from a trusted peer never reaches core as it was written: core gets exactly one valid address, the peer's own when the header is unusable", () => {
+    for (const bad of [
+      'garbage',
+      '999.1.1.1',
+      '1.2.3.4:80',
+      '',
+      ' ',
+      'a'.repeat(300),
+      '1.2.3.4, garbage',
+      'garbage, 5.6.7.8',
+    ]) {
+      const wires = ask(D, { 'cf-connecting-ip': bad, 'cf-ipcountry': 'DE' });
+      for (const w of wires) {
+        expect(w.status, JSON.stringify(bad)).toBe(200);
+        const h = seen(w).headers;
+        expect(h['x-prom-client-ip'], JSON.stringify(bad)).not.toBe(bad);
+        expect(strictClientAddress(h['x-prom-client-ip']).fault, JSON.stringify(bad)).toBeUndefined();
+        expect(h['cf-connecting-ip'], JSON.stringify(bad)).toBeUndefined();
+      }
+    }
+  });
+
+  it("[C3] an UNTRUSTED peer's CF-Connecting-IP is not believed at all: the address is the socket peer, malformed or not", () => {
+    for (const value of ['garbage', '6.6.6.6', '1.2.3.4, 5.6.7.8']) {
+      const wires = ask(C, { 'cf-connecting-ip': value });
+      expect(verdicts(wires), value).toEqual(JOURNEYS.map(() => stack.clientIp));
+    }
+  });
+
+  it('[C3] a valid CF-Connecting-IP from a trusted peer is the address (the control that the malformed cases above are not just ignored headers)', () => {
+    expect(verdicts(ask(D, { 'cf-connecting-ip': '198.51.100.23' }))).toEqual(
+      JOURNEYS.map(() => '198.51.100.23'),
+    );
   });
 });
 

@@ -29,6 +29,8 @@ const UID = 10013;
 
 export interface Wire {
   status?: number;
+  /** the upstream answered 101 and the tunnel opened (the client closes it at once) */
+  upgraded?: boolean;
   headers?: Record<string, string | string[]>;
   body?: string;
   error?: string;
@@ -38,7 +40,8 @@ export interface Spec {
   host: string;
   path?: string;
   method?: string;
-  headers?: Record<string, string>;
+  /** an array value is sent as repeated header lines (two `Connection` fields) */
+  headers?: Record<string, string | string[]>;
   tls?: boolean;
   port?: number;
   bodyBytes?: number;
@@ -52,6 +55,8 @@ export interface Seen {
   headers: Record<string, string>;
   bytes: number;
   peer: string;
+  /** the edge's own source port: the same value on two requests means one upstream connection (keep-alive) */
+  peerPort: number;
 }
 export const seen = (wire: Wire): Seen => JSON.parse(wire.body ?? '{}') as Seen;
 

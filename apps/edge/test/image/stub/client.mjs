@@ -38,6 +38,11 @@ const one = (s) =>
         );
       },
     );
+    // a 101 is no response: the request emits `upgrade` and the tunnel is open; the test only needs to know that it opened
+    req.on('upgrade', (res, socket) => {
+      socket.destroy();
+      resolve({ status: res.statusCode, headers: res.headers, body: '', upgraded: true });
+    });
     req.on('error', (e) => resolve({ error: `${e.code ?? ''} ${e.message}` }));
     req.end(body);
   });

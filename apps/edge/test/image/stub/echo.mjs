@@ -6,7 +6,7 @@ import { createServer } from 'node:https';
 const tls = { cert: readFileSync('/certs/cert.pem'), key: readFileSync('/certs/key.pem') };
 const ports = process.argv.slice(2).map(Number);
 for (const port of ports) {
-  createServer(tls, (req, res) => {
+  const server = createServer(tls, (req, res) => {
     let bytes = 0;
     req.on('data', (chunk) => (bytes += chunk.length));
     req.on('end', () => {
@@ -28,8 +28,16 @@ for (const port of ports) {
           headers: req.headers,
           bytes,
           peer: req.socket.remoteAddress,
+          peerPort: req.socket.remotePort,
         }),
       );
     });
-  }).listen(port, '0.0.0.0');
+  });
+  // ENG-T8 R1 cycle 2 (Upgrade): an upstream that DOES take a protocol upgrade answers 101 and echoes the tunnel. The edge must never reach it with an Upgrade header.
+  server.on('upgrade', (req, socket) => {
+    socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n');
+    socket.on('data', (chunk) => socket.write(chunk));
+    socket.on('error', () => undefined);
+  });
+  server.listen(port, '0.0.0.0');
 }

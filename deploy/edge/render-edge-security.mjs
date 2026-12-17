@@ -48,25 +48,14 @@ export function globalOptions(prod) {
 /** @param {Prod} prod @returns {string[]} the `tls` line of one HTTPS site (none for ACME: the certificate is the site's own, obtained by Caddy) */
 export const tlsLines = (prod) => (prod.tls === undefined ? [] : [`tls ${prod.tls.cert} ${prod.tls.key}`]);
 
-/** A `Connection` value that names the `upgrade` token (RFC 9110 7.6.1), in any case, anywhere in the list. RE2 syntax, as Caddy reads it. */
-const UPGRADE_TOKEN = '(?i)(?:^|[\\s,])upgrade(?:[\\s,]|$)';
-
 /**
- * R1 HIGH-1: `Connection` is a client-controlled list of headers that the reverse proxy removes from the request it sends on (RFC 9110 7.6.1), AFTER the edge wrote its own. A client that sends
- * `Connection: X-Prom-Client-Ip` therefore erased the address the edge had just written. Nothing a client puts in `Connection` may reach the proxy: a request that asks for a protocol upgrade keeps exactly
- * `Connection: Upgrade` (the token the proxy needs to relay a WebSocket), every other request has none.
+ * R1 HIGH-1 and R1 cycle 2 MEDIUM 3: `Connection` is a client-controlled list of headers that the reverse proxy removes from the request it sends on (RFC 9110 7.6.1), AFTER the edge wrote its own. A client that
+ * sends `Connection: X-Prom-Client-Ip` therefore erased the address the edge had just written. And `Upgrade` asks the proxy to tunnel: an upstream that answered 101 would carry the client past every path rule of
+ * the edge. No upstream of ours (core, ops-api, web-ssr, MinIO) takes an upgrade, so neither header may reach the proxy: both are deleted from every request, before anything the edge writes. The keep-alive
+ * between the edge and its upstreams is the transport's own and does not depend on the client's `Connection`.
  * @returns {string[]}
  */
-export const connectionLines = () => [
-  '@upgrade {',
-  ...indent([`header_regexp upgrade Connection ${UPGRADE_TOKEN}`]),
-  '}',
-  '@plain {',
-  ...indent([`not header_regexp upgrade Connection ${UPGRADE_TOKEN}`]),
-  '}',
-  'request_header @upgrade Connection Upgrade',
-  'request_header @plain -Connection',
-];
+export const connectionLines = () => ['request_header -Connection', 'request_header -Upgrade'];
 
 /**
  * What a request may say about itself, and what the edge says instead. In this order, on every request of every host:

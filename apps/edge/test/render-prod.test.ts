@@ -126,21 +126,19 @@ describe('[ADR-S-T8-07, P4/P5 ruling 4.6] what a request may say about itself', 
     }
   });
 
-  it('[R1 HIGH-1] Connection is reduced to Upgrade-or-nothing FIRST on every proxying host, before any header the edge writes (a client could otherwise name it away)', () => {
+  it('[R1 HIGH-1][R1 C2 MEDIUM 3] Connection and Upgrade are deleted FIRST on every proxying host, before any header the edge writes (a client could otherwise name it away, or ask for a tunnel)', () => {
     for (const mode of [render(), localhost(), acme()]) {
       for (const host of PROXYING) {
         const block = site(mode, host);
         const at = (needle: string): number => block.indexOf(needle);
-        expect(at('request_header @upgrade Connection Upgrade'), host).toBeGreaterThan(at('\troute {'));
-        expect(at('request_header @plain -Connection'), host).toBeGreaterThan(-1);
-        expect(at('request_header @plain -Connection'), host).toBeLessThan(at('request_header -X-Prom-*'));
-        expect(at('request_header @plain -Connection'), host).toBeLessThan(
-          at(`request_header ${EDGE_CLIENT_IP_HEADER}`),
-        );
-        // the two matchers are complements of one pattern, so that no request is in neither
-        const patterns = [...block.matchAll(/header_regexp upgrade Connection (\S+)/g)].map((m) => m[1]);
-        expect(patterns, host).toHaveLength(2);
-        expect(patterns[0], host).toBe(patterns[1]);
+        for (const line of ['request_header -Connection', 'request_header -Upgrade']) {
+          expect(at(line), `${host}: ${line}`).toBeGreaterThan(at('\troute {'));
+          expect(at(line), `${host}: ${line}`).toBeLessThan(at('request_header -X-Prom-*'));
+          expect(at(line), `${host}: ${line}`).toBeLessThan(at(`request_header ${EDGE_CLIENT_IP_HEADER}`));
+        }
+        // no matcher keeps either header for any request: the rule is unconditional
+        expect(block, host).not.toMatch(/request_header @\w+ (?:Connection|Upgrade)/i);
+        expect(block, host).not.toContain('header_regexp upgrade');
       }
     }
   });

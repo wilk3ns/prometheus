@@ -1,7 +1,7 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 
 /** The throwaway objects of the web-ssr image tests all carry this prefix; nothing else is ever touched. */
-export const PREFIX = 'prometheus-probe-p5b4a';
+export const PREFIX = process.env['WEB_SSR_IMAGE_PROBE_PREFIX'] ?? 'prometheus-probe-p5b4a';
 
 const env = { ...process.env, MSYS_NO_PATHCONV: '1', MSYS2_ARG_CONV_EXCL: '*' };
 
