@@ -165,7 +165,11 @@ describe('[ADR-S-T8-03] production entries refuse a missing or half-set configur
   it('core: [P4/P5 s1] a rehearsal with OPS_ALERTS off logs OPS_ALERTS_DISABLED at boot; a live stack with alerts on does not (control)', async () => {
     const empty = mkdtempSync(join(tmpdir(), 'prom-no-secrets-'));
     const rehearsal = await run('server-prod.ts', rehearsalSelfHostedEnv({ SECRETS_DIR: empty }));
-    expect(rehearsal.stdout.map((l) => l['event'])).toEqual(['OPS_ALERTS_DISABLED']);
+    // the two named rehearsal states, in this order (M-13: a rehearsal checks no documents until P6)
+    expect(rehearsal.stdout.map((l) => l['event'])).toEqual([
+      'OPS_ALERTS_DISABLED',
+      'DOCUMENT_CHECKING_DISABLED',
+    ]);
     expect(rehearsal.code).toBe(2);
     expect(rehearsal.line['codes']).toEqual(['SECRET_MISSING']);
     const live = await run('server-prod.ts', liveSelfHostedEnv({ SECRETS_DIR: empty }));
