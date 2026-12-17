@@ -1,6 +1,6 @@
 import { failureView } from '@prometheus/api-client';
 import type { FailureLike } from '@prometheus/ui-tokens/problem';
-import { VAULT_UPLOAD_ORIGIN } from '../config';
+import { vaultUploadOrigin } from '../config';
 import type { Art9Consent, DocumentMime, DocumentView, UploadUrlResponse } from './api';
 
 /**
@@ -194,7 +194,7 @@ export function xhrPut(
   signal: AbortSignal,
 ): Promise<void> {
   return new Promise((resolve, reject) => {
-    const url = uploadTargetOk(target, VAULT_UPLOAD_ORIGIN);
+    const url = uploadTargetOk(target, vaultUploadOrigin());
     if (url === null) {
       reject(new UploadPutError(0));
       return;

@@ -1,3 +1,5 @@
+// ADR-S-T8-04: the page's /runtime-config.js, installed before any module under test reads it
+import './runtime';
 /* eslint-disable @typescript-eslint/require-await -- the stubs mirror the async API functions they replace */
 import { QueryClient, QueryClientProvider } from '@tanstack/preact-query';
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/preact';
@@ -143,7 +145,7 @@ beforeEach(async () => {
   ordersList = { current_open_order_id: null, orders: [] };
   outcome = { kind: 'unconfirmed' };
   respond = server;
-  PAY_ORIGIN_REF.value = (await import('../src/config')).PAY_ORIGIN;
+  PAY_ORIGIN_REF.value = (await import('../src/config')).payOrigin();
   // each test starts from a signed-out-and-in tab: nothing held from the previous one (N-T is what makes this possible)
   (await import('../src/forget')).forgetAll();
 });

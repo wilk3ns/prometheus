@@ -2,6 +2,7 @@ import { apiPath } from '@prometheus/api-client';
 import { useQuery, useQueryClient } from '@tanstack/preact-query';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { api } from '../../api';
+import { runtimeConfig } from '../../config';
 import { showToast } from '../../toast';
 import { describedBy, Field, SignedText, StepUpModal, visibleText } from '../../ui/actions';
 import { int, idTail, utc } from '../../ui/format';
@@ -96,14 +97,10 @@ export function OpenDocumentModal({
 }
 
 /**
- * The origins a document read link may point at (R7 N-1): the configured blob store, given at build time (`VITE_DOC_ORIGIN`, comma
- * separated; the local journey build names the local object store). Without one, no link is shown at all (fail closed).
+ * The origins a document read link may point at (R7 N-1): the deployment's object store, `origins.blob` of the runtime config
+ * (ADR-S-T8-04). A link anywhere else is never shown (fail closed).
  */
-export const docOrigins = (): readonly string[] =>
-  ((import.meta.env['VITE_DOC_ORIGIN'] as string | undefined) ?? '')
-    .split(',')
-    .map((o) => o.trim())
-    .filter((o) => o !== '');
+export const docOrigins = (): readonly string[] => [runtimeConfig().origins.blob];
 
 /** A link the back-office may hand to the browser: on a configured blob origin, no user name or password in it; anything else is dropped. */
 export function safeDocumentUrl(

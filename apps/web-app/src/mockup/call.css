@@ -2725,7 +2725,8 @@
   /* the page is its own scroll container: the portal sheet (dashboard.css, global on app.) locks body scroll at 100dvh, while the mockup
      page scrolls the document (its sticky topbar sticks to this root the same way) */
   :scope {
-    height: 100dvh;
+    /* T8 P3 (ADR-S-T8-04): the viewport less the REHEARSAL banner (absent in live: the custom property falls back to 0px, so 100dvh) */
+    height: calc(100dvh - var(--prometheus-rehearsal-offset, 0px));
     overflow-y: auto;
   }
 

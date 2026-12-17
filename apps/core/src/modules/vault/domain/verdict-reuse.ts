@@ -43,6 +43,7 @@ const REUSE = {
   VLM_SLOT_CAP_REACHED: false,
   VLM_APPLICANT_CAP_REACHED: false,
   APPLICANT_PROFILE_INCOMPLETE: false,
+  CONSENT_WITHDRAWN: false,
 } as const satisfies Record<DocumentReasonCode, boolean>;
 
 export const isReusableReason = (code: DocumentReasonCode): boolean => REUSE[code];

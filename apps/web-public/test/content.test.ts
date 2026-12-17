@@ -1,17 +1,26 @@
 import { ENTRIES, LOCALES } from '@prometheus/copy/strings';
+import { UI_LOCALES } from '@prometheus/ui-tokens/locale';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { SUPPORT_EMAIL } from '../src/config.js';
 import { IMPRINT_LINES, IMPRINT_PENDING, LEGAL_DOCUMENTS_PENDING } from '../src/content/legal.js';
 import { NAV } from '../src/content/marketing.js';
 import { UI } from '../src/content/ui.js';
 import { landingChat, landingDemo, landingText } from '../src/mockup/content.js';
 import { DEMO_RAIL_TITLE, FOUNDER_LINES } from '../src/mockup/founder-copy.js';
 import { HERO_CHAT_FLOWS, MOCKUP_COPY, STEP_DEMO_COPY } from '../src/mockup/copy.js';
-import { MOCKUP_PAY } from '../src/mockup/pay-copy.js';
-import { PAY_FOUNDER_LINES, PAY_TEXT } from '../src/mockup/pay-founder-copy.js';
+import { WORDMARK_PATH } from '../src/mockup/wordmark.js';
 import { PAY_UI } from '../src/pay/copy.js';
+import { MOCKUP_PAY } from '../src/pay/pay-copy.js';
+import { PAY_FOUNDER_LINES, PAY_TEXT } from '../src/pay/pay-founder-copy.js';
+import {
+  SUPPORT_EMAIL as PAY_SUPPORT_EMAIL,
+  WORDMARK_PATH as PAY_WORDMARK,
+  sitePath,
+} from '../src/pay/site.js';
+import { localePath } from '../src/routing.js';
 import { WIKI } from '../src/wiki/copy.js';
 
 const VAULT = process.env['PROMETHEUS_VAULT_DIR'];
@@ -280,5 +289,15 @@ describe('Telegram only (founder decision 2026-12-15)', () => {
       // every replaced slot is replaced in every locale
       expect(Object.keys(PAY_FOUNDER_LINES[locale]).sort()).toEqual(['conciergeDesc', 'pulseSavedIssue']);
     }
+  });
+});
+
+describe('pay. island twins (ENG-T8 M-A item 1: pay/ imports nothing from the rest of the site)', () => {
+  it('pay/site.ts holds the site support address, wordmark path and page paths exactly', () => {
+    expect(PAY_SUPPORT_EMAIL).toBe(SUPPORT_EMAIL);
+    expect(PAY_WORDMARK).toBe(WORDMARK_PATH);
+    for (const locale of UI_LOCALES)
+      for (const page of ['home', 'terms', 'privacy', 'refundPolicy'] as const)
+        expect(sitePath(locale, page), `${locale} ${page}`).toBe(localePath(locale, page));
   });
 });

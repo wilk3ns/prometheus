@@ -2,7 +2,7 @@ import { copyString, renderCopyString } from '@prometheus/copy/strings';
 import type { OrderTotals } from '@prometheus/contracts';
 import type { UiLocale } from '@prometheus/ui-tokens/primitives';
 import { useState } from 'preact/hooks';
-import { PAY_TEXT } from '../mockup/pay-founder-copy';
+import { PAY_TEXT } from './pay-founder-copy';
 import type { PayOrder } from './api';
 import { PAY_UI } from './copy';
 import { eur, eurWhole } from './format';
@@ -13,7 +13,7 @@ import { eur, eurWhole } from './format';
  * 4-point reassurance accordion (first row open, `+`/`−` chevrons). DATA instead of the mockup's sample CATALOG: every name, link and
  * amount is the server's `/pay/resolve` answer (ADR-S-T7-04, integer cents, no client maths); a discount or credit row appears only when
  * the server states one. TEXT: COPY-U1 for the regulated slots (title, subtitle, VAT notices); the mockup's own text elsewhere
- * (mockup/pay-copy.ts); the reassurance rows stay the reviewer-approved, legal-pending studio text (R3a MED-5: the mockup's rows promise
+ * (pay/pay-copy.ts); the reassurance rows stay the reviewer-approved, legal-pending studio text (R3a MED-5: the mockup's rows promise
  * a 100% card refund for Scenario A/D, which conflicts with the FO-T6-1 ruling routed to legal). Only the student's name identifies the
  * order (SEC-02).
  */

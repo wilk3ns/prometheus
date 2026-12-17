@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { loadCoreConfig } from '@prometheus/config';
+import { loadCoreConfig } from '@prometheus/config/dev';
 import { connectAs } from '@prometheus/db';
 import { FileSecretsAdapter } from '@prometheus/infra-adapters/local';
 import { FieldDigester, KyselyComplianceStore, verifyComplianceChains } from '../modules/compliance/index.js';

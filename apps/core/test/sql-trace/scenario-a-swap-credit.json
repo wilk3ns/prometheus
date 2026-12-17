@@ -1,0 +1,54 @@
+{
+  "scenario": "scenario-a-swap-credit",
+  "txs": [
+    {
+      "cls": "COMMERCE",
+      "statements": [
+        "<PRELUDE COMMERCE>",
+        "1 | select \"a\".\"applicant_id\", \"i\".\"order_id\", \"i\".\"source_payment_legs_json\" from \"apps\".\"application\" as \"a\" inner join \"commerce\".\"order_item\" as \"i\" on \"i\".\"id\" = \"a\".\"order_item_id\" where \"a\".\"id\" = $1",
+        "1 | select \"applicant_id\", \"promo_code\" from \"commerce\".\"order\" where \"id\" in ($1)",
+        "3 | select \"applicant_id\" from \"commerce\".\"credit_head\" where \"order_id\" in ($1) and \"reason_code\" in ($2, $3)",
+        "1 | select \"id\" from \"identity\".\"applicant\" where \"id\" = $1 for no key update",
+        "1 | select \"id\" from \"commerce\".\"order\" where \"id\" = $1 for update",
+        "1 | select \"applicant_id\", \"promo_code\" from \"commerce\".\"order\" where \"id\" in ($1)",
+        "3 | select \"applicant_id\" from \"commerce\".\"credit_head\" where \"order_id\" in ($1) and \"reason_code\" in ($2, $3)",
+        "2 | select * from \"apps\".\"application\" where \"id\" = $1 and \"applicant_id\" = $2 for update",
+        "1 | select * from \"commerce\".\"order_item\" where \"id\" = $1 for update",
+        "1 | select \"eligibility_verdict\" from \"apps\".\"application\" where \"id\" = $1",
+        "1 | select (matched_profile_snapshot_json ->> 'profile_version')::int as \"v\" from \"apps\".\"application\" where \"id\" = $1",
+        "3 | update \"apps\".\"application\" set \"status\" = $1, \"eligibility_verdict\" = $2, \"updated_at\" = now() where \"id\" = $3",
+        "3 | update \"commerce\".\"order_item\" set \"item_status\" = $1, \"scenario_a_choice_pending\" = $2 where \"id\" = $3",
+        "6 | insert into \"apps\".\"due_timer\" (\"id\", \"kind\", \"dedupe_key\", \"target_id\", \"payload_json\", \"run_at\") values ($1, $2, $3, $4, $5, $6) on conflict (\"dedupe_key\") do nothing returning \"id\"",
+        "6 | insert into \"apps\".\"due_timer\" (\"id\", \"kind\", \"dedupe_key\", \"target_id\", \"payload_json\", \"run_at\") values ($1, $2, $3, $4, $5, $6) on conflict (\"dedupe_key\") do nothing returning \"id\""
+      ]
+    },
+    {
+      "cls": "COMMERCE",
+      "statements": [
+        "<PRELUDE COMMERCE>",
+        "1 | select \"i\".\"order_id\", \"i\".\"source_payment_legs_json\", \"o\".\"applicant_id\", \"o\".\"provider_payment_intent_id\" from \"commerce\".\"order_item\" as \"i\" inner join \"commerce\".\"order\" as \"o\" on \"o\".\"id\" = \"i\".\"order_id\" where \"i\".\"id\" = $1",
+        "1 | select \"applicant_id\", \"promo_code\" from \"commerce\".\"order\" where \"id\" in ($1)",
+        "3 | select \"applicant_id\" from \"commerce\".\"credit_head\" where \"order_id\" in ($1) and \"reason_code\" in ($2, $3)",
+        "1 | select \"id\" from \"identity\".\"applicant\" where \"id\" = $1 for no key update",
+        "1 | select \"id\" from \"commerce\".\"order\" where \"id\" = $1 for update",
+        "1 | select \"applicant_id\", \"promo_code\" from \"commerce\".\"order\" where \"id\" in ($1)",
+        "3 | select \"applicant_id\" from \"commerce\".\"credit_head\" where \"order_id\" in ($1) and \"reason_code\" in ($2, $3)",
+        "1 | select \"deletion_requested_at\" from \"identity\".\"applicant\" where \"id\" = $1",
+        "1 | select \"id\", \"applicant_id\" from \"apps\".\"application\" where \"order_item_id\" = $1 for update",
+        "1 | select * from \"commerce\".\"order_item\" where \"id\" = $1 for update",
+        "3 | SELECT ( EXISTS (SELECT 1 FROM commerce.\"order\" o WHERE o.id = ANY($1::uuid[]) AND o.status = 'DISPUTED') OR EXISTS ( SELECT 1 FROM commerce.settlement_obligation so WHERE so.kind = 'DISPUTE' AND (so.order_id = ANY($2::uuid[]) OR so.payment_intent_id = ANY($3::text[])) AND (so.dispute_status IS NULL OR so.dispute_status IN ('needs_response','under_review','warning_needs_response','warning_under_review','lost') OR (so.dispute_status = 'won' AND so.chargeback_activated_at IS NOT NULL AND so.swap_unlocked_at IS NULL))) ) AS disputed",
+        "3 | update \"apps\".\"due_timer\" set \"cancelled_at\" = now() where \"target_id\" = $1 and \"fired_at\" is null and \"cancelled_at\" is null and \"kind\" in ($2, $3)",
+        "1 | select \"season_code\" from \"commerce\".\"order\" where \"id\" = $1",
+        "3 | update \"commerce\".\"order_item\" set \"item_status\" = $1, \"scenario_a_choice_pending\" = $2 where \"id\" = $3",
+        "2 | update \"apps\".\"application\" set \"status\" = $1, \"updated_at\" = now() where \"id\" = $2",
+        "10 | SELECT commerce.credit_earn( $1::uuid, $2::uuid, $3, $4, $5::bigint, $6::varchar, $7, $8::uuid, $9::uuid, $10::text)",
+        "1 | select \"expires_at\" from \"commerce\".\"credit_ledger\" where \"id\" = $1",
+        "6 | insert into \"apps\".\"due_timer\" (\"id\", \"kind\", \"dedupe_key\", \"target_id\", \"payload_json\", \"run_at\") values ($1, $2, $3, $4, $5, $6) on conflict (\"dedupe_key\") do nothing returning \"id\"",
+        "8 | insert into \"commerce\".\"settlement_obligation\" (\"id\", \"dedupe_key\", \"kind\", \"order_id\", \"order_item_id\", \"payment_intent_id\", \"amount_eur_cents\", \"reason_code\") values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict (\"dedupe_key\") do nothing returning \"id\"",
+        "6 | insert into \"apps\".\"due_timer\" (\"id\", \"kind\", \"dedupe_key\", \"target_id\", \"payload_json\", \"run_at\") values ($1, $2, $3, $4, $5, now() + $6 * interval '1 millisecond') on conflict (\"dedupe_key\") do nothing",
+        "4 | update \"apps\".\"due_timer\" set \"run_at\" = now() where \"kind\" = $1 and payload_json ->> $2 = $3 and payload_json ->> $4 is not null and \"fired_at\" is null and \"cancelled_at\" is null and \"run_at\" > now() returning \"id\""
+      ]
+    }
+  ],
+  "otherMoneyTxs": []
+}

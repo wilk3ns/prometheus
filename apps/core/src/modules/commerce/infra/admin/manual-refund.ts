@@ -5,6 +5,7 @@ import { requestGroupKey } from '../../domain/refund-approval.js';
 import { lockApplicantAndOrder } from '../locks.js';
 import type { ObligationWriter } from '../obligation-store.js';
 import type { RefundApprovalStore } from '../refund-approval-store.js';
+import { definerRowLocks } from '../row-locks.js';
 
 export type ManualRefundOpened =
   | { readonly kind: 'OPENED'; readonly legId: string }
@@ -44,7 +45,8 @@ export class KyselyManualRefund {
   ): Promise<ManualRefundOpened> {
     const trx = toKysely(tx);
     await sql.raw(L0_ACQUIRE_SQL).execute(trx);
-    if (!(await lockApplicantAndOrder(trx, input.orderId))) return { kind: 'ORDER_NOT_FOUND' };
+    if (!(await lockApplicantAndOrder(trx, input.orderId, definerRowLocks)))
+      return { kind: 'ORDER_NOT_FOUND' };
     const groupKey = requestGroupKey.ops(input.requestId);
     const existing = await trx
       .selectFrom('commerce.refund_approval_request')

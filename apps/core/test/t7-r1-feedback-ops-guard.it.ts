@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { sql } from 'kysely';
 import { connectAs, pgErrorCode, type Database } from '@prometheus/db';
-import { itConnection } from '@prometheus/db/testing';
+import { adminSql, itConnection } from '@prometheus/db/testing';
 import { openOpsApiIt, type OpsApiIt } from './support/ops-api-it.js';
 
 /**
@@ -30,16 +30,31 @@ describe('[T7-R1][0026] fb.fn_enrich_feedback refuses the ops-api login', () => 
         (error: unknown) => `${pgErrorCode(error) ?? 'none'}: ${error instanceof Error ? error.message : ''}`,
       );
 
-  it("the ops-api login has the inherited EXECUTE, and the refusal is the definer's own (42501 with FEEDBACK_ENRICH_NOT_FOR_OPS_API), not a lost grant", async () => {
+  it("T8 0034: the ops-api login no longer inherits EXECUTE on the enrichment definer (was: held, refused by the definer's own 42501 FEEDBACK_ENRICH_NOT_FOR_OPS_API); now refused by the missing grant, still 42501", async () => {
     const granted = await sql<{
       ok: boolean;
     }>`SELECT has_function_privilege('ops_api_server', 'fb.fn_enrich_feedback(uuid, uuid, boolean, text[], boolean, varchar)'::regprocedure, 'EXECUTE') AS ok`.execute(
       core,
     );
-    expect(granted.rows[0]?.ok).toBe(true);
+    expect(granted.rows[0]?.ok).toBe(false);
     const refused = await enrich(ops.db);
     expect(refused).toMatch(/^42501: /);
-    expect(refused).toContain('FEEDBACK_ENRICH_NOT_FOR_OPS_API');
+    expect(refused).toContain('permission denied for function fn_enrich_feedback');
+  });
+
+  it("[reviewer P2 M-3] LIVE PROOF of the definer's own refusal: with EXECUTE granted to ops_api for this test the login reaches the body and it answers 42501 FEEDBACK_ENRICH_NOT_FOR_OPS_API", async () => {
+    const fn = 'fb.fn_enrich_feedback(uuid, uuid, boolean, text[], boolean, varchar)';
+    adminSql(`GRANT EXECUTE ON FUNCTION ${fn} TO ops_api`);
+    try {
+      const refused = await enrich(ops.db);
+      expect(refused).toMatch(/^42501: /);
+      expect(refused).toContain('FEEDBACK_ENRICH_NOT_FOR_OPS_API');
+    } finally {
+      adminSql(`REVOKE EXECUTE ON FUNCTION ${fn} FROM ops_api`);
+    }
+    expect(
+      adminSql(`SELECT has_function_privilege('ops_api_server', '${fn}'::regprocedure, 'EXECUTE')`),
+    ).toBe('f');
   });
 
   it('CONTROL: the core login reaches the definer (an answer that is not there is the uniform NOT_FOUND)', async () => {

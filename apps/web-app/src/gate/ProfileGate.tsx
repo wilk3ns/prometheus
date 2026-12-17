@@ -8,7 +8,7 @@ import { useNavigate } from '@tanstack/react-router';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { ageOn } from '../age';
 import { LandingHref, PmCard, PmError } from '../auth/card';
-import { SITE_ORIGIN } from '../config';
+import { siteOrigin } from '../config';
 import { completionQuery, type CompletionForm, type ConsentDescriptor } from '../data';
 import { t } from '../i18n';
 import { failureText, regulated } from '../regulated';
@@ -432,10 +432,10 @@ export function ProfileGate() {
               onChange={tick('terms')}
             >
               <span class="pm-consent-links">
-                <a href={`${SITE_ORIGIN}/${shown}/terms`} target="_blank" rel="noopener">
+                <a href={`${siteOrigin()}/${shown}/terms`} target="_blank" rel="noopener">
                   {copy.terms}
                 </a>
-                <a href={`${SITE_ORIGIN}/${shown}/privacy`} target="_blank" rel="noopener">
+                <a href={`${siteOrigin()}/${shown}/privacy`} target="_blank" rel="noopener">
                   {copy.privacy}
                 </a>
               </span>

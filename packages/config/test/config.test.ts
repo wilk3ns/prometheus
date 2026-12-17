@@ -1,12 +1,12 @@
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { loadCoreConfig } from '../src/dev-core.js';
 import {
   ConfigError,
   LOCAL_PUBLIC_BASE_DOMAIN,
   loadAiConfig,
   assertBreakerFxConfigured,
-  loadCoreConfig,
   loadOpsAdminCliConfig,
   loadOpsApiConfig,
   normaliseOrigin,
@@ -32,7 +32,7 @@ const local = {
 describe('[T1-G1] config loader', () => {
   it('parses a minimal local profile with safe defaults', () => {
     const cfg = loadWikiCuratorConfig(local);
-    expect(cfg.profile).toBe('local');
+    expect(cfg.profile).toBe('dev-test'); // `local` parses as dev-test (ADR-S-T8-01)
     expect(cfg.postgres.port).toBe(5432);
     expect(cfg.crawler.allowLocalFixtureHosts).toBe(false);
     expect(cfg.snapshotBucket).toBe('wiki-snapshots');
@@ -191,15 +191,17 @@ describe('[docs/06][R-2] Postgres TLS: PG_SSLMODE=disable is local-only', () => 
   it('the curator refuses an explicit disable outside local and defaults to verify-full', () => {
     expect(loadWikiCuratorConfig(azure).postgres.sslmode).toBe('verify-full');
     expect(() => loadWikiCuratorConfig({ ...azure, PG_SSLMODE: 'disable' })).toThrow(/PG_SSLMODE/);
-    expect(loadWikiCuratorConfig({ ...azure, PG_SSLMODE: 'require' }).postgres.sslmode).toBe('require');
+    // ADR-S-T8-01: a production profile accepts verify-full only (`require` encrypts without knowing who answered)
+    expect(() => loadWikiCuratorConfig({ ...azure, PG_SSLMODE: 'require' })).toThrow(/PG_TLS_REQUIRED/);
   });
   it('the ops CLI needs an explicit profile; local defaults to disable, azure to verify-full and refuses disable', () => {
     expect(() => loadOpsConfig(ops)).toThrow(/INFRA_PROFILE/);
     expect(loadOpsConfig({ ...ops, INFRA_PROFILE: 'local' }).postgres.sslmode).toBe('disable');
     expect(loadOpsConfig({ ...ops, INFRA_PROFILE: 'azure' }).postgres.sslmode).toBe('verify-full');
-    expect(loadOpsConfig({ ...ops, INFRA_PROFILE: 'azure', PG_SSLMODE: 'require' }).postgres.sslmode).toBe(
-      'require',
+    expect(() => loadOpsConfig({ ...ops, INFRA_PROFILE: 'azure', PG_SSLMODE: 'require' })).toThrow(
+      /PG_TLS_REQUIRED/,
     );
+    expect(loadOpsConfig({ ...ops, INFRA_PROFILE: 'dev-test' }).postgres.sslmode).toBe('disable');
     expect(() => loadOpsConfig({ ...ops, INFRA_PROFILE: 'azure', PG_SSLMODE: 'disable' })).toThrow(
       /PG_SSLMODE: 'disable' is refused/,
     );
@@ -210,15 +212,17 @@ describe('[docs/06][R-2] Postgres TLS: PG_SSLMODE=disable is local-only', () => 
 describe('[M-3] CLIENT_IP_HEADER is required on the azure deploy target', () => {
   const opsApi = {
     INFRA_PROFILE: 'azure',
-    OPS_API_SERVER_DATABASE_URL: 'postgres://ops_api_server:pw@pg.internal:5432/prometheus',
+    OPS_API_SERVER_DATABASE_URL: 'postgres://ops_api_server@pg.internal:5432/prometheus',
     VALKEY_URL: 'rediss://valkey.internal:6380',
+    EDGE_MODE: 'acme',
     PUBLIC_BASE_DOMAIN: 'prometheus.example',
     SECRETS_DIR: abs,
+    AZURE_KEY_VAULT_URL: 'https://kv.vault.azure.net',
   };
   it('the ops-api refuses an azure boot without it and accepts it with it', () => {
     expect(() => loadOpsApiConfig(opsApi)).toThrow(/CLIENT_IP_HEADER/);
-    expect(loadOpsApiConfig({ ...opsApi, CLIENT_IP_HEADER: 'x-azure-clientip' }).clientIpHeader).toBe(
-      'x-azure-clientip',
+    expect(loadOpsApiConfig({ ...opsApi, CLIENT_IP_HEADER: 'x-prom-client-ip' }).clientIpHeader).toBe(
+      'x-prom-client-ip',
     );
   });
   it('the local profile needs no header (control)', () => {
@@ -235,10 +239,12 @@ describe('[M-3] CLIENT_IP_HEADER is required on the azure deploy target', () => 
  */
 describe('[T6-M-C3] PUBLIC_BASE_DOMAIN defaults only in the local profile', () => {
   const opsApi = {
-    OPS_API_SERVER_DATABASE_URL: 'postgres://ops_api_server:pw@pg.internal:5432/prometheus',
+    OPS_API_SERVER_DATABASE_URL: 'postgres://ops_api_server@pg.internal:5432/prometheus',
     VALKEY_URL: 'rediss://valkey.internal:6380',
-    CLIENT_IP_HEADER: 'x-azure-clientip',
+    EDGE_MODE: 'acme',
+    CLIENT_IP_HEADER: 'x-prom-client-ip',
     SECRETS_DIR: abs,
+    AZURE_KEY_VAULT_URL: 'https://kv.vault.azure.net',
   };
   const coreLocal = {
     INFRA_PROFILE: 'local',
@@ -246,6 +252,7 @@ describe('[T6-M-C3] PUBLIC_BASE_DOMAIN defaults only in the local profile', () =
     PG_PORT: '5432',
     PG_DATABASE: 'p',
     SECRETS_DIR: abs,
+    AZURE_KEY_VAULT_URL: 'https://kv.vault.azure.net',
     VALKEY_URL: 'redis://localhost:6379',
     S3_ENDPOINT: 'http://localhost:9000',
     S3_ACCESS_KEY_ID: 'minio-dev',
@@ -295,8 +302,12 @@ describe('[T6-M-C3] PUBLIC_BASE_DOMAIN defaults only in the local profile', () =
     );
   });
 
-  it('core: composable only locally before T8 (a non-local profile is refused outright); local without the domain takes the dev default and derives the pay origin from it', () => {
-    expect(() => loadCoreConfig({ ...coreLocal, INFRA_PROFILE: 'azure' })).toThrow(ConfigError);
+  it('core: loadCoreConfig composes dev-test only (a production profile is refused outright and has loadProdCoreConfig); dev-test without the domain takes the dev default and derives the pay origin from it', () => {
+    expect(() => loadCoreConfig({ ...coreLocal, INFRA_PROFILE: 'azure' })).toThrow(/loadProdCoreConfig/);
+    expect(() => loadCoreConfig({ ...coreLocal, INFRA_PROFILE: 'self-hosted' })).toThrow(
+      /loadProdCoreConfig/,
+    );
+    expect(loadCoreConfig({ ...coreLocal, INFRA_PROFILE: 'dev-test' }).profile).toBe('dev-test');
     const cfg = loadCoreConfig(coreLocal);
     expect(cfg.publicBaseDomain).toBe(LOCAL_PUBLIC_BASE_DOMAIN);
     expect(cfg.commerce.payPublicOrigin).toBe(`https://pay.${LOCAL_PUBLIC_BASE_DOMAIN}`);
@@ -305,31 +316,31 @@ describe('[T6-M-C3] PUBLIC_BASE_DOMAIN defaults only in the local profile', () =
     );
   });
 
-  it('[ADR-S-T7-23b] the campaign switch: CAMPAIGNS_ENABLED wins, the old FOUNDING_BETA_ENABLED still works, EITHER name false turns it off (fail closed), both unset means on', () => {
+  it('[ADR-S-T7-23b][ADR-S-T8-01] the campaign switch is CAMPAIGNS_ENABLED alone: unset means on, false means off, and the removed FOUNDING_BETA_ENABLED is a boot refusal with whatever value', () => {
     const on = (env: Record<string, string>): boolean =>
       loadCoreConfig({ ...coreLocal, ...env }).commerce.campaignsEnabled;
     expect(on({})).toBe(true);
     expect(on({ CAMPAIGNS_ENABLED: 'false' })).toBe(false);
     expect(on({ CAMPAIGNS_ENABLED: 'true' })).toBe(true);
-    expect(on({ FOUNDING_BETA_ENABLED: 'false' }), 'the deprecated alias').toBe(false);
-    expect(
-      on({ CAMPAIGNS_ENABLED: 'true', FOUNDING_BETA_ENABLED: 'false' }),
-      'the old kill still kills',
-    ).toBe(false);
-    expect(on({ CAMPAIGNS_ENABLED: 'false', FOUNDING_BETA_ENABLED: 'true' }), 'the new kill kills').toBe(
-      false,
-    );
-    expect(on({ CAMPAIGNS_ENABLED: 'true', FOUNDING_BETA_ENABLED: 'true' })).toBe(true);
     for (const bad of ['maybe', '']) {
       expect(
         () => loadCoreConfig({ ...coreLocal, CAMPAIGNS_ENABLED: bad }),
         `CAMPAIGNS_ENABLED=${bad}`,
       ).toThrow(ConfigError);
-      expect(
-        () => loadCoreConfig({ ...coreLocal, FOUNDING_BETA_ENABLED: bad }),
-        `FOUNDING_BETA_ENABLED=${bad}`,
-      ).toThrow(ConfigError);
     }
+    // CONTROL (campaigns must not flip on or off by accident): a stale name never changes the state, it stops the boot
+    for (const value of ['true', 'false', '', 'maybe'])
+      for (const campaigns of [undefined, 'true', 'false']) {
+        const env = {
+          ...coreLocal,
+          FOUNDING_BETA_ENABLED: value,
+          ...(campaigns === undefined ? {} : { CAMPAIGNS_ENABLED: campaigns }),
+        };
+        expect(
+          () => loadCoreConfig(env),
+          `FOUNDING_BETA_ENABLED=${value} CAMPAIGNS_ENABLED=${campaigns}`,
+        ).toThrow(/CONFIG_KEY_REMOVED/);
+      }
   });
 
   it('wiki-curator: azure without the domain refuses to boot (the rule it already had, now stated with the others)', () => {
@@ -414,6 +425,7 @@ describe('[T7-M-0.2b] public origins', () => {
       PG_PORT: '5432',
       PG_DATABASE: 'p',
       SECRETS_DIR: abs,
+      AZURE_KEY_VAULT_URL: 'https://kv.vault.azure.net',
       VALKEY_URL: 'redis://localhost:6379',
       S3_ENDPOINT: 'http://localhost:9000',
       S3_ACCESS_KEY_ID: 'minio-dev',
@@ -500,10 +512,12 @@ describe('[T7-R1] origin canonicalisation', () => {
     });
     const opsApi = {
       INFRA_PROFILE: 'azure',
-      OPS_API_SERVER_DATABASE_URL: 'postgres://ops_api_server:pw@pg.internal:5432/prometheus',
+      OPS_API_SERVER_DATABASE_URL: 'postgres://ops_api_server@pg.internal:5432/prometheus',
       VALKEY_URL: 'rediss://valkey.internal:6380',
-      CLIENT_IP_HEADER: 'x-azure-clientip',
+      EDGE_MODE: 'acme',
+      CLIENT_IP_HEADER: 'x-prom-client-ip',
       SECRETS_DIR: abs,
+      AZURE_KEY_VAULT_URL: 'https://kv.vault.azure.net',
       PUBLIC_BASE_DOMAIN: 'prometheusedu.eu',
     };
     expect(loadOpsApiConfig({ ...opsApi, OPS_ORIGIN: 'https://OPS.prometheusedu.eu:443' }).origin).toBe(

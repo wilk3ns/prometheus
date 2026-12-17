@@ -1,5 +1,6 @@
 import { failureView } from '@prometheus/api-client';
 import { useEffect, useRef, useState } from 'preact/hooks';
+import { runtimeConfig } from '../config';
 import { m, t } from '../i18n';
 import { locale } from '../locale';
 import { STUDIO_COPY } from '../portal/studio-copy';
@@ -308,16 +309,21 @@ function TurnView(props: { readonly turn: Turn; readonly onTelegram: (opener: HT
             {turn.human && (
               <div class="human-sla-card">
                 <strong>{mock['counselor.humanSlaTitle']}</strong>
-                <p data-copy-pending="telegram-only">{copy.counselor.humanDesc}</p>
-                <button
-                  type="button"
-                  class="btn-charcoal-xs"
-                  data-copy-pending="telegram-only"
-                  aria-haspopup="dialog"
-                  onClick={(event) => props.onTelegram(event.currentTarget)}
-                >
-                  {copy.counselor.humanBtn}
-                </button>
+                {/* ADR-S-T8-04: the Telegram hand-over exists only while Telegram is on; the SLA title stays (web counselor) */}
+                {runtimeConfig().telegramBot !== null && (
+                  <>
+                    <p data-copy-pending="telegram-only">{copy.counselor.humanDesc}</p>
+                    <button
+                      type="button"
+                      class="btn-charcoal-xs"
+                      data-copy-pending="telegram-only"
+                      aria-haspopup="dialog"
+                      onClick={(event) => props.onTelegram(event.currentTarget)}
+                    >
+                      {copy.counselor.humanBtn}
+                    </button>
+                  </>
+                )}
               </div>
             )}
             <button

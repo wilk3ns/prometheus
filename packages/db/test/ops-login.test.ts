@@ -47,15 +47,20 @@ describe('sslOptionFor', () => {
 const approver: OpsApiLoginFacts = {
   superuser: false,
   memberOfWikiWriter: false,
-  inheritsAppCore: true,
+  memberOfAppCore: false,
   inheritsOpsApi: true,
   canSetAppCore: false,
   canSetOpsApi: false,
   opsAdmin: undefined,
+  writableTables: [],
+  readableSecretTables: [],
 };
 const withOpsAdmin: OpsApiLoginFacts = { ...approver, opsAdmin: { inherit: false, set: true } };
 
-/** [T6-M-A3][M-A3a-5][M-C2a][architect M-C1 C1 section 3] the ops-api login holds NO ops_admin in any shape: its privileged calls are api_* wrappers. */
+/**
+ * [T6-M-A3][M-A3a-5][M-C2a][architect M-C1 C1 section 3][ADR-S-T8-12] the ops-api login holds NO ops_admin in any shape (its privileged calls are api_* wrappers) and, since 0034, NO app_core,
+ * no UPDATE / DELETE on money, vault, identity or wiki rows and no read of student sessions, one-time codes or OIDC nonces: each is `OPS_API_OVERPRIVILEGED`.
+ */
 describe('the ops-api login facts', () => {
   it('accepts a login without ops_admin and refuses ANY membership of it (failing controls: SET-only, INHERIT)', () => {
     expect(() => assertOpsApiLoginFacts('ops_api_x', approver)).not.toThrow();
@@ -67,10 +72,22 @@ describe('the ops-api login facts', () => {
   it.each<[string, Partial<OpsApiLoginFacts>]>([
     ['superuser', { superuser: true }],
     ['wiki_writer member', { memberOfWikiWriter: true }],
-    ['not inheriting app_core', { inheritsAppCore: false }],
+    ['not inheriting ops_api', { inheritsOpsApi: false }],
     ['able to SET ROLE ops_api', { canSetOpsApi: true }],
+    ['able to SET ROLE app_core', { canSetAppCore: true }],
   ])('refuses %s', (_n, over) => {
     expect(() => assertOpsApiLoginFacts('x', { ...approver, ...over })).toThrow(OpsRoleError);
+  });
+  it.each<[string, Partial<OpsApiLoginFacts>]>([
+    ['holding app_core (the T7 inheritance)', { memberOfAppCore: true }],
+    ['an UPDATE or DELETE on a money table', { writableTables: ['commerce.order'] }],
+    [
+      'an UPDATE or DELETE on a vault, identity or wiki table',
+      { writableTables: ['vault.document', 'identity.applicant'] },
+    ],
+    ['a SELECT on a student session table', { readableSecretTables: ['identity.auth_session'] }],
+  ])('refuses %s with OPS_API_OVERPRIVILEGED (failing control)', (_n, over) => {
+    expect(() => assertOpsApiLoginFacts('x', { ...approver, ...over })).toThrow(/OPS_API_OVERPRIVILEGED/);
   });
 });
 

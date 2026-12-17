@@ -3,6 +3,7 @@ import type { CoreConfig } from '@prometheus/config';
 import type { Database } from '@prometheus/db';
 import type { ServerEventPort } from '@prometheus/infra-ports';
 import type { ClockPort, IdGen } from '@prometheus/kernel';
+import { CLOSE_RESERVE_MS, DRAIN_DEADLINE_MS } from '@prometheus/serve';
 import {
   DueTimerRunner,
   KyselyDueTimerStore,
@@ -60,6 +61,13 @@ import { FieldDigester, KyselyComplianceStore } from '../modules/compliance/inde
 import type { IncidentSinkPort } from '../modules/ops/index.js';
 import { isMinor, type AccountEraser, type IdempotencyStore } from '../modules/identity/index.js';
 import type { CoreAdapters } from './adapters.js';
+
+/**
+ * How long `driver.stop()` waits for in-flight settlement attempts. It must END INSIDE the process's own drain budget: the managed server cuts `stopClaiming` (the one `stop()` of the drain) at
+ * `DRAIN_DEADLINE_MS - CLOSE_RESERVE_MS`, and the runtime closes after it. With the driver's own 20 s wait the stop would run past that cut-off and the close would start late (R1 early read M-8). One second
+ * under the cut-off, `stop()` has finished (and emptied the loops) before the budget ends.
+ */
+export const SETTLEMENT_DRAIN_MS = DRAIN_DEADLINE_MS - CLOSE_RESERVE_MS - 1_000;
 
 /**
  * Commerce + compliance + apps wiring (ENG-T4): the L0 runner, the obligation machine (store, handlers, driver,
@@ -188,7 +196,7 @@ export async function wireCommerce(deps: {
     workers: settings.driveWorkers,
     reserved: 1,
     tickMs: settings.driveTickMs,
-    drainMs: 20_000,
+    drainMs: SETTLEMENT_DRAIN_MS,
   });
   const kick = async (obligationIds: readonly string[]): Promise<void> => {
     await Promise.all(obligationIds.map((id) => driver.kick(id)));

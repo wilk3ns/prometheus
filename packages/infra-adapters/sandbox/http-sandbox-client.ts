@@ -9,6 +9,8 @@ import {
   SandboxBusyError,
   SandboxJobFailedError,
   SandboxUnavailableError,
+  SecretFormatError,
+  parseSecretJson,
   type SandboxClientPort,
 } from '@prometheus/infra-ports';
 
@@ -47,7 +49,12 @@ export class HttpSandboxClient implements SandboxClientPort {
   private readonly healthUrl: string;
 
   constructor(options: HttpSandboxClientOptions) {
-    this.key = createPrivateKey({ key: JSON.parse(options.privateJwk) as object, format: 'jwk' });
+    const jwk = parseSecretJson('sandbox_job_signing_private_jwk', options.privateJwk);
+    try {
+      this.key = createPrivateKey({ key: jwk as object, format: 'jwk' });
+    } catch {
+      throw new SecretFormatError('sandbox_job_signing_private_jwk', 'is not a usable private JWK');
+    }
     this.now = options.now ?? Date.now;
     this.timeoutMs = Math.max(options.timeoutMs ?? DEFAULT_CLIENT_TIMEOUT_MS, DEFAULT_CLIENT_TIMEOUT_MS);
     const base = options.baseUrl.replace(/\/$/, '');

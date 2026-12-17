@@ -37,7 +37,7 @@ describe('[T6-M-C3][H-2] the ops-api composition never reads the two full Stripe
     const asked: string[] = [];
     const port = await openStripeReadPort(
       secretsOf({ stripe_ops_read_key: 'rk_test_local_abcdef0123456789' }, asked),
-      'local',
+      'dev-test',
     );
     expect(port).toBeDefined();
     expect(asked).toEqual(['stripe_ops_read_key']);
@@ -58,7 +58,7 @@ describe('[T6-M-C3][H-2] the ops-api composition never reads the two full Stripe
     await expect(
       openStripeReadPort(secretsOf({ stripe_ops_read_key: 'sk_live_abcdefghijkl' }), 'azure'),
     ).rejects.toThrow(/restricted key/u);
-    await expect(openStripeReadPort(secretsOf({ stripe_ops_read_key: 'rk_x' }), 'local')).rejects.toThrow(
+    await expect(openStripeReadPort(secretsOf({ stripe_ops_read_key: 'rk_x' }), 'dev-test')).rejects.toThrow(
       /restricted key/u,
     );
     await expect(

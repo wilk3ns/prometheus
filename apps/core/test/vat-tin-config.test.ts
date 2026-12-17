@@ -1,7 +1,8 @@
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { ConfigError, loadCoreConfig } from '@prometheus/config';
+import { ConfigError } from '@prometheus/config';
+import { loadCoreConfig } from '@prometheus/config/dev';
 import {
   VAT_RATE_BPS,
   marginFloorBps,

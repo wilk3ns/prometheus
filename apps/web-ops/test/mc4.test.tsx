@@ -1,3 +1,5 @@
+// ADR-S-T8-04: the page's /runtime-config.js, installed before any module under test reads it
+import './runtime';
 import { apiPath } from '@prometheus/api-client';
 import {
   APPLICANT_MESSAGE_MAX_CHARS as CONTRACT_MESSAGE_MAX,
@@ -578,7 +580,7 @@ describe('M3 steering', () => {
       reason: 'OPS-77: check the stamp the VLM flagged',
     });
     url = 'https://blob.example/doc?sig=1';
-    vi.stubEnv('VITE_DOC_ORIGIN', 'https://blob.example');
+    // the document store is the runtime config's origins.blob (test/runtime.ts: https://blob.example)
     cleanup();
     mount(`/m3/${STUDENT}`);
     fireEvent.click(await screen.findByRole('button', { name: 'Documents' }));

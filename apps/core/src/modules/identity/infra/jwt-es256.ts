@@ -1,4 +1,5 @@
 import { SignJWT, importJWK, jwtVerify, type CryptoKey, type JWK } from 'jose';
+import { SecretFormatError, parseSecretJson } from '@prometheus/infra-ports';
 import type { AccessTokenPort } from '../app/ports.js';
 
 /**
@@ -10,6 +11,15 @@ export const ACCESS_TOKEN_TTL_SECONDS = 15 * 60;
 const ISSUER = 'prometheus-core';
 const AUDIENCE = 'app';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** The key of a JWK; an importer failure is reduced to the secret's name (its message is not the operator's to read from a boot log). */
+async function importKey(secretName: string, jwk: JWK): Promise<CryptoKey> {
+  try {
+    return asymmetric(await importJWK(jwk, 'ES256'));
+  } catch {
+    throw new SecretFormatError(secretName, 'is not a usable ES256 key');
+  }
+}
 
 function asymmetric(key: CryptoKey | Uint8Array): CryptoKey {
   if (key instanceof Uint8Array) throw new RangeError('expected an asymmetric ES256 key');
@@ -25,7 +35,7 @@ export class Es256AccessTokens implements AccessTokenPort {
   ) {}
 
   static async fromPrivateJwk(jwkJson: string, nowSeconds: () => number): Promise<Es256AccessTokens> {
-    const jwk = JSON.parse(jwkJson) as JWK;
+    const jwk = parseSecretJson('jwt_es256_private_jwk', jwkJson) as JWK;
     if (
       jwk.kty !== 'EC' ||
       jwk.crv !== 'P-256' ||
@@ -33,11 +43,11 @@ export class Es256AccessTokens implements AccessTokenPort {
       typeof jwk.x !== 'string' ||
       typeof jwk.y !== 'string'
     ) {
-      throw new RangeError('jwt_es256_private_jwk must be a P-256 private JWK');
+      throw new SecretFormatError('jwt_es256_private_jwk', 'must be a P-256 private JWK');
     }
     const publicJwk: JWK = { kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y };
-    const privateKey = asymmetric(await importJWK({ ...jwk, alg: 'ES256' }, 'ES256'));
-    const publicKey = asymmetric(await importJWK({ ...publicJwk, alg: 'ES256' }, 'ES256'));
+    const privateKey = await importKey('jwt_es256_private_jwk', { ...jwk, alg: 'ES256' });
+    const publicKey = await importKey('jwt_es256_private_jwk', { ...publicJwk, alg: 'ES256' });
     return new Es256AccessTokens(privateKey, publicKey, jwk.kid ?? 'core', nowSeconds);
   }
 

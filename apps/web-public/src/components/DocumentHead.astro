@@ -1,6 +1,6 @@
 ---
 // The <head> content of every public page (each layout writes the <head> element itself, where Astro injects the page stylesheets): the active face is preloaded (ADR-S-T7-06), hreflang alternates + canonical are absolute (Astro
-// `site`) and only on indexable pages, and nothing here runs script. The CSP is the edge's (`script-src 'self'; style-src 'self'`,
+// `site`: the placeholder origin the edge substitutes, ADR-S-T8-04) and only on indexable pages, and the one script is the runtime config file. The CSP is the edge's (`script-src 'self'; style-src 'self'`,
 // ADR-S-T7-09): no inline style or script is ever emitted (csp/inline-hashes.mjs gate). Stylesheets come from the page's imports.
 import { FONT_PRELOADS } from '@prometheus/ui-tokens/font-preloads';
 import favicon from '@prometheus/ui-tokens/logos/prometheus-favicon.svg?url';
@@ -30,6 +30,11 @@ const canonical = new URL(pageHref(locale, page), site).href;
 
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
+{
+  /* ADR-S-T8-04: the deployment's public config (the edge serves it per origin, no-store), the head's first and only blocking script. The
+     extra attribute keeps Astro from bundling it: the file is the edge's, never a build's (an external script: no CSP hash). */
+}
+<script src="/runtime-config.js" data-runtime-config></script>
 <title>{title}</title>
 {description !== undefined && <meta name="description" content={description} />}
 {noindex && <meta name="robots" content="noindex" />}

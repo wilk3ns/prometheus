@@ -1,4 +1,5 @@
 import type { Context, MiddlewareHandler } from 'hono';
+import type { ClientAddressFault } from '@prometheus/config';
 
 /**
  * Shared HTTP request context of apps/core. Module HTTP adapters (`modules/<m>/http`) and the route table use it;
@@ -23,6 +24,8 @@ export interface AppEnv {
   Variables: {
     traceId: string;
     clientIp: string | undefined;
+    /** Set (production profiles only) when the edge supplied no usable client address; the route guard answers it (`ClientAddressGate.guard`). */
+    clientAddressFault: ClientAddressFault | undefined;
     auth: AuthContext | undefined;
     admin: AdminContext | undefined;
     /** Route pattern (`POST /api/v1/intake/sessions/:id/messages`) set by the route table. */

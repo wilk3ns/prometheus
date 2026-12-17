@@ -1,7 +1,8 @@
 import { isAbsolute } from 'node:path';
 import { hostAllowed, parseHostPatterns } from '@prometheus/kernel';
 import { z } from 'zod';
-import { ConfigError } from './env.js';
+import { ConfigError, type Refusals } from './errors.js';
+import { rehearsalOnlyAllowed, type DeploymentFacts } from './rehearsal.js';
 
 /**
  * Model-router configuration (ENG-T2 §3.4, ENG-T3 §0.1 item 4). `AI_MODE=replay` is the default and needs ZERO
@@ -115,4 +116,76 @@ function stripEmpty(env: Readonly<Record<string, string | undefined>>): Record<s
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(env)) if (v !== undefined && v !== '') out[k] = v;
   return out;
+}
+
+/** The only domains a PII allowlist entry may sit under (a wildcard may replace the leading label, or on Vertex the region prefix, and nothing broader). */
+const OPENAI_VENDOR_SUFFIXES = ['openai.azure.com', 'cognitiveservices.azure.com', OPENAI_DEFAULT_HOST];
+const VERTEX_VENDOR_SUFFIXES = ['aiplatform.googleapis.com'];
+
+function entryWithinVendor(entry: string, suffixes: readonly string[], regionPrefix: boolean): boolean {
+  const p = entry.trim().toLowerCase();
+  if (p.includes('*')) {
+    // a wildcard is the leading label only (`*.suffix`) or, on Vertex, the region prefix (`*-suffix`)
+    if (!p.startsWith('*.') && !(regionPrefix && p.startsWith('*-'))) return false;
+    const rest = p.slice(2);
+    return !rest.includes('*') && suffixes.includes(rest);
+  }
+  return suffixes.some((s) => p === s || p.endsWith(`.${s}`) || (regionPrefix && p.endsWith(`-${s}`)));
+}
+
+function pinnedPiiHosts(
+  env: Readonly<Record<string, string | undefined>>,
+  name: 'OPENAI_PII_ALLOWED_HOSTS' | 'VERTEX_PII_ALLOWED_HOSTS',
+  suffixes: readonly string[],
+  regionPrefix: boolean,
+  refusals: Refusals,
+): void {
+  const raw = env[name];
+  const entries = (raw ?? '')
+    .split(',')
+    .map((e) => e.trim())
+    .filter((e) => e !== '');
+  if (entries.length === 0) {
+    refusals.add(
+      'PII_HOSTS_UNPINNED',
+      `${name}: must be set explicitly (the default list is not accepted in production)`,
+    );
+    return;
+  }
+  if (entries.some((e) => !entryWithinVendor(e, suffixes, regionPrefix)))
+    refusals.add(
+      'PII_HOSTS_UNPINNED',
+      `${name}: every entry must be an exact host or a one-label wildcard under ${suffixes.join(' / ')}`,
+    );
+}
+
+/**
+ * The model-router configuration of a production profile (ADR-S-T8-01, A1 H-3): `AI_MODE=replay` serves recorded answers and is legal only where the
+ * rehearsal predicate holds; `AI_MODE=live` must pin the two applicant-data allowlists (no defaults, no wildcard broader than the vendor's own domain).
+ */
+export function loadDeploymentAiConfig(
+  env: Readonly<Record<string, string | undefined>>,
+  deployment: DeploymentFacts,
+  refusals: Refusals,
+): AiConfig | undefined {
+  // the pin is judged on the raw allowlists first, so a wildcard the library would also refuse is still reported under its own code
+  const mode = env['AI_MODE'] === undefined || env['AI_MODE'] === '' ? 'replay' : env['AI_MODE'];
+  if (mode === 'live') {
+    pinnedPiiHosts(env, 'OPENAI_PII_ALLOWED_HOSTS', OPENAI_VENDOR_SUFFIXES, false, refusals);
+    pinnedPiiHosts(env, 'VERTEX_PII_ALLOWED_HOSTS', VERTEX_VENDOR_SUFFIXES, true, refusals);
+  }
+  let config: AiConfig;
+  try {
+    config = loadAiConfig(env);
+  } catch (error) {
+    if (!(error instanceof ConfigError)) throw error;
+    for (const issue of error.issues) refusals.addPlain(issue);
+    return undefined;
+  }
+  if (config.mode === 'replay' && !rehearsalOnlyAllowed(deployment))
+    refusals.add(
+      'AI_REPLAY_FORBIDDEN',
+      'AI_MODE=replay is legal only with VENDOR_MODE=rehearsal on a localhost edge (set AI_MODE=live)',
+    );
+  return config;
 }

@@ -51,8 +51,10 @@ const { locale, page, title, description, noindex = false, jsonLd } = Astro.prop
     <LandingDrawer locale={locale} page={page} />
     <script>
       import { initDrawer } from '../mockup/chrome';
+      import { showRuntimeNotice } from '../runtime/notice';
 
       initDrawer();
+      showRuntimeNotice();
     </script>
   </body>
 </html>

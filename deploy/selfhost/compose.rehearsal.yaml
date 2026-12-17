@@ -1,0 +1,125 @@
+# The rehearsal overlay (A1 H-1): the SAME images and digests as live, plus one service (Mailpit), recorded AI answers mounted from the repository and every vendor off. It changes no image; it replaces the mode
+# facts for EVERY service at once (one block applied to all of them: an overlay that moves one service alone is refused by the rendered-config test), and it cannot widen a bind: the edge's ports stay
+# the base file's loopback literals and Mailpit's are loopback literals too.
+#
+#   docker compose -f deploy/selfhost/compose.yaml -f deploy/selfhost/compose.rehearsal.yaml --env-file <env> up -d --wait
+name: prometheus-selfhost
+
+# The rehearsal's mode facts (replaces `x-mode-facts` of the base for every service). EDGE_MODE and the domain are not inputs here: a rehearsal runs on a localhost edge (REHEARSAL_REQUIRES_LOCALHOST_EDGE).
+x-rehearsal-facts: &rehearsal-facts
+  INFRA_PROFILE: self-hosted
+  VENDOR_MODE: rehearsal
+  EDGE_MODE: localhost
+  PUBLIC_BASE_DOMAIN: ${PUBLIC_BASE_DOMAIN:?PUBLIC_BASE_DOMAIN is required}
+  EDGE_BIND_ADDRESS: 127.0.0.1
+  CLIENT_IP_HEADER: x-prom-client-ip
+
+# Every vendor off (the toggles of core and edge move together), Turnstile off, no imprint needed on a localhost edge.
+x-rehearsal-toggles: &rehearsal-toggles
+  PAYMENTS: disabled
+  TURNSTILE: disabled
+  VOICE: disabled
+  VOICE_REGION: ''
+  TELEGRAM: disabled
+  GOOGLE_OIDC: disabled
+  APPLE_OIDC: disabled
+  IMPRINT_REGISTRY_CODE: ''
+  IMPRINT_REGISTERED_ADDRESS: ''
+  IMPRINT_VAT_NUMBER: ''
+
+x-hardened: &hardened
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ['no-new-privileges:true']
+  init: true
+  stop_grace_period: 30s
+  pids_limit: 256
+  restart: unless-stopped
+
+services:
+  mailpit:
+    <<: *hardened
+    image: axllent/mailpit@sha256:e22dce5b36f93c77082e204a3942fb6b283b7896e057458400a4c88344c3df68 # v1.27, pinned
+    user: '65532:65532'
+    environment:
+      # STARTTLS is required on 1025 (the core's SMTP transport demands it and verifies the stack CA against the name `mailpit`); the UI and API are TLS too. No authentication: the stack's mail network is internal to it.
+      MP_SMTP_BIND_ADDR: 0.0.0.0:1025
+      MP_SMTP_TLS_CERT: /run/prometheus/secrets/tls.crt
+      MP_SMTP_TLS_KEY: /run/prometheus/secrets/tls.key
+      MP_SMTP_REQUIRE_STARTTLS: 'true'
+      MP_UI_BIND_ADDR: 0.0.0.0:8025
+      MP_UI_TLS_CERT: /run/prometheus/secrets/tls.crt
+      MP_UI_TLS_KEY: /run/prometheus/secrets/tls.key
+      MP_MAX_MESSAGES: '500'
+      # Mailpit asks GitHub for its newest version by default: the one call it makes by itself, and the one that showed on Docker Desktop that a network without masquerade is not a closed door there
+      MP_DISABLE_VERSION_CHECK: 'true'
+      MP_DATABASE: /tmp/mailpit.db
+    ports:
+      - '127.0.0.1:${MAILPIT_PORT:-8825}:8025'
+    volumes:
+      - secrets_mailpit:/run/prometheus/secrets:ro
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777,uid=65532,gid=65532
+    # mail_net carries the sign-in mail from the core and has no route out. mail_pub is only what lets Docker publish the UI on 127.0.0.1: a network without masquerade, so nothing Mailpit sends
+    # to an outside address is translated (a Linux engine then drops it; Docker Desktop's own NAT can still translate it, README "T8 P6-2")
+    networks: [mail_net, mail_pub]
+    mem_limit: 128m
+    healthcheck:
+      test: [CMD, /mailpit, readyz]
+      interval: 3s
+      timeout: 4s
+      retries: 30
+
+  migrate:
+    environment:
+      <<: *rehearsal-facts
+
+  core:
+    environment:
+      <<: [*rehearsal-facts, *rehearsal-toggles]
+      OPS_ALERTS: disabled
+      MAIL_PROVIDER: smtp
+      MAIL_FROM: ${MAIL_FROM:-prometheus@prometheusedu.localhost}
+      SMTP_HOST: mailpit
+      SMTP_PORT: '1025'
+      SMTP_CA_PATH: /run/prometheus/pki/stack-ca.pem
+      AI_MODE: replay
+      AI_CASSETTE_DIR: /run/prometheus/cassettes
+    # the recorded answers: read-only, from the repository, never inside an image (A1 H-1, IMAGE_CASSETTE)
+    volumes:
+      - type: bind
+        source: ../../cassettes
+        target: /run/prometheus/cassettes
+        read_only: true
+        bind:
+          create_host_path: false
+    networks: [mail_net]
+    depends_on:
+      mailpit:
+        condition: service_healthy
+
+  # R1: the ops-api has no SMTP configuration, so it has no business on the network where Mailpit shows every sign-in code
+  ops-api:
+    environment:
+      <<: *rehearsal-facts
+
+  web-ssr:
+    environment:
+      <<: *rehearsal-facts
+
+  edge:
+    environment:
+      <<: [*rehearsal-facts, *rehearsal-toggles]
+
+networks:
+  # core and Mailpit only; internal: the mail between them needs no route out (R1 phase A)
+  mail_net:
+    internal: true
+  # Mailpit only: an internal network cannot publish a port, and the UI is published on loopback for the person reading the codes. The bridge does not masquerade, so a packet to an outside
+  # address leaves with a private source and has no way back
+  mail_pub:
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: 'false'
+
+volumes:
+  secrets_mailpit: {}

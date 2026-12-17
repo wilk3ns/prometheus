@@ -317,12 +317,42 @@ export const SEED_BETA_QUOTES: LandingQuotes = {
   },
 };
 
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;
+const isNumber = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+
+/**
+ * The shape the landing reads, checked before anything reads it (the header promises that an unexpected shape keeps the prerendered page): a 200 answer that is not a quote (a partial or
+ * older answer, a proxy's reply) must never reach `offerOf` / `applyPrices`, where a missing `campaign` was a TypeError.
+ */
+export function isPublicPriceQuote(value: unknown): value is PublicPriceQuote {
+  if (!isObject(value)) return false;
+  const { campaign, lines } = value;
+  const campaignOk =
+    campaign === null ||
+    (isObject(campaign) && typeof campaign['label_key'] === 'string' && isNumber(campaign['percent']));
+  return (
+    typeof value['tier1_kind'] === 'string' &&
+    campaignOk &&
+    Array.isArray(lines) &&
+    lines.every(
+      (l) =>
+        isObject(l) &&
+        (l['pricing_tier'] === 'T1' || l['pricing_tier'] === 'T2' || l['pricing_tier'] === 'T3') &&
+        isNumber(l['unit_price_eur_cents']),
+    ) &&
+    isNumber(value['list_subtotal_eur_cents']) &&
+    isNumber(value['tier1_discount_eur_cents']) &&
+    isNumber(value['gross_eur_cents'])
+  );
+}
+
 async function quote(
   client: ApiClient,
   tiers: 'T1,T2,T3' | 'T2,T2,T3' | 'T2,T2',
 ): Promise<PublicPriceQuote | null> {
   try {
-    return await client.get<PublicPriceQuote>(apiPath`/api/v1/public/price-quote?tiers=${tiers}`);
+    const answer: unknown = await client.get<unknown>(apiPath`/api/v1/public/price-quote?tiers=${tiers}`);
+    return isPublicPriceQuote(answer) ? answer : null;
   } catch {
     // 422 / 429 / offline: the prerendered state stays (progressive enhancement)
     return null;

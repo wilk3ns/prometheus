@@ -211,11 +211,16 @@ export class DocumentValidator {
       return this.finish(io, work, { status: 'REJECTED', reasons: ['INPUT_SHA256_MISMATCH'] }, baseFacts);
     const cdr = await io.step('cdr', () =>
       this.d.store.recordCdr({
+        documentId: work.documentId,
         inputSha256: r.inputSha256,
         outSha256: r.outSha256,
         previewSha256: r.previewSha256,
       }),
     );
+    // the row is no longer VALIDATING (an Art. 9 withdrawal): the settle loses its compare-and-set, reports `missing`, and the
+    // cleanup step erases the objects; no model is called
+    if (cdr === 'GONE')
+      return this.finish(io, work, { status: 'REJECTED', reasons: ['PROCESSING_FAILED'] }, baseFacts);
     if (cdr === 'COLLISION') {
       this.d.log({ event: 'SANDBOX_OUTPUT_COLLISION', severity: 'P1', documentId: work.documentId });
       return this.finish(

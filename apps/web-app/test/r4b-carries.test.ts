@@ -1,3 +1,5 @@
+// ADR-S-T8-04: the page's /runtime-config.js, installed before any module under test reads it
+import './runtime';
 /* eslint-disable @typescript-eslint/require-await -- the stubs mirror the async API functions they replace */
 import { ENTRIES } from '@prometheus/copy/strings';
 import { afterEach, describe, expect, it, vi } from 'vitest';

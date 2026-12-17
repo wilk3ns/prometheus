@@ -8,6 +8,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } fr
 import { createConnection } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
 import { renderCaddyfile } from '../../deploy/edge/render-caddyfile.mjs';
+import { localEdge, prepareRoot } from '../../tests/e2e-web/support/runtime-config.ts';
 import { REPO_ROOT } from '../env.mjs';
 
 const COMPOSE = join(REPO_ROOT, 'deploy/compose/compose.yaml');
@@ -66,9 +67,10 @@ function assertBuilt() {
     throw new Error(`build the web apps first (\`pnpm build\`); missing: ${missing.join(', ')}`);
 }
 
-async function up(/** @type {NodeJS.ProcessEnv} */ env = process.env) {
+async function up(/** @type {NodeJS.ProcessEnv} */ env = process.env, prepared = false) {
   render(true);
   assertBuilt();
+  if (!prepared) env = { ...env, ...prepareFixtureRoots() };
   await assertPortFree();
   const res = compose(['up', '-d', '--wait', '--force-recreate', 'edge'], env);
   if (res.status !== 0) throw new Error(`docker compose up edge exited ${String(res.status)}`);
@@ -81,31 +83,40 @@ function down() {
 }
 
 /**
- * The public root of an edge TEST run: a copy of apps/web-public/dist/client, which must carry the real prerendered pay. shell (`pay/index.html`).
- * The real build output is never written to.
+ * The three roots the local edge serves, prepared as the edge image prepares its own (ADR-S-T8-04: `/runtime-config.js` written into each tree, the placeholder origins substituted): copies of
+ * the three builds under FIXTURE_ROOT, because a build carries no `/runtime-config.js` (the dev servers have theirs in `packages/runtime-config/dev`) and the edge answers each origin's
+ * `/runtime-config.js` from that origin's own root. The real build output is never written to. `public` must carry the real prerendered pay. shell (`pay/index.html`).
+ * @returns {Record<string, string>} the compose override variables (EDGE_WEB_*_DIST) pointing at the copies
  */
-function prepareFixtureRoot() {
+function prepareFixtureRoots() {
   rmSync(FIXTURE_ROOT, { recursive: true, force: true });
-  const publicRoot = join(FIXTURE_ROOT, 'public');
-  mkdirSync(publicRoot, { recursive: true });
-  cpSync(DISTS[0], publicRoot, { recursive: true });
-  if (!existsSync(join(publicRoot, 'pay', 'index.html')))
-    throw new Error(
-      'apps/web-public/dist/client/pay/index.html is missing: build web-public first (pnpm build)',
-    );
-  return publicRoot.replaceAll('\\', '/');
+  const values = localEdge(edgePort());
+  /** @type {Record<string, string>} */
+  const env = {};
+  for (const [index, [variable]] of DIST_MOUNTS.entries()) {
+    const name = ['public', 'app', 'ops'][index] ?? 'public';
+    const root = join(FIXTURE_ROOT, name);
+    mkdirSync(root, { recursive: true });
+    cpSync(DISTS[index] ?? '', root, { recursive: true });
+    if (name === 'public' && !existsSync(join(root, 'pay', 'index.html')))
+      throw new Error(
+        'apps/web-public/dist/client/pay/index.html is missing: build web-public first (pnpm build)',
+      );
+    prepareRoot(root, values);
+    env[variable ?? ''] = root.replaceAll('\\', '/');
+  }
+  return env;
 }
 
 async function test(/** @type {string[]} */ rest) {
-  const publicRoot = prepareFixtureRoot();
   const env = {
     ...process.env,
     CORE_HTTP_PORT: '18787',
     OPS_API_HTTP_PORT: '18788',
     WEB_PUBLIC_SSR_PORT: '17111',
-    EDGE_WEB_PUBLIC_DIST: publicRoot,
+    ...prepareFixtureRoots(),
   };
-  await up(env);
+  await up(env, true);
   try {
     const res = spawnSync(
       'pnpm',

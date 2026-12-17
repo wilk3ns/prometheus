@@ -61,6 +61,7 @@ import {
 } from '../modules/admin/index.js';
 import type { IncidentSinkPort } from '../modules/ops/index.js';
 import { installCommonHttp } from './common.js';
+import type { ClientAddressGate } from './client-address.js';
 import type { AppEnv } from './context.js';
 
 export interface OpsAppDeps {
@@ -107,7 +108,7 @@ export interface OpsAppDeps {
   readonly ipHmac: (ip: string | undefined) => string;
   /** The keys of the applicant directory search (exact e-mail by HMAC, keyed query digest in the audit row). */
   readonly directorySearch: DirectorySearchKeys;
-  readonly clientIpHeader: string | undefined;
+  readonly clientAddress: ClientAddressGate;
 }
 
 export interface BuiltOpsApp {
@@ -122,7 +123,7 @@ export interface BuiltOpsApp {
  */
 export function buildOpsApp(deps: OpsAppDeps): BuiltOpsApp {
   const app = new Hono<AppEnv>();
-  installCommonHttp(app, deps.clientIpHeader);
+  installCommonHttp(app, deps.clientAddress);
   app.get('/healthz', (c) => c.json({ status: 'ok', service: 'ops-api' }));
   const rolePermissions = new RolePermissionService(deps.rolePermissions, deps.incidents);
   const wiki = new WikiRequestService(deps.curatorInbox, deps.crawler, deps.crawlerPolicy);
@@ -150,6 +151,7 @@ export function buildOpsApp(deps: OpsAppDeps): BuiltOpsApp {
   });
   const routes = registerAdminRoutes({
     app,
+    clientAddress: deps.clientAddress,
     authenticate: (sessionToken) => auth.authenticate(sessionToken),
     origin: deps.origin,
     runner: actions,

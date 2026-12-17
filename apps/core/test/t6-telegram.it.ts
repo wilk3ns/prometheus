@@ -1,6 +1,6 @@
 import { createHash, randomInt, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { loadCoreConfig } from '@prometheus/config';
+import { loadCoreConfig } from '@prometheus/config/dev';
 import { copySha256, copyText, renderCopy } from '@prometheus/copy';
 import { pgErrorCode, pgErrorConstraint } from '@prometheus/db';
 import { adminSql } from '@prometheus/db/testing';

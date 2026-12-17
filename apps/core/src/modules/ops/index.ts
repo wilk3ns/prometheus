@@ -7,6 +7,7 @@ export type {
   Incident,
   IncidentCategory,
   IncidentKey,
+  IncidentOncePort,
   IncidentSinkPort,
   RefundRequestSummary,
 } from './app/incident.js';

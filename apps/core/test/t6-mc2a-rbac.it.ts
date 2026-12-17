@@ -95,14 +95,30 @@ describe('[T6-M-C2a][RBAC] the permission table, its locks and what rides on it'
 
   // ---- lock matrix (IT 3) -----------------------------------------------------------------------------------------------------
 
+  /** `version:roles` of one capability, the value the lock matrix compares before and after its refused attempts. */
+  const capabilityRow = (capability: string): string =>
+    adminSql(
+      `SELECT version || ':' || array_to_string(roles, ',') FROM ops.role_permission WHERE capability = '${capability}'`,
+    );
+  /** What a failing comparison must show: the whole table row(s) as JSON and the history rows of the capability (every capability when none is named). */
+  const comparedRows = (capability?: string): string => {
+    const where = capability === undefined ? '' : ` WHERE capability = '${capability}'`;
+    return [
+      adminSql(
+        `SELECT 'role_permission ' || row_to_json(p)::text FROM ops.role_permission p${where} ORDER BY capability`,
+      ),
+      adminSql(
+        `SELECT 'role_permission_change ' || row_to_json(c)::text FROM ops.role_permission_change c${where} ORDER BY id`,
+      ),
+    ].join('\n');
+  };
+
   describe('[IT 3] the lock matrix is a database fact', () => {
     it('GENERATED: for every capability, every role outside its ceiling, and the removal of SUPER_ADMIN, is refused by api_set_role_permission with a valid consumed step-up: 42501 ROLE_PERMISSION_LOCKED; nothing changes; the same preflight says the same', async () => {
       const refused: string[] = [];
       let attempts = 0;
       for (const c of CAPABILITY_CATALOGUE) {
-        const before = adminSql(
-          `SELECT version || ':' || array_to_string(roles, ',') FROM ops.role_permission WHERE capability = '${c.key}'`,
-        );
+        const before = capabilityRow(c.key);
         for (const outside of ADMIN_ROLES.filter((r) => !c.ceiling.includes(r))) {
           const roles = canonRoles([...c.defaultRoles, outside]);
           const out = await attemptRolePermission(it$, founder, c.key, roles);
@@ -118,14 +134,16 @@ describe('[T6-M-C2a][RBAC] the permission table, its locks and what rides on it'
           if (out.ok || out.message !== 'ROLE_PERMISSION_LOCKED')
             refused.push(`${c.key} - SUPER_ADMIN: ${JSON.stringify(out)}`);
         }
+        // on a failure the message carries every row this check compared (the one-off of two earlier full runs left only "expected X to be Y")
         expect(
-          adminSql(
-            `SELECT version || ':' || array_to_string(roles, ',') FROM ops.role_permission WHERE capability = '${c.key}'`,
-          ),
-          c.key,
+          capabilityRow(c.key),
+          `${c.key}: compared before=${before} with the row now; ${comparedRows(c.key)}`,
         ).toBe(before);
       }
-      expect(refused).toEqual([]);
+      expect(
+        refused,
+        `refused attempts that were not the lock; the rows compared:\n${comparedRows()}`,
+      ).toEqual([]);
       expect(attempts).toBeGreaterThan(60);
     }, 600_000);
 
@@ -428,10 +446,17 @@ describe('[T6-M-C2a][RBAC] the permission table, its locks and what rides on it'
       const was = state();
       await inStepUpTx(it$, founder, 'FLAG_SET', (tx) => write(founder).execute(toKysely(tx.scope)));
       expect(state()).toBe(was === 'true' ? 'false' : 'true');
-      asMigrator(
-        `UPDATE ops.system_feature_flag SET enabled = ${was}, source = 'BREAKER' WHERE flag_key = '${FLAG}'`,
-      );
-      expect(state()).toBe(was);
+      try {
+        asMigrator(
+          `UPDATE ops.system_feature_flag SET enabled = ${was}, source = 'BREAKER' WHERE flag_key = '${FLAG}'`,
+        );
+        expect(state()).toBe(was);
+      } finally {
+        // back to the seed row, not only to the old value: `source = 'BREAKER'` and the admin attribution would otherwise stay for every later file (R1 HIGH-3, caught by the global-state guard)
+        asMigrator(
+          `UPDATE ops.system_feature_flag SET enabled = ${was}, source = 'SEED', updated_by_admin_id = NULL, reason = NULL WHERE flag_key = '${FLAG}'`,
+        );
+      }
     });
 
     it('crawler.paused maps to CRAWLER_PAUSE_SET (SUPER_ADMIN and OPS_MANAGER), never to FLAG_SET: a FLAG_SET challenge cannot toggle it, a CRAWLER_PAUSE_SET one by OPS_MANAGER can; a role that lost CRAWLER_PAUSE_SET cannot consume it', async () => {
@@ -727,11 +752,8 @@ describe('[T6-M-C2a][RBAC] the permission table, its locks and what rides on it'
       'econ.breaker_event',
       'commerce.cac_payout',
       'commerce.promo_code',
-      'commerce."order"',
       'commerce.settlement_obligation',
       'commerce.refund_approval_request',
-      'identity.applicant',
-      'vault.document',
       'apps.application',
       'apps.checklist_item',
       'apps.wiki_curator_request',
@@ -756,18 +778,15 @@ describe('[T6-M-C2a][RBAC] the permission table, its locks and what rides on it'
       'ops.role_permission',
       'ops.role_permission_change',
     ];
-    const updates = [
-      'vault.document',
-      'apps.application',
-      'apps.checklist_item',
-      'commerce."order"',
-      'commerce.promo_code',
-    ];
+    // T8 0034: the login no longer inherits app_core, so these tables are read by COLUMN (the secret columns are not granted) and UPDATE is column-level on the two apps tables
+    const columnSelects = ['commerce."order"', 'identity.applicant', 'vault.document'];
+    const columnUpdates = ['apps.application', 'apps.checklist_item'];
     // ONE statement: every line it returns is a probe that came back the wrong way (expected: none)
     const wrong = adminSql(
       `SELECT coalesce(string_agg(p, ',' ORDER BY p), '') FROM (
          SELECT 'MISSING SELECT ' || t AS p FROM unnest(${list(selects)}) t WHERE NOT has_table_privilege('ops_api_server', t, 'SELECT')
-         UNION ALL SELECT 'MISSING UPDATE ' || t FROM unnest(${list(updates)}) t WHERE NOT has_table_privilege('ops_api_server', t, 'UPDATE')
+         UNION ALL SELECT 'MISSING COLUMN SELECT ' || t FROM unnest(${list(columnSelects)}) t WHERE NOT has_any_column_privilege('ops_api_server', t, 'SELECT')
+         UNION ALL SELECT 'MISSING COLUMN UPDATE ' || t FROM unnest(${list(columnUpdates)}) t WHERE NOT has_any_column_privilege('ops_api_server', t, 'UPDATE')
          UNION ALL SELECT 'MISSING ' || l FROM (VALUES
            ('INSERT commerce.refund_approval_request(id)', has_column_privilege('ops_api_server', 'commerce.refund_approval_request', 'id', 'INSERT')),
            ('INSERT apps.wiki_curator_request', has_table_privilege('ops_api_server', 'apps.wiki_curator_request', 'INSERT')),
@@ -780,7 +799,12 @@ describe('[T6-M-C2a][RBAC] the permission table, its locks and what rides on it'
            ('INSERT wiki.node_revision', has_table_privilege('ops_api_server', 'wiki.node_revision', 'INSERT')),
            ('INSERT ops.admin_webauthn_assertion', has_table_privilege('ops_api_server', 'ops.admin_webauthn_assertion', 'INSERT')),
            ('INSERT ops.sweep_watermark (app_core)', has_table_privilege('app_core', 'ops.sweep_watermark', 'INSERT')),
-           ('UPDATE ops.role_permission', has_table_privilege('ops_api_server', 'ops.role_permission', 'UPDATE'))
+           ('UPDATE ops.role_permission', has_table_privilege('ops_api_server', 'ops.role_permission', 'UPDATE')),
+           ('UPDATE commerce.order (was inherited from app_core)', has_any_column_privilege('ops_api_server', 'commerce."order"', 'UPDATE')),
+           ('UPDATE commerce.promo_code (was inherited)', has_any_column_privilege('ops_api_server', 'commerce.promo_code', 'UPDATE')),
+           ('UPDATE vault.document (was inherited)', has_any_column_privilege('ops_api_server', 'vault.document', 'UPDATE')),
+           ('SELECT identity.applicant.email_canonical_hmac', has_column_privilege('ops_api_server', 'identity.applicant', 'email_canonical_hmac', 'SELECT')),
+           ('MEMBER app_core', pg_has_role('ops_api_server', 'app_core', 'MEMBER'))
          ) v(l, held) WHERE held) x`,
     );
     expect(wrong).toBe('');
@@ -924,11 +948,13 @@ describe('[T6-M-C2a][H-2] api_self_approve_manual_refund', () => {
                   VALUES (${requestId}::uuid, ${group}, ${category}, ${orderId}::uuid, ${category === 'PAYMENT_INTEGRITY' ? null : cents}, ${category === 'PAYMENT_INTEGRITY' ? null : who.id}::uuid)`.execute(
           trx,
         );
-        await sql`INSERT INTO commerce.settlement_obligation (id, dedupe_key, kind, order_id, payment_intent_id, amount_eur_cents, reason_code, status, refund_approval_request_id)
+        // T8 0034 (trg_so_ops_insert_guard): the ops-api login may insert only the kinds its flows write, so a FULL_REFUND leg (PAYMENT_INTEGRITY) is no longer insertable here: it was never the login's to write
+        if (category !== 'PAYMENT_INTEGRITY')
+          await sql`INSERT INTO commerce.settlement_obligation (id, dedupe_key, kind, order_id, payment_intent_id, amount_eur_cents, reason_code, status, refund_approval_request_id)
                   VALUES (${randomUUID()}::uuid, ${`refund:h2:${requestId}`}, ${category === 'PAYMENT_INTEGRITY' ? 'FULL_REFUND' : 'PARTIAL_REFUND'}, ${orderId}::uuid, ${pi},
                           ${category === 'PAYMENT_INTEGRITY' ? null : cents}, ${category === 'PAYMENT_INTEGRITY' ? 'TEST' : 'GOODWILL_DELAY'}, 'AWAITING_APPROVAL', ${requestId}::uuid)`.execute(
-          trx,
-        );
+            trx,
+          );
         await sql`SELECT * FROM commerce.api_self_approve_manual_refund(${requestId}::uuid, ${who.id}::uuid, ${stored.sha}::bpchar, ${over.reason ?? 'GOODWILL_DELAY'})`.execute(
           trx,
         );

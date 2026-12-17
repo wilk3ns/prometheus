@@ -74,7 +74,10 @@ export interface FinishInput {
 export interface FinishOutcome {
   /** The document reached its verdict now (false: another run of WF-04 got there first, or the row is gone). */
   readonly applied: boolean;
-  /** The row no longer exists (U-2 erased the applicant mid-run): the sandbox's objects have no owner and the caller deletes them. */
+  /**
+   * The sandbox's objects have no owner and the caller deletes them: the row no longer exists (U-2 erased the applicant mid-run), OR the compare-and-set was lost on a row that holds neither a clean nor a
+   * preview object (the Art. 9 withdrawal rejected it mid-run and dropped every reference, A1 H-4). A sandbox PUT that lands after the erasure queue drained is removed by this clean-up.
+   */
   readonly missing: boolean;
 }
 
@@ -114,12 +117,17 @@ export interface SandboxJobPort {
 export interface ValidationStore {
   /** CAS PENDING -> VALIDATING; a replay of a running validation returns the work again, a finished one `DONE`. */
   begin(documentId: string): Promise<DocumentWork | 'DONE' | 'MISSING'>;
-  /** Records the hash pair; `COLLISION` when the same output (or preview) hash was seen on a different input. */
+  /**
+   * Records the hash pair; `COLLISION` when the same output (or preview) hash was seen on a different input. The hashes are first
+   * written on the document row while it is still VALIDATING (one transaction), so an Art. 9 withdrawal that wins the row finds
+   * them and erases the CDR rows; `GONE` when the row is no longer VALIDATING (nothing is recorded).
+   */
   recordCdr(args: {
+    readonly documentId: string;
     readonly inputSha256: string;
     readonly outSha256: string;
     readonly previewSha256: string | null;
-  }): Promise<'RECORDED' | 'COLLISION'>;
+  }): Promise<'RECORDED' | 'COLLISION' | 'GONE'>;
   /** Persists the extracted text of the sandbox job (CAS on VALIDATING); `false` when the document is gone or decided. */
   recordSandboxText(documentId: string, text: string | null): Promise<boolean>;
   /** Counts one sandbox failure attributable to this document and returns the new total. */

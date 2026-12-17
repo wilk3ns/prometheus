@@ -60,9 +60,10 @@ export interface MsgSecrets {
   readonly reminderMuteKey: Buffer;
   /** Key of the applicant-bound HMAC on inline-button `callback_data`. */
   readonly telegramCallbackKey: Buffer;
-  readonly telegramBotToken: string;
-  /** The SEPARATE send-only ops alert bot (`wireOps` reads the ops chat it writes to). */
-  readonly opsAlertBotToken: string;
+  /** Absent when `TELEGRAM=disabled`: no student bot exists, so no token is read. */
+  readonly telegramBotToken: string | undefined;
+  /** The SEPARATE send-only ops alert bot (`wireOps` reads the ops chat it writes to). Absent when `OPS_ALERTS=disabled`. */
+  readonly opsAlertBotToken: string | undefined;
 }
 
 const BOT_TOKEN = /^(\d{6,12}):([A-Za-z0-9_-]{30,64})$/;
@@ -97,7 +98,14 @@ const strongRecipientHmacKey = (raw: string): Buffer =>
   );
 
 /** Reads and validates every secret the msg module signs, seals or verifies with. Fails closed on the first weak one. */
-export async function readMsgSecrets(secrets: SecretsPort): Promise<MsgSecrets> {
+export async function readMsgSecrets(
+  secrets: SecretsPort,
+  /**
+   * `telegram: false` (`TELEGRAM=disabled`): the student bot token is neither read nor required. `opsAlerts: false` (`OPS_ALERTS=disabled`): the ops alert bot token is neither read nor
+   * required. The two toggles are independent; the "two different bots" check applies when both are on. Everything else the module signs with is validated as ever.
+   */
+  options: { readonly telegram: boolean; readonly opsAlerts: boolean } = { telegram: true, opsAlerts: true },
+): Promise<MsgSecrets> {
   const get = async (name: string): Promise<string> => (await secrets.getSecret(name)).trim();
   const hmacRaw = await get('msg_recipient_hmac_key');
   const sealRaw = await get('msg_recipient_seal_key_1');
@@ -107,8 +115,8 @@ export async function readMsgSecrets(secrets: SecretsPort): Promise<MsgSecrets> 
   const digestRaw = await get('compliance_digest_key');
   const tgWebhookRaw = await get('telegram_webhook_secret');
   const tgCallbackRaw = await get('telegram_callback_hmac_key');
-  const tgBotRaw = await get('telegram_bot_token');
-  const opsBotRaw = await get('ops_alert_bot_token');
+  const tgBotRaw = options.telegram ? await get('telegram_bot_token') : undefined;
+  const opsBotRaw = options.opsAlerts ? await get('ops_alert_bot_token') : undefined;
   const whsec = whsecRaw.startsWith('whsec_') ? whsecRaw.slice('whsec_'.length) : whsecRaw;
   const seal = assertStrongKey(
     'msg_recipient_seal_key_1',
@@ -138,10 +146,12 @@ export async function readMsgSecrets(secrets: SecretsPort): Promise<MsgSecrets> 
   );
   if (tgWebhookRaw.length > MAX_TELEGRAM_SECRET_CHARS)
     throw new WeakSecretError('telegram_webhook_secret', 'is longer than Telegram accepts');
-  const telegramBotToken = assertBotToken('telegram_bot_token', tgBotRaw);
-  const opsAlertBotToken = assertBotToken('ops_alert_bot_token', opsBotRaw);
+  const telegramBotToken =
+    tgBotRaw === undefined ? undefined : assertBotToken('telegram_bot_token', tgBotRaw);
+  const opsAlertBotToken =
+    opsBotRaw === undefined ? undefined : assertBotToken('ops_alert_bot_token', opsBotRaw);
   // the ops alert bot is a DIFFERENT bot: a student-facing token must never be the one that writes to the ops chat
-  if (opsAlertBotToken === telegramBotToken)
+  if (opsAlertBotToken !== undefined && opsAlertBotToken === telegramBotToken)
     throw new WeakSecretError('ops_alert_bot_token', 'must be a different bot than telegram_bot_token');
   return {
     telegramWebhookSecret: tgWebhookRaw,

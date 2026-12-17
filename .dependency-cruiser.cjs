@@ -8,6 +8,12 @@
  *   apps/core never imports apps/wiki-curator (the single Wiki writer) and vice versa (ENG-T2 Gate 1).
  * Vendor SDKs are confined to the single adapter file that wraps them.
  */
+/**
+ * Every process an image starts, and the source files that image runs (M-1 of the R1 early read): `deploy/images/image-entries.json`, ONE list shared with the Dockerfile `CMD` lines (a test fails when
+ * a `CMD` target is missing from it, or its source from the rule below). A new image role (init, CLI) is added there and is covered at once.
+ */
+const IMAGE_ENTRY_SOURCES = Object.values(require('./deploy/images/image-entries.json')).map((e) => e.from);
+
 const VENDOR_OWNERS = [
   {
     sdk: 'undici',
@@ -32,7 +38,7 @@ const VENDOR_OWNERS = [
   {
     sdk: '@aws-sdk',
     path: '(^|/)node_modules/@aws-sdk/',
-    owner: '^packages/infra-adapters/local/s3-(blob|vault)-store[.]ts$',
+    owner: '^packages/infra-adapters/s3-vault/',
   },
   {
     sdk: 'iovalkey',
@@ -79,10 +85,10 @@ const VENDOR_OWNERS = [
   {
     sdk: 'pg',
     path: '(^|/)node_modules/pg/',
-    // the pool factory, plus the test-only modules of the same package (connection-loss ITs, raw login-role sessions, the SQL trace, the
+    // the pool factory, the single-session helper of the migrate one-shot (admin-session), plus the test-only modules of the same package (connection-loss ITs, raw login-role sessions, the transaction probe, the
     // multi-session lock-order IT of the tel maintenance functions)
     owner:
-      '^packages/db/(src/factory|test/pg-fault-support|test/raw-login|test/sql-trace|test/t6-tel-partitions[.]it)[.]ts$',
+      '^packages/db/(src/factory|src/admin-session|test/pg-fault-support|test/raw-login|test/tx-trace|test/t6-tel-partitions[.]it)[.]ts$',
   },
   {
     sdk: 'kysely',
@@ -110,7 +116,8 @@ const VENDOR_OWNERS = [
     sdk: 'hono',
     path: '(^|/)node_modules/(hono|@hono)/',
     // apps/core HTTP adapters: the app shell, the route table and each module's http/ folder (ENG-T3 §1)
-    owner: '^apps/core/(src/(http/|server[.]ts|ops-server[.]ts|modules/[^/]+/http/)|test/)',
+    owner:
+      '^(apps/core/(src/(http/|server[.]ts|ops-server[.]ts|modules/[^/]+/http/)|test/)|packages/serve/(src|test)/)',
   },
   {
     sdk: 'jose',
@@ -127,7 +134,7 @@ const VENDOR_OWNERS = [
   {
     sdk: 'nodemailer',
     path: '(^|/)node_modules/nodemailer/',
-    owner: '^packages/infra-adapters/local/smtp-mail[.]ts$',
+    owner: '^packages/infra-adapters/smtp/smtp-mail[.]ts$',
   },
 ];
 
@@ -197,7 +204,26 @@ module.exports = {
       name: 'adapters-implement-ports-only',
       severity: 'error',
       from: { path: '^packages/infra-adapters/' },
-      to: { path: '^(packages|apps)/', pathNot: '^packages/(infra-adapters|infra-ports|contracts|kernel)/' },
+      to: {
+        path: '^(packages|apps)/',
+        pathNot: '^packages/(infra-adapters|infra-ports|contracts|kernel|secrets-file)/',
+      },
+    },
+    {
+      name: 'secrets-file-is-a-leaf',
+      comment:
+        'The hardened file secrets reader is its own package so the web-ssr image can carry it without every vendor SDK of infra-adapters (P5b-4a). It implements the secrets port and may import nothing but the port and the contracts.',
+      severity: 'error',
+      from: { path: '^packages/secrets-file/' },
+      to: { path: '^(packages|apps)/', pathNot: '^packages/(secrets-file|infra-ports|contracts)/' },
+    },
+    {
+      name: 'serve-is-a-leaf',
+      comment:
+        'The managed HTTP server (TLS listener, drain, readiness) is shared by core, ops-api and web-ssr: it may import the secrets port and nothing else of the workspace, so no service can leak into it (P5b-4a).',
+      severity: 'error',
+      from: { path: '^packages/serve/src/' },
+      to: { path: '^(packages|apps)/', pathNot: '^packages/(serve|infra-ports)/' },
     },
     {
       name: 'azure-and-local-adapters-isolated',
@@ -213,6 +239,37 @@ module.exports = {
       severity: 'error',
       from: { path: '^apps/core/src/composition/(prod|ops-api)[.]ts$' },
       to: { path: '^(packages/infra-adapters/local/|deploy/)|mock-oidc', reachable: true },
+    },
+    {
+      name: 'prod-entry-never-local',
+      comment:
+        'ADR-S-T8-01/-02 (F-12, F-26): a production ENTRYPOINT (the images of the self-hosted and azure profiles; rehearsal runs the same images, A1 H-1) never reaches a local adapter, a dev route or a compose mock, directly or transitively. server.ts and ops-server.ts are the dev entries and stay outside this rule. The entries are listed in deploy/images/image-entries.json (core, ops-api, migrate, edge); curator-server-prod arrives with P6. `deploy/edge` is production code (the edge renderer the edge image runs): only the compose mocks and the bad-image fixture are barred.',
+      severity: 'error',
+      from: {
+        path: [...IMAGE_ENTRY_SOURCES, '^apps/[^/]+/src/(curator-server-prod|prod-[a-z0-9-]+)[.]ts$'].join(
+          '|',
+        ),
+      },
+      to: {
+        path: '^(packages/infra-adapters/(local|testing)/|apps/core/src/composition/(dev|dev-routes|dev-boot-checks)[.]ts$|packages/config/(src|dist)/dev-core[.]|deploy/(compose|images/test)/)|mock-oidc',
+        reachable: true,
+      },
+    },
+    {
+      name: 'http-never-own-infra',
+      comment:
+        'ADR-S-T8-14 (G-2): a core module http/ layer never imports its own infra/: handlers talk to the module app/ ports, and the composition root builds the adapters. (admin-http-never-db is the narrower rule for the admin database types.)',
+      severity: 'error',
+      from: { path: '^apps/core/src/modules/([^/]+)/http/' },
+      to: { path: '^apps/core/src/modules/$1/infra/' },
+    },
+    {
+      name: 'api-client-contracts-type-only',
+      comment:
+        'ADR-S-T8-14 (G-3): packages/api-client imports @prometheus/contracts as types only, so zod never reaches a browser bundle through it (the pay. island 110 KB gate). Tests are outside this rule; they may parse with the schemas.',
+      severity: 'error',
+      from: { path: '^packages/api-client/src/' },
+      to: { path: '^packages/contracts/', dependencyTypesNot: ['type-only'] },
     },
     {
       name: 'admin-http-never-db',
@@ -421,14 +478,14 @@ module.exports = {
     {
       name: 'web-surfaces-import-allowlist',
       comment:
-        'ADR-S-T7-01: a web app imports only itself and packages/{contracts,copy,ui-tokens,api-client,telemetry-core,feedback-whisper}',
+        'ADR-S-T7-01: a web app imports only itself and packages/{contracts,copy,ui-tokens,api-client,telemetry-core,feedback-whisper,runtime-config}',
       severity: 'error',
       from: { path: '^apps/(web-(?:public|app|ops))/' },
       to: {
         path: '^(packages|apps)/',
         pathNot: [
           '^apps/$1/',
-          '^packages/(contracts|copy|ui-tokens|api-client|telemetry-core|feedback-whisper)/',
+          '^packages/(contracts|copy|ui-tokens|api-client|telemetry-core|feedback-whisper|runtime-config)/',
         ],
       },
     },
@@ -437,7 +494,9 @@ module.exports = {
       comment:
         'an undeclared workspace package is not linked by pnpm, so its edge is unresolvable and every allowlist rule above would silently miss it',
       severity: 'error',
-      from: { path: '^(apps/web-[a-z]+|packages/(ui-tokens|telemetry-core|feedback-whisper|api-client))/' },
+      from: {
+        path: '^(apps/web-[a-z]+|packages/(ui-tokens|telemetry-core|feedback-whisper|api-client|runtime-config))/',
+      },
       to: { couldNotResolve: true },
     },
     {
@@ -445,10 +504,11 @@ module.exports = {
       comment:
         'ADR-S-T7-01: the frontend packages stay inside the same allowlist and never reach backend code',
       severity: 'error',
-      from: { path: '^packages/(ui-tokens|telemetry-core|feedback-whisper|api-client)/' },
+      from: { path: '^packages/(ui-tokens|telemetry-core|feedback-whisper|api-client|runtime-config)/' },
       to: {
         path: '^(packages|apps)/',
-        pathNot: '^packages/(contracts|copy|ui-tokens|api-client|telemetry-core|feedback-whisper)/',
+        pathNot:
+          '^packages/(contracts|copy|ui-tokens|api-client|telemetry-core|feedback-whisper|runtime-config)/',
       },
     },
     {
@@ -459,6 +519,26 @@ module.exports = {
       from: { path: '^packages/telemetry-core/' },
       to: { path: '^packages/(copy|ui-tokens|api-client|feedback-whisper)/' },
     },
+    // ---- T8 (ADR-S-T8-14, review G-1): the pay. island. It is one origin and one 110 KB gz bundle, so it shares nothing with the public site by accident. ----
+    {
+      name: 'pay-island-allowlist',
+      comment:
+        'pay. (apps/web-public/src/pay/**) imports nothing from the rest of web-public/src (ENG-T8 M-A item 1): any such edge pulls site code into the 110 KB gz shell',
+      severity: 'error',
+      from: { path: '^apps/web-public/src/pay/' },
+      to: {
+        path: '^apps/web-public/src/',
+        pathNot: '^apps/web-public/src/pay/',
+      },
+    },
+    {
+      name: 'pay-island-no-inbound',
+      comment:
+        'no public-site module imports from pay/ (the route page pages/pay/ is its only mount point): pay. stays removable and its bundle stays what it declares',
+      severity: 'error',
+      from: { path: '^apps/web-public/src/', pathNot: '^apps/web-public/src/(pay/|pages/pay/)' },
+      to: { path: '^apps/web-public/src/pay/' },
+    },
     {
       name: 'pay-and-telemetry-import-contracts-as-types-only',
       comment: 'ADR-S-T7-01: pay. (110 KB gate) and telemetry-core keep zod out of their bundles',
@@ -468,12 +548,50 @@ module.exports = {
     },
     {
       name: 'backend-never-imports-web',
-      comment: 'server code never depends on a browser surface or frontend package',
+      comment:
+        "server code never depends on a browser surface or frontend package. R1 S-5: the edge, migrate, serve and secrets-file are server code too. The one exception is the edge TEST that runs the web build's own CSP hash functions (apps/web-public/csp/inline-hashes.mjs), so that the edge and the build cannot disagree.",
       severity: 'error',
       from: {
-        path: '^(apps/(core|wiki-curator|doc-sandbox)|packages/(kernel|contracts|copy|db|ai|config|infra-ports|infra-adapters|claim-validator))/',
+        path: '^(apps/(core|wiki-curator|doc-sandbox|edge|migrate)|packages/(kernel|contracts|copy|db|ai|config|infra-ports|infra-adapters|claim-validator|serve|secrets-file))/',
       },
-      to: { path: '^(apps/web-|packages/(ui-tokens|telemetry-core|feedback-whisper|api-client)/)' },
+      to: {
+        path: '^(apps/web-|packages/(ui-tokens|telemetry-core|feedback-whisper|api-client)/)',
+        pathNot: '^apps/web-public/csp/inline-hashes[.]mjs$',
+      },
+    },
+    {
+      name: 'edge-boundary',
+      comment:
+        "R1 S-5 (A1): the edge process reads the shared configuration, the contracts (header names) and the runtime-config renderer, and runs the renderer of deploy/edge. It imports no other package and no other app (its web-root test reads the web build's CSP hash functions, the one exempt file).",
+      severity: 'error',
+      from: { path: '^apps/edge/' },
+      to: {
+        path: '^(packages|apps)/',
+        pathNot:
+          '^(apps/edge/|packages/(config|contracts|runtime-config)/|apps/web-public/csp/inline-hashes[.]mjs$)',
+      },
+    },
+    {
+      name: 'migrate-boundary',
+      comment:
+        'R1 S-5: the migrate one-shot imports the database package, the adapters of the infra ports and the ports; no application, no model, no domain module of the core.',
+      severity: 'error',
+      from: { path: '^apps/migrate/' },
+      to: {
+        path: '^(packages|apps)/',
+        pathNot: '^(apps/migrate/|packages/(db|infra-adapters|infra-ports)/)',
+      },
+    },
+    {
+      name: 'web-ssr-boundary',
+      comment:
+        'R1 S-5 (A1): the SSR process serves a build of web-public and imports only the contracts, the runtime-config renderer, the managed HTTP server and the file secrets reader; it reaches no backend module, no database and no model.',
+      severity: 'error',
+      from: { path: '^apps/web-ssr/' },
+      to: {
+        path: '^(packages|apps)/',
+        pathNot: '^(apps/web-ssr/|packages/(contracts|runtime-config|serve|secrets-file)/)',
+      },
     },
     {
       name: 'web-prod-adapters-never-local',

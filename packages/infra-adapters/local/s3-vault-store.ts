@@ -1,22 +1,8 @@
-import {
-  GetObjectCommand,
-  HeadObjectCommand,
-  PutObjectCommand,
-  S3Client,
-  S3ServiceException,
-} from '@aws-sdk/client-s3';
-import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
-import { Readable } from 'node:stream';
-import {
-  MAX_PRESIGN_TTL_SECONDS,
-  type PresignRequest,
-  type VaultBlobStorePort,
-  type VaultBucket,
-  type VaultObjectStreamPort,
-} from '@prometheus/infra-ports';
+import { S3VaultBlobStore as ThreeEndpointVaultStore } from '../s3-vault/index.js';
 
+/** The two-endpoint options of the dev stack, kept for one tranche (ADR-S-T8-02 "thin re-exports"). */
 export interface S3VaultStoreOptions {
-  /** The endpoint a browser / the host reaches the store at. */
+  /** The endpoint a browser / the host reaches the store at: on the dev stack it serves as the public AND the internal endpoint. */
   readonly endpoint: string;
   /** The endpoint the air-gapped sandbox reaches it at (`http://minio:9000`). */
   readonly sandboxEndpoint: string;
@@ -28,110 +14,10 @@ export interface S3VaultStoreOptions {
   readonly exportsBucket: string;
 }
 
-/**
- * MinIO / S3 {@link VaultBlobStorePort}. Presigning is local computation (SigV4 query signing): no request is made, and a URL
- * is only valid for the host it was signed for, so there is one client per audience.
- */
-export class S3VaultBlobStore implements VaultBlobStorePort, VaultObjectStreamPort {
-  private readonly clients: Record<'CLIENT' | 'SANDBOX', S3Client>;
-  private readonly buckets: Record<VaultBucket, string>;
-
+/** The vault store as the dev composition builds it: one host-reachable endpoint plus the sandbox's. T8 P4's production composition passes all three endpoints to the `s3-vault` class. T8 P19 removes this. */
+export class S3VaultBlobStore extends ThreeEndpointVaultStore {
   constructor(options: S3VaultStoreOptions) {
-    const make = (endpoint: string) =>
-      new S3Client({
-        endpoint,
-        region: options.region,
-        forcePathStyle: true,
-        // a presigned URL must carry only what the holder can reproduce: no SDK-computed checksum of an empty body
-        requestChecksumCalculation: 'WHEN_REQUIRED',
-        responseChecksumValidation: 'WHEN_REQUIRED',
-        credentials: { accessKeyId: options.accessKeyId, secretAccessKey: options.secretAccessKey },
-      });
-    this.clients = { CLIENT: make(options.endpoint), SANDBOX: make(options.sandboxEndpoint) };
-    this.buckets = {
-      quarantine: options.quarantineBucket,
-      'clean-vault': options.cleanVaultBucket,
-      exports: options.exportsBucket,
-    };
-  }
-
-  async presign(request: PresignRequest): Promise<string> {
-    if (request.ttlSeconds < 1 || request.ttlSeconds > MAX_PRESIGN_TTL_SECONDS)
-      throw new RangeError(`presign ttl must be 1..${MAX_PRESIGN_TTL_SECONDS} seconds`);
-    const Bucket = this.buckets[request.bucket];
-    const client = this.clients[request.audience];
-    if (request.op === 'GET') {
-      return getSignedUrl(
-        client,
-        new GetObjectCommand({
-          Bucket,
-          Key: request.key,
-          ...(request.downloadName === undefined
-            ? {}
-            : { ResponseContentDisposition: `attachment; filename="${request.downloadName}"` }),
-          ...(request.responseContentType === undefined
-            ? {}
-            : { ResponseContentType: request.responseContentType }),
-          // a signed link to an applicant's document is never cached by a browser, a proxy or the edge
-          ResponseCacheControl: 'no-store',
-        }),
-        { expiresIn: request.ttlSeconds },
-      );
-    }
-    return getSignedUrl(
-      client,
-      new PutObjectCommand({
-        Bucket,
-        Key: request.key,
-        ...(request.contentType === undefined ? {} : { ContentType: request.contentType }),
-        ...(request.contentLength === undefined ? {} : { ContentLength: request.contentLength }),
-      }),
-      {
-        expiresIn: request.ttlSeconds,
-        // the declared content-type / content-length are SIGNED when given: the upload cannot change type or size
-        signableHeaders: new Set([
-          ...(request.contentType === undefined ? [] : ['content-type']),
-          ...(request.contentLength === undefined ? [] : ['content-length']),
-        ]),
-      },
-    );
-  }
-
-  async readCleanVault(key: string): Promise<AsyncIterable<Uint8Array>> {
-    const r = await this.clients.CLIENT.send(
-      new GetObjectCommand({ Bucket: this.buckets['clean-vault'], Key: key }),
-    );
-    if (!(r.Body instanceof Readable))
-      throw new Error('the object store answered a body that is not a Node stream');
-    return r.Body;
-  }
-
-  async putExport(key: string, body: AsyncIterable<Uint8Array>, contentLength: number): Promise<void> {
-    await this.clients.CLIENT.send(
-      new PutObjectCommand({
-        Bucket: this.buckets.exports,
-        Key: key,
-        Body: Readable.from(body),
-        ContentLength: contentLength,
-        ContentType: 'application/zip',
-      }),
-    );
-  }
-
-  async head(bucket: VaultBucket, key: string): Promise<{ readonly sizeBytes: number } | undefined> {
-    try {
-      const r = await this.clients.CLIENT.send(
-        new HeadObjectCommand({ Bucket: this.buckets[bucket], Key: key }),
-      );
-      return { sizeBytes: r.ContentLength ?? 0 };
-    } catch (error) {
-      if (error instanceof S3ServiceException && error.$metadata.httpStatusCode === 404) return undefined;
-      throw error;
-    }
-  }
-
-  destroy(): void {
-    this.clients.CLIENT.destroy();
-    this.clients.SANDBOX.destroy();
+    const { endpoint, ...rest } = options;
+    super({ ...rest, publicEndpoint: endpoint, internalEndpoint: endpoint });
   }
 }

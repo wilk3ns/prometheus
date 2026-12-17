@@ -139,6 +139,15 @@ describe('[T6-M-C1][reviewer N-1] a percent-encoded telemetry path', () => {
     expect(r.session.landingPathNorm).toBeNull();
     expect(r.event.pathNorm).toBeNull();
   });
+
+  it('[P5b-2 geo] the edge country T1 (Tor) is no analytics country: the record carries NULL and still parses; a real country is kept', () => {
+    const b = batch();
+    const record = (countryIso2: string) =>
+      recordOf(b, b.events[0]!, { now: NOW, applicantId: null, isParentSession: false, countryIso2 });
+    expect(record('T1').session.countryIso2).toBeNull();
+    expect(parseTelemetryRecord(JSON.stringify(record('T1')))).toBeDefined();
+    expect(record('AZ').session.countryIso2).toBe('AZ');
+  });
 });
 
 describe('[T6-M-B2] assertZeroPiiOrSecrets / authority', () => {

@@ -54,8 +54,14 @@ export interface HandoverStore {
     readonly documents: readonly HandoverDocument[];
     readonly blueprints: readonly HandoverBlueprint[];
   }>;
-  /** Inserts the export row and arms its `HANDOVER_EXPORT_EXPIRE` timer in one transaction; `APPLICANT_GONE`: the applicant was erased meanwhile. */
-  insertExport(row: HandoverExportRow): Promise<'INSERTED' | 'APPLICANT_GONE'>;
+  /**
+   * Inserts the export row and arms its `HANDOVER_EXPORT_EXPIRE` timer in one transaction; `APPLICANT_GONE`: the applicant was erased meanwhile; `DOCUMENT_WITHDRAWN`: the Art. 9 consent of one of
+   * `documentIds` was withdrawn after the plan was read (A1 H-4: the withdrawal deletes the applicant's archives, so a row recorded after it would hold an erased document).
+   */
+  insertExport(
+    row: HandoverExportRow,
+    documentIds: readonly string[],
+  ): Promise<'INSERTED' | 'APPLICANT_GONE' | 'DOCUMENT_WITHDRAWN'>;
   /**
    * True while the export row exists AND every document in it still exists. A row gone means an erasure (U-2) landed meanwhile; a document
    * gone means a purge did: either way the object written next to it must not be served.
@@ -126,7 +132,12 @@ export class HandoverService {
       createdAt,
       expiresAt,
     };
-    if ((await this.d.store.insertExport(row)) === 'APPLICANT_GONE') throw new ApiError('NOT_FOUND');
+    const recorded = await this.d.store.insertExport(
+      row,
+      documents.map((x) => x.id),
+    );
+    if (recorded === 'APPLICANT_GONE') throw new ApiError('NOT_FOUND');
+    if (recorded === 'DOCUMENT_WITHDRAWN') throw this.refusal(new ArchiveSourceChanged());
     try {
       await this.d.objects.putExport(key, plan.stream(), plan.length);
       // an erasure (U-2) that landed while the object was being written deleted the row and enqueued the key BEFORE the object existed; a

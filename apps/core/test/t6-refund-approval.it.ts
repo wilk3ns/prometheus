@@ -862,7 +862,7 @@ describe('[T6-M-A3][FO-T6-1] refund approval gate', () => {
           `SELECT string_agg(r.rolname || ':' || m.inherit_option || ':' || m.set_option, ',' ORDER BY r.rolname) FROM pg_auth_members m
              JOIN pg_roles r ON r.oid = m.roleid JOIN pg_roles u ON u.oid = m.member WHERE u.rolname = 'ops_api_server'`,
         ),
-      ).toBe('app_core:true:false,ops_api:true:false');
+      ).toBe('ops_api:true:false'); // ENG-T8 0034: ops_api ONLY, app_core is no longer inherited
       expect(await request(r.requestId)).toMatchObject({ status: 'PENDING_APPROVAL' });
     });
 

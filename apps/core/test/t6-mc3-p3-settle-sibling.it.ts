@@ -4,6 +4,7 @@ import { adminSql } from '@prometheus/db/testing';
 import { createUuidV7Generator, systemClock } from '@prometheus/kernel';
 import { KyselySettlementAdmin, ObligationWriter } from '../src/modules/commerce/index.js';
 import { auditCountOf, auditText, openRouteHarness, type RouteHarness } from './support/admin-route-it.js';
+import { ORIGIN } from './support/ops-api-it.js';
 import { Fixtures, hex64 } from './support/money-fixtures.js';
 import { fileClock, retireStateSince } from './support/it-isolation.js';
 import { ENSURE_TESTKIT_CREATOR_SQL, TESTKIT_CREATOR } from './support/refund-release.js';
@@ -20,8 +21,11 @@ describe('[T6-M-C3][M2/M6] POST /orders/:id/resolve-sibling-hold and POST /settl
     refunds: [] as { status: string }[],
     /** M-5: how long the vendor takes (the facts are read before the transaction opens). */
     delayMs: 0,
+    /** ENG-T8 P8a: how many times the vendor was asked (a forged proof must cost it nothing). */
+    reads: 0,
   };
   const vendorAnswer = async <T>(rows: T): Promise<T> => {
+    vendor.reads += 1;
     if (vendor.delayMs > 0) await new Promise((r) => setTimeout(r, vendor.delayMs));
     return rows;
   };
@@ -141,6 +145,22 @@ describe('[T6-M-C3][M2/M6] POST /orders/:id/resolve-sibling-hold and POST /settl
       expect(String(JSON.stringify(again.body))).toContain('SIBLING_NOT_HELD');
     });
 
+    it('[P2 ruling B, reviewer M-2] a held order whose BUYER has no signal row is 409 SIBLING_NOT_HELD, moves nothing and writes no override (the login cannot read the e-mail fallback, and the decision never used it); the control with signal rows releases', async () => {
+      const referrerNoSignal = referrer();
+      const refereeNoSignal = fx.applicant(); // no fraud_identity_signal row for either side
+      const order = fx.order({ applicantId: refereeNoSignal, season: 'S2026' });
+      const root = fx.heldReward(referrerNoSignal, order);
+      const res = await call('OPS_MANAGER', order);
+      expect(res.status, JSON.stringify(res.body)).toBe(409);
+      expect(String(JSON.stringify(res.body))).toContain('SIBLING_NOT_HELD');
+      expect(headStatus(root)).toBe('HELD_SIBLING_REVIEW');
+      expect(Number(q(`SELECT count(*) FROM ops.sibling_card_override WHERE order_id = '${order}'`))).toBe(0);
+      expect(auditCountOf('SIBLING_HOLD_RESOLVE', order)).toBe(0);
+      // CONTROL: the same shape WITH the buyer's card and passport signals is released
+      const t = held(hex64());
+      expect((await call('OPS_MANAGER', t.order)).status).toBe(200);
+    });
+
     it('two concurrent third-passport releases cannot both be the second: of three held orders on one card, exactly two are released (the advisory lock of the cap trigger)', async () => {
       const card = hex64();
       const orders = [held(card), held(card), held(card)];
@@ -226,6 +246,78 @@ describe('[T6-M-C3][M2/M6] POST /orders/:id/resolve-sibling-hold and POST /settl
       );
     const resolutionAudit = (id: string): number =>
       Number(q(`SELECT count(*) FROM commerce.settlement_resolution_audit WHERE obligation_id = '${id}'`));
+
+    /** What the browser does, step by step, so a test can send the SAME assertion twice or let it age: options, then the assertion over the challenge, then the request body. */
+    const prepared = async (
+      obligationId: string,
+      p: Record<string, unknown>,
+      sent: Record<string, unknown> = p,
+    ) => {
+      const options = await h.it$.request('POST', `${base}/step-up/options`, {
+        token: h.token('OPS_MANAGER'),
+        body: { action_type: 'SETTLEMENT_RESOLVE', payload: p },
+      });
+      expect(options.status, JSON.stringify(options.body)).toBe(200);
+      const assertion = h.admin('OPS_MANAGER').auth.assert(options.body as never, ORIGIN);
+      const send = () =>
+        h.it$.request('POST', `${base}/settlement-obligations/${obligationId}/resolve`, {
+          token: h.token('OPS_MANAGER'),
+          body: { payload: sent, assertion },
+        });
+      return { send };
+    };
+    describe('[ENG-T8 P8a][H-2] the step-up is verified BEFORE the vendor is read: a refused proof costs the vendor nothing', () => {
+      it('a payload edited after signing (a value the schema ACCEPTS, so the schema is not what refuses it) is exactly 403 with zero vendor reads and nothing consumed; the same call signed correctly reads the vendor (CONTROL)', async () => {
+        vendor.disputes = [];
+        vendor.refunds = [];
+        const { obligationId } = fx.manualPayout();
+        const signed = payload(obligationId);
+        const edited = payload(obligationId, { ticket_ref: 'OPS-1234' });
+        const readsBefore = vendor.reads;
+        const forged = await (await prepared(obligationId, signed, edited)).send();
+        expect([forged.status, forged.body['code']], JSON.stringify(forged.body)).toEqual([
+          403,
+          'STEP_UP_REQUIRED',
+        ]);
+        expect(vendor.reads).toBe(readsBefore);
+        expect(row(obligationId)).toBe('MANUAL_PAYOUT_REQUIRED|-');
+        const ok = await call('OPS_MANAGER', obligationId, payload(obligationId));
+        expect(ok.status, JSON.stringify(ok.body)).toBe(200);
+        expect(vendor.reads).toBeGreaterThan(readsBefore);
+      });
+
+      it('a SPENT assertion sent again is 403 with no further vendor read (the first use is the CONTROL: it reads)', async () => {
+        vendor.disputes = [];
+        vendor.refunds = [];
+        const { obligationId } = fx.manualPayout();
+        const proof = await prepared(obligationId, payload(obligationId));
+        const readsBefore = vendor.reads;
+        const first = await proof.send();
+        expect(first.status, JSON.stringify(first.body)).toBe(200);
+        const readsAfterFirst = vendor.reads;
+        expect(readsAfterFirst).toBeGreaterThan(readsBefore);
+        const replay = await proof.send();
+        expect(replay.status, JSON.stringify(replay.body)).toBe(403);
+        expect(vendor.reads).toBe(readsAfterFirst);
+      });
+
+      it('an EXPIRED challenge is 403 with zero vendor reads', async () => {
+        vendor.disputes = [];
+        vendor.refunds = [];
+        const { obligationId } = fx.manualPayout();
+        const proof = await prepared(obligationId, payload(obligationId));
+        q(
+          `SET session_replication_role = replica;
+           UPDATE ops.admin_webauthn_challenge SET created_at = now() - interval '3 minutes', expires_at = now() - interval '2 minutes'
+            WHERE challenge_sha256 = (SELECT challenge_sha256 FROM ops.admin_webauthn_challenge WHERE admin_user_id = '${h.admin('OPS_MANAGER').id}' AND action_type = 'SETTLEMENT_RESOLVE' AND consumed_at IS NULL ORDER BY created_at DESC LIMIT 1)`,
+        );
+        const readsBefore = vendor.reads;
+        const late = await proof.send();
+        expect(late.status, JSON.stringify(late.body)).toBe(403);
+        expect(vendor.reads).toBe(readsBefore);
+        expect(row(obligationId)).toBe('MANUAL_PAYOUT_REQUIRED|-');
+      });
+    });
 
     it("CLAIM then SETTLE by the caller's passkey: the obligation is SUCCEEDED / PAID_MANUALLY, the drive timer is closed, ONE resolution-audit row per step names the admin, and each step has its zero-PII admin audit row", async () => {
       vendor.disputes = [];

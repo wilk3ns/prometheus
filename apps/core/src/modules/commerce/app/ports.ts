@@ -381,7 +381,11 @@ export type ScenarioAOutcome =
       readonly reason: 'NOT_PENDING' | 'ACCOUNT_DELETING' | 'LINEAGE_UNREADABLE';
     };
 
-/** The Scenario A unit of work (`T-SCEN`, one `commerceTx`): `L0, L1 + referrers, L2 lineage orders, L4, L5, L6, L8, L9`. */
+/**
+ * The Scenario A unit of work (`T-SCEN`, one `commerceTx`): `L0, L1 + referrers, L2 lineage orders, L4, L5, L6, L8, L9`. The ratified order is
+ * `L0 -> L1 -> L2 -> L3 -> {L4 -> L5 | L6}` (architect ruling 2026-12-16): a driver commit may take L4 / L5 after its own L6 fence only because
+ * L0 is held first; outside L0, L6 is never taken while L4 / L5 are held.
+ */
 export interface ScenarioAStore {
   choose(
     applicantId: string,

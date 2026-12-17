@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { SITE_ORIGIN } from '../config';
+import { siteOrigin } from '../config';
 import { m } from '../i18n';
 import { locale } from '../locale';
 import type { MatchRow } from '../matches/api';
@@ -21,7 +21,7 @@ export function StoryModal(props: { readonly rows: readonly MatchRow[]; readonly
   const mock = m.value;
   const copy = CHECKOUT_COPY[shown];
   const facts = storyFacts(props.rows);
-  const host = new URL(SITE_ORIGIN).host;
+  const host = new URL(siteOrigin()).host;
   const highlights = [
     ...(facts.scholarships > 0 ? [copy.storyScholarships(facts.scholarships)] : []),
     ...(facts.zeroTuition > 0 ? [copy.storyZeroTuition(facts.zeroTuition)] : []),

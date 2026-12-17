@@ -9,6 +9,8 @@
       href="./node_modules/@prometheus/ui-tokens/src/vendor/logos/prometheus-favicon.svg"
     />
     <title>Prometheus</title>
+    <!-- ADR-S-T8-04: the deployment's public config, the first script and a blocking one (the edge serves it per origin, no-store) -->
+    <script src="/runtime-config.js"></script>
   </head>
   <body>
     <div id="app"></div>

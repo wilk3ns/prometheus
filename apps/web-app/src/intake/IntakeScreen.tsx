@@ -5,7 +5,7 @@ import { Link } from '@tanstack/react-router';
 import { Fragment } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { vendorAdapters } from '../adapters/ports';
-import { SITE_ORIGIN } from '../config';
+import { siteOrigin } from '../config';
 import { meQuery, profileQuery } from '../data';
 import { ageOn } from '../age';
 import { countryOptions } from '../gate/countries';
@@ -82,7 +82,8 @@ function statusText(state: IntakeState): string {
   }
 }
 
-export function IntakeScreen(props: { readonly channel: Channel }) {
+/** `voice: false` (ADR-S-T8-04: voice is off in this deployment): Stage 1 is the silent chat, and the call is never offered. */
+export function IntakeScreen(props: { readonly channel: Channel; readonly voice: boolean }) {
   const shown = locale.value;
   const copy = MOCKUP_CALL[shown];
   const intake = INTAKE_COPY[shown];
@@ -133,7 +134,8 @@ export function IntakeScreen(props: { readonly channel: Channel }) {
           },
           label: (key) => slotLabel(locale.value, key),
         },
-        props.channel,
+        props.voice ? props.channel : 'chat',
+        !props.voice,
       ),
     // one controller per mounted screen (the conversation lives as long as the page)
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -223,7 +225,7 @@ export function IntakeScreen(props: { readonly channel: Channel }) {
 
       <header class="call-topbar" id="callTopbar">
         <div class="topbar-left">
-          <a href={`${SITE_ORIGIN}/${shown}/`} class="brand-wordmark" aria-label="Prometheus">
+          <a href={`${siteOrigin()}/${shown}/`} class="brand-wordmark" aria-label="Prometheus">
             <svg
               class="wordmark-svg"
               xmlns="http://www.w3.org/2000/svg"

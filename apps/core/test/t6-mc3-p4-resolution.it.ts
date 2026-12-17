@@ -127,14 +127,17 @@ describe('[T6-M-C3][M3] POST /documents/:docId/override, /applicants/:id/message
           )
         ).status,
       ).toBe(200);
-      const ok = await h.signed(
+      // T8 P8a (0035): OPS_MANAGER used to be 200 here. The database now holds the same lock: an unclassified code is Art. 9 until classified, so even OPS_MANAGER needs the live break-glass
+      // grant (and an active consent, which a non-health upload never records). The refusal is 403 with its own code, the document is unchanged and the signature stays unconsumed.
+      const stillLocked = await h.signed(
         'OPS_MANAGER',
         'POST',
         `${base}/documents/${unknown.doc}/override`,
         'DOC_OVERRIDE',
         override(unknown.doc),
       );
-      expect(ok.status, JSON.stringify(ok.body)).toBe(200);
+      expect([stillLocked.status, stillLocked.body['detail']]).toEqual([403, 'ART9_BREAK_GLASS_REQUIRED']);
+      expect(docRow(unknown.doc)).toBe('NEEDS_HUMAN_GLANCE|true|-|PREVIEW_WITHHELD_FRAMING');
     });
 
     it('[Art. 9] STUDENT_SUPPORT on a medical document is 403 ART9_MEDICAL_LOCK, counted as BREAK_GLASS_ART9_DENIED, changes nothing and leaves the signature unconsumed; OPS_MANAGER on the same document is 200', async () => {
@@ -164,6 +167,33 @@ describe('[T6-M-C3][M3] POST /documents/:docId/override, /applicants/:id/message
       expect(docRow(doc)).toBe('NEEDS_HUMAN_GLANCE|true|-|PREVIEW_WITHHELD_FRAMING');
       expect(unconsumed(ss.id, 'DOC_OVERRIDE')).toBeGreaterThan(0);
       expect(auditCountOf('DOC_OVERRIDE_APPROVED', doc)).toBe(0);
+      // T8 P8a (0035): OPS_MANAGER used to be 200 here on the role alone. The database now also demands a live DOCUMENT break-glass grant and an active consent (art9-lock.it.ts proves each wall);
+      // here the happy path is the full set: the consent of the upload, then the grant, then the override.
+      const { applicantId, groupId } = {
+        applicantId: q(`SELECT applicant_id FROM vault.document WHERE id = '${doc}'`),
+        groupId: q(`SELECT slot_group_id FROM vault.document WHERE id = '${doc}'`),
+      };
+      q(
+        `SET session_replication_role = replica;
+         INSERT INTO identity.consent_record (id, applicant_id, consent_kind, granted, copy_key, copy_sha256, locale, document_id, slot_group_id)
+         VALUES ('${randomUUID()}', '${applicantId}', 'ART9_HEALTH_UPLOAD', true, 'it.synthetic.consent.copy', '${'c'.repeat(64)}', 'az', '${doc}', '${groupId}')`,
+      );
+      const bare = await h.signed(
+        'OPS_MANAGER',
+        'POST',
+        `${base}/documents/${doc}/override`,
+        'DOC_OVERRIDE',
+        override(doc),
+      );
+      expect([bare.status, bare.body['detail']]).toEqual([403, 'ART9_BREAK_GLASS_REQUIRED']);
+      const opened = await h.signed(
+        'OPS_MANAGER',
+        'POST',
+        `${base}/documents/${doc}/break-glass`,
+        'BREAK_GLASS_DOCUMENT',
+        { document_id: doc, reason: 'the student asked us to read the medical certificate on the call' },
+      );
+      expect(opened.status, JSON.stringify(opened.body)).toBe(201);
       const ok = await h.signed(
         'OPS_MANAGER',
         'POST',
@@ -257,7 +287,7 @@ describe('[T6-M-C3][M3] POST /documents/:docId/override, /applicants/:id/message
     it('the database definer is the second wall: called without a step-up consumed in the transaction it raises 42501, and nothing moves', async () => {
       const { doc } = scenario();
       const error =
-        await sql`SELECT vault.api_override_document(${h.admin('SUPER_ADMIN').id}::uuid, ${'a'.repeat(64)}::bpchar, ${doc}::uuid, 'APPROVE')`
+        await sql`SELECT vault.api_override_document(${h.admin('SUPER_ADMIN').id}::uuid, ${'a'.repeat(64)}::bpchar, ${doc}::uuid, 'APPROVE', 'a reason')`
           .execute(h.it$.db)
           .then(
             () => undefined,
@@ -269,12 +299,12 @@ describe('[T6-M-C3][M3] POST /documents/:docId/override, /applicants/:id/message
       // is the only function of this family the ops_api role may execute
       expect(
         q(
-          `SELECT has_function_privilege('ops_api', 'vault.api_override_document(uuid, char, uuid, text)'::regprocedure, 'EXECUTE')::text`,
+          `SELECT has_function_privilege('ops_api', 'vault.api_override_document(uuid, char, uuid, text, text)'::regprocedure, 'EXECUTE')::text`,
         ),
       ).toBe('true');
       expect(
         q(
-          `SELECT has_function_privilege('wiki_writer', 'vault.api_override_document(uuid, char, uuid, text)'::regprocedure, 'EXECUTE')::text`,
+          `SELECT has_function_privilege('wiki_writer', 'vault.api_override_document(uuid, char, uuid, text, text)'::regprocedure, 'EXECUTE')::text`,
         ),
       ).toBe('false');
     });
@@ -497,14 +527,41 @@ describe('[T6-M-C3][M3] POST /documents/:docId/override, /applicants/:id/message
       const audit = auditText('PROFILE_CORRECTION', s.id);
       for (const pii of ['2005', '2006', 'GE', M3_EMAIL_LOCAL]) expect(audit).not.toContain(pii);
       expect(audit).toContain('"profile_version": 2');
-      // control: the route is the only way: a plain UPDATE of a completed profile's date of birth is refused by the table's own guard
+      // control: the route is the only way: a plain UPDATE of a completed profile's date of birth is refused. T8 0034: was 23514 (the table's own guard, reached through the inherited UPDATE);
+      // now 42501, one layer earlier: the login holds no UPDATE on identity.applicant at all
       const error = await sql`UPDATE identity.applicant SET dob = '2001-01-01' WHERE id = ${s.id}::uuid`
         .execute(h.it$.db)
         .then(
           () => undefined,
           (e: unknown) => e,
         );
-      expect(pgErrorCode(error)).toBe('23514');
+      expect(pgErrorCode(error)).toBe('42501');
+    });
+
+    it('[reviewer P2 M-3] LIVE PROOF of the profile guard: with UPDATE(dob) granted to ops_api for this test, a raw UPDATE of a completed profile is still refused by trg_applicant_completion_guard (23514), and with the trigger disabled it goes through', async () => {
+      const s = completed();
+      const update = sql`UPDATE identity.applicant SET dob = '2001-01-01' WHERE id = ${s.id}::uuid`;
+      const run = () =>
+        update.execute(h.it$.db).then(
+          () => undefined,
+          (e: unknown) => e,
+        );
+      q('GRANT UPDATE (dob) ON identity.applicant TO ops_api');
+      try {
+        expect(pgErrorCode(await run())).toBe('23514');
+        q('ALTER TABLE identity.applicant DISABLE TRIGGER trg_applicant_completion_guard');
+        try {
+          expect(await run()).toBeUndefined(); // the control: the trigger is what holds once a grant is wrong
+          expect(q(`SELECT dob FROM identity.applicant WHERE id = '${s.id}'`)).toBe('2001-01-01');
+        } finally {
+          q('ALTER TABLE identity.applicant ENABLE TRIGGER trg_applicant_completion_guard');
+        }
+      } finally {
+        q('REVOKE UPDATE (dob) ON identity.applicant FROM ops_api');
+      }
+      expect(q(`SELECT has_column_privilege('ops_api_server', 'identity.applicant', 'dob', 'UPDATE')`)).toBe(
+        'f',
+      );
     });
 
     it('STUDENT_SUPPORT, WIKI_EDITOR and FINANCE_ANALYST are 403; an unknown applicant is 404; a citizenship inside the EU is 400 and rolls the challenge back', async () => {

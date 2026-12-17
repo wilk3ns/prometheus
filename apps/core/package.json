@@ -3,8 +3,12 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "files": [
+    "dist-prod"
+  ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
+    "build:prod": "tsc -p tsconfig.prod.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint src test",
     "start": "node ../../scripts/with-local-env.mjs node dist/server.js",
@@ -27,6 +31,7 @@
     "@prometheus/infra-adapters": "workspace:*",
     "@prometheus/infra-ports": "workspace:*",
     "@prometheus/kernel": "workspace:*",
+    "@prometheus/serve": "workspace:*",
     "hono": "^4.13.22",
     "jose": "^6.2.18",
     "kysely": "^0.29.9",

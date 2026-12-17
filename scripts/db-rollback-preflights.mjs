@@ -356,6 +356,54 @@ function check0033(psql, database) {
   };
 }
 
+/**
+ * A scratch database is one the verify and the tests create and drop: its NAME says so (`_it`, `_migcheck`) AND it holds no order (reviewer P2 N-1: a name alone must never be the
+ * reason a real database's rehearsal marker or erasure evidence may be dropped; a database called `x_it` with orders is a real one).
+ */
+function isScratchDatabase(psql, database) {
+  if (!(/_it$/.test(database) || database.includes('_migcheck'))) return false;
+  return psql(database, 'SELECT count(*) FROM commerce."order"') === '0';
+}
+
+/**
+ * 0034 (`2026121900034`, T8 P2): its `down` drops `ops.deployment_marker`, the one durable fact "a rehearsal ever ran in this database" that the production cutover refuses to forget. The rollback is
+ * refused once the marker says a rehearsal ran, unless the database is a scratch one (`isScratchDatabase`: an `_it` or `_migcheck` name AND no order). Counts only.
+ */
+function check0034(psql, database) {
+  if (isScratchDatabase(psql, database)) return undefined;
+  if (psql(database, 'SELECT count(*) FROM ops.deployment_marker WHERE rehearsal_ever') === '0')
+    return undefined;
+  return {
+    code: 'ROLLBACK_PREFLIGHT_0034_REHEARSAL_MARKER_SET',
+    detail:
+      'ops.deployment_marker.rehearsal_ever is true: its down would forget that a rehearsal ran in this database',
+  };
+}
+
+/**
+ * 0035 (`2026121900035`, T8 P8a): its `down` drops `compliance.erasure_ledger` (the memory a restore replays) and restores the 4-argument override. The rollback is refused outside a scratch database
+ * (an `_it` or `_migcheck` one) while the ledger holds a row or an Article 9 consent has been withdrawn (the withdrawal rows are the evidence of an erasure the older functions know nothing about). Counts only.
+ */
+export const CHECK_0035_QUERIES = [
+  ['ERASURE_LEDGER_ROWS', 'SELECT count(*) FROM compliance.erasure_ledger'],
+  [
+    'ART9_WITHDRAWALS',
+    "SELECT count(*) FROM identity.consent_record WHERE consent_kind = 'ART9_HEALTH_UPLOAD' AND NOT granted",
+  ],
+];
+
+function check0035(psql, database) {
+  if (isScratchDatabase(psql, database)) return undefined;
+  const hits = CHECK_0035_QUERIES.map(([name, sql]) => [name, Number(psql(database, sql))]).filter(
+    ([, n]) => n > 0,
+  );
+  if (hits.length === 0) return undefined;
+  return {
+    code: 'ROLLBACK_PREFLIGHT_0035_ERASURE_EVIDENCE_EXISTS',
+    detail: hits.map(([name, n]) => `${name}=${n}`).join(', '),
+  };
+}
+
 /** Migration version (the filename prefix) -> check. */
 export const PREFLIGHTS = {
   2026120700016: check0016,
@@ -372,10 +420,30 @@ export const PREFLIGHTS = {
   2026121700030: check0030,
   2026121800032: check0032,
   2026121800033: check0033,
+  2026121900034: check0034,
+  2026121900035: check0035,
 };
 
 /** `undefined` when the rollback of `version` may proceed (no check registered, or the check passed). */
 export function runPreflight(psql, database, version) {
   const check = PREFLIGHTS[version];
   return check === undefined ? undefined : check(psql, database);
+}
+
+/**
+ * The 0034 down re-grants `app_core` to the ops-api login CLUSTER-wide while it runs (roles are shared by every database on a Postgres). A rollback of 0034, and `db:verify` (which rolls
+ * everything back), therefore refuse to run against the shared compose Postgres: a half-finished run left the dev ops-api with its old rights. Allowed when `PG_CONTAINER` names a throwaway
+ * container, on a CI runner (`CI=true`: an ephemeral stack) or with the explicit override `ALLOW_SHARED_ROLE_ROLLBACK=1`.
+ */
+export function mayRollBack0034(env = process.env) {
+  const shared = env.PG_CONTAINER === undefined || env.PG_CONTAINER === '';
+  return !shared || env.CI === 'true' || env.ALLOW_SHARED_ROLE_ROLLBACK === '1';
+}
+
+export function assertMayRollBack0034(env = process.env) {
+  if (mayRollBack0034(env)) return;
+  throw new Error(
+    'ROLLBACK_0034_ON_SHARED_CLUSTER: rolling back 0034 (db:verify included) re-grants app_core to the ops-api login for EVERY database on the shared dev Postgres. ' +
+      'Run it on a throwaway container (PG_PORT + PG_CONTAINER, see src/README.md), or set ALLOW_SHARED_ROLE_ROLLBACK=1 if you mean it.',
+  );
 }

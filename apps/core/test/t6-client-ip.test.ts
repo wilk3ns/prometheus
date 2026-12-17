@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { describe, expect, it } from 'vitest';
+import { ClientAddressGate } from '../src/http/client-address.js';
 import { installCommonHttp } from '../src/http/common.js';
 import type { AppEnv } from '../src/http/context.js';
 
@@ -8,7 +9,13 @@ const ipSeenBy = async (
   headers: Record<string, string>,
 ): Promise<string | undefined> => {
   const app = new Hono<AppEnv>();
-  installCommonHttp(app, header);
+  installCommonHttp(
+    app,
+    new ClientAddressGate(
+      header === undefined ? { source: 'socket' } : { source: 'header', header, required: false },
+      () => undefined,
+    ),
+  );
   app.get('/ip', (c) => c.json({ ip: c.get('clientIp') ?? null }));
   const res = await app.fetch(new Request('http://core.test/ip', { headers }));
   return ((await res.json()) as { ip: string | null }).ip ?? undefined;

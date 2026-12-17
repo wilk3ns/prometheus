@@ -1,102 +1,110 @@
-// SQL-trace snapshot of the T4 settlement ITs (ENG-T6 TECH_CONSULT-18 5, proof of "0 behaviour change" for R-T6.0).
-//   node scripts/sql-trace.mjs capture   re-writes apps/core/test/settlement-sql-trace.snap from the ITs
-//   node scripts/sql-trace.mjs check     re-captures into a temp file and fails on any byte difference
-//
-// `check` is ADVISORY: statement timings jitter between runs, so a byte diff of timing-only lines is noise. The proof of "0 behaviour
-// change" is the one-time clean-worktree check (F-24); a failing `check` leaves apps/core/test/settlement-sql-trace.snap.actual
-// (gitignored) for inspection.
+// Structural commerceTx guard (ENG-T8 ADR-S-T8-14): lock order, no vendor call under L0, statement budget / no N+1, hand-reviewed baselines.
+//   node scripts/sql-trace.mjs check [--runs N] [--database prometheus_<name>_it]
+//                                     runs the guard IT N times (default 1) against apps/core/test/sql-trace/*.json; any red run fails, and so does a skipped, todo or missing test (the vitest
+//                                     JSON report is read, not only its exit status). Without --database the guard resets `prometheus_it` as before (CI); with it, ONLY the named scratch database.
+//   node scripts/sql-trace.mjs update             rewrites the baselines from one run (refused when CI is set); review `git diff apps/core/test/sql-trace` by hand and name every change
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { REPO_ROOT } from './env.mjs';
+import { reportProblems, scratchDatabaseProblem } from './sql-trace-report.mjs';
 
-const SNAP = `${REPO_ROOT}apps/core/test/settlement-sql-trace.snap`;
-export const SETTLEMENT_ITS = [
-  'cancel-intent',
-  'close-vs-paid',
-  'commit-ambiguity',
-  'dispute-clawback',
-  'driver-permit-deferral',
-  'ops-resolve-obligation',
-  'parent-pay-and-compliance',
-  'payout-terminal',
-  'quiesce-orphans',
-  'receipt-bounce',
-  'refund-errors',
-  'settlement-alerts',
-  't4-review-fixes',
-  't4-upstreams',
-  'vat-tin-receipt',
-  'erasure-premerge',
-  'account-delete',
-].map((n) => `apps/core/test/${n}.it.ts`);
+const GUARD = [
+  'apps/core/test/commerce-tx-guard.it.ts',
+  'apps/core/test/commerce-tx-guard-vat.it.ts',
+  'apps/core/test/commerce-tx-guard-campaign.it.ts',
+  'apps/core/test/commerce-tx-guard-ops.it.ts',
+];
+const UNIT = ['apps/core/test/commerce-tx-guard.test.ts'];
 
-/** One run of the ITs: test id -> rendered trace. */
-function run() {
-  const dir = mkdtempSync(join(tmpdir(), 'sqltrace-'));
-  const out = join(dir, 'trace.jsonl');
-  writeFileSync(out, '');
-  const res = spawnSync('pnpm', ['exec', 'vitest', 'run', '--project', 'it', ...SETTLEMENT_ITS], {
+function vitest(project, files, env = {}) {
+  return spawnSync('pnpm', ['exec', 'vitest', 'run', '--project', project, ...files], {
     cwd: REPO_ROOT,
     stdio: 'inherit',
     shell: true,
-    env: { ...process.env, SQL_TRACE_OUT: out },
-  });
-  const lines = readFileSync(out, 'utf8')
-    .split('\n')
-    .filter((l) => l !== '');
-  rmSync(dir, { recursive: true, force: true });
-  if (res.status !== 0) {
-    console.error('the settlement ITs failed: no snapshot');
-    process.exit(1);
-  }
-  return new Map(lines.map((l) => JSON.parse(l)).map((r) => [r.id, r.trace.join('\n')]));
+    env: { ...process.env, ...env },
+  }).status;
 }
 
-const render = (m) =>
-  [...m.keys()]
-    .sort()
-    .map((id) => `### ${id}\n${m.get(id)}\n`)
-    .join('\n');
-
-/**
- * Background sweeps (the settlement driver, DBOS pollers) run on their own clock, so a few scenarios are not deterministic even on
- * unchanged code. The snapshot keeps exactly the scenarios whose trace was identical in two consecutive runs; the rest is listed.
- */
-const mode = process.argv[2];
-if (mode === 'capture') {
-  const a = run();
-  const b = run();
-  const stable = new Map([...a].filter(([id, t]) => b.get(id) === t));
-  const dropped = [...a.keys()].filter((id) => !stable.has(id)).sort();
-  writeFileSync(SNAP, render(stable));
-  writeFileSync(`${SNAP}.unstable.txt`, `${dropped.join('\n')}\n`);
-  console.log(
-    `wrote ${SNAP}: ${stable.size} stable scenarios, ${dropped.length} timing-dependent (listed in .unstable.txt)`,
-  );
-} else if (mode === 'check') {
-  if (!existsSync(SNAP)) throw new Error('no snapshot committed');
-  const want = new Map(
-    readFileSync(SNAP, 'utf8')
-      .split('\n### ')
-      .map((blk) => blk.replace(/^### /, ''))
-      .filter((blk) => blk !== '')
-      .map((blk) => {
-        const nl = blk.indexOf('\n');
-        return [blk.slice(0, nl), blk.slice(nl + 1).replace(/\n$/, '')];
-      }),
-  );
-  // a scenario is a regression only if it differs from the snapshot in BOTH of two runs
-  const runs = [run(), run()];
-  const bad = [...want.keys()].filter((id) => runs.every((m) => m.get(id) !== want.get(id)));
-  if (bad.length > 0) {
-    writeFileSync(`${SNAP}.actual`, render(runs[1]));
-    console.error(`SQL TRACE DIFFERS in ${bad.length} scenario(s):\n${bad.join('\n')}`);
-    process.exit(1);
+/** One checked run: vitest with a JSON report, then the report's own verdict (a skipped test is not green). */
+function checkedRun(project, files, label, env = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'sql-trace-'));
+  const outputFile = join(dir, 'report.json');
+  try {
+    const status = spawnSync(
+      'pnpm',
+      [
+        'exec',
+        'vitest',
+        'run',
+        '--project',
+        project,
+        '--reporter=default',
+        '--reporter=json',
+        `--outputFile.json=${outputFile}`,
+        ...files,
+      ],
+      { cwd: REPO_ROOT, stdio: 'inherit', shell: true, env: { ...process.env, ...env } },
+    ).status;
+    if (status !== 0) return false;
+    let report;
+    try {
+      report = JSON.parse(readFileSync(outputFile, 'utf8'));
+    } catch (error) {
+      console.error(
+        `${label}: the vitest report could not be read (${error instanceof Error ? error.message : String(error)})`,
+      );
+      return false;
+    }
+    const problems = reportProblems(report, files);
+    for (const problem of problems) console.error(`${label}: ${problem}`);
+    return problems.length === 0;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
-  console.log(`sql trace byte-identical for ${want.size} scenarios`);
+}
+
+const [mode, ...rest] = process.argv.slice(2);
+if (mode === 'update') {
+  if ((process.env.CI ?? '') !== '' && process.env.CI !== 'false' && process.env.CI !== '0') {
+    console.error(
+      'sql-trace update is refused in CI: baselines are rewritten locally and every diff is reviewed by hand',
+    );
+    process.exit(2);
+  }
+  process.exit(vitest('it', GUARD, { UPDATE_TRACE_BASELINES: '1' }) ?? 1);
+} else if (mode === 'check') {
+  const i = rest.indexOf('--runs');
+  const runs = i >= 0 ? Number(rest[i + 1]) : 1;
+  if (!Number.isInteger(runs) || runs < 1) {
+    console.error('--runs needs a positive integer');
+    process.exit(2);
+  }
+  const d = rest.indexOf('--database');
+  const env = {};
+  if (d >= 0) {
+    const name = rest[d + 1] ?? '';
+    const problem = scratchDatabaseProblem(name);
+    if (problem !== undefined) {
+      console.error(`--database: ${problem}`);
+      process.exit(2);
+    }
+    env.PG_DATABASE = name;
+    console.log(`commerce-tx guard: scratch database ${name} (prometheus_it is not touched)`);
+  }
+  if (!checkedRun('unit', UNIT, 'commerce-tx guard (unit controls)')) process.exit(1);
+  for (let n = 1; n <= runs; n += 1) {
+    console.log(`commerce-tx guard: run ${n}/${runs}`);
+    if (!checkedRun('it', GUARD, `commerce-tx guard run ${n}/${runs}`, env)) {
+      console.error(`commerce-tx guard RED on run ${n}/${runs}`);
+      process.exit(1);
+    }
+  }
+  console.log(`commerce-tx guard: ${runs} consecutive green run(s)`);
 } else {
-  console.error('usage: node scripts/sql-trace.mjs <capture|check>');
+  console.error(
+    'usage: node scripts/sql-trace.mjs <check [--runs N] [--database prometheus_<name>_it]|update>',
+  );
   process.exit(2);
 }

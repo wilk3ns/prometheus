@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { Database } from '@prometheus/db';
-import { ApiError } from '@prometheus/contracts';
+import { ApiError, ApplicantMatchInput } from '@prometheus/contracts';
 import { signedMailEvent, type StripeFake, type TelegramFake } from '@prometheus/infra-adapters/local';
+import type { MatchService } from '../modules/matching/index.js';
 import { WebhookSignatureError, type EmailWebhooks } from '../modules/msg/index.js';
 import { readBody, readQuery } from '../http/body.js';
 import type { AppContext, RouteSpec } from '../http/context.js';
@@ -296,6 +297,31 @@ export function telegramDevRoutes(student: TelegramFake, ops: TelegramFake): Rou
       handler: (c) => {
         const query = readQuery(c, TelegramSentQuery);
         return Promise.resolve(c.json((query.bot === 'ops' ? ops : student).log()));
+      },
+    },
+  ];
+}
+
+const MatchRequest = z.strictObject({
+  input: ApplicantMatchInput,
+  /** Fixed evaluation clock for tests / demos (ruling: Gate 7 profiles pin `asOf`). */
+  asOf: z.iso.datetime({ offset: true }).optional(),
+});
+
+/** LOCAL ONLY (same registration gate as above): the matcher on an arbitrary applicant input, with a pinned evaluation clock. */
+export function matchDevRoutes(matching: MatchService): RouteSpec[] {
+  return [
+    {
+      method: 'POST',
+      path: '/api/v1/dev/match',
+      audience: 'public',
+      handler: async (c) => {
+        const body = await readBody(c, MatchRequest);
+        const result = await matching.match(
+          body.input,
+          body.asOf === undefined ? {} : { asOf: new Date(body.asOf) },
+        );
+        return c.json(result);
       },
     },
   ];

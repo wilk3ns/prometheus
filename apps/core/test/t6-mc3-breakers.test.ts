@@ -24,12 +24,14 @@ import {
   type SpecSignal,
 } from '../src/modules/econ/index.js';
 import type {
+  AiSpendInputsPort,
   BreakerInputsPort,
   BreakerStatePort,
   Cb04QuarantinePort,
   PaidFlagReauditPort,
 } from '../src/modules/econ/index.js';
 import type { Incident, IncidentSinkPort } from '../src/modules/ops/index.js';
+import { QUIET_AI_SPEND, QUIET_ONCE, aiSpendInputs, onceIncidents } from './support/ai-spend-fakes.js';
 
 /**
  * [T6-M-C3][P2 item 1][ENG-T6 section 6 M2/M6: CB-01..CB-06 thresholds, minimum samples, Yellow / Red, actions] the breaker table, one row per edge: the sample one below its
@@ -294,12 +296,15 @@ function harness(
     stored?: Partial<Record<BreakerId, BreakerState>>;
     claim?: boolean;
     recordFails?: BreakerId;
+    aiSpend?: AiSpendInputsPort;
   } = {},
 ) {
   const raised: Incident[] = [];
+  const once = onceIncidents();
   const recorded: BreakerEvaluation[] = [];
   const filed: SpecSignal[] = [];
   const reaudited: PaidFlagSignal[] = [];
+  const logs: Record<string, unknown>[] = [];
   let released = 0;
   const wf = new Wf15({
     inputs: { ...GREEN_INPUTS, ...over.inputs },
@@ -320,14 +325,16 @@ function harness(
     } satisfies Cb04QuarantinePort,
     reaudit: { request: (f) => (reaudited.push(f), Promise.resolve()) } satisfies PaidFlagReauditPort,
     incidents: { raise: (i: Incident) => (raised.push(i), Promise.resolve()) } as unknown as IncidentSinkPort,
+    onceIncidents: once.port,
+    aiSpend: over.aiSpend ?? QUIET_AI_SPEND,
     rateLimit: {
       startCooldown: () => Promise.resolve(over.claim ?? true),
       endCooldown: () => ((released += 1), Promise.resolve()),
     } as never,
     uahPerEur: 40,
-    log: () => undefined,
+    log: (e) => logs.push(e),
   });
-  return { wf, raised, recorded, filed, reaudited, released: () => released };
+  return { wf, raised, once: once.raised, recorded, filed, reaudited, released: () => released, logs };
 }
 
 describe('[WF-15] one pass', () => {
@@ -379,6 +386,8 @@ describe('[WF-15] one pass', () => {
       quarantine: { file: () => Promise.reject(new Error('unused')) },
       reaudit: { request: () => Promise.reject(new Error('unused')) },
       incidents: { raise: () => (order.push('raise'), Promise.resolve()) } as unknown as IncidentSinkPort,
+      onceIncidents: QUIET_ONCE,
+      aiSpend: QUIET_AI_SPEND,
       rateLimit: {
         startCooldown: () => Promise.resolve(true),
         endCooldown: () => Promise.resolve(),
@@ -389,6 +398,60 @@ describe('[WF-15] one pass', () => {
     await wf.run();
     expect(order.indexOf('raise')).toBeGreaterThanOrEqual(0);
     expect(order.indexOf('raise')).toBeLessThan(order.indexOf('record CB-06'));
+  });
+});
+
+describe('[ENG-T8 P8a][WF-15] AI_BUDGET_OVERSPEND and VOICE_CALL_BUDGET_BREACH', () => {
+  const spendPages = (raised: readonly Incident[]) =>
+    raised.filter((i) => i.category === 'AI_BUDGET_OVERSPEND' || i.category === 'VOICE_CALL_BUDGET_BREACH');
+  it('CONTROL: a quiet ledger raises nothing and reports zero', async () => {
+    const h = harness();
+    expect((await h.wf.run()).aiSpend).toEqual({ overspend: 0, voiceBreach: 0 });
+    expect(spendPages(h.once)).toEqual([]);
+  });
+  it('one P1 per overspent call and one per breached voice call, with the call key, what was booked and the limit, and a stable dedupe key per call', async () => {
+    const spend = aiSpendInputs({
+      budgeted: [
+        { callKey: 'baseline:b1', bookedUsd: 4.2, capUsd: 3 },
+        { callKey: 'baseline:ok', bookedUsd: 1, capUsd: 3 },
+      ],
+      voice: [
+        { callKey: 'voice:s1', bookedUsd: 0.9, capUsd: null },
+        { callKey: 'voice:s2', bookedUsd: 0.5, capUsd: null },
+      ],
+    });
+    const first = harness({ aiSpend: spend });
+    const report = await first.wf.run();
+    expect(report.aiSpend).toEqual({ overspend: 1, voiceBreach: 1 });
+    const pages = spendPages(first.once);
+    expect(pages.map((p) => [p.priority, p.category])).toEqual([
+      ['P1', 'AI_BUDGET_OVERSPEND'],
+      ['P1', 'VOICE_CALL_BUDGET_BREACH'],
+    ]);
+    expect(pages.map((p) => 'summary' in p && p.summary)).toEqual([
+      { callKey: 'baseline:b1', bookedUsd: 4.2, limitUsd: 3 },
+      { callKey: 'voice:s1', bookedUsd: 0.9, limitUsd: 0.79 },
+    ]);
+    // the same facts on the next pass give the same dedupe keys (an open ticket absorbs them), another call gives another key
+    const second = harness({ aiSpend: spend });
+    await second.wf.run();
+    expect(spendPages(second.once).map((p) => p.dedupeKey)).toEqual(pages.map((p) => p.dedupeKey));
+    expect(new Set(pages.map((p) => p.dedupeKey)).size).toBe(2);
+    expect(first.recorded.map((e) => e.state).every((st) => st === 'GREEN')).toBe(true);
+  });
+  it('a failing read is logged P1, gives the claim back, and never stops the breakers', async () => {
+    const h = harness({
+      aiSpend: {
+        budgetedCalls: () => Promise.reject(new Error('db down')),
+        voiceCalls: () => Promise.resolve([]),
+      },
+    });
+    const report = await h.wf.run();
+    expect(report.aiSpend).toBe('FAILED');
+    expect(report.failed).toEqual([]);
+    expect(h.recorded.map((e) => e.id)).toEqual([...BREAKER_IDS]);
+    expect(h.released()).toBe(1);
+    expect(h.logs).toContainEqual({ event: 'WF15_AI_SPEND_WATCH_FAILED', severity: 'P1', error: 'Error' });
   });
 });
 

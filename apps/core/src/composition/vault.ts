@@ -29,6 +29,9 @@ import {
   planRedrive,
   registerDocumentWorkflow,
   vaultRoutes,
+  art9WithdrawalRoutes,
+  Art9WithdrawalService,
+  KyselyArt9WithdrawalStore,
   type DocumentWorkflowOptions,
   type DocumentWorkflowPort,
   type MrzReferralPort,
@@ -150,6 +153,10 @@ export function wireVault(deps: {
     };
   };
   const { incidents } = deps;
+  // the withdrawal needs the database only: it is served even where the object store is not composed
+  const withdrawalRoutes = art9WithdrawalRoutes(
+    new Art9WithdrawalService({ store: new KyselyArt9WithdrawalStore(db, incidents), ids, log }),
+  );
   const timerHandlers = {
     ...vaultPurgeHandlers({ store: documentStore, notices: deps.notices, log }),
     ...handoverExpiryHandlers({ store: handoverStore, log }),
@@ -167,7 +174,7 @@ export function wireVault(deps: {
     log({ event: 'VAULT_PIPELINE_NOT_COMPOSED', severity: 'P2' });
     return {
       validation: undefined,
-      routes: () => unavailableRoutes(),
+      routes: () => [...unavailableRoutes(), ...withdrawalRoutes],
       prepare: () => Promise.resolve(),
       restartSweep: () => Promise.resolve({ restarted: 0, redriven: 0, abandoned: 0 }),
       retentionSweep: retention,
@@ -217,7 +224,7 @@ export function wireVault(deps: {
   return {
     validation,
     prepare: () => validation.prepare(),
-    routes: () => vaultRoutes(documents, essays, handover),
+    routes: () => [...vaultRoutes(documents, essays, handover), ...withdrawalRoutes],
     async restartSweep() {
       const due = await documentStore.unstarted(new Date(now().getTime() - RESTART_AFTER_MS), RESTART_BATCH);
       let restarted = 0;

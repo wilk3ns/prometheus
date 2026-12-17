@@ -5,6 +5,7 @@ import {
   AUTO_RESOLVABLE_CATEGORIES,
   type Incident,
   type IncidentKey,
+  type IncidentOncePort,
   type IncidentSinkPort,
 } from '../app/incident.js';
 
@@ -13,7 +14,7 @@ import {
  * `dedupeKey` and rolls the digest counter on a repeat (INSERT ... ON CONFLICT on the open-dedupe index), so a periodic sweep that
  * finds the same problem again pages once. Priority mapping (TC-20 M-12): P0, P1 and P2 are tickets; a P3 category (none exists yet) would be a log line only.
  */
-export class TicketIncidentSink implements IncidentSinkPort {
+export class TicketIncidentSink implements IncidentSinkPort, IncidentOncePort {
   constructor(
     private readonly db: Database,
     private readonly ids: IdGen,
@@ -28,6 +29,12 @@ export class TicketIncidentSink implements IncidentSinkPort {
 
   async raise(incident: Incident): Promise<void> {
     await this.statement(incident).execute(this.db);
+  }
+
+  async raiseOnce(incident: Incident): Promise<void> {
+    await sql`SELECT ops.raise_ticket_once(${this.ids.next()}::uuid, ${incident.priority}, ${incident.category}, ${incident.dedupeKey}, ${JSON.stringify(incident.summary)}::jsonb)`.execute(
+      this.db,
+    );
   }
 
   async raiseIn(tx: TxScope, incident: Incident): Promise<void> {

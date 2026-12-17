@@ -43,8 +43,11 @@ export class DocumentOverrideService {
         decision: p.decision,
         adminId: principal.adminId,
         challengeSha256: proof.challengeSha256,
+        reason: p.reason,
       });
       if (out.kind === 'NOT_FOUND') throw new ApiError('NOT_FOUND');
+      // the three Article 9 walls of the database answer 403 with their own code (nothing is consumed: the transaction rolls back)
+      if (out.kind === 'REFUSED' && out.code.startsWith('ART9_')) throw new ApiError('FORBIDDEN', out.code);
       if (out.kind === 'REFUSED') throw new ApiError('STATE_CONFLICT', `DOCUMENT_OVERRIDE_${out.code}`);
       return {
         result: {
@@ -201,10 +204,11 @@ export class ApplicationOpsService {
 
   async unlockDisputeSwap(
     tx: AdminTx,
+    principal: AdminPrincipal,
     applicationId: string,
     note: ApplicationNoteCode,
   ): Promise<ActionOutcome<{ application_id: string; cleared: number }>> {
-    const out = await this.disputes.unlock(tx.scope, { applicationId });
+    const out = await this.disputes.unlock(tx.scope, { applicationId, adminId: principal.adminId });
     if (out.kind === 'NOT_FOUND') throw new ApiError('NOT_FOUND');
     if (out.kind === 'REFUSED') throw new ApiError('STATE_CONFLICT', out.code);
     return {

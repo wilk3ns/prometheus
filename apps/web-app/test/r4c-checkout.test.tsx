@@ -1,3 +1,5 @@
+// ADR-S-T8-04: the page's /runtime-config.js, installed before any module under test reads it
+import './runtime';
 /* eslint-disable @typescript-eslint/require-await -- the stubs mirror the async API functions they replace */
 import { ApiProblemError } from '@prometheus/api-client';
 import { QueryClient, QueryClientProvider } from '@tanstack/preact-query';
@@ -94,7 +96,7 @@ const TOKEN = 'A'.repeat(43);
 describe('parent link (R4c H-2, M-18, M-19, N-O)', () => {
   it('only a share URL on the pay origin with a 43-character fragment token is used', async () => {
     const { safeShareUrl } = await import('../src/checkout/CheckoutView');
-    const { PAY_ORIGIN } = await import('../src/config');
+    const PAY_ORIGIN = (await import('../src/config')).payOrigin();
     expect(safeShareUrl(`${PAY_ORIGIN}/p/#${TOKEN}`)).toBe(`${PAY_ORIGIN}/p/#${TOKEN}`);
     // failing controls: another origin, a script URL, a short token, a query instead of a fragment, nothing at all
     expect(safeShareUrl(`https://evil.example/p/#${TOKEN}`)).toBeNull();
@@ -106,7 +108,7 @@ describe('parent link (R4c H-2, M-18, M-19, N-O)', () => {
 
   it('a token-less idempotent replay is "a link exists, cannot be shown"; a full answer is shown; no order id is nothing', async () => {
     const { linkStateOf } = await import('../src/checkout/CheckoutView');
-    const { PAY_ORIGIN } = await import('../src/config');
+    const PAY_ORIGIN = (await import('../src/config')).payOrigin();
     const at = '2027-01-01T00:00:00.000Z';
     expect(linkStateOf({ order_id: 'o-1', order_ref: 'PRM-1', expires_at: at })).toEqual({
       kind: 'hidden',
@@ -155,7 +157,7 @@ describe('parent link (R4c H-2, M-18, M-19, N-O)', () => {
 
   it('Replace answers a fresh link that is shown; "Copied" only when the clipboard took it; an expired link is not shared', async () => {
     const { ParentPath } = await import('../src/checkout/CheckoutView');
-    const { PAY_ORIGIN } = await import('../src/config');
+    const PAY_ORIGIN = (await import('../src/config')).payOrigin();
     const soon = new Date(Date.now() + 1500).toISOString();
     respond = (method, path) =>
       method === 'POST' && path.endsWith('/share-link/regenerate')

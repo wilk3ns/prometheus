@@ -1,6 +1,6 @@
 import { createHmac } from 'node:crypto';
 import type { OpsApiConfig } from '@prometheus/config';
-import { connectAsOpsApi, type Database } from '@prometheus/db';
+import { assertOpsAdminSealedIn, connectAsOpsApi, type Database } from '@prometheus/db';
 import { SimpleWebAuthnVerifier } from '@prometheus/infra-adapters/webauthn';
 import { StripeReadPayments } from '@prometheus/infra-adapters/stripe';
 import { ValkeyRateLimiter, ValkeyStream } from '@prometheus/infra-adapters/valkey';
@@ -12,6 +12,7 @@ import {
   type VaultBlobStorePort,
 } from '@prometheus/infra-ports';
 import { createUuidV7Generator, systemClock, type IdGen } from '@prometheus/kernel';
+import { ClientAddressGate, clientAddressPolicyOf } from '../http/client-address.js';
 import { buildOpsApp, type BuiltOpsApp } from '../http/ops-app.js';
 import { KyselyApplicationOps, KyselyStage6Store } from '../modules/apps/index.js';
 import { FieldDigester } from '../modules/compliance/index.js';
@@ -31,8 +32,10 @@ import {
   guardPaymentReadsAgainstL0,
 } from '../modules/commerce/index.js';
 import {
+  CHALLENGE_PURGE_INTERVAL_MS,
   ChallengePurgeJob,
   CuratorRejectionWatch,
+  REJECTION_WATCH_INTERVAL_MS,
   KyselyRejectedRequestSource,
   assertCapabilityCatalogue,
   Es256OpsSessionTokens,
@@ -67,9 +70,18 @@ import { KyselyAnalyticsOptOut, KyselyExperimentAdmin, ServerEventEmitter } from
 import { TicketIncidentSink, type IncidentSinkPort } from '../modules/ops/index.js';
 import { HmacRecipientHasher, KyselyHumanMessages, KyselyThreadTakeover } from '../modules/msg/index.js';
 import { readRecipientHmacKey } from './msg-secrets.js';
+import type { BackgroundJob } from '@prometheus/serve';
+import type { BootChecks } from '../serve/boot-checks.js';
 
 export interface OpsApiRuntime extends BuiltOpsApp {
   readonly db: Database;
+  /** The readiness probe of the process's Valkey connection. */
+  readonly valkey: { ping(): Promise<void> };
+  /**
+   * The recurring jobs of this process (the spent-challenge purge, the curator rejection watch). The ENTRY starts them (`startManagedServer({ jobs })`, or `startBackgroundJobs` in the dev
+   * entry), exactly as `coreJobs` is the core entry's; opening the runtime starts no clock, so an integration harness that opens it is not written to by a timer.
+   */
+  readonly jobs: readonly BackgroundJob[];
   close(): Promise<void>;
 }
 
@@ -229,8 +241,8 @@ export async function openStripeReadPort(
   }
   if (!/^rk_(test|live)_[A-Za-z0-9_]{8,}$/u.test(key))
     throw new Error(`${STRIPE_OPS_READ_KEY} must be a Stripe restricted key (rk_...)`);
-  if (profile !== 'local' && key.startsWith('rk_test_local_'))
-    throw new Error(`${STRIPE_OPS_READ_KEY} is a local placeholder outside the local profile`);
+  if (profile !== 'dev-test' && key.startsWith('rk_test_local_'))
+    throw new Error(`${STRIPE_OPS_READ_KEY} is a local placeholder outside the dev-test profile`);
   return guardPaymentReadsAgainstL0(new StripeReadPayments({ restrictedKey: key }));
 }
 
@@ -239,7 +251,12 @@ export async function openStripeReadPort(
  * and `ops_api`, holds NO `ops_admin` membership and is not a wiki_writer), the WebAuthn verifier, the Valkey rate limiter
  * and the `aud = 'ops'` session key. Nothing here is reachable from the public core's composition.
  */
-export async function openOpsApi(config: OpsApiConfig, secrets: SecretsPort): Promise<OpsApiRuntime> {
+export async function openOpsApi(
+  config: OpsApiConfig,
+  secrets: SecretsPort,
+  /** REQUIRED (R1 H-1 residual): checks that need the database (production entries: the rehearsal marker). Run right after the connection is verified; a throw closes the pool and ends the boot. The dev entry passes `noBootChecks`. */
+  bootChecks: BootChecks,
+): Promise<OpsApiRuntime> {
   const db = await connectAsOpsApi({
     host: config.postgres.host,
     port: config.postgres.port,
@@ -247,20 +264,51 @@ export async function openOpsApi(config: OpsApiConfig, secrets: SecretsPort): Pr
     user: config.postgres.user,
     password: config.postgres.password,
     sslmode: config.postgres.sslmode,
+    ...(config.postgres.caPath === undefined ? {} : { caPath: config.postgres.caPath }),
     applicationName: 'ops-api',
     maxConnections: 5,
   });
-  const rateLimit = new ValkeyRateLimiter(config.valkeyUrl);
-  const telemetryStream = new ValkeyStream(config.valkeyUrl);
+  // production only (`deployment` exists for the production profiles): no ops_local / migrator_local login may hold ops_admin here, and the rehearsal marker is read (ADR-S-T8-02, A1 H-2)
+  try {
+    if (config.deployment !== undefined) await assertOpsAdminSealedIn(db);
+    await bootChecks(db);
+  } catch (error) {
+    await db.destroy();
+    throw error;
+  }
+  const rateLimit = new ValkeyRateLimiter(config.valkeyUrl, undefined, config.valkeyCaPath);
+  const telemetryStream = new ValkeyStream(config.valkeyUrl, undefined, config.valkeyCaPath);
   const clock = systemClock;
   const ids = createUuidV7Generator(clock);
   const store = new KyselyAdminStore(db);
   await assertCapabilityCatalogue(store); // the database seed must be the code's catalogue, else the service does not start
   const incidents = new TicketIncidentSink(db, ids);
   const purge = new ChallengePurgeJob(store, logLine);
-  purge.start();
   const rejectionWatch = new CuratorRejectionWatch(new KyselyRejectedRequestSource(db), incidents, logLine);
-  rejectionWatch.start();
+  const jobs: readonly BackgroundJob[] = [
+    {
+      name: 'admin-challenge-purge',
+      intervalMs: CHALLENGE_PURGE_INTERVAL_MS,
+      run: () => purge.tick(),
+      onError: (error) =>
+        logLine({
+          event: 'ADMIN_CHALLENGE_PURGE_FAILED',
+          severity: 'P3',
+          error: error instanceof Error ? error.name : 'unknown',
+        }),
+    },
+    {
+      name: 'curator-rejection-watch',
+      intervalMs: REJECTION_WATCH_INTERVAL_MS,
+      run: () => rejectionWatch.tick(),
+      onError: (error) =>
+        logLine({
+          event: 'WIKI_REJECTION_WATCH_FAILED',
+          severity: 'P2',
+          error: error instanceof Error ? error.name : 'unknown',
+        }),
+    },
+  ];
   const built = buildOpsApp({
     store,
     verifier: new SimpleWebAuthnVerifier(),
@@ -318,14 +366,17 @@ export async function openOpsApi(config: OpsApiConfig, secrets: SecretsPort): Pr
       emailPepper: await secrets.getSecret('identity_email_pepper'),
       auditKey: await secrets.getSecret('ops_audit_ip_hmac_key'),
     }),
-    clientIpHeader: config.clientIpHeader,
+    clientAddress: new ClientAddressGate(
+      clientAddressPolicyOf(config.infraProfile, config.clientIpHeader),
+      logLine,
+    ),
   });
   return {
     ...built,
     db,
+    valkey: rateLimit,
+    jobs,
     async close() {
-      purge.stop();
-      rejectionWatch.stop();
       await rateLimit.close();
       await telemetryStream.close();
       await db.destroy();

@@ -589,6 +589,17 @@ describe('[T5-M-C][TC-14 HIGH-3] terminal path, sandbox failures, erasure race',
     expect(t.calls).not.toContain('link');
   });
 
+  it('[late CDR] recordCdr answers GONE (the row is no longer VALIDATING): no vision call, no metering, the verdict settle loses and the cleanup deletes the sandbox objects', async () => {
+    const t = build({ cdr: 'GONE', finish: { applied: false, missing: true } });
+    expect(await t.run()).toBe('REJECTED');
+    expect(t.calls).toContain('cdr');
+    expect(t.calls).not.toContain('vlm');
+    expect(t.calls).not.toContain('meter');
+    expect(t.calls).not.toContain('link');
+    expect(t.deletedClean.sort()).toEqual([`doc/${t.work.documentId}/c`, `doc/${t.work.documentId}/p`]);
+    expect(t.notices).toEqual([]);
+  });
+
   it('CONTROL: an ordinary finished run deletes no clean-vault object and a row decided by another run (applied false, not missing) keeps them', async () => {
     const t = build();
     await t.run();

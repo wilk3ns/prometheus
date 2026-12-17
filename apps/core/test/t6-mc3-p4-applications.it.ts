@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { adminSql } from '@prometheus/db/testing';
 import { auditCountOf, auditText, openRouteHarness, type RouteHarness } from './support/admin-route-it.js';
+import { parseLegs } from '../src/modules/commerce/domain/swap-legs.js';
 import { M3Fixtures } from './support/m3-fixtures.js';
 import { fileClock, retireStateSince } from './support/it-isolation.js';
 
@@ -156,6 +157,33 @@ describe('[T6-M-C3][M3] POST /applications/:id/{resolve-ops-review,unlock-disput
       );
       for (const role of ['STUDENT_SUPPORT', 'WIKI_EDITOR', 'FINANCE_ANALYST'] as const)
         expect((await h.post(role, `${base}/${app.id}/unlock-dispute-swap`, note)).status, role).toBe(403);
+    });
+  });
+
+  describe('unlock-dispute-swap: the definer reads the legs exactly as parseLegs does (reviewer P2 M-7)', () => {
+    /** A won, activated dispute on ANOTHER order that only a usable leg of the application's lineage can reach; the unlock reports how many it cleared. */
+    const reach = async (card: string): Promise<{ status: number; cleared: unknown }> => {
+      const other = fx.application(fx.student().id);
+      const id = randomUUID();
+      q(
+        `INSERT INTO commerce.settlement_obligation (id, dedupe_key, kind, order_id, reason_code, status, dispute_status, chargeback_activated_at)
+           VALUES ('${id}', 'dispute:${id}', 'DISPUTE', '${other.orderId}', 'IT_P4', 'SUCCEEDED', 'won', now())`,
+      );
+      const legs = `[{"order_id":"${other.orderId}","payment_intent_id":null,"card_cents":${card}}]`;
+      const app = fx.application(fx.student().id, { legsJson: legs });
+      const res = await h.post('OPS_MANAGER', `${base}/${app.id}/unlock-dispute-swap`, note);
+      return { status: res.status, cleared: res.body['cleared'] };
+    };
+
+    it('a non-negative safe integer leg reaches the other order (the control, cleared 1); a negative, fractional or beyond-2^53 card_cents is unusable in SQL exactly as parseLegs returns undefined, so nothing is reached (409 nothing to unlock)', async () => {
+      expect(parseLegs([{ order_id: 'x', payment_intent_id: null, card_cents: 5 }])).toBeDefined();
+      expect(await reach('5')).toEqual({ status: 200, cleared: 1 });
+      expect(await reach('0')).toEqual({ status: 200, cleared: 1 });
+      for (const bad of ['-1', '1.5', '9007199254740993', '1e400']) {
+        const parsed = parseLegs([{ order_id: 'x', payment_intent_id: null, card_cents: Number(bad) }]);
+        expect(parsed, `parseLegs ${bad}`).toBeUndefined();
+        expect((await reach(bad)).status, `definer ${bad}`).toBe(409);
+      }
     });
   });
 

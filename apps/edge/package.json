@@ -1,0 +1,23 @@
+{
+  "name": "@prometheus/edge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint src test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1"
+  },
+  "dependencies": {
+    "@prometheus/config": "workspace:*",
+    "@prometheus/contracts": "workspace:*",
+    "@prometheus/edge-render": "workspace:*",
+    "@prometheus/runtime-config": "workspace:*"
+  }
+}

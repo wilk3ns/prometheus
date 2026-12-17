@@ -4,6 +4,7 @@ import { SimpleWebAuthnVerifier } from '@prometheus/infra-adapters/webauthn';
 import type { IdGen } from '@prometheus/kernel';
 import {
   CB05,
+  KyselyAiSpendInputs,
   KyselyBreakerInputs,
   KyselyBreakerState,
   KyselyCb04Quarantine,
@@ -11,7 +12,12 @@ import {
   Wf15,
   type RegistrationMarket,
 } from '../modules/econ/index.js';
-import { AssertionAuditor, KyselyAssertionAuditStore, type IncidentSinkPort } from '../modules/ops/index.js';
+import {
+  AssertionAuditor,
+  KyselyAssertionAuditStore,
+  TicketIncidentSink,
+  type IncidentSinkPort,
+} from '../modules/ops/index.js';
 import type { CoreAdapters } from './adapters.js';
 
 export interface ScheduledJobs {
@@ -43,6 +49,8 @@ export function wireScheduledJobs(deps: {
       quarantine: new KyselyCb04Quarantine(deps.db, deps.ids, deps.incidents),
       reaudit: new KyselyPaidFlagReaudit(deps.db, deps.ids, deps.incidents),
       incidents: deps.incidents,
+      onceIncidents: new TicketIncidentSink(deps.db, deps.ids),
+      aiSpend: new KyselyAiSpendInputs(deps.db),
       rateLimit: deps.adapters.rateLimit,
       uahPerEur: deps.config.commerce.uahPerEur ?? null,
       log: deps.log,

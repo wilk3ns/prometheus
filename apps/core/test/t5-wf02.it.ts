@@ -2,7 +2,7 @@ import { toUuid, toWikiNodeRef } from '../src/durable/durable-types.js';
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { loadCoreConfig } from '@prometheus/config';
+import { loadCoreConfig } from '@prometheus/config/dev';
 import { renderCopy } from '@prometheus/copy';
 import { adminSql } from '@prometheus/db/testing';
 import { canonicalJson, createUuidV7Generator, sha256Hex, systemClock } from '@prometheus/kernel';

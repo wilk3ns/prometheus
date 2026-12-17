@@ -167,6 +167,7 @@ export {
   uploadTargetIn,
   countOpenMandatoryIn,
   linkDocumentIn,
+  reopenItemsOfDocumentIn,
   type LinkOutcome,
   type LinkRequest,
 } from './infra/checklist-store.js';

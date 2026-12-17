@@ -48,6 +48,14 @@ const MANUAL_MAIL_REASONS = (reason: string): boolean =>
  */
 export async function releaseCreditsAfterRefundIn(trx: Trx, ids: IdGen, orderId: string): Promise<void> {
   await sql`SELECT commerce.credit_release_after_refund(${orderId}::uuid)`.execute(trx);
+  await scheduleExpiryOfAvailableHeadsIn(trx, ids, orderId);
+}
+
+/**
+ * The `CREDIT_EXPIRY` timer of every head of the order that is AVAILABLE (the credits a refund just gave back). Split out of {@link releaseCreditsAfterRefundIn} so the ops-api, which releases the credits
+ * through `commerce.api_release_credits_after_settle` instead of the app_core function, schedules the same timers the same way.
+ */
+export async function scheduleExpiryOfAvailableHeadsIn(trx: Trx, ids: IdGen, orderId: string): Promise<void> {
   const heads = await trx
     .selectFrom('commerce.credit_head')
     .select(['id', 'root_id', 'expires_at'])

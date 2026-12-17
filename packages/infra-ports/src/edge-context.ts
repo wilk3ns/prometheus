@@ -4,7 +4,7 @@
  * are read; a client can never choose its own country in production.
  */
 export interface EdgeContext {
-  /** ISO 3166-1 alpha-2 country of the client IP, when known. */
+  /** ISO 3166-1 alpha-2 country of the client IP, when known; `T1` is Tor (with `vpnDetected`), not a country. */
   readonly ipCountry: string | undefined;
   readonly clientIp: string | undefined;
   readonly asn: number | undefined;

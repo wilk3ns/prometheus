@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { Kysely, PostgresDialect, sql } from 'kysely';
 import pg from 'pg';
 import type { DB } from './generated/db.js';
@@ -12,20 +13,32 @@ export interface DbConnectionOptions {
   readonly password: string;
   readonly maxConnections?: number;
   readonly applicationName?: string;
-  /** libpq-style TLS mode; `disable` (the default) is for the local profile only (config refuses it elsewhere). */
+  /** libpq-style TLS mode; `disable` (the default) is for the dev-test profile only (config refuses it elsewhere). */
   readonly sslmode?: 'disable' | 'require' | 'verify-full';
+  /** The CA that signed the server certificate (the self-hosted stack root); only with `verify-full`. Unset = the system roots. */
+  readonly caPath?: string;
 }
 
 /**
  * `pg` TLS option for a libpq `sslmode`: `require` encrypts without verifying the server certificate (libpq
- * semantics), `verify-full` verifies the chain and the host name, `disable` is plaintext.
+ * semantics), `verify-full` verifies the chain and the host name, `disable` is plaintext. `verify-full` against our own PKI names the CA (`caPath`) and the
+ * host the certificate must be valid for (`servername`), because a connection by IP or by a Docker service name is still checked against the right name.
  */
-export function sslOptionFor(sslmode: DbConnectionOptions['sslmode']): pg.ConnectionConfig['ssl'] {
+export function sslOptionFor(
+  sslmode: DbConnectionOptions['sslmode'],
+  tls: { readonly caPath?: string; readonly host?: string } = {},
+): pg.ConnectionConfig['ssl'] {
+  if (tls.caPath !== undefined && sslmode !== 'verify-full')
+    throw new RangeError('a Postgres CA path is meaningful only with sslmode verify-full');
   switch (sslmode) {
     case 'require':
       return { rejectUnauthorized: false };
     case 'verify-full':
-      return { rejectUnauthorized: true };
+      return {
+        rejectUnauthorized: true,
+        ...(tls.caPath === undefined ? {} : { ca: readFileSync(tls.caPath) }),
+        ...(tls.host === undefined ? {} : { servername: tls.host }),
+      };
     default:
       return false;
   }
@@ -110,7 +123,10 @@ export function createPool(options: CreatePoolOptions): pg.Pool {
     database: options.database,
     user: options.user,
     password: options.password,
-    ssl: sslOptionFor(options.sslmode),
+    ssl: sslOptionFor(options.sslmode, {
+      ...(options.caPath === undefined ? {} : { caPath: options.caPath }),
+      host: options.host,
+    }),
     max: options.maxConnections ?? 5,
     application_name: options.applicationName ?? `prometheus-${options.user}`,
     keepAlive: true,
@@ -241,28 +257,46 @@ export async function connectAsOps(options: OpsConnectionOptions): Promise<Datab
 }
 
 /**
- * What the ops-api login connector reads about the login (TC-21 B-5, architect M-C1 C1 section 3): the login holds `app_core` and `ops_api` WITH
- * INHERIT TRUE, SET FALSE (its reads and the api_* wrapper EXECUTE come by inheritance, it can never SET ROLE to either) and NO membership of
- * `ops_admin`: every ops_admin capability it needs is a migrator-owned SECURITY DEFINER wrapper that asserts the step-up in the transaction.
+ * What the ops-api login connector reads about the login (TC-21 B-5, ENG-T8 ADR-S-T8-12): the login holds `ops_api` WITH INHERIT TRUE, SET FALSE (its reads and the api_* wrapper EXECUTE come by
+ * inheritance, it can never SET ROLE to it) and NOTHING ELSE: no `app_core` (migration 0034 ended that inheritance), no `ops_admin` (every ops_admin capability it needs is a migrator-owned
+ * SECURITY DEFINER wrapper that asserts the step-up in the transaction), and none of the rights below, which only a definer may exercise on its behalf.
  */
 export interface OpsApiLoginFacts {
   readonly superuser: boolean;
   readonly memberOfWikiWriter: boolean;
-  readonly inheritsAppCore: boolean;
+  /** Holds `app_core` in any way (membership or inheritance). The only accepted value is `false`. */
+  readonly memberOfAppCore: boolean;
   readonly inheritsOpsApi: boolean;
   readonly canSetAppCore: boolean;
   readonly canSetOpsApi: boolean;
   /** The DIRECT (login, ops_admin) grant: `undefined` = none (the only accepted value). */
   readonly opsAdmin: { readonly inherit: boolean; readonly set: boolean } | undefined;
+  /** Tables of commerce, vault, identity or wiki it can UPDATE (any column) or DELETE: the only accepted value is none. */
+  readonly writableTables: readonly string[];
+  /** Student session / OTP / OIDC-nonce tables it can SELECT (any column): the only accepted value is none. */
+  readonly readableSecretTables: readonly string[];
 }
+
+export const OPS_API_OVERPRIVILEGED = 'OPS_API_OVERPRIVILEGED';
 
 function assertApproverBase(user: string, f: OpsApiLoginFacts): void {
   if (f.superuser) throw new OpsRoleError(`'${user}' is a superuser`);
   if (f.memberOfWikiWriter) throw new OpsRoleError(`'${user}' must not be a member of wiki_writer`);
-  if (!f.inheritsAppCore || !f.inheritsOpsApi)
-    throw new OpsRoleError(`'${user}' must inherit app_core and ops_api (INHERIT TRUE)`);
+  if (f.memberOfAppCore)
+    throw new OpsRoleError(
+      `${OPS_API_OVERPRIVILEGED}: '${user}' holds app_core (the ops-api no longer inherits it)`,
+    );
+  if (!f.inheritsOpsApi) throw new OpsRoleError(`'${user}' must inherit ops_api (INHERIT TRUE)`);
   if (f.canSetAppCore || f.canSetOpsApi)
     throw new OpsRoleError(`'${user}' must not be able to SET ROLE app_core or ops_api (SET FALSE)`);
+  if (f.writableTables.length > 0)
+    throw new OpsRoleError(
+      `${OPS_API_OVERPRIVILEGED}: '${user}' can UPDATE or DELETE ${f.writableTables.join(', ')} (money, vault, identity and wiki rows change only through definers)`,
+    );
+  if (f.readableSecretTables.length > 0)
+    throw new OpsRoleError(
+      `${OPS_API_OVERPRIVILEGED}: '${user}' can SELECT ${f.readableSecretTables.join(', ')} (student sessions, one-time codes and OIDC nonces are never the ops-api's)`,
+    );
 }
 
 /** The ADMIN API's login (M-C2 reuses it): `ops_admin` must be ABSENT, so no code path of the API can ever SET ROLE to it. */
@@ -325,25 +359,39 @@ async function connectApprover(
       set_core: boolean;
       set_api: boolean;
       adm: { inherit: boolean; set: boolean } | null;
+      writable: string[] | null;
+      secrets: string[] | null;
     }>`
       SELECT (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user) AS super,
              pg_catalog.pg_has_role(current_user, 'wiki_writer', 'MEMBER') AS wiki,
-             pg_catalog.pg_has_role(current_user, 'app_core', 'USAGE') AS inh_core,
+             pg_catalog.pg_has_role(current_user, 'app_core', 'MEMBER') AS inh_core,
              pg_catalog.pg_has_role(current_user, 'ops_api', 'USAGE') AS inh_api,
              pg_catalog.pg_has_role(current_user, 'app_core', 'SET') AS set_core,
              pg_catalog.pg_has_role(current_user, 'ops_api', 'SET') AS set_api,
              (SELECT jsonb_build_object('inherit', m.inherit_option, 'set', m.set_option) FROM pg_catalog.pg_auth_members m
                WHERE m.roleid = 'ops_admin'::regrole AND m.member = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = current_user)
-               LIMIT 1) AS adm`.execute(db);
+               LIMIT 1) AS adm,
+             (SELECT pg_catalog.array_agg(n.nspname || '.' || c.relname ORDER BY n.nspname, c.relname)
+                FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+               WHERE n.nspname IN ('commerce', 'vault', 'identity', 'wiki') AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+                 AND (pg_catalog.has_any_column_privilege(current_user, c.oid, 'UPDATE') OR pg_catalog.has_table_privilege(current_user, c.oid, 'DELETE'))) AS writable,
+             (SELECT pg_catalog.array_agg(n.nspname || '.' || c.relname ORDER BY c.relname)
+                FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+               WHERE n.nspname = 'identity' AND c.relname IN ('auth_session', 'email_otp_challenge', 'oidc_nonce')
+                 AND pg_catalog.has_any_column_privilege(current_user, c.oid, 'SELECT')) AS secrets`.execute(
+      db,
+    );
     const r = rows[0];
     assertFacts(options.user, {
       superuser: r?.super !== false,
       memberOfWikiWriter: r?.wiki !== false,
-      inheritsAppCore: r?.inh_core === true,
+      memberOfAppCore: r?.inh_core !== false,
       inheritsOpsApi: r?.inh_api === true,
       canSetAppCore: r?.set_core !== false,
       canSetOpsApi: r?.set_api !== false,
       opsAdmin: r?.adm == null ? undefined : r.adm,
+      writableTables: r?.writable ?? [],
+      readableSecretTables: r?.secrets ?? [],
     });
     await assertPostgresVersion(db);
     await assertNoSessionTransactionTimeout(db);

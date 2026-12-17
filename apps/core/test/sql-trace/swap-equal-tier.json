@@ -1,0 +1,37 @@
+{
+  "scenario": "swap-equal-tier",
+  "txs": [
+    {
+      "cls": "COMMERCE",
+      "statements": [
+        "<PRELUDE COMMERCE>",
+        "2 | select \"i\".\"order_id\", \"i\".\"source_payment_legs_json\" from \"apps\".\"application\" as \"a\" inner join \"commerce\".\"order_item\" as \"i\" on \"i\".\"id\" = \"a\".\"order_item_id\" inner join \"commerce\".\"order\" as \"o\" on \"o\".\"id\" = \"i\".\"order_id\" where \"a\".\"id\" = $1 and \"a\".\"applicant_id\" = $2",
+        "1 | select \"applicant_id\", \"promo_code\" from \"commerce\".\"order\" where \"id\" in ($1)",
+        "3 | select \"applicant_id\" from \"commerce\".\"credit_head\" where \"order_id\" in ($1) and \"reason_code\" in ($2, $3)",
+        "1 | select \"id\" from \"identity\".\"applicant\" where \"id\" = $1 for no key update",
+        "1 | select \"id\" from \"commerce\".\"order\" where \"id\" = $1 for update",
+        "1 | select \"applicant_id\", \"promo_code\" from \"commerce\".\"order\" where \"id\" in ($1)",
+        "3 | select \"applicant_id\" from \"commerce\".\"credit_head\" where \"order_id\" in ($1) and \"reason_code\" in ($2, $3)",
+        "1 | select \"deletion_requested_at\" from \"identity\".\"applicant\" where \"id\" = $1",
+        "2 | select * from \"apps\".\"application\" where \"id\" = $1 and \"applicant_id\" = $2 for update",
+        "1 | select * from \"commerce\".\"order_item\" where \"id\" = $1 for update",
+        "1 | select * from \"commerce\".\"order\" where \"id\" = $1",
+        "3 | SELECT ( EXISTS (SELECT 1 FROM commerce.\"order\" o WHERE o.id = ANY($1::uuid[]) AND o.status = 'DISPUTED') OR EXISTS ( SELECT 1 FROM commerce.settlement_obligation so WHERE so.kind = 'DISPUTE' AND (so.order_id = ANY($2::uuid[]) OR so.payment_intent_id = ANY($3::text[])) AND (so.dispute_status IS NULL OR so.dispute_status IN ('needs_response','under_review','warning_needs_response','warning_under_review','lost') OR (so.dispute_status = 'won' AND so.chargeback_activated_at IS NOT NULL AND so.swap_unlocked_at IS NULL))) ) AS disputed",
+        "7 | select \"id\" from \"apps\".\"application\" where \"applicant_id\" = $1 and \"program_id\" = $2 and \"admission_season\" = $3 and \"status\" not in ($4, $5, $6) limit $7",
+        "1 | SELECT h.order_id, o.status, h.program_id, h.admission_season FROM commerce.order_hold h JOIN commerce.\"order\" o ON o.id = h.order_id WHERE h.applicant_id = $1::uuid ORDER BY h.program_id, h.admission_season",
+        "3 | SELECT ap.profile_version, s.program_id, s.admission_season FROM intake.academic_profile ap LEFT JOIN (SELECT m.applicant_id, m.profile_version, s2.program_id, s2.admission_season FROM matching.eligibility_match m JOIN wiki.program_season_spec s2 ON s2.id = m.program_season_spec_id) s ON s.applicant_id = ap.applicant_id AND s.profile_version = ap.profile_version AND (s.program_id, s.admission_season) IN (SELECT * FROM unnest($1::text[], $2::text[])) WHERE ap.applicant_id = $3::uuid",
+        "2 | select \"s\".\"id\" as \"spec_id\", \"s\".\"program_id\", \"s\".\"admission_season\", \"s\".\"wiki_status\", \"s\".\"verification_depth\", \"s\".\"app_window_close_at\", \"s\".\"official_portal_fee_eur_cents\", \"s\".\"tuition_annual_eur\", \"s\".\"version\" as \"spec_version\", \"p\".\"instruction_language\", \"p\".\"degree_level\", \"p\".\"name_en\" as \"program_name\", \"u\".\"name_en\" as \"university_name\", \"u\".\"country_iso2\", \"u\".\"pricing_tier_code\" from \"wiki\".\"program_season_spec\" as \"s\" inner join \"wiki\".\"program\" as \"p\" on \"p\".\"id\" = \"s\".\"program_id\" inner join \"wiki\".\"university\" as \"u\" on \"u\".\"id\" = \"p\".\"university_id\" where (\"s\".\"program_id\" = $1 and \"s\".\"admission_season\" = $2)",
+        "1 | select \"id\", \"t1_eur_cents\", \"t2_eur_cents\", \"t3_eur_cents\" from \"commerce\".\"price_set\" where \"id\" = $1",
+        "1 | select \"annual_budget_eur\" from \"intake\".\"academic_profile\" where \"applicant_id\" = $1",
+        "18 | insert into \"commerce\".\"order_item\" (\"id\", \"order_id\", \"program_id\", \"program_season_spec_id\", \"admission_season\", \"pricing_tier_code\", \"unit_price_eur_cents\", \"discount_eur_cents\", \"effective_cash_eur_cents\", \"entitled_value_eur_cents\", \"promo_credit_backed_eur_cents\", \"source_payment_legs_json\", \"refunded_eur_cents\", \"item_status\", \"baseline_tuition_annual_eur\", \"baseline_instruction_language\", \"baseline_annual_budget_eur\", \"baseline_spec_version\") values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)",
+        "4 | INSERT INTO commerce.order_hold (order_id, applicant_id, program_id, admission_season) VALUES ($1::uuid, $2::uuid, $3, $4)",
+        "3 | update \"commerce\".\"order_item\" set \"item_status\" = $1 where \"id\" = $2 and \"item_status\" = $3",
+        "5 | update \"apps\".\"application\" set \"status\" = $1, \"updated_at\" = now() where \"id\" = $2 and \"status\" in ($3, $4, $5) and \"swap_locked_at\" is null",
+        "1 | update \"apps\".\"due_timer\" set \"cancelled_at\" = now() where \"target_id\" = $1 and \"fired_at\" is null and \"cancelled_at\" is null",
+        "1 | select \"a\".\"dob\", \"a\".\"citizenship_country\", \"a\".\"residence_country\", \"p\".\"profile_version\", \"p\".\"diploma_country\", \"p\".\"diploma_type\", \"p\".\"diploma_status\", \"p\".\"years_of_schooling\", \"p\".\"gpa_normalized_100\", \"p\".\"math_grade_100\", \"p\".\"prior_field_code\", \"p\".\"prior_instruction_language\", \"p\".\"target_degree\", \"p\".\"exams_json\", \"p\".\"expected_diploma_month\" from \"identity\".\"applicant\" as \"a\" inner join \"intake\".\"academic_profile\" as \"p\" on \"p\".\"applicant_id\" = \"a\".\"id\" where \"a\".\"id\" = $1",
+        "11 | insert into \"apps\".\"application\" (\"id\", \"applicant_id\", \"order_id\", \"order_item_id\", \"program_id\", \"program_season_spec_id\", \"admission_season\", \"status\", \"priced_profile_version\", \"priced_at\", \"matched_profile_snapshot_json\") values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) on conflict (\"order_item_id\") do nothing returning \"id\""
+      ]
+    }
+  ],
+  "otherMoneyTxs": []
+}

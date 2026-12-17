@@ -1,5 +1,6 @@
 import type { DB } from '@prometheus/db';
 import type { Transaction } from 'kysely';
+import { directRowLocks, type RowLocks } from './row-locks.js';
 
 /**
  * H6 (TECH_CONSULT-9): the lock set of every transaction that transitions a credit head or a `cac_payout` owned by
@@ -48,16 +49,14 @@ export function assertOwnerLocked(trx: Trx, ownerId: string): void {
 }
 
 /** L1 for each id, ascending; returns the ids that EXIST (an erased applicant has no row and is dropped). */
-export async function lockApplicantsAsc(trx: Trx, ids: Iterable<string>): Promise<Set<string>> {
+export async function lockApplicantsAsc(
+  trx: Trx,
+  ids: Iterable<string>,
+  rowLocks: RowLocks = directRowLocks,
+): Promise<Set<string>> {
   const out = new Set<string>();
   for (const id of [...new Set(ids)].sort()) {
-    const r = await trx
-      .selectFrom('identity.applicant')
-      .select('id')
-      .where('id', '=', id)
-      .forNoKeyUpdate()
-      .executeTakeFirst();
-    if (r !== undefined) {
+    if (await rowLocks.applicant(trx, id)) {
       out.add(id);
       recordL1(trx, id);
     }
@@ -66,17 +65,13 @@ export async function lockApplicantsAsc(trx: Trx, ids: Iterable<string>): Promis
 }
 
 /** L2 for each id, ascending; returns the ids that exist. */
-export async function lockOrdersAsc(trx: Trx, ids: Iterable<string>): Promise<Set<string>> {
+export async function lockOrdersAsc(
+  trx: Trx,
+  ids: Iterable<string>,
+  rowLocks: RowLocks = directRowLocks,
+): Promise<Set<string>> {
   const out = new Set<string>();
-  for (const id of [...new Set(ids)].sort()) {
-    const r = await trx
-      .selectFrom('commerce.order')
-      .select('id')
-      .where('id', '=', id)
-      .forUpdate()
-      .executeTakeFirst();
-    if (r !== undefined) out.add(id);
-  }
+  for (const id of [...new Set(ids)].sort()) if (await rowLocks.orderExists(trx, id)) out.add(id);
   return out;
 }
 

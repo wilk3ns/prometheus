@@ -125,12 +125,20 @@ export type DocumentOverrideOutcome =
       readonly checklistValidated: number;
     }
   | { readonly kind: 'NOT_FOUND' }
-  | { readonly kind: 'REFUSED'; readonly code: 'STATE' | 'NO_CLEAN_OBJECT' };
+  | {
+      readonly kind: 'REFUSED';
+      readonly code:
+        | 'STATE'
+        | 'NO_CLEAN_OBJECT'
+        | 'ART9_ROLE_FORBIDDEN'
+        | 'ART9_BREAK_GLASS_REQUIRED'
+        | 'ART9_CONSENT_NOT_ACTIVE';
+    };
 
 export interface DocumentOpsPort {
   /** `undefined` when the document does not exist. */
   facts(tx: TxScope, documentId: string): Promise<DocumentFacts | undefined>;
-  /** Calls `vault.api_override_document` (the step-up proof in the database) and, for an approval, links the document to the checklists of its slot. */
+  /** Calls `vault.api_override_document` (the step-up proof, the payload hash and, for an Article 9 document, role + break-glass grant + active consent, all in the database) and, for an approval, links the document to the checklists of its slot. */
   override(
     tx: TxScope,
     input: {
@@ -138,6 +146,8 @@ export interface DocumentOpsPort {
       readonly decision: 'APPROVE' | 'REJECT';
       readonly adminId: string;
       readonly challengeSha256: string;
+      /** The signed reason: the definer recomputes the step-up payload hash from it. */
+      readonly reason: string;
     },
   ): Promise<DocumentOverrideOutcome>;
 }
@@ -243,7 +253,7 @@ export interface DisputeUnlockPort {
    */
   unlock(
     tx: TxScope,
-    input: { readonly applicationId: string },
+    input: { readonly applicationId: string; readonly adminId: string },
   ): Promise<
     | { readonly kind: 'UNLOCKED'; readonly cleared: number }
     | { readonly kind: 'NOT_FOUND' }

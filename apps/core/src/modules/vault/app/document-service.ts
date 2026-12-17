@@ -220,7 +220,8 @@ export class DocumentService {
       download_expires_at:
         url === null ? null : new Date(this.d.now().getTime() + LINK_TTL_SECONDS * 1000).toISOString(),
       sha256: doc.sha256,
-      out_sha256: doc.outSha256,
+      // a hash recorded for a run still VALIDATING belongs to no verdict yet (and a withdrawal may erase it): shown only once decided
+      out_sha256: doc.status === 'VALIDATING' ? null : doc.outSha256,
     };
   }
 }

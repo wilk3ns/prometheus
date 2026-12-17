@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { sql } from 'kysely';
-import { loadAiConfig, loadCoreConfig } from '@prometheus/config';
+import { loadAiConfig } from '@prometheus/config';
+import { loadCoreConfig } from '@prometheus/config/dev';
 import type { ApplicantMatchInput, MatchResult } from '@prometheus/contracts';
 import { connectAs, PG_INSUFFICIENT_PRIVILEGE, pgErrorCode, type Database } from '@prometheus/db';
 import { ensureOriginRule, itConnection } from '@prometheus/db/testing';
 import { openDevRuntime, type DevRuntime } from '../src/composition/dev.js';
+import { matchDevRoutes } from '../src/composition/dev-routes.js';
 import { buildApp } from '../src/http/app.js';
 
 /**
@@ -209,7 +211,7 @@ describe('[T2-G7] $0 matching as app_core (SQL catalog + L2 pg_trgm + HTTP dev e
   });
 
   it('POST /api/v1/dev/match validates input, pins asOf, and returns the same $0 result', async () => {
-    const app = buildApp(core).app;
+    const app = buildApp({ ...core, devRoutes: matchDevRoutes(core.matching) }).app;
     const ok = await app.request('/api/v1/dev/match', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -263,7 +265,7 @@ describe('[T2-G7] $0 matching as app_core (SQL catalog + L2 pg_trgm + HTTP dev e
   });
 
   it('LOW-5: the body cap holds for a chunked (no Content-Length) upload, and dev routes do not exist unless enabled', async () => {
-    const app = buildApp(core).app;
+    const app = buildApp({ ...core, devRoutes: matchDevRoutes(core.matching) }).app;
     const big = new ReadableStream<Uint8Array>({
       start(controller) {
         for (let i = 0; i < 10; i += 1) controller.enqueue(new Uint8Array(16 * 1024).fill(0x20));
@@ -277,7 +279,7 @@ describe('[T2-G7] $0 matching as app_core (SQL catalog + L2 pg_trgm + HTTP dev e
       duplex: 'half',
     });
     expect(res.status).toBe(413);
-    const prod = buildApp({ ...core, devEndpoints: false }).app;
+    const prod = buildApp({ ...core, devEndpoints: false, devRoutes: matchDevRoutes(core.matching) }).app;
     expect((await prod.request('/api/v1/dev/match', { method: 'POST', body: '{}' })).status).toBe(404);
     expect((await prod.request('/healthz')).status).toBe(200);
   });

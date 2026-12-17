@@ -127,7 +127,10 @@ export async function wireMsg(deps: {
 }): Promise<MsgWiring> {
   const { db, ids, clock, adapters, incidents, log } = deps;
   // every key is validated (length, placeholders, repeats) before anything is built from it: a weak key must fail the boot, never sign
-  const keys = await readMsgSecrets(adapters.secrets);
+  const keys = await readMsgSecrets(adapters.secrets, {
+    telegram: adapters.telegramEnabled,
+    opsAlerts: adapters.opsAlertBot !== undefined,
+  });
   const hasher = new HmacRecipientHasher(keys.recipientHmacKey);
   const sealing = new AesGcmSealing(new Map([[1, keys.recipientSealKey]]), 1);
   const { unsubscribeKey } = keys;

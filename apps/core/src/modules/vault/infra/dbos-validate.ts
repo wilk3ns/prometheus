@@ -57,6 +57,12 @@ export interface DocumentWorkflowPort extends DocumentValidationPort {
   runsOf(documentId: string): Promise<{ readonly active: boolean; readonly highestRun: number }>;
   /** Starts a fresh run under a new id (the sweep re-drives a document whose earlier run ended without a verdict). */
   restart(documentId: string, run: number): Promise<void>;
+  /**
+   * Deletes the engine's records of every run of a document (the parent `wf04:{id}[:r{n}]` and the child `wf04-sbx:{id}[:r{n}]`:
+   * their inputs and step outputs hold the document's hashes). Never while a run is queued or running: `ACTIVE`, nothing deleted.
+   * Children are never followed (`deleteChildren` stays false), the ids are named.
+   */
+  purgeDocumentRecords(documentId: string): Promise<'PURGED' | 'ACTIVE'>;
   /** Registers the `doc-sandbox` queue; call once after `launchCoreDurable`. */
   prepare(): Promise<void>;
 }
@@ -134,6 +140,26 @@ export function registerDocumentWorkflow(
         if (['PENDING', 'ENQUEUED', 'DELAYED'].includes(w.status)) active = true;
       }
       return { active, highestRun };
+    },
+    async purgeDocumentRecords(documentId) {
+      const id = toUuid(documentId);
+      const prefixes: string[] = [documentWorkflowId(id), sandboxWorkflowId(id)];
+      const runs = (
+        await Promise.all(
+          prefixes.map(async (prefix) =>
+            (await DBOS.listWorkflows({ workflow_id_prefix: prefix })).filter(
+              (w) => w.workflowID === prefix || /^:r[0-9]+$/.test(w.workflowID.slice(prefix.length)),
+            ),
+          ),
+        )
+      ).flat();
+      if (runs.some((w) => ['PENDING', 'ENQUEUED', 'DELAYED'].includes(w.status))) return 'ACTIVE';
+      if (runs.length > 0)
+        await DBOS.deleteWorkflows(
+          runs.map((w) => w.workflowID),
+          false,
+        );
+      return 'PURGED';
     },
     async prepare() {
       await DBOS.registerQueue(SANDBOX_QUEUE, {

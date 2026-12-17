@@ -4,6 +4,7 @@ import { ADMIN_ROLES, type AdminRole } from '@prometheus/contracts';
 import { adminSql } from '@prometheus/db/testing';
 import { payloadSha256 } from '@prometheus/kernel';
 import { ORIGIN, openOpsApiIt, type OpsApiIt, type TestAdmin } from './support/ops-api-it.js';
+import { breakerSnapshot } from './support/global-state.js';
 import { asMigrator, restoreRolePermissions } from './support/step-up-it.js';
 
 /**
@@ -31,8 +32,11 @@ describe('[T6-M-C2b] flags, permission table and crawler controls over HTTP', ()
   const hosts: string[] = [];
   const targets: string[] = [];
   const reason = 'founder decision, checked against the docs';
+  let restoreBreakers = (): void => undefined;
 
   beforeAll(async () => {
+    // the clear-breaker tests trip CB-02, CB-03, CB-04 and CB-05: the rows go back exactly as they were (R1 HIGH-3; the guard in support/it-global-state-guard.ts fails a file that does not)
+    restoreBreakers = breakerSnapshot();
     it$ = await openOpsApiIt();
     for (const role of ADMIN_ROLES) {
       const a = await it$.admin(role);
@@ -45,6 +49,7 @@ describe('[T6-M-C2b] flags, permission table and crawler controls over HTTP', ()
   afterAll(async () => {
     restoreRolePermissions(admin('SUPER_ADMIN').id);
     asMigrator(RESET_FLAGS);
+    restoreBreakers();
     for (const id of requestIds) asMigrator(`DELETE FROM apps.wiki_curator_request WHERE id = '${id}'`);
     for (const h of hosts) asMigrator(`DELETE FROM wiki.official_domain_allowlist WHERE host = '${h}'`);
     for (const t of targets) asMigrator(`DELETE FROM wiki.crawl_target WHERE target_key = '${t}'`);

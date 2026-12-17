@@ -13,6 +13,21 @@ export async function linkValidatedDocumentIn(
   documentId: string,
   asOf: Date,
 ): Promise<{ readonly validated: number; readonly ready: readonly string[] }> {
+  // L4 BEFORE the document read (architect ruling M-3): a withdrawal that commits between the status read and the link would otherwise leave a VALIDATED item on an erased document.
+  // The applicant id never changes, so it is read first, unlocked; the callers that already hold the applications re-take the same locks (re-entrant).
+  const owner = await trx
+    .selectFrom('vault.document')
+    .select('applicant_id')
+    .where('id', '=', documentId)
+    .executeTakeFirst();
+  if (owner === undefined) return { validated: 0, ready: [] };
+  await trx
+    .selectFrom('apps.application')
+    .select('id')
+    .where('applicant_id', '=', owner.applicant_id)
+    .orderBy('id')
+    .forUpdate()
+    .execute();
   const d = await trx
     .selectFrom('vault.document')
     .select([

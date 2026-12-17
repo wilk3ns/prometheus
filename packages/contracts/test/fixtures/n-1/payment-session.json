@@ -1,0 +1,8 @@
+{
+  "order_id": "0190a5b0-0000-7000-8000-000000000001",
+  "status": "PENDING_PAYMENT",
+  "gross_eur_cents": 11500,
+  "payment_intent_client_secret": null,
+  "intent_state": "CONFIRMING",
+  "attempts": { "failed_confirms_24h": 1, "max_failed_confirms_24h": 5, "remaining": 4 }
+}

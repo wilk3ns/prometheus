@@ -1,7 +1,7 @@
 import { LOCALE_NATIVE_NAMES, type UiLocale } from '@prometheus/ui-tokens/locale';
 import { problemMessage, type FailureLike } from '@prometheus/ui-tokens/problem';
 import type { ComponentChildren } from 'preact';
-import { SITE_ORIGIN } from '../config';
+import { runtimeConfigFailure, siteOrigin } from '../config';
 import { ms, t } from '../i18n';
 import { LANGUAGE_BUTTON_ORDER, locale, setLocale } from '../locale';
 import { CloseIconLarge, WordmarkLight } from '../shell/icons';
@@ -14,7 +14,7 @@ import { CloseIconLarge, WordmarkLight } from '../shell/icons';
  * (`.pm-mode-tabs`) carry the language choice instead (the app must offer az/ru/en before an account exists; i18n).
  */
 export function LandingHref(): string {
-  return `${SITE_ORIGIN}/${locale.value}/`;
+  return `${siteOrigin()}/${locale.value}/`;
 }
 
 export function LanguageTabs() {
@@ -47,7 +47,8 @@ export function PmCard(props: {
       <main class="modal-card pm-card" aria-labelledby={props.labelledBy}>
         <div class="modal-head pm-head">
           <div class="pm-head-left">
-            <a class="pm-brand-mark" href={LandingHref()}>
+            {/* the offline card of a deployment whose runtime config did not load knows no landing: the mark is then not a link */}
+            <a class="pm-brand-mark" {...(runtimeConfigFailure() === null ? { href: LandingHref() } : {})}>
               <WordmarkLight label="prometheus." />
             </a>
           </div>

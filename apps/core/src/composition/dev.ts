@@ -1,4 +1,4 @@
-import { ConfigError, type AiConfig, type CoreConfig } from '@prometheus/config';
+import { ConfigError, type AiConfig, type DevCoreConfig } from '@prometheus/config';
 import {
   FileSecretsAdapter,
   S3BlobEraserAdapter,
@@ -22,6 +22,8 @@ import {
   ValkeyStream,
 } from '@prometheus/infra-adapters/valkey';
 import { openCoreRuntime, type CoreRuntime, type CoreRuntimeOptions } from '../bootstrap.js';
+import type { BootChecks } from '../serve/boot-checks.js';
+import { noBootChecks } from './dev-boot-checks.js';
 import type { CoreAdapters } from './adapters.js';
 
 /**
@@ -50,7 +52,7 @@ export interface MailEventWiring {
 }
 
 export async function buildDevAdapters(
-  config: CoreConfig,
+  config: DevCoreConfig,
   events: MailEventWiring = {},
 ): Promise<DevAdapters> {
   const secrets = new FileSecretsAdapter(config.secretsDir);
@@ -115,6 +117,7 @@ export async function buildDevAdapters(
     },
     mail,
     telegram: telegramFake,
+    telegramEnabled: true,
     opsAlertBot: opsAlertFake,
     telegramFake,
     opsAlertFake,
@@ -155,14 +158,17 @@ export interface DevRuntime extends CoreRuntime {
 
 /** `prepare` lets tests put the local fakes into a failure mode BEFORE the runtime boots (e.g. LOW-1). */
 export async function openDevRuntime(
-  config: CoreConfig,
+  config: DevCoreConfig,
   ai: AiConfig,
   prepare: (adapters: DevAdapters) => void = () => undefined,
-  options: CoreRuntimeOptions & { readonly mailEvents?: MailEventWiring } = {},
+  options: CoreRuntimeOptions & {
+    readonly mailEvents?: MailEventWiring;
+    readonly bootChecks?: BootChecks;
+  } = {},
 ): Promise<DevRuntime> {
-  const { mailEvents, ...runtimeOptions } = options;
+  const { mailEvents, bootChecks = noBootChecks, ...runtimeOptions } = options;
   const adapters = await buildDevAdapters(config, mailEvents);
   prepare(adapters);
-  const runtime = await openCoreRuntime(config, ai, adapters, runtimeOptions);
+  const runtime = await openCoreRuntime(config, ai, adapters, bootChecks, runtimeOptions);
   return { ...runtime, adapters };
 }

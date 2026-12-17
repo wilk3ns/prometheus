@@ -1,34 +1,37 @@
-import { isAbsolute } from 'node:path';
 import { z } from 'zod';
-import { LOCAL_PUBLIC_BASE_DOMAIN, PublicBaseDomain } from './public-base-domain.js';
-import { tlsPolicyIssue } from './tls.js';
+import { checkS3Transport } from './storage.js';
+import { AbsolutePath, HttpUrl } from './env-types.js';
+import { ConfigError, Refusals } from './errors.js';
+import { PgEnvShape, resolvePgTls, type PgTls } from './pg.js';
+import { InfraProfileEnv, isProduction, type InfraProfile } from './profile.js';
+import { LOCAL_PUBLIC_BASE_DOMAIN, PublicBaseDomain, resolvePublicBaseDomain } from './public-base-domain.js';
+import { loadDeployment, type DeploymentFacts } from './rehearsal.js';
 
 const BoolFlag = z.enum(['true', 'false']).transform((v) => v === 'true');
-const Port = z.coerce.number().int().min(1).max(65535);
-const AbsolutePath = z.string().refine((p) => isAbsolute(p), { message: 'must be an absolute path' });
-const Url = z.url({ protocol: /^https?$/ });
 
+/** The wiki-curator's own variables (it is the single Wiki writer and connects only as `wiki_writer`). */
 const Common = {
-  PG_HOST: z.string().min(1),
-  PG_PORT: Port,
-  PG_DATABASE: z.string().min(1),
+  ...PgEnvShape,
   CRAWLER_USER_AGENT: z.string().min(1).default('PrometheusWikiCurator/0.1 (official-source snapshotter)'),
   PROMETHEUS_VAULT_DIR: AbsolutePath.optional(),
   LIVE_CRAWL: z.enum(['0', '1']).default('0'),
-  /** LOW-6: Postgres TLS mode for runtime connections built from a URL (DBOS). Default by profile below. */
-  PG_SSLMODE: z.enum(['disable', 'require', 'verify-full']).optional(),
+  WIKI_SNAPSHOT_BUCKET: z.string().min(3).default('wiki-snapshots'),
+};
+
+const FileBackedShape = {
+  SECRETS_DIR: AbsolutePath,
+  S3_ENDPOINT: HttpUrl,
+  S3_REGION: z.string().min(1).default('eu-central-1'),
+  S3_ACCESS_KEY_ID: z.string().min(1),
+  /** The CA of the store's certificate (self-hosted: the stack CA). */
+  S3_CA_PATH: AbsolutePath.optional(),
 };
 
 const LocalEnv = z.object({
-  INFRA_PROFILE: z.literal('local'),
   ...Common,
-  // a default only for the local profile: a deployed process with the wrong domain would guard the wrong name and fail every ops proof
+  ...FileBackedShape,
+  // a default only for the dev-test profile: a deployed process with the wrong domain would guard the wrong name and fail every ops proof
   PUBLIC_BASE_DOMAIN: PublicBaseDomain.default(LOCAL_PUBLIC_BASE_DOMAIN),
-  SECRETS_DIR: AbsolutePath,
-  S3_ENDPOINT: Url,
-  S3_REGION: z.string().min(1).default('eu-central-1'),
-  S3_ACCESS_KEY_ID: z.string().min(1),
-  WIKI_SNAPSHOT_BUCKET: z.string().min(3).default('wiki-snapshots'),
   ALLOW_LOCAL_FIXTURE_HOSTS: BoolFlag.default(false),
   // Hostnames the local exemption applies to (comma-separated). Only these may resolve to non-public
   // addresses or use non-default ports; every other host (incl. live official sites) stays strict.
@@ -46,102 +49,146 @@ const LocalEnv = z.object({
     ),
 });
 
+const SelfHostedEnv = z.object({
+  ...Common,
+  ...FileBackedShape,
+  PUBLIC_BASE_DOMAIN: PublicBaseDomain,
+  ALLOW_LOCAL_FIXTURE_HOSTS: z.string().optional(),
+});
+
 const AzureEnv = z.object({
-  INFRA_PROFILE: z.literal('azure'),
   ...Common,
   PUBLIC_BASE_DOMAIN: PublicBaseDomain,
   AZURE_BLOB_ACCOUNT_URL: z.url({ protocol: /^https$/ }),
   AZURE_KEY_VAULT_URL: z.url({ protocol: /^https$/ }),
-  WIKI_SNAPSHOT_BUCKET: z.string().min(3).default('wiki-snapshots'),
-  // Local fixture hosts are a test-only escape hatch and can never be enabled outside the local profile.
-  ALLOW_LOCAL_FIXTURE_HOSTS: z
-    .literal('false', { message: 'must be false outside INFRA_PROFILE=local' })
-    .optional(),
+  ALLOW_LOCAL_FIXTURE_HOSTS: z.string().optional(),
 });
-
-const Env = z.discriminatedUnion('INFRA_PROFILE', [LocalEnv, AzureEnv]);
 
 interface CommonConfig {
   readonly postgres: {
     readonly host: string;
     readonly port: number;
     readonly database: string;
-    /** `disable` is the default only for INFRA_PROFILE=local; every other profile defaults to `verify-full`. */
+    /** `disable` is the default only for the dev-test profile; both production profiles accept `verify-full` alone. */
     readonly sslmode: 'disable' | 'require' | 'verify-full';
+    readonly caPath?: string;
   };
   readonly crawler: {
     readonly userAgent: string;
     readonly allowLocalFixtureHosts: boolean;
-    /** Exempted fixture hostnames; always empty unless ALLOW_LOCAL_FIXTURE_HOSTS=true in the local profile. */
+    /** Exempted fixture hostnames; always empty unless ALLOW_LOCAL_FIXTURE_HOSTS=true under dev-test. */
     readonly localFixtureHosts: readonly string[];
   };
   readonly publicBaseDomain: string;
   readonly snapshotBucket: string;
   readonly vaultDir: string | undefined;
   readonly liveCrawl: boolean;
+  /** Production profiles only: the vendor mode the boot-time rehearsal-marker check compares with (`undefined` under dev-test). */
+  readonly deployment: DeploymentFacts | undefined;
 }
 
-export interface LocalInfraConfig extends CommonConfig {
-  readonly profile: 'local';
+interface FileBackedConfig extends CommonConfig {
   readonly secretsDir: string;
-  readonly s3: { readonly endpoint: string; readonly region: string; readonly accessKeyId: string };
+  readonly s3: {
+    readonly endpoint: string;
+    readonly region: string;
+    readonly accessKeyId: string;
+    readonly caPath?: string;
+  };
+}
+
+export interface LocalInfraConfig extends FileBackedConfig {
+  readonly profile: 'dev-test';
+}
+
+export interface SelfHostedInfraConfig extends FileBackedConfig {
+  readonly profile: 'self-hosted';
+  readonly deployment: DeploymentFacts;
 }
 
 export interface AzureInfraConfig extends CommonConfig {
   readonly profile: 'azure';
+  readonly deployment: DeploymentFacts;
   readonly azure: { readonly blobAccountUrl: string; readonly keyVaultUrl: string };
 }
 
-export type WikiCuratorConfig = LocalInfraConfig | AzureInfraConfig;
+export type WikiCuratorConfig = LocalInfraConfig | SelfHostedInfraConfig | AzureInfraConfig;
 
-export class ConfigError extends Error {
-  override readonly name = 'ConfigError';
-  constructor(readonly issues: readonly string[]) {
-    super(`Invalid configuration:\n${issues.map((i) => `  - ${i}`).join('\n')}`);
-  }
+export { ConfigError } from './errors.js';
+
+function zodIssues(error: z.ZodError, fallback: string): ConfigError {
+  return new ConfigError(
+    error.issues.map((issue) => `${issue.path.join('.') || fallback}: ${issue.message}`),
+  );
 }
 
 /** Parses and validates the wiki-curator environment. Error messages name variables, never values. */
 export function loadWikiCuratorConfig(env: Readonly<Record<string, string | undefined>>): WikiCuratorConfig {
-  const parsed = Env.safeParse(env);
-  if (!parsed.success) {
-    throw new ConfigError(
-      parsed.error.issues.map((issue) => `${issue.path.join('.') || 'INFRA_PROFILE'}: ${issue.message}`),
-    );
-  }
+  const profileParsed = InfraProfileEnv.safeParse(env['INFRA_PROFILE']);
+  if (!profileParsed.success) throw zodIssues(profileParsed.error, 'INFRA_PROFILE');
+  const profile: InfraProfile = profileParsed.data;
+  const schema = profile === 'dev-test' ? LocalEnv : profile === 'self-hosted' ? SelfHostedEnv : AzureEnv;
+  const parsed = schema.safeParse(env);
+  if (!parsed.success) throw zodIssues(parsed.error, 'INFRA_PROFILE');
   const e = parsed.data;
-  const sslmode = e.PG_SSLMODE ?? (e.INFRA_PROFILE === 'local' ? 'disable' : 'verify-full');
-  const tls = tlsPolicyIssue(e.INFRA_PROFILE, sslmode);
-  if (tls !== undefined) throw new ConfigError([tls]);
-  const common: CommonConfig = {
+  const refusals = new Refusals();
+  const tls: PgTls = resolvePgTls(
+    profile,
+    { sslmode: e.PG_SSLMODE, sslrootcert: e.PG_SSLROOTCERT },
+    refusals,
+  );
+  const domain = resolvePublicBaseDomain(profile, e.PUBLIC_BASE_DOMAIN);
+  if (!domain.ok) refusals.addPlain(domain.issue);
+  const fixtureFlag = e.ALLOW_LOCAL_FIXTURE_HOSTS;
+  if (isProduction(profile) && fixtureFlag !== undefined && fixtureFlag !== 'false')
+    refusals.add(
+      'FIXTURE_HOSTS_FORBIDDEN',
+      `ALLOW_LOCAL_FIXTURE_HOSTS: only 'false' (or unset) is accepted when INFRA_PROFILE=${profile}`,
+    );
+  const deployment = isProduction(profile)
+    ? loadDeployment(env, profile, refusals, { edgeModeRequired: false })
+    : undefined;
+  if ('S3_ENDPOINT' in e) checkS3Transport(profile, [['S3_ENDPOINT', e.S3_ENDPOINT]], e.S3_CA_PATH, refusals);
+  refusals.throwIfAny();
+
+  const fixtures = 'LOCAL_FIXTURE_HOSTS' in e && e.ALLOW_LOCAL_FIXTURE_HOSTS === true;
+  const common = {
     postgres: {
       host: e.PG_HOST,
       port: e.PG_PORT,
       database: e.PG_DATABASE,
-      sslmode,
+      sslmode: tls.sslmode,
+      ...(tls.caPath === undefined ? {} : { caPath: tls.caPath }),
     },
     crawler: {
       userAgent: e.CRAWLER_USER_AGENT,
-      allowLocalFixtureHosts: e.INFRA_PROFILE === 'local' ? e.ALLOW_LOCAL_FIXTURE_HOSTS : false,
-      localFixtureHosts:
-        e.INFRA_PROFILE === 'local' && e.ALLOW_LOCAL_FIXTURE_HOSTS ? e.LOCAL_FIXTURE_HOSTS : [],
+      allowLocalFixtureHosts: fixtures,
+      localFixtureHosts: 'LOCAL_FIXTURE_HOSTS' in e && fixtures ? e.LOCAL_FIXTURE_HOSTS : [],
     },
-    publicBaseDomain: e.PUBLIC_BASE_DOMAIN,
+    publicBaseDomain: domain.ok ? domain.domain : e.PUBLIC_BASE_DOMAIN,
     snapshotBucket: e.WIKI_SNAPSHOT_BUCKET,
     vaultDir: e.PROMETHEUS_VAULT_DIR,
     liveCrawl: e.LIVE_CRAWL === '1',
   };
-  if (e.INFRA_PROFILE === 'local') {
+  if ('AZURE_BLOB_ACCOUNT_URL' in e && deployment !== undefined)
     return {
       ...common,
-      profile: 'local',
-      secretsDir: e.SECRETS_DIR,
-      s3: { endpoint: e.S3_ENDPOINT, region: e.S3_REGION, accessKeyId: e.S3_ACCESS_KEY_ID },
+      profile: 'azure',
+      deployment,
+      azure: { blobAccountUrl: e.AZURE_BLOB_ACCOUNT_URL, keyVaultUrl: e.AZURE_KEY_VAULT_URL },
     };
-  }
-  return {
+  if (!('S3_ENDPOINT' in e)) throw new ConfigError(['unreachable: the azure branch returned above']);
+  const fileBacked = {
     ...common,
-    profile: 'azure',
-    azure: { blobAccountUrl: e.AZURE_BLOB_ACCOUNT_URL, keyVaultUrl: e.AZURE_KEY_VAULT_URL },
+    secretsDir: e.SECRETS_DIR,
+    s3: {
+      endpoint: e.S3_ENDPOINT,
+      region: e.S3_REGION,
+      accessKeyId: e.S3_ACCESS_KEY_ID,
+      ...(e.S3_CA_PATH === undefined ? {} : { caPath: e.S3_CA_PATH }),
+    },
   };
+  return deployment === undefined
+    ? { ...fileBacked, profile: 'dev-test', deployment: undefined }
+    : { ...fileBacked, profile: 'self-hosted', deployment: deployment };
 }

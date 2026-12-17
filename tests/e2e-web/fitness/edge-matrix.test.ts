@@ -15,6 +15,7 @@ import {
   entryLocale,
 } from '../../../deploy/edge/matrix.mjs';
 import { renderCaddyfile } from '../../../deploy/edge/render-caddyfile.mjs';
+import { DEFAULT_TRUSTED_PROXIES } from '../../../deploy/edge/trust.mjs';
 
 const read = (path: string): string => readFileSync(new URL(`../../../${path}`, import.meta.url), 'utf8');
 const siteBlocks = (caddyfile: string): Map<string, string> => {
@@ -23,6 +24,37 @@ const siteBlocks = (caddyfile: string): Map<string, string> => {
     blocks.set(m[1] ?? '', m[2] ?? '');
   return blocks;
 };
+/** A complete production input (T8 P5b-3): the `localhost` mode of a rehearsal-less stack, every vendor on. The detailed rules of the production render are in apps/edge/test/render-prod.test.ts. */
+const prodRender = (over: Record<string, unknown> = {}): string =>
+  renderCaddyfile({
+    profile: 'prod',
+    domain: 'prometheusedu.eu',
+    mode: 'cloudflare',
+    headers: { clientIp: 'x-prom-client-ip', country: 'x-prom-country' },
+    upstreams: {
+      core: 'https://core:8787',
+      'ops-api': 'https://ops-api:8788',
+      ssr: 'https://web-ssr:7111',
+      blob: 'https://minio:9000',
+    },
+    tls: {
+      cert: '/run/prometheus/secrets/edge_tls_cert.pem',
+      key: '/run/prometheus/secrets/edge_tls_key.pem',
+    },
+    upstreamCa: '/run/prometheus/pki/stack-ca.pem',
+    trustedProxies: DEFAULT_TRUSTED_PROXIES,
+    vendorMode: 'live',
+    voiceRegion: 'GLOBAL',
+    runtimeConfigRoot: '/run/edge/config',
+    uploadMaxBytes: 15_728_640,
+    roots: {
+      public: '/run/edge/public',
+      pay: '/run/edge/public',
+      app: '/srv/dist/app',
+      ops: '/srv/dist/ops',
+    },
+    ...over,
+  });
 const FAKE = { 'script-src': ["'sha256-AAAA'"], 'style-src': ["'sha256-BBBB'"] };
 
 describe('the committed local Caddyfile', () => {
@@ -88,12 +120,7 @@ describe('CSP matrix (ADR-S-T7-09)', () => {
       expect(permissionsPolicyFor(origin, 'prod'), origin).toContain('payment=()');
       expect(permissionsPolicyFor(origin, 'prod'), origin).not.toContain('stripe');
     }
-    const prod = renderCaddyfile({
-      profile: 'prod',
-      blobOrigin: 'https://blob.example.eu',
-      voiceRegion: 'GLOBAL',
-      countryHeader: 'Cf-Ipcountry',
-    });
+    const prod = prodRender();
     expect(prod).toContain('payment=(self \\"https://js.stripe.com\\")');
     expect(renderCaddyfile({ profile: 'local' })).not.toContain('js.stripe.com');
   });
@@ -219,21 +246,22 @@ describe('rendered sites: isolation of the four origins (ADR-S-T7-10, -03)', () 
     for (const [name, block] of blocks) expect(block, name).toContain('import redacted_log');
   });
 
-  it('browser-guard plumbing and the :80 catch-all are local-only', () => {
-    const prod = renderCaddyfile({
-      profile: 'prod',
-      blobOrigin: 'https://blob.example.eu',
-      voiceRegion: 'GLOBAL',
-      countryHeader: 'Cf-Ipcountry',
-    });
+  it('browser-guard plumbing and the :80 catch-all are local-only; the prod render serves the seven hosts of ADR-S-T8-07 and nothing else', () => {
+    const prod = prodRender();
     expect(prod).not.toContain('/__guard');
     expect(prod).not.toContain(':80 {');
     expect(prod).toContain('Strict-Transport-Security');
     expect([...siteBlocks(prod).keys()]).toEqual([
-      'https://prometheusedu.eu',
-      'https://pay.prometheusedu.eu',
-      'https://app.prometheusedu.eu',
-      'https://ops.prometheusedu.eu',
+      'https://prometheusedu.eu:8443',
+      'https://pay.prometheusedu.eu:8443',
+      'https://app.prometheusedu.eu:8443',
+      'https://ops.prometheusedu.eu:8443',
+      'https://hooks.prometheusedu.eu:8443',
+      'https://blob.prometheusedu.eu:8443',
+      'https://www.prometheusedu.eu:8443',
+      'http://:8080',
+      'https://:8443',
+      'http://127.0.0.1:2020',
     ]);
     expect(renderCaddyfile({ profile: 'local' })).toContain('/__guard/storage-probe');
   });
@@ -274,13 +302,7 @@ describe('compose wiring (ADR-S-T7-15)', () => {
 });
 
 describe('localized entry (ADR-S-T7-22)', () => {
-  const prod = () =>
-    renderCaddyfile({
-      profile: 'prod',
-      blobOrigin: 'https://blob.example.eu',
-      voiceRegion: 'GLOBAL',
-      countryHeader: 'Cf-Ipcountry',
-    });
+  const prod = () => prodRender();
   const handler = (file: string): string =>
     file.slice(file.indexOf('@entry path /'), file.indexOf('@entry path /') + 2600);
 
@@ -375,24 +397,18 @@ describe('localized entry (ADR-S-T7-22)', () => {
     expect(withoutRoute.includes('handle @entry {\n\t\troute {')).toBe(false);
   });
 
-  it('prod needs the geo header of the T8 edge, reads it instead of X-Edge-Country, strips a client-sent X-Edge-Country and keeps the country out of the log', () => {
-    expect(() => renderCaddyfile({ profile: 'prod', blobOrigin: 'https://blob.example.eu' })).toThrow(
-      /countryHeader/,
+  it('prod reads the country the edge itself wrote (x-prom-country, never a client header), strips a client-sent X-Edge-Country and keeps the country out of the log', () => {
+    expect(() => prodRender({ headers: undefined })).toThrow(/headers/);
+    expect(() => prodRender({ headers: { clientIp: 'x-prom-client-ip', country: 'bad header' } })).toThrow(
+      /headers/,
     );
-    expect(() =>
-      renderCaddyfile({
-        profile: 'prod',
-        blobOrigin: 'https://blob.example.eu',
-        voiceRegion: 'GLOBAL',
-        countryHeader: 'bad header',
-      }),
-    ).toThrow(/countryHeader/);
     const file = prod();
-    expect(handler(file)).toContain('header_regexp Cf-Ipcountry');
+    expect(handler(file)).toContain('header_regexp x-prom-country');
     expect(handler(file)).not.toContain('header_regexp X-Edge-Country');
-    expect(file).toContain('request_header -X-Edge-Country');
+    expect(file).toContain('request_header -X-Edge-*');
+    expect(file).toContain('request>headers>x-prom-country delete');
     expect(file).toContain('request>headers>Cf-Ipcountry delete');
     expect(renderCaddyfile({ profile: 'local' })).toContain('request>headers>X-Edge-Country delete');
-    expect(renderCaddyfile({ profile: 'local' })).not.toContain('request_header -X-Edge-Country');
+    expect(renderCaddyfile({ profile: 'local' })).not.toContain('request_header -X-Edge');
   });
 });

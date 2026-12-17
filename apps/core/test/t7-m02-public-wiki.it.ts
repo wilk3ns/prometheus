@@ -3,6 +3,7 @@ import { Hono } from 'hono';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { connectAs, type Database } from '@prometheus/db';
 import { adminSql, itConnection } from '@prometheus/db/testing';
+import { ClientAddressGate } from '../src/http/client-address.js';
 import { installCommonHttp } from '../src/http/common.js';
 import type { AppEnv } from '../src/http/context.js';
 import { systemClock } from '@prometheus/kernel';
@@ -111,12 +112,14 @@ describe('[T7-M-0.2] GET /api/v1/wiki/*: servable nodes only', () => {
   beforeAll(async () => {
     db = await connectAs('app_core', itConnection('app_core'));
     app = new Hono<AppEnv>();
-    installCommonHttp(app, undefined);
+    const gate = new ClientAddressGate({ source: 'socket' }, () => undefined);
+    installCommonHttp(app, gate);
     // the production RouteTable; a public route reaches none of the guards, so each is a refusal that would fail the test if it ran
     const refuse = (): never => {
       throw new Error('a public route reached a guard');
     };
     const routes = new RouteTable(app, {
+      clientAddress: gate,
       authenticate: refuse,
       requireCompletedProfile: refuse,
       idempotency: () => refuse,
@@ -502,11 +505,16 @@ describe('[T7-M-0.2] GET /api/v1/wiki/*: servable nodes only', () => {
       },
     } as unknown as RateLimitPort;
     const limitedApp = new Hono<AppEnv>();
-    installCommonHttp(limitedApp, 'x-test-ip');
+    const limitedGate = new ClientAddressGate(
+      { source: 'header', header: 'x-test-ip', required: false },
+      () => undefined,
+    );
+    installCommonHttp(limitedApp, limitedGate);
     const refuse = (): never => {
       throw new Error('a public route reached a guard');
     };
     const table = new RouteTable(limitedApp, {
+      clientAddress: limitedGate,
       authenticate: refuse,
       requireCompletedProfile: refuse,
       idempotency: () => refuse,
