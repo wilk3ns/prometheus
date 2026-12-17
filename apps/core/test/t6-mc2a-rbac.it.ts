@@ -95,14 +95,30 @@ describe('[T6-M-C2a][RBAC] the permission table, its locks and what rides on it'
 
   // ---- lock matrix (IT 3) -----------------------------------------------------------------------------------------------------
 
+  /** `version:roles` of one capability, the value the lock matrix compares before and after its refused attempts. */
+  const capabilityRow = (capability: string): string =>
+    adminSql(
+      `SELECT version || ':' || array_to_string(roles, ',') FROM ops.role_permission WHERE capability = '${capability}'`,
+    );
+  /** What a failing comparison must show: the whole table row(s) as JSON and the history rows of the capability (every capability when none is named). */
+  const comparedRows = (capability?: string): string => {
+    const where = capability === undefined ? '' : ` WHERE capability = '${capability}'`;
+    return [
+      adminSql(
+        `SELECT 'role_permission ' || row_to_json(p)::text FROM ops.role_permission p${where} ORDER BY capability`,
+      ),
+      adminSql(
+        `SELECT 'role_permission_change ' || row_to_json(c)::text FROM ops.role_permission_change c${where} ORDER BY id`,
+      ),
+    ].join('\n');
+  };
+
   describe('[IT 3] the lock matrix is a database fact', () => {
     it('GENERATED: for every capability, every role outside its ceiling, and the removal of SUPER_ADMIN, is refused by api_set_role_permission with a valid consumed step-up: 42501 ROLE_PERMISSION_LOCKED; nothing changes; the same preflight says the same', async () => {
       const refused: string[] = [];
       let attempts = 0;
       for (const c of CAPABILITY_CATALOGUE) {
-        const before = adminSql(
-          `SELECT version || ':' || array_to_string(roles, ',') FROM ops.role_permission WHERE capability = '${c.key}'`,
-        );
+        const before = capabilityRow(c.key);
         for (const outside of ADMIN_ROLES.filter((r) => !c.ceiling.includes(r))) {
           const roles = canonRoles([...c.defaultRoles, outside]);
           const out = await attemptRolePermission(it$, founder, c.key, roles);
@@ -118,14 +134,16 @@ describe('[T6-M-C2a][RBAC] the permission table, its locks and what rides on it'
           if (out.ok || out.message !== 'ROLE_PERMISSION_LOCKED')
             refused.push(`${c.key} - SUPER_ADMIN: ${JSON.stringify(out)}`);
         }
+        // on a failure the message carries every row this check compared (the one-off of two earlier full runs left only "expected X to be Y")
         expect(
-          adminSql(
-            `SELECT version || ':' || array_to_string(roles, ',') FROM ops.role_permission WHERE capability = '${c.key}'`,
-          ),
-          c.key,
+          capabilityRow(c.key),
+          `${c.key}: compared before=${before} with the row now; ${comparedRows(c.key)}`,
         ).toBe(before);
       }
-      expect(refused).toEqual([]);
+      expect(
+        refused,
+        `refused attempts that were not the lock; the rows compared:\n${comparedRows()}`,
+      ).toEqual([]);
       expect(attempts).toBeGreaterThan(60);
     }, 600_000);
 

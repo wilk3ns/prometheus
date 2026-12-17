@@ -7,8 +7,8 @@ import { asMigrator } from './migrator-sql.js';
  * `it-global-state-guard.ts` (a setup file of the `it` project) reads the DEPARTURES from the clean state before and after each file and fails the file that added one. A file that
  * repairs an earlier departure is not blamed for it.
  *
- * The clean state is what a freshly migrated database holds: every breaker GREEN, every feature flag (kill switches are flags) disabled with source SEED, and no price set scheduled
- * except the seeded catalogue (a set a file schedules prices every later checkout).
+ * The clean state is what a freshly migrated database holds: every breaker GREEN, every feature flag (kill switches are flags) disabled with source SEED, every capability of the role permission
+ * table held by its default roles, and no price set scheduled except the seeded catalogue (a set a file schedules prices every later checkout). A run asserts it at its start (`it-global-setup.mjs`).
  */
 export type Departure = string;
 
@@ -25,10 +25,25 @@ export function readDepartures(): Departure[] {
     ...rows(
       "SELECT 'flag ' || flag_key || ' is enabled=' || enabled::text || ' source=' || source FROM ops.system_feature_flag WHERE enabled OR source <> 'SEED' ORDER BY flag_key",
     ),
+    // a capability whose roles are not its defaults (a permission change a file did not undo); the version only ever rises and is no state
+    ...rows(
+      "SELECT 'role permission ' || capability || ' has roles ' || array_to_string(roles, ',') || ' (default ' || array_to_string(default_roles, ',') || ')' FROM ops.role_permission WHERE roles <> default_roles ORDER BY capability",
+    ),
     ...rows(
       "SELECT 'price set ' || id::text || ' (' || catalog || ') is scheduled by ' || source FROM commerce.price_set WHERE status = 'SCHEDULED' AND source <> 'SEED' ORDER BY catalog, effective_from, id",
     ),
   ];
+}
+
+/**
+ * The clean-start assertion of a run: the database a run starts on has NO departure at all (it was just reset to the migrations), so one found here is not a file's doing but a reset that did
+ * not restore the seed, and every later "departure from clean" would be measured against a wrong clean. Throws with every departure named.
+ */
+export function assertCleanStart(departures: readonly Departure[]): void {
+  if (departures.length > 0)
+    throw new Error(
+      `the integration database does not start the run clean (breakers, feature flags, role permissions, scheduled price sets):\n  ${departures.join('\n  ')}`,
+    );
 }
 
 /** The departures `after` has that `before` did not: what the file in between left behind. */

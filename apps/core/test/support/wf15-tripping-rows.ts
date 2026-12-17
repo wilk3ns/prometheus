@@ -26,7 +26,18 @@ export function cleanBreakersAndKillSwitch(): void {
   );
 }
 
-/** Seeds the tripping rows (after a clean start) and returns the function that puts the breakers and flags back exactly as they were before. */
+/** The rows a fixture of this file created and still holds: applicants, orders and obligations carrying its tag. */
+const leftoverRows = (tag: string): string =>
+  adminSql(
+    `SELECT (SELECT count(*) FROM identity.applicant WHERE personal_email = '${tag}@it.invalid')
+          + (SELECT count(*) FROM commerce."order" WHERE order_ref LIKE '${tag}-%')
+          + (SELECT count(*) FROM commerce.settlement_obligation WHERE dedupe_key LIKE '${tag}-dp-%')`,
+  );
+
+/**
+ * Seeds the tripping rows (after a clean start) and returns the function that puts the breakers and flags back exactly as they were before AND deletes every row the fixture created
+ * (the obligations, then the orders, then the applicant), so that no later file finds a dispute it did not make; it throws if any row of the tag remains.
+ */
 export function trippingRows(): () => void {
   const restoreBreakers = breakerSnapshot();
   const restoreFlags = flagSnapshot();
@@ -53,5 +64,10 @@ export function trippingRows(): () => void {
   return () => {
     restoreBreakers();
     restoreFlags();
+    adminSql(`DELETE FROM commerce.settlement_obligation WHERE dedupe_key LIKE '${tag}-dp-%'`);
+    adminSql(`DELETE FROM commerce."order" WHERE order_ref LIKE '${tag}-%'`);
+    adminSql(`DELETE FROM identity.applicant WHERE id = '${applicant}'`);
+    const left = leftoverRows(tag);
+    if (left !== '0') throw new Error(`the WF-15 fixture left ${left} row(s) tagged ${tag}`);
   };
 }
