@@ -4,18 +4,18 @@
 //
 //   node --conditions=@prometheus/source --import tsx tests/selfhost/smoke.mjs [phase ...]     (no phase = all, in order)
 //   phases: up origins signin leaks network datapw stop modes down
-// A failed check prints `FAIL <name>` and the run exits 1 after the cleanup.
+// The deployment's volumes, secrets and certificates are made by the REAL `selfhost:init` (T8 P6-1, R1 S-3), run on this project; the smoke has no copy of init. A failed check prints `FAIL <name>` and the run exits 1 after the cleanup.
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { request } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SWEEP_JOB_NAMES } from '../../apps/core/src/serve/sweep-jobs.ts';
-import { PROJECT, VOLUMES, provision } from './provision.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
-const STAGE = process.env.SMOKE_STAGE ?? join(tmpdir(), 'prometheus-probe-p5b4b-stage');
+const PROJECT = 'prometheus-selfhost-smoke';
+const GENERATED = join(root, 'deploy', 'selfhost', 'generated', PROJECT);
 const WORK = process.env.SMOKE_WORK ?? join(tmpdir(), 'prometheus-probe-p5b4b-work');
 const DEPLOY = join(root, 'deploy');
 const BASE = [
@@ -51,6 +51,29 @@ function check(name, ok, detail = '') {
 }
 const now = () => Date.now();
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** The REAL `selfhost:init` (the same entry as `pnpm selfhost:init`), pointed at the smoke project by SELFHOST_PROJECT (the CLI refuses any project name but its own, the smoke's and the probes'), on this stack's ports. */
+function realInit() {
+  const r = spawnSync(
+    process.execPath,
+    [
+      '--conditions=@prometheus/source',
+      '--import',
+      'tsx',
+      'deploy/selfhost/cli/run.ts',
+      'init',
+      '--https-port',
+      String(PORT),
+      '--http-port',
+      '9080',
+      '--mailpit-port',
+      '8826',
+    ],
+    { cwd: root, encoding: 'utf8', env: { ...process.env, SELFHOST_PROJECT: PROJECT } },
+  );
+  console.log(r.stdout.trim());
+  if (r.status !== 0) throw new Error(`selfhost:init failed (${String(r.status)}): ${r.stderr.trim()}`);
+}
 
 /** HTTPS to the edge on loopback, name-verified against the given CA. Resolves { status, headers, body } or { error }. */
 function https(host, path, { ca, method = 'GET', body, port = PORT, servername, headers = {} } = {}) {
@@ -123,7 +146,7 @@ async function up() {
     "grep -E 'MemTotal|MemAvailable' /proc/meminfo",
   ]);
   console.log(`memory before: ${free.out.replace(/\s+/g, ' ')}`);
-  provision(STAGE);
+  realInit();
   const start = now();
   const r = compose(['up', '-d', '--wait', '--wait-timeout', '300']);
   const seconds = ((now() - start) / 1000).toFixed(1);
@@ -376,27 +399,68 @@ async function signin() {
 }
 
 // ------------------------------------------------------------------------------------------ secrets in logs and inspect
+/** Every file of the given volumes as { path, text } (read in a network-less container, read-only: the real init wrote them, only the volumes hold them). */
+function volumeFiles(volumes) {
+  const mounts = volumes.flatMap((v) => ['-v', `${PROJECT}_${v}:/vol/${v}:ro`]);
+  const r = docker([
+    'run',
+    '--rm',
+    '--network',
+    'none',
+    '--cap-drop',
+    'ALL',
+    '--cap-add',
+    'DAC_READ_SEARCH',
+    '--user',
+    '0:0',
+    '--entrypoint',
+    'sh',
+    ...mounts,
+    PG_IMAGE,
+    '-c',
+    'for f in $(find /vol -type f); do printf "@@%s\\n" "${f#/vol/}"; cat "$f"; printf "\\n"; done',
+  ]);
+  if (r.code !== 0) throw new Error(`cannot read the volumes: ${r.err}`);
+  return r.out
+    .split(/^@@/m)
+    .filter(Boolean)
+    .map((chunk) => ({
+      path: chunk.slice(0, chunk.indexOf('\n')),
+      text: chunk.slice(chunk.indexOf('\n') + 1).trim(),
+    }));
+}
+const SECRET_VOLUMES = [
+  'secrets_core',
+  'secrets_ops_api',
+  'secrets_web_ssr',
+  'secrets_edge',
+  'secrets_migrate',
+  'secrets_pg',
+  'secrets_valkey',
+  'secrets_minio',
+  'secrets_mailpit',
+];
+const readSecret = (volume, name) => {
+  const found = volumeFiles([volume]).find((f) => f.path === `${volume}/${name}`);
+  if (found === undefined) throw new Error(`${volume}/${name} is not in the volume`);
+  return found.text;
+};
+
 function needles() {
   const out = [];
-  const walk = (dir) => {
-    for (const entry of readdirSync(dir)) {
-      const path = join(dir, entry);
-      if (statSync(path).isDirectory()) walk(path);
-      else {
-        const value = readFileSync(path, 'utf8').trim();
-        if (value.length >= 12) out.push({ name: path.slice(STAGE.length + 1), value });
-        if (entry.endsWith('jwk') || entry.includes('_jwk')) {
-          try {
-            const d = JSON.parse(value).d;
-            if (typeof d === 'string') out.push({ name: `${path.slice(STAGE.length + 1)}#d`, value: d });
-          } catch {
-            // not JSON: the whole value is already a needle
-          }
-        }
+  for (const { path, text } of volumeFiles(SECRET_VOLUMES)) {
+    // a public certificate is not a secret and may appear in a log or an inspect
+    if (text.length < 12 || text.includes('BEGIN CERTIFICATE')) continue;
+    out.push({ name: path, value: text });
+    if (path.endsWith('jwk') || path.includes('_jwk')) {
+      try {
+        const d = JSON.parse(text).d;
+        if (typeof d === 'string') out.push({ name: `${path}#d`, value: d });
+      } catch {
+        // not JSON: the whole value is already a needle
       }
     }
-  };
-  walk(STAGE);
+  }
   return out;
 }
 
@@ -762,7 +826,7 @@ function psql(sql, { user = 'postgres', password, db = 'prometheus' } = {}) {
   const args = [
     'exec',
     '-e',
-    `PGPASSWORD=${password ?? readFileSync(join(STAGE, 'secrets_pg', 'pg_admin_password'), 'utf8').trim()}`,
+    `PGPASSWORD=${password ?? readSecret('secrets_pg', 'pg_admin_password')}`,
     '-e',
     'PGSSLMODE=verify-full',
     '-e',
@@ -791,7 +855,7 @@ async function datapw() {
     'the probe cluster',
   );
   check('probe cluster (real postgres image, TLS only) is up', ready);
-  const adminPassword = readFileSync(join(STAGE, 'secrets_pg', 'pg_admin_password'), 'utf8').trim();
+  const adminPassword = readSecret('secrets_pg', 'pg_admin_password');
   const plain = docker([
     'exec',
     '-e',
@@ -863,7 +927,7 @@ async function datapw() {
     if (file !== undefined) {
       const ok = psql('select 1', {
         user: role,
-        password: readFileSync(join(STAGE, 'secrets_migrate', file), 'utf8').trim(),
+        password: readSecret('secrets_migrate', file),
       });
       if (ok.code === 0) accepted.push(role);
     }
@@ -1037,7 +1101,7 @@ function down() {
     .out.split('\n')
     .filter((n) => n.startsWith('prometheus-probe-p5b4b') || n.startsWith(`${PROJECT}_`)))
     docker(['network', 'rm', name]);
-  rmSync(STAGE, { recursive: true, force: true });
+  rmSync(GENERATED, { recursive: true, force: true });
   rmSync(WORK, { recursive: true, force: true });
   const left = [
     ...docker(['ps', '-a', '--format', '{{.Names}}']).out.split('\n'),
@@ -1049,7 +1113,7 @@ function down() {
     left.length === 0,
     left.join(','),
   );
-  check('cleanup: the staging directory with the throwaway secrets is gone', !existsSync(STAGE));
+  check('cleanup: the settings and lock files of the real init are gone', !existsSync(GENERATED));
 }
 
 const PHASES = { up, origins, signin, leaks, network, datapw, stop, modes, down };
