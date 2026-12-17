@@ -45,3 +45,17 @@ export function coreJobs(
     },
   ];
 }
+
+/**
+ * The line a core entry logs once at boot: how many sweep jobs the process runs. A skipped job is just absent from the report, so only a count that the self-host smoke compares with
+ * `SWEEP_JOB_NAMES` shows that a process runs the whole sweep (WF-15, the breakers, among them).
+ */
+export function logSweepJobsRegistered(runtime: Pick<CoreRuntime, 'sweepJobs'>): void {
+  console.log(
+    JSON.stringify({
+      service: 'core',
+      event: 'SWEEP_JOBS_REGISTERED',
+      count: Object.keys(runtime.sweepJobs).length,
+    }),
+  );
+}

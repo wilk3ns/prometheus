@@ -12,6 +12,7 @@ import {
   type VaultBlobStorePort,
 } from '@prometheus/infra-ports';
 import { createUuidV7Generator, systemClock, type IdGen } from '@prometheus/kernel';
+import { ClientAddressGate, clientAddressPolicyOf } from '../http/client-address.js';
 import { buildOpsApp, type BuiltOpsApp } from '../http/ops-app.js';
 import { KyselyApplicationOps, KyselyStage6Store } from '../modules/apps/index.js';
 import { FieldDigester } from '../modules/compliance/index.js';
@@ -365,7 +366,10 @@ export async function openOpsApi(
       emailPepper: await secrets.getSecret('identity_email_pepper'),
       auditKey: await secrets.getSecret('ops_audit_ip_hmac_key'),
     }),
-    clientIpHeader: config.clientIpHeader,
+    clientAddress: new ClientAddressGate(
+      clientAddressPolicyOf(config.infraProfile, config.clientIpHeader),
+      logLine,
+    ),
   });
   return {
     ...built,

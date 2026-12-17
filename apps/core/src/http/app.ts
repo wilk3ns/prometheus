@@ -34,6 +34,7 @@ import {
 import { publicWikiRoutes, type PublicWikiService } from '../modules/wikipub/index.js';
 import { readQuery } from './body.js';
 import { installCommonHttp } from './common.js';
+import type { ClientAddressGate } from './client-address.js';
 import type { AppEnv, RouteSpec } from './context.js';
 import type { PublicReadThrottle } from './public-read-throttle.js';
 import { RouteTable } from './route-table.js';
@@ -60,7 +61,8 @@ export interface AppDeps {
   readonly matching: MatchService;
   /** LOW-5: dev/test routes exist only when explicitly enabled (INFRA_PROFILE=local). */
   readonly devEndpoints: boolean;
-  readonly clientIpHeader: string | undefined;
+  /** Where the visitor's address comes from, and the refusal of a request without one (production profiles). */
+  readonly clientAddress: ClientAddressGate;
   /** Exact origins allowed to refresh / log out with the session cookie (ADR-S-T7-07). */
   readonly sessionOrigins: readonly string[];
   readonly auth: AuthService;
@@ -100,11 +102,12 @@ export interface BuiltApp {
 
 export function buildApp(deps: AppDeps): BuiltApp {
   const app = new Hono<AppEnv>();
-  installCommonHttp(app, deps.clientIpHeader);
+  installCommonHttp(app, deps.clientAddress);
 
   app.get('/healthz', (c) => c.json({ status: 'ok' }));
 
   const routes = new RouteTable(app, {
+    clientAddress: deps.clientAddress,
     authenticate: authenticate(deps.tokens, deps.identityStore),
     requireCompletedProfile,
     idempotency: idempotency(deps.idempotencyStore),

@@ -15,7 +15,7 @@ import { openDevRuntime, type DevAdapters, type DevRuntime } from '../../src/com
 import { RecordingBlueprint } from './blueprint-recorder.js';
 import { buildApp, type BuiltApp } from '../../src/http/app.js';
 import type { AppEnv } from '../../src/http/context.js';
-import type { CoreRuntimeOptions, SweepJobName } from '../../src/bootstrap.js';
+import { runSweepJobs, type CoreRuntimeOptions, type SweepJobName } from '../../src/bootstrap.js';
 
 /**
  * Shared harness of the T3 core ITs: the LOCAL composition (mock-oidc, Mailpit, Turnstile test fake, voice fake)
@@ -74,6 +74,18 @@ async function quiesceOrphans(runtime: DevRuntime): Promise<void> {
  */
 export const GLOBAL_EVALUATOR_JOBS: readonly SweepJobName[] = ['breakers', 'assertionAudit'];
 
+/**
+ * The harness runtime, whose `sweep()` runs the production job table minus the global evaluators the file did not name. The filter lives HERE, in test code: the production composition has no
+ * option to leave a job out, so no entry can silently run a sweep without WF-15.
+ */
+function withoutGlobalEvaluators(runtime: DevRuntime, optIn: readonly SweepJobName[]): DevRuntime {
+  const left = GLOBAL_EVALUATOR_JOBS.filter((job) => !optIn.includes(job));
+  const jobs = Object.fromEntries(
+    Object.entries(runtime.sweepJobs).filter(([name]) => !left.some((job) => job === name)),
+  );
+  return { ...runtime, sweep: () => runSweepJobs(jobs) };
+}
+
 export interface HarnessOptions {
   /** Global-evaluator sweep jobs this file asks `sweep()` to run (see `GLOBAL_EVALUATOR_JOBS`). */
   readonly sweepJobs?: readonly SweepJobName[];
@@ -113,7 +125,7 @@ export async function openHarness(
     );
   // the provider fake answers INTO this harness's own app, in process: no socket, so nothing reaches a dev core listening on 8787 (TC-26 section 3)
   const inProcess: { app: Hono<AppEnv> | undefined } = { app: undefined };
-  const runtime = await openDevRuntime(loadCoreConfig(merged), loadAiConfig(merged), prepare, {
+  const opened = await openDevRuntime(loadCoreConfig(merged), loadAiConfig(merged), prepare, {
     mailEvents: {
       post: (event) =>
         inProcess.app === undefined
@@ -131,8 +143,8 @@ export async function openHarness(
     ...(options.vaultWorkflow === undefined ? {} : { vaultWorkflow: options.vaultWorkflow }),
     ...(options.incidentSink === undefined ? {} : { incidentSink: options.incidentSink }),
     ...(options.wrapModelAdapters === undefined ? {} : { wrapModelAdapters: options.wrapModelAdapters }),
-    withoutSweepJobs: GLOBAL_EVALUATOR_JOBS.filter((job) => !(options.sweepJobs ?? []).includes(job)),
   });
+  const runtime = withoutGlobalEvaluators(opened, options.sweepJobs ?? []);
   if (!orphansQuiesced && options.quiesceOrphans !== false) {
     orphansQuiesced = true;
     await quiesceOrphans(runtime);

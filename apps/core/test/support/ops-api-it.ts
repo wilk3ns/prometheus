@@ -21,6 +21,7 @@ import {
 } from '../../src/composition/ops-api.js';
 import { FieldDigester } from '../../src/modules/compliance/index.js';
 import { IdentityCrypto, canonicalEmail } from '../../src/modules/identity/index.js';
+import { ClientAddressGate } from '../../src/http/client-address.js';
 import { buildOpsApp, type BuiltOpsApp } from '../../src/http/ops-app.js';
 import {
   EnrollmentService,
@@ -159,6 +160,8 @@ export async function openOpsApiIt(
     /** The process has no read-only vendor key (H-2): the settlement CLAIM / SETTLE routes answer 503. */
     noVendorKey?: true;
     blobs?: VaultBlobStorePort;
+    /** The address policy of the app (default: the dev-test header rule, never required). */
+    clientAddress?: ClientAddressGate;
   } = {},
 ): Promise<OpsApiIt> {
   execFileSync(process.execPath, [`${REPO}scripts/db.mjs`, 'dev-roles'], { env: process.env, stdio: 'pipe' });
@@ -225,7 +228,12 @@ export async function openOpsApiIt(
     origin: ORIGIN,
     ipHmac: auditIpHmac('it-ip-key'),
     directorySearch: itSearchKeys,
-    clientIpHeader: 'cf-connecting-ip',
+    clientAddress:
+      overrides.clientAddress ??
+      new ClientAddressGate(
+        { source: 'header', header: 'cf-connecting-ip', required: false },
+        () => undefined,
+      ),
   });
   const enrollment = new EnrollmentService({
     store: new KyselyProvisioningStore(provisioning),

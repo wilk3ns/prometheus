@@ -1,4 +1,5 @@
 import { EDGE_CLIENT_IP_HEADER } from '@prometheus/contracts';
+import { isIP } from 'node:net';
 import { z } from 'zod';
 import { ConfigError, type Refusals } from './errors.js';
 import { isProduction, type InfraProfile } from './profile.js';
@@ -129,4 +130,26 @@ export function checkClientIpHeader(
       'CLIENT_IP_HEADER_INVALID',
       `CLIENT_IP_HEADER: must be ${EDGE_CLIENT_IP_HEADER} when INFRA_PROFILE=${profile}`,
     );
+}
+
+/** Why a required address was refused: no value, more than one value, or one that is no IP literal. */
+export type ClientAddressFault = 'missing' | 'multiple' | 'invalid';
+
+/** An IP literal is at most 45 characters (IPv6 with an embedded IPv4); a longer value is no address, never a truncated one. */
+const MAX_ADDRESS_LENGTH = 64;
+
+/**
+ * Exactly one IP literal after trimming (`node:net` `isIP`). The edge REPLACES the header with one value, so a list means something else wrote it: it is refused,
+ * the rightmost entry is not taken. A port, a name and an over-long value are no IP literal. The rule looks at nothing else: no country, no range, no reputation
+ * (a private address passes; founder directive of 2026-12-17: anyone anywhere can pay).
+ */
+export function strictClientAddress(raw: string | undefined): {
+  readonly address?: string;
+  readonly fault?: ClientAddressFault;
+} {
+  const value = raw?.trim();
+  if (value === undefined || value === '') return { fault: 'missing' };
+  if (value.includes(',')) return { fault: 'multiple' };
+  if (value.length > MAX_ADDRESS_LENGTH || isIP(value) === 0) return { fault: 'invalid' };
+  return { address: value };
 }

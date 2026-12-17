@@ -74,6 +74,8 @@ import {
   type Stage6Service,
   type CorrectionService,
 } from './modules/apps/index.js';
+import { ClientAddressGate, clientAddressPolicyOf } from './http/client-address.js';
+import type { SweepJobTable } from './serve/sweep-jobs.js';
 import type { RouteSpec } from './http/context.js';
 import { BlobErasureDrainer, type DocumentWorkflowOptions } from './modules/vault/index.js';
 import { TicketIncidentSink, readInstanceEpoch, type IncidentSinkPort } from './modules/ops/index.js';
@@ -97,7 +99,8 @@ export interface CoreRuntime {
   readonly publicReadThrottle: PublicReadThrottle;
   readonly clock: ClockPort;
   readonly devEndpoints: boolean;
-  readonly clientIpHeader: string | undefined;
+  /** Where the visitor's address comes from; a production profile refuses a request without one (ENG-T8 client address ruling). */
+  readonly clientAddress: ClientAddressGate;
   /** The exact origins a refresh / logout carrying the session cookie may come from (the student app; ADR-S-T7-07). */
   readonly sessionOrigins: readonly string[];
   readonly auth: AuthService;
@@ -140,39 +143,15 @@ export interface CoreRuntime {
    * WF-21 due-timer sweep (ENG-T4 §5).
    */
   sweep(): Promise<Record<string, unknown>>;
+  /**
+   * The jobs `sweep()` runs, by name. Read-only data of the process: nothing in production filters it (the 60 s clock calls `sweep()` with no argument), and the integration harness runs
+   * a subset of it through `runSweepJobs` instead of passing an option into the composition.
+   */
+  readonly sweepJobs: SweepJobTable;
   close(): Promise<void>;
 }
 
-/**
- * The jobs of one sweep, by the name they carry in the report. The list is the type of the job table in `openCoreRuntime`, so a job cannot be added or dropped without this list
- * changing, and `core-jobs.test.ts` holds the production sweep to all of them.
- */
-export const SWEEP_JOB_NAMES = [
-  'voicePolicy',
-  'voiceReconcile',
-  'noAudioRedrive',
-  'credentialPurge',
-  'tombstonePurge',
-  'dueTimers',
-  'blueprintRestart',
-  'wikiVerifyPrune',
-  'vaultRestart',
-  'vaultRetention',
-  'sweepWatch',
-  'settlementAudit',
-  'receiptWatch',
-  'telegramPurge',
-  'telegramSpike',
-  'correctionExpiry',
-  'opsAlerts',
-  'breakers',
-  'assertionAudit',
-  'telemetryUpkeep',
-  'feedbackUpkeep',
-  'accountAutoErase',
-  'vaultBlobErasure',
-] as const;
-export type SweepJobName = (typeof SWEEP_JOB_NAMES)[number];
+export { SWEEP_JOB_NAMES, type SweepJobName, type SweepJobTable } from './serve/sweep-jobs.js';
 
 /**
  * Runs each sweep job on its own: a failing job is reported (`<job>Error`, P2 `SWEEP_JOB_FAILED`) and the rest
@@ -180,11 +159,9 @@ export type SweepJobName = (typeof SWEEP_JOB_NAMES)[number];
  */
 export async function runSweepJobs(
   jobs: Readonly<Record<string, () => Promise<object>>>,
-  without: readonly string[] = [],
 ): Promise<Record<string, unknown>> {
   const report: Record<string, unknown> = {};
   for (const [name, job] of Object.entries(jobs)) {
-    if (without.includes(name)) continue;
     try {
       report[name] = await job();
     } catch (error) {
@@ -225,11 +202,6 @@ export interface CoreRuntimeOptions {
   readonly wrapModelAdapters?: (
     real: Readonly<Record<ModelFamily, ModelAdapterPort>>,
   ) => Readonly<Record<ModelFamily, ModelAdapterPort>>;
-  /**
-   * Sweep jobs that `sweep()` leaves out (an IT whose `sweep()` calls must not run a job that evaluates the whole shared database, WF-15 above all). Never set in production: the
-   * production entries pass no options (`core-jobs.test.ts` reads their sources), and the clock calls `sweep()` itself.
-   */
-  readonly withoutSweepJobs?: readonly SweepJobName[];
 }
 
 /**
@@ -519,6 +491,44 @@ export async function openCoreRuntime(
 
   const publicWiki = new PublicWikiService(new CachedCatalogueReader(new KyselyPublicWikiReader(db), clock));
 
+  // T4 carry-in A1: independent jobs, each isolated, so one vendor error never halts the purges
+  const sweepJobs = {
+    voicePolicy: async () => ({ voiceAvailable: await voicePolicy.verify() }),
+    voiceReconcile: () => reconciler.reconcile(),
+    noAudioRedrive: async () => ({ redriven: await reconciler.redriveDeletions() }),
+    credentialPurge: async () => ({ purged: await auth.purgeExpired() }),
+    tombstonePurge: async () => ({ tombstonesPurged: await intakeStore.purgeExpiredTombstones() }),
+    dueTimers: () => commerce.dueTimers.runDueTimersNow(clock.now()),
+    // ENG-T5 M-3: applications still PAID_RESOLVING_REQ after 2 min without a WF-02 run get one
+    blueprintRestart: () => commerce.apps.restartSweep(),
+    wikiVerifyPrune: () => commerce.apps.pruneVerifyRequests(),
+    // ENG-T5 M-C: confirmed uploads whose WF-04 never started; blob retention past `purge_after`
+    vaultRestart: () => vault.restartSweep(),
+    vaultRetention: () => vault.retentionSweep(),
+    // C-1: `P2 SWEEP_STALE:{key}` when a watermark-gated sweep has not succeeded for two periods (an independent job, so a failing sweep still alarms)
+    sweepWatch: () => vault.watchSweeps(),
+    settlementAudit: () => commerce.audit.run(clock.now()),
+    // TC-26 F-1: the VÕS § 55 receipt-age alarm (settle-on-enqueue removed it from the settlement audit)
+    receiptWatch: () => msg.receiptWatch.run(),
+    // T6 M-A2: the 7-day update_id dedupe purge and spent vault upload links; new P0 / P1 tickets page the ops chat
+    telegramPurge: () => msg.purgeTelegram(),
+    telegramSpike: () => msg.telegramSpike.run(),
+    // TC-20 3.3: OPEN correction requests past their 30 days become EXPIRED
+    correctionExpiry: () => commerce.apps.expireCorrections(),
+    opsAlerts: () => opsAlerts.run(),
+    // T6 M-C3 P2: WF-15 breakers (claimed cluster-wide for 5 minutes) and the independent re-verification of every stored admin assertion (R-STEPUP-1)
+    breakers: () => scheduled.breakers.run(),
+    assertionAudit: () => scheduled.assertionAudit.run(),
+    // T6 M-B2: monthly `tel` partitions ahead, the 90 d / 180 d purge, the Observatory views REFRESH CONCURRENTLY (each throttled cluster-wide)
+    telemetryUpkeep: () => telemetry.upkeep.run(),
+    // T6 M-B2: parent feedback tokens expired more than a day ago are deleted (hourly, once per cluster)
+    feedbackUpkeep: () => feedback.upkeep.run(),
+    // U-T4-1: paused erasure requests whose D3a blocks have cleared are executed by the system
+    accountAutoErase: () => profile.autoErasePending(),
+    // ENG-T5 H5: the vault's transactional blob-erasure outbox (also kicked after every erasure)
+    vaultBlobErasure: () => blobDrainer.drain(),
+  } satisfies SweepJobTable;
+
   return {
     db,
     matching,
@@ -532,7 +542,7 @@ export async function openCoreRuntime(
     }),
     clock,
     devEndpoints: config.devEndpoints,
-    clientIpHeader: config.clientIpHeader,
+    clientAddress: new ClientAddressGate(clientAddressPolicyOf(config.profile, config.clientIpHeader), log),
     sessionOrigins: [config.appPublicOrigin],
     auth,
     profile,
@@ -563,48 +573,8 @@ export async function openCoreRuntime(
     opsAlerts,
     scheduled,
     edge: adapters.edge,
-    async sweep() {
-      // T4 carry-in A1: independent jobs, each isolated, so one vendor error never halts the purges
-      return runSweepJobs(
-        {
-          voicePolicy: async () => ({ voiceAvailable: await voicePolicy.verify() }),
-          voiceReconcile: () => reconciler.reconcile(),
-          noAudioRedrive: async () => ({ redriven: await reconciler.redriveDeletions() }),
-          credentialPurge: async () => ({ purged: await auth.purgeExpired() }),
-          tombstonePurge: async () => ({ tombstonesPurged: await intakeStore.purgeExpiredTombstones() }),
-          dueTimers: () => commerce.dueTimers.runDueTimersNow(clock.now()),
-          // ENG-T5 M-3: applications still PAID_RESOLVING_REQ after 2 min without a WF-02 run get one
-          blueprintRestart: () => commerce.apps.restartSweep(),
-          wikiVerifyPrune: () => commerce.apps.pruneVerifyRequests(),
-          // ENG-T5 M-C: confirmed uploads whose WF-04 never started; blob retention past `purge_after`
-          vaultRestart: () => vault.restartSweep(),
-          vaultRetention: () => vault.retentionSweep(),
-          // C-1: `P2 SWEEP_STALE:{key}` when a watermark-gated sweep has not succeeded for two periods (an independent job, so a failing sweep still alarms)
-          sweepWatch: () => vault.watchSweeps(),
-          settlementAudit: () => commerce.audit.run(clock.now()),
-          // TC-26 F-1: the VÕS § 55 receipt-age alarm (settle-on-enqueue removed it from the settlement audit)
-          receiptWatch: () => msg.receiptWatch.run(),
-          // T6 M-A2: the 7-day update_id dedupe purge and spent vault upload links; new P0 / P1 tickets page the ops chat
-          telegramPurge: () => msg.purgeTelegram(),
-          telegramSpike: () => msg.telegramSpike.run(),
-          // TC-20 3.3: OPEN correction requests past their 30 days become EXPIRED
-          correctionExpiry: () => commerce.apps.expireCorrections(),
-          opsAlerts: () => opsAlerts.run(),
-          // T6 M-C3 P2: WF-15 breakers (claimed cluster-wide for 5 minutes) and the independent re-verification of every stored admin assertion (R-STEPUP-1)
-          breakers: () => scheduled.breakers.run(),
-          assertionAudit: () => scheduled.assertionAudit.run(),
-          // T6 M-B2: monthly `tel` partitions ahead, the 90 d / 180 d purge, the Observatory views REFRESH CONCURRENTLY (each throttled cluster-wide)
-          telemetryUpkeep: () => telemetry.upkeep.run(),
-          // T6 M-B2: parent feedback tokens expired more than a day ago are deleted (hourly, once per cluster)
-          feedbackUpkeep: () => feedback.upkeep.run(),
-          // U-T4-1: paused erasure requests whose D3a blocks have cleared are executed by the system
-          accountAutoErase: () => profile.autoErasePending(),
-          // ENG-T5 H5: the vault's transactional blob-erasure outbox (also kicked after every erasure)
-          vaultBlobErasure: () => blobDrainer.drain(),
-        } satisfies Record<SweepJobName, () => Promise<object>>,
-        options.withoutSweepJobs ?? [],
-      );
-    },
+    sweepJobs,
+    sweep: () => runSweepJobs(sweepJobs),
     async close() {
       // SIGTERM drain: in-flight settlement attempts finish (<= 20 s) before the pools go away
       await commerce.driver.stop();

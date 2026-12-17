@@ -14,7 +14,7 @@ import {
   telegramDevRoutes,
 } from './composition/dev-routes.js';
 import { buildApp } from './http/app.js';
-import { coreJobs } from './serve/core-jobs.js';
+import { coreJobs, logSweepJobsRegistered } from './serve/core-jobs.js';
 import { devReadiness } from './serve/readiness.js';
 import { endProcessOnSignals, fetchApp, plainHttp, startManagedServer } from '@prometheus/serve';
 
@@ -45,6 +45,7 @@ async function main(): Promise<void> {
     ],
   });
   // COMMERCE_DRIVE: the settlement workers run in this process (4 per replica, 1 reserved for payments / disputes)
+  logSweepJobsRegistered(runtime);
   runtime.commerce.driver.start();
   const server = await startManagedServer({
     service: 'core',

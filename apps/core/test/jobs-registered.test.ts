@@ -1,14 +1,27 @@
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { SWEEP_JOB_NAMES } from '../src/bootstrap.js';
-import { coreJobs } from '../src/serve/core-jobs.js';
+import type { AiConfig, CoreConfig } from '@prometheus/config';
+import { openCoreRuntime, SWEEP_JOB_NAMES } from '../src/bootstrap.js';
+import type { CoreAdapters } from '../src/composition/adapters.js';
+import { coreJobs, logSweepJobsRegistered } from '../src/serve/core-jobs.js';
+import { noBootChecks } from '../src/composition/dev-boot-checks.js';
 
 /**
- * [R1 cycle 2][guardrail: production behaviour unchanged] The harness leaves the global evaluators out of `sweep()` through ONE option of the composition (`withoutSweepJobs`, a test seam like
- * `wrapAdapters`). These tests hold the other side: no entry sets it, the production schedule calls `sweep()` with nothing, the job table is exactly the named list, and both ops-api entries
- * start the jobs `openOpsApi` returns (opening the runtime starts no clock any more).
+ * [R1 cycle 2][ENG-T8 P6-0 C] The production composition has NO way to leave a sweep job out: the option is not in the type of `openCoreRuntime`, the job table is data of the runtime
+ * (`sweepJobs`), and the integration harness filters a copy of it in test code. `pnpm typecheck` fails with "Unused '@ts-expect-error' directive" if an option comes back. The other tests
+ * hold the rest: the production schedule calls `sweep()` with nothing, the table is exactly the named list, both entries log how many jobs they run, and both ops-api entries start the
+ * jobs `openOpsApi` returns (opening the runtime starts no clock).
  */
+declare const config: CoreConfig;
+declare const ai: AiConfig;
+declare const adapters: CoreAdapters;
+
+export function aProductionEntryCannotLeaveASweepJobOut(): void {
+  // @ts-expect-error the options of the composition carry no sweep filter; a production entry that sets one does not compile
+  void openCoreRuntime(config, ai, adapters, noBootChecks, { withoutSweepJobs: ['breakers'] });
+}
+
 const SRC = join(import.meta.dirname, '..', 'src');
 const read = (path: string): string => readFileSync(join(SRC, path), 'utf8');
 const walk = (dir: string): string[] =>
@@ -18,11 +31,38 @@ const walk = (dir: string): string[] =>
   });
 
 describe('[R1 cycle 2] production still runs every job', () => {
-  it('only bootstrap.ts mentions withoutSweepJobs: no entry, no composition, no module can switch a sweep job off', () => {
+  it('no source file names a way to switch a sweep job off, and the runtime filters nothing: `sweep()` is `runSweepJobs` over the whole table', () => {
     const mentions = walk(SRC)
-      .filter((file) => readFileSync(file, 'utf8').includes('withoutSweepJobs'))
+      .filter((file) => /withoutSweepJobs|without\s*:\s*readonly/.test(readFileSync(file, 'utf8')))
       .map((file) => relative(SRC, file).replaceAll('\\', '/'));
-    expect(mentions).toEqual(['bootstrap.ts']);
+    expect(mentions).toEqual([]);
+    expect(read('bootstrap.ts')).toMatch(/sweep: \(\) => runSweepJobs\(sweepJobs\)/);
+  });
+
+  it('both core entries log SWEEP_JOBS_REGISTERED once, with the count of the table, before they start serving', () => {
+    for (const entry of ['server-prod.ts', 'server.ts']) {
+      const source = read(entry);
+      expect(source, entry).toContain('logSweepJobsRegistered(runtime)');
+      expect(source.indexOf('logSweepJobsRegistered(runtime)'), entry).toBeLessThan(
+        source.indexOf('startManagedServer('),
+      );
+    }
+    const lines: string[] = [];
+    const spy = vi.spyOn(console, 'log').mockImplementation((line: string) => void lines.push(line));
+    try {
+      logSweepJobsRegistered({
+        sweepJobs: Object.fromEntries(
+          SWEEP_JOB_NAMES.map((name) => [name, () => Promise.resolve({})]),
+        ) as never,
+      });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(JSON.parse(lines[0] ?? '{}')).toEqual({
+      service: 'core',
+      event: 'SWEEP_JOBS_REGISTERED',
+      count: SWEEP_JOB_NAMES.length,
+    });
   });
 
   it('the production sweep job calls runtime.sweep() with no argument, and the schedule is the three jobs of the core process', async () => {
@@ -39,13 +79,13 @@ describe('[R1 cycle 2] production still runs every job', () => {
     expect(sweep.mock.calls[0]).toEqual([]);
   });
 
-  it('the job table of the sweep is exactly SWEEP_JOB_NAMES (the table is `satisfies Record<SweepJobName, ...>`: a job added or dropped without the list fails to compile)', () => {
+  it('the job table of the sweep is exactly SWEEP_JOB_NAMES (the table is `satisfies SweepJobTable`: a job added or dropped without the list fails to compile)', () => {
     const source = read('bootstrap.ts');
     const table = source.slice(
-      source.indexOf('return runSweepJobs('),
-      source.indexOf('satisfies Record<SweepJobName'),
+      source.indexOf('const sweepJobs = {'),
+      source.indexOf('} satisfies SweepJobTable'),
     );
-    const keys = [...table.matchAll(/^\s{10}([a-zA-Z]+): (?:async )?\(\) =>/gm)].map((match) => match[1]);
+    const keys = [...table.matchAll(/^ {4}([a-zA-Z]+): (?:async )?\(\) =>/gm)].map((match) => match[1]);
     expect(keys).toEqual([...SWEEP_JOB_NAMES]);
     expect(new Set(SWEEP_JOB_NAMES).size).toBe(SWEEP_JOB_NAMES.length);
   });

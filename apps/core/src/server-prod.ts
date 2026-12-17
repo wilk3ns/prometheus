@@ -5,7 +5,7 @@ import { openCoreRuntime } from './bootstrap.js';
 import { buildProdAdapters } from './composition/prod.js';
 import { coreSecretNames } from './composition/prod-secrets.js';
 import { buildApp } from './http/app.js';
-import { coreJobs } from './serve/core-jobs.js';
+import { coreJobs, logSweepJobsRegistered } from './serve/core-jobs.js';
 import { deploymentMarkerCheck } from './serve/boot-checks.js';
 import { runEntry } from './serve/entry.js';
 import { capabilityNotices } from './serve/notices.js';
@@ -40,6 +40,7 @@ async function main(): Promise<void> {
   );
   const { fetch } = buildApp({ ...runtime, devRoutes: [] });
   // COMMERCE_DRIVE: the settlement workers run in this process (4 per replica, 1 reserved for payments / disputes)
+  logSweepJobsRegistered(runtime);
   runtime.commerce.driver.start();
   const server = await startManagedServer({
     service: 'core',

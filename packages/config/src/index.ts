@@ -34,6 +34,8 @@ export {
   assertGeoSourceForPayments,
   checkClientIpHeader,
   edgeSuppliesCountry,
+  strictClientAddress,
+  type ClientAddressFault,
   isLocalhostDomain,
   imprintProblems,
   resolveImprint,
