@@ -328,7 +328,7 @@ describe('[R1 cycle 2] a managed server logs one JOB_STARTED per job, and a fail
     const lines: Record<string, unknown>[] = [];
     const { server } = await boot({
       service: 'unit',
-      log: (line) => void lines.push(line as Record<string, unknown>),
+      log: (line) => void lines.push(line),
       jobs: [
         { name: 'purge', intervalMs: 600_000, run: () => Promise.resolve(), onError: () => undefined },
         { name: 'watch', intervalMs: 60_000, run: () => Promise.resolve(), onError: () => undefined },
