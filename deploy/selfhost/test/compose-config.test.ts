@@ -245,6 +245,12 @@ const CONTROLS: readonly Control[] = [
     yaml: `services:\n  web-ssr:\n    networks: [core_out]\n`,
   },
   {
+    rule: 'R1: the ops-api back on mail_net (it has no SMTP configuration, and Mailpit shows every sign-in code)',
+    code: 'NETWORK_NOT_ALLOWED',
+    files: 'rehearsal',
+    yaml: `services:\n  ops-api:\n    networks: [mail_net]\n`,
+  },
+  {
     rule: 'a network that is no longer internal',
     code: 'NETWORK_NOT_INTERNAL',
     files: 'base',

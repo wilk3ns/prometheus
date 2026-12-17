@@ -94,10 +94,10 @@ services:
       mailpit:
         condition: service_healthy
 
+  # R1: the ops-api has no SMTP configuration, so it has no business on the network where Mailpit shows every sign-in code
   ops-api:
     environment:
       <<: *rehearsal-facts
-    networks: [mail_net]
 
   web-ssr:
     environment:
@@ -108,7 +108,7 @@ services:
       <<: [*rehearsal-facts, *rehearsal-toggles]
 
 networks:
-  # core, ops-api and Mailpit; not internal, because Mailpit's UI is published on loopback for the person reading the codes
+  # core and Mailpit only; not internal, because Mailpit's UI is published on loopback for the person reading the codes
   mail_net: {}
 
 volumes:

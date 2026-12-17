@@ -28,7 +28,7 @@ export const ALLOWED_NETWORKS = Object.freeze({
   minio: ['data', 'blob_net', 'sbx_internal'],
   migrate: ['data'],
   core: ['front', 'data', 'sbx_internal', 'core_out', 'mail_net'],
-  'ops-api': ['ops_front', 'data', 'core_out', 'mail_net'],
+  'ops-api': ['ops_front', 'data', 'core_out'],
   'web-ssr': ['front'],
   edge: ['edge_pub', 'front', 'ops_front', 'blob_net'],
   mailpit: ['mail_net'],
