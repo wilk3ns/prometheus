@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
-import { SelfhostError } from '../cli/errors.js';
+import { SelfhostError, renderRefusal } from '../cli/errors.js';
 import { IMAGE_ROLES, assertImagesCurrent, resolveImages, settingKey } from '../cli/images.js';
 import { Settings } from '../cli/settings.js';
 import { SOURCE_HASH_LABEL, contextFiles, inContext, parseIgnore, sourceHash } from '../cli/source-hash.js';
@@ -139,14 +139,19 @@ describe('[R1 S-4] assertImagesCurrent', () => {
     expect(error.status).toBe(3);
     expect(error.nextStep).toContain('pnpm selfhost:up --build');
     expect(error.nextStep).toContain('Nothing was started');
-    for (const role of IMAGE_ROLES) expect(error.details.join('\n')).toContain(`${role}:`);
+    for (const role of IMAGE_ROLES) expect(error.sentence).toContain(role);
+    // one sentence and the command: no list of hashes under it
+    expect(error.details).toEqual([]);
+    expect(renderRefusal(error)).not.toMatch(/[0-9a-f]{12}/);
+    expect(renderRefusal(error).split('\n')).toHaveLength(3);
     expect(fake.calls.every((call) => call.args[0] === 'image' && call.args[1] === 'inspect')).toBe(true);
   });
 
   it('control: an image built before the label existed is outdated too', async () => {
     const error = await refusal(assertImagesCurrent(ctx(docker(tags(''))), new Settings(), root));
     expect(error.code).toBe('IMAGES_OUTDATED');
-    expect(error.details.join('\n')).toContain('built before images recorded their sources');
+    expect(error.sentence).toContain('were built from an older version');
+    expect(error.details).toEqual([]);
   });
 
   it('the pinned image decides, not the tag: a deployment pinned to an old digest is refused even when the tag is new', async () => {
@@ -154,8 +159,8 @@ describe('[R1 S-4] assertImagesCurrent', () => {
     const labels = { ...tags(current), [pinned]: OLD };
     const settings = new Settings([[settingKey('core'), pinned]]);
     const error = await refusal(assertImagesCurrent(ctx(docker(labels)), settings, root));
-    expect(error.details.join('\n')).toContain('core:');
-    expect(error.details).toHaveLength(1);
+    expect(error.sentence).toContain('(core)');
+    expect(error.details).toEqual([]);
   });
 
   it('a build puts the hash of the sources into the image as a label', async () => {

@@ -150,7 +150,7 @@ async function builtFrom(docker: Docker, reference: string): Promise<string | un
 
 /**
  * R1 S-4, before anything is started: the images this deployment would start (the pinned ones, else the local tags) must have been built from the sources that are on this computer now. After
- * an update of the program they were not, and the old images met the new settings in a restart loop. The refusal is one sentence and the command: `up --build`. An image that does not exist yet
+ * an update of the program they were not, and the old images met the new settings in a restart loop. The refusal is one sentence (it names the roles) and the command: `up --build`; no hash is printed. An image that does not exist yet
  * is not outdated (it is built); `--build` skips the check because it rebuilds.
  */
 export async function assertImagesCurrent(
@@ -165,17 +165,12 @@ export async function assertImagesCurrent(
     const reference = pinned !== undefined && pinned !== '' ? pinned : localTag(ctx.project, role);
     const was = await builtFrom(ctx.docker, reference);
     if (was === undefined || was === current) continue;
-    stale.push(
-      was === ''
-        ? `${role}: built before images recorded their sources`
-        : `${role}: built from ${was.slice(0, 12)}, the sources now are ${current.slice(0, 12)}`,
-    );
+    stale.push(role);
   }
   if (stale.length > 0)
     throw new SelfhostError(
       'IMAGES_OUTDATED',
-      'The program was updated, but the images of this deployment were built from an older version, so they would not start correctly with the new settings.',
+      `The program was updated, but the images of this deployment (${stale.join(', ')}) were built from an older version, so they would not start correctly with the new settings.`,
       'Run pnpm selfhost:up --build: it builds the images again (a few minutes) and starts the deployment. Your data is not affected. Nothing was started.',
-      stale,
     );
 }

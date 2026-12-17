@@ -90,8 +90,64 @@ function mirrorNodeModules(realRoot: string, root: string, dir: string): void {
   }
 }
 
+export const SANDBOX_PREFIX = 'prometheus-dc-sandbox-';
+const ORPHAN_AGE_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Removes every link under `dir` AS A LINK, walking with `lstat` only: a directory is entered only when it is a real directory, so the walk can never leave the tree through a symlink or a Windows
+ * junction (Node reports a junction as a symbolic link).
+ */
+function unlinkEveryLink(dir: string): void {
+  for (const name of readdirSync(dir)) {
+    const entry = join(dir, name);
+    const stat = lstatSync(entry);
+    if (stat.isSymbolicLink()) unlinkSync(entry);
+    else if (stat.isDirectory()) unlinkEveryLink(entry);
+  }
+}
+
+/**
+ * A crash (or a killed run) leaves `prometheus-dc-sandbox-*` behind, with junctions into the real `node_modules`. Removes the ones OLDER than a day: only direct children of `parent` that are real
+ * directories (never a link), only with this module's own prefix, every link unlinked first, then the folder. A younger folder may belong to a run that is still going. Returns the names removed.
+ */
+export function sweepOrphanSandboxes(parent: string = tmpdir(), now: number = Date.now()): string[] {
+  const removed: string[] = [];
+  for (const name of readdirSync(parent)) {
+    if (!name.startsWith(SANDBOX_PREFIX)) continue;
+    const folder = join(parent, name);
+    try {
+      const stat = lstatSync(folder);
+      if (!stat.isDirectory() || stat.isSymbolicLink() || now - stat.mtimeMs < ORPHAN_AGE_MS) continue;
+      unlinkEveryLink(folder);
+      rmSync(folder, { recursive: true, force: true });
+      removed.push(name);
+    } catch {
+      // another run removed it first, or it is not ours to read: leave it
+    }
+  }
+  return removed;
+}
+
+/** A sandbox that is created when a test first needs it (not when the file is imported), and disposed only if it was. */
+export function lazySandbox(realRoot: string): Sandbox {
+  let made: Sandbox | undefined;
+  const sandbox = (): Sandbox => (made ??= createSandbox(realRoot));
+  return {
+    get root() {
+      return sandbox().root;
+    },
+    plant: (dir, name, source) => sandbox().plant(dir, name, source),
+    cruise: (file, config) => sandbox().cruise(file, config),
+    dispose() {
+      made?.dispose();
+      made = undefined;
+    },
+  };
+}
+
 export function createSandbox(realRoot: string): Sandbox {
-  const root = mkdtempSync(join(tmpdir(), 'prometheus-dc-sandbox-'));
+  sweepOrphanSandboxes();
+  const root = mkdtempSync(join(tmpdir(), SANDBOX_PREFIX));
   const files = listTree(realRoot);
   for (const file of files) {
     mkdirSync(dirname(join(root, file)), { recursive: true });
