@@ -1,5 +1,5 @@
 import { X509Certificate } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { assertDockerUsable, runCommand, type CommandResult, type Docker } from './docker.js';
 import { SelfhostError } from './errors.js';
@@ -32,7 +32,8 @@ export function thumbprint(pem: string): string {
   return new X509Certificate(pem).fingerprint.replace(/:/g, '');
 }
 
-async function exportEdgeCa(ctx: TrustContext): Promise<string> {
+/** The public certificate of the edge CA on the `pki_public` volume, `undefined` when the volume or the file is not there (never initialised, or purged). */
+async function readEdgeCa(ctx: Pick<TrustContext, 'docker' | 'project'>): Promise<string | undefined> {
   const result = await runHelper(ctx.docker, {
     project: ctx.project,
     image: postgresImage(),
@@ -41,13 +42,55 @@ async function exportEdgeCa(ctx: TrustContext): Promise<string> {
     mounts: [{ volume: PKI_VOLUME, readOnly: true }],
     writes: false,
   });
-  if (result.code !== 0 || !result.stdout.includes('BEGIN CERTIFICATE'))
+  return result.code === 0 && result.stdout.includes('BEGIN CERTIFICATE') ? result.stdout : undefined;
+}
+
+async function exportEdgeCa(ctx: TrustContext): Promise<string> {
+  const pem = await readEdgeCa(ctx);
+  if (pem === undefined)
     throw new SelfhostError(
       'SELFHOST_NOT_INITIALISED',
       'The edge certificate authority does not exist yet.',
       'Run pnpm selfhost:init first.',
     );
-  return result.stdout;
+  return pem;
+}
+
+/** What the last `trust` exported, kept outside every volume: public information (a thumbprint), no secret. */
+export function readTrustRecord(paths: Paths): string | undefined {
+  try {
+    const parsed = JSON.parse(readFileSync(paths.trustRecord, 'utf8')) as { thumbprint?: unknown };
+    return typeof parsed.thumbprint === 'string' && /^[0-9A-F]{40}$/.test(parsed.thumbprint)
+      ? parsed.thumbprint
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function writeTrustRecord(paths: Paths, project: string, print: string, now: Date): void {
+  mkdirSync(dirname(paths.trustRecord), { recursive: true });
+  writeFileSync(
+    paths.trustRecord,
+    `${JSON.stringify({ project, thumbprint: print, recordedAt: now.toISOString() }, null, 2)}\n`,
+  );
+}
+
+/**
+ * What a purge tells the founder about Windows: the exact command that removes the certificate of the deployment that is about to disappear (from its CA on the volume, else from the record the last
+ * `trust` left), so a certificate that was trusted never stays behind unnamed. Nothing is run. Empty when no certificate is known.
+ */
+export async function purgeTrustNote(
+  ctx: Pick<TrustContext, 'docker' | 'project' | 'paths'>,
+): Promise<string[]> {
+  const pem = await readEdgeCa(ctx);
+  const print = pem === undefined ? readTrustRecord(ctx.paths) : thumbprint(pem);
+  if (print === undefined) return [];
+  return [
+    "If you trusted this deployment's certificate in Windows, it stays there after the erase. Remove it with:",
+    `  ${trustCommands(ctx.paths.edgeCaCopy, print).remove}`,
+    '(pnpm selfhost:trust --remove runs the same command from the thumbprint it recorded.)',
+  ];
 }
 
 export function trustCommands(file: string, print: string): { add: string; remove: string } {
@@ -60,10 +103,22 @@ export function trustCommands(file: string, print: string): { add: string; remov
 export async function runTrust(ctx: TrustContext, options: TrustOptions): Promise<void> {
   const platform = ctx.platform ?? process.platform;
   await assertDockerUsable(ctx.docker);
-  const pem = await exportEdgeCa(ctx);
-  mkdirSync(dirname(ctx.paths.edgeCaCopy), { recursive: true });
-  writeFileSync(ctx.paths.edgeCaCopy, pem);
-  const print = thumbprint(pem);
+  // after a purge the authority is gone with its volume: --remove then goes by the thumbprint the last trust recorded
+  const pem = options.remove ? await readEdgeCa(ctx) : await exportEdgeCa(ctx);
+  const recorded = readTrustRecord(ctx.paths);
+  if (pem === undefined && recorded === undefined)
+    throw new SelfhostError(
+      'TRUST_UNAVAILABLE',
+      'There is no certificate of this deployment to remove: this tool never trusted one, or the record of it is gone.',
+      'If you added it to Windows yourself, remove it in certmgr.msc (Trusted Root Certification Authorities, the entry named Prometheus self-hosted edge CA).',
+    );
+  if (pem !== undefined) {
+    mkdirSync(dirname(ctx.paths.edgeCaCopy), { recursive: true });
+    writeFileSync(ctx.paths.edgeCaCopy, pem);
+  }
+  // the record is what `--remove` reads once the volume is gone; it follows the certificate that was last exported (not on --remove: that only reads it)
+  const print = options.remove ? (recorded ?? thumbprint(pem ?? '')) : thumbprint(pem ?? '');
+  if (!options.remove) writeTrustRecord(ctx.paths, ctx.project, print, new Date());
   const commands = trustCommands(ctx.paths.edgeCaCopy, print);
   if (options.show) {
     ctx.say('This is optional. The warning your browser shows on a rehearsal is expected and harmless.');

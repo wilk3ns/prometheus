@@ -4,6 +4,7 @@ import { assertDockerUsable, type Docker } from './docker.js';
 import { SelfhostError } from './errors.js';
 import { EVERY_VOLUME, composeHead, postgresImage, type Mode, type Paths } from './layout.js';
 import { readSettings } from './settings.js';
+import { purgeTrustNote } from './trust.js';
 import { StackVolumes } from './volumes.js';
 
 export interface DownContext {
@@ -71,10 +72,13 @@ export async function runDown(ctx: DownContext, options: DownOptions): Promise<v
   const volumes = new StackVolumes(ctx.docker, ctx.project, postgresImage());
   const present = await volumes.existing();
   const doomed = EVERY_VOLUME.filter((volume) => present.has(volume));
+  // asked BEFORE the volumes go: the certificate authority is on one of them
+  const trustNote = await purgeTrustNote(ctx);
   await volumes.remove(doomed);
   rmSync(ctx.paths.settings, { force: true });
   rmSync(ctx.paths.edgeCaCopy, { force: true });
   ctx.say(
     `Erased: ${String(doomed.length)} volumes (database, files, secrets, certificates) and the settings file. Run pnpm selfhost:init to start a new deployment.`,
   );
+  for (const line of trustNote) ctx.say(line);
 }
