@@ -1,4 +1,4 @@
 {
   "extends": "../../tsconfig.base.json",
-  "include": ["cli", "test", "*.d.mts"]
+  "include": ["cli", "test", "*.d.mts", "proof/*.d.mts"]
 }

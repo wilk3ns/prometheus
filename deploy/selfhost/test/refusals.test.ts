@@ -4,7 +4,8 @@ import { EXIT, SelfhostError, renderRefusal, type SelfhostErrorCode } from '../c
 import { main } from '../cli/main.js';
 import { lastLines, redact } from '../cli/redact.js';
 import { VOLUME_OWNERS } from '../cli/owners.js';
-import { resolveProject } from '../cli/layout.js';
+import { DEFAULT_PROJECT, PROBE_PROJECT, resolveProject } from '../cli/layout.js';
+import { SCRATCH, assertScratch } from '../proof/scratch-cli.mjs';
 
 const source = readFileSync(new URL('../cli/errors.ts', import.meta.url), 'utf8');
 const CODES = [...source.matchAll(/^\s+\| '([A-Z_]+)'/gm)].map((m) => m[1] as SelfhostErrorCode);
@@ -98,18 +99,52 @@ describe("[T8-P5c] the owner table is the compose files' uids", () => {
   });
 });
 
-describe('[T8-P6-1] the CLI is pointed at a scratch project by SELFHOST_PROJECT, and by nothing else', () => {
-  it('a probe project of this part and of P5c resolve to themselves; any other name is refused with PROJECT_NAME_REFUSED', () => {
-    expect(resolveProject('prometheus-probe-p61-it-main')).toBe('prometheus-probe-p61-it-main');
-    expect(resolveProject('prometheus-probe-p5c-it-main')).toBe('prometheus-probe-p5c-it-main');
-    expect(resolveProject(undefined)).toBe('prometheus-selfhost');
+describe('[T8-P6-1][T8-P6-3] the CLI is pointed at a scratch project by SELFHOST_PROJECT, and by nothing else', () => {
+  it('a probe project of ANY part resolves to itself; every real name, and every name that only looks like a probe, is refused with PROJECT_NAME_REFUSED', () => {
     for (const name of [
-      'prometheus-probe-p62',
-      'prometheus-probe-p6',
+      'prometheus-probe-p61-it-main',
+      'prometheus-probe-p5c-it-main',
+      'prometheus-probe-p63',
+      'prometheus-probe-p63-it-minio',
+      'prometheus-probe-p62-up',
+      'prometheus-probe-p8b-x',
+    ])
+      expect(resolveProject(name), name).toBe(name);
+    expect(resolveProject(undefined)).toBe('prometheus-selfhost');
+    expect(resolveProject('prometheus-selfhost')).toBe('prometheus-selfhost');
+    expect(resolveProject('prometheus-selfhost-smoke')).toBe('prometheus-selfhost-smoke');
+    for (const name of [
       'prometheus',
+      'prometheus_it',
+      'prometheus-it',
+      'prometheus-dev',
       'comfy-h3-webui',
       'prometheus-selfhost-x',
+      'prometheus-selfhost-smoke-x',
+      'prometheus-probe',
+      'prometheus-probe-',
+      'prometheus-probe-x',
+      'prometheus-probe-p',
+      'prometheus-probe-pp63',
+      'prometheus-probe-P63',
+      'prometheus-probe-p63-',
+      'prometheus-probe-p63--x',
+      'prometheus-probe-p63_x',
+      'prometheus-probe-p63 x',
+      'prometheus-probe-p63\nprometheus-selfhost',
+      'xprometheus-probe-p63',
+      'prometheus-probe-p63/../prometheus-selfhost',
+      '',
     ])
-      expect(() => resolveProject(name), name).toThrow(/not one this tool may touch/);
+      expect(() => resolveProject(name), JSON.stringify(name)).toThrow(/not one this tool may touch/);
+  });
+
+  it("no real project name is a probe name, and the proofs' own pattern is the CLI's pattern", () => {
+    for (const real of ['prometheus', DEFAULT_PROJECT, 'prometheus-selfhost-smoke', 'comfy-h3-webui'])
+      expect(PROBE_PROJECT.test(real), real).toBe(false);
+    expect(SCRATCH.source).toBe(PROBE_PROJECT.source);
+    expect(() => assertScratch('prometheus-selfhost')).toThrow(/not a scratch project/);
+    expect(() => assertScratch('')).toThrow(/not a scratch project/);
+    expect(assertScratch('prometheus-probe-p63-up')).toBe('prometheus-probe-p63-up');
   });
 });

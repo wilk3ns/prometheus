@@ -28,8 +28,14 @@ export const CONTAINER_SCRIPTS = fileURLToPath(new URL('./container/', import.me
 
 /** The one project of the founder. A second project name exists for the tests only, and only under the probe prefix. */
 export const DEFAULT_PROJECT = 'prometheus-selfhost';
-const ALLOWED_PROJECT =
-  /^(prometheus-selfhost|prometheus-selfhost-smoke|prometheus-probe-p(?:5c|61)[a-z0-9-]*)$/;
+/**
+ * The probe projects of the tests and the proofs: `prometheus-probe-p<part>` and a tail of lower-case words, ONE pattern for every part (T8 P6-3; it was a list of part numbers). The part starts with a
+ * digit, so `prometheus-probe`, `prometheus-probe-` and `prometheus-probe-x` are outside it, and so is every real name (the founder's project, the smoke, the dev stack).
+ */
+export const PROBE_PROJECT = /^prometheus-probe-p[0-9][a-z0-9]*(?:-[a-z0-9]+)*$/;
+const ALLOWED_PROJECT = new RegExp(
+  `^(?:prometheus-selfhost|prometheus-selfhost-smoke|${PROBE_PROJECT.source.slice(1, -1)})$`,
+);
 
 export function resolveProject(requested: string | undefined): string {
   const project = requested ?? DEFAULT_PROJECT;
