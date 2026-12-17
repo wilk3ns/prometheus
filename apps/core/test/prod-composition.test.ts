@@ -373,7 +373,10 @@ describe('[T8-P6-2] REHEARSAL-TURNSTILE-OFF passes the rehearsal bot policy and 
   function cloudflareDouble() {
     const calls: URLSearchParams[] = [];
     const fetchDouble = vi.fn((_url: unknown, init?: RequestInit) => {
-      const form = new URLSearchParams(String(init?.body));
+      const body = init?.body;
+      const form = new URLSearchParams(
+        body instanceof URLSearchParams || typeof body === 'string' ? body : '',
+      );
       calls.push(form);
       const known = form.get('response') === ISSUED;
       return Promise.resolve(
