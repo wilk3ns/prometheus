@@ -3,6 +3,7 @@ import {
   fetchApp,
   plainHttp,
   startBackgroundJobs,
+  stopJobsThenClose,
   startManagedServer,
   type ManagedServer,
 } from '../src/index.js';
@@ -283,29 +284,35 @@ describe('[R1 cycle 2] startBackgroundJobs (a process with no managed server run
     let overlapped = false;
     let inFlight = false;
     let finished = false;
-    const schedule = startBackgroundJobs([
-      {
-        name: 'tick',
-        intervalMs: 10,
-        run: async () => {
-          if (inFlight) overlapped = true;
-          inFlight = true;
-          runs += 1;
-          await new Promise((resolve) => setTimeout(resolve, 35));
-          inFlight = false;
-          finished = true;
+    const lines: Record<string, unknown>[] = [];
+    const schedule = startBackgroundJobs(
+      [
+        {
+          name: 'tick',
+          intervalMs: 10,
+          run: async () => {
+            if (inFlight) overlapped = true;
+            inFlight = true;
+            runs += 1;
+            await new Promise((resolve) => setTimeout(resolve, 35));
+            inFlight = false;
+            finished = true;
+          },
+          onError: () => undefined,
         },
-        onError: () => undefined,
-      },
-      {
-        name: 'off',
-        intervalMs: 0,
-        run: () => Promise.reject(new Error('must not run')),
-        onError: () => undefined,
-      },
-    ]);
+        {
+          name: 'off',
+          intervalMs: 0,
+          run: () => Promise.reject(new Error('must not run')),
+          onError: () => undefined,
+        },
+      ],
+      (event) => lines.push(event),
+    );
     await new Promise((resolve) => setTimeout(resolve, 80));
     await schedule.stop();
+    // one JOB_STARTED line for the job that has an interval, none for the one that is off
+    expect(lines).toEqual([{ event: 'JOB_STARTED', job: 'tick', intervalMs: 10 }]);
     expect(runs).toBeGreaterThanOrEqual(1);
     expect(overlapped).toBe(false);
     expect(inFlight).toBe(false);
@@ -313,5 +320,52 @@ describe('[R1 cycle 2] startBackgroundJobs (a process with no managed server run
     const after = runs;
     await new Promise((resolve) => setTimeout(resolve, 40));
     expect(runs).toBe(after);
+  });
+});
+
+describe('[R1 cycle 2] a managed server logs one JOB_STARTED per job, and a failed schedule stop does not keep the runtime open', () => {
+  it('startManagedServer: one JOB_STARTED line per job with an interval, under its service name', async () => {
+    const lines: Record<string, unknown>[] = [];
+    const { server } = await boot({
+      service: 'unit',
+      log: (line) => void lines.push(line as Record<string, unknown>),
+      jobs: [
+        { name: 'purge', intervalMs: 600_000, run: () => Promise.resolve(), onError: () => undefined },
+        { name: 'watch', intervalMs: 60_000, run: () => Promise.resolve(), onError: () => undefined },
+        { name: 'off', intervalMs: 0, run: () => Promise.resolve(), onError: () => undefined },
+      ],
+    });
+    await server.shutdown('test');
+    expect(lines.filter((l) => l['event'] === 'JOB_STARTED')).toEqual([
+      { service: 'unit', event: 'JOB_STARTED', job: 'purge', intervalMs: 600_000 },
+      { service: 'unit', event: 'JOB_STARTED', job: 'watch', intervalMs: 60_000 },
+    ]);
+  });
+
+  it('stopJobsThenClose: a schedule whose stop() rejects is logged and the runtime is still closed', async () => {
+    const lines: Record<string, unknown>[] = [];
+    let closed = 0;
+    await stopJobsThenClose(
+      { stop: () => Promise.reject(new TypeError('a run in flight threw')) },
+      () => {
+        closed += 1;
+        return Promise.resolve();
+      },
+      (event) => void lines.push(event),
+    );
+    expect(closed).toBe(1);
+    expect(lines).toEqual([{ event: 'JOBS_STOP_FAILED', error: 'TypeError' }]);
+  });
+
+  it('CONTROL: the chain the dev entry had (`schedule.stop().then(close)`) never closes the runtime when stop() rejects', async () => {
+    let closed = 0;
+    const schedule = { stop: () => Promise.reject(new Error('x')) };
+    await schedule
+      .stop()
+      .then(() => {
+        closed += 1;
+      })
+      .catch(() => undefined);
+    expect(closed).toBe(0);
   });
 });

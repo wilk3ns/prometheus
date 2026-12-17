@@ -106,13 +106,20 @@ async function withTimeout(work: Promise<void>, ms: number): Promise<void> {
   }
 }
 
+type EventLog = (event: Record<string, unknown>) => void;
+
 class JobRunner {
   private timer: NodeJS.Timeout | undefined;
   private running: Promise<void> | undefined;
-  constructor(private readonly job: BackgroundJob) {}
+  constructor(
+    private readonly job: BackgroundJob,
+    private readonly log: EventLog,
+  ) {}
 
   start(): void {
     if (this.job.intervalMs <= 0) return;
+    // a job is silent when it works, so its start is the one line that shows (to a smoke test, to an operator) that the schedule exists
+    this.log({ event: 'JOB_STARTED', job: this.job.name, intervalMs: this.job.intervalMs });
     this.timer = setInterval(() => {
       if (this.running !== undefined) return;
       this.running = this.job
@@ -133,11 +140,34 @@ class JobRunner {
   }
 }
 
-/** Starts the schedules of `jobs` (a process with no managed server, the dev ops-api entry); `stop()` ends them and waits for the runs in flight. */
-export function startBackgroundJobs(jobs: readonly BackgroundJob[]): { stop(): Promise<void> } {
-  const runners = jobs.map((j) => new JobRunner(j));
+/**
+ * Starts the schedules of `jobs` (a managed server, or a process with none such as the dev ops-api entry); `stop()` ends them and waits for the runs in flight. Each job that has an interval logs one
+ * `JOB_STARTED` line through `log`.
+ */
+export function startBackgroundJobs(
+  jobs: readonly BackgroundJob[],
+  log: EventLog,
+): { stop(): Promise<void> } {
+  const runners = jobs.map((j) => new JobRunner(j, log));
   for (const r of runners) r.start();
   return { stop: async () => void (await Promise.all(runners.map((r) => r.stop()))) };
+}
+
+/**
+ * The end of a process that has a schedule but no managed server: stop the schedule (waiting for the run in flight), then close the runtime. A schedule that fails to stop is logged and does NOT
+ * keep the runtime open: the pools must still be closed.
+ */
+export async function stopJobsThenClose(
+  schedule: { stop(): Promise<void> },
+  closeRuntime: () => Promise<void>,
+  log: EventLog,
+): Promise<void> {
+  try {
+    await schedule.stop();
+  } catch (error) {
+    log({ event: 'JOBS_STOP_FAILED', error: error instanceof Error ? error.name : 'unknown' });
+  }
+  await closeRuntime();
 }
 
 interface ReadinessAnswer {
@@ -246,7 +276,9 @@ export async function startManagedServer(options: ManagedServerOptions): Promise
     });
   });
 
-  const schedule = startBackgroundJobs(options.jobs);
+  const schedule = startBackgroundJobs(options.jobs, (event) =>
+    options.log({ service: options.service, ...event }),
+  );
   options.log({
     service: options.service,
     event: 'LISTENING',

@@ -11,6 +11,7 @@ import { request } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { SWEEP_JOB_NAMES } from '../../apps/core/src/serve/sweep-jobs.ts';
 import { PROJECT, VOLUMES, provision } from './provision.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -171,6 +172,47 @@ async function up() {
           .join(' ') ?? 'exited'
       }`,
     );
+  jobs();
+}
+
+/** The JSON lines of one container's log that carry `event`. */
+function logEvents(service, event) {
+  const log = docker(['logs', container(service)]);
+  return `${log.out}\n${log.err}`
+    .split('\n')
+    .flatMap((line) => {
+      try {
+        return [JSON.parse(line)];
+      } catch {
+        return [];
+      }
+    })
+    .filter((entry) => entry.event === event);
+}
+
+// ------------------------------------------------------------------------------------------ jobs
+/** R1 cycle 2: a job is silent when it works, so what shows that the schedules exist is the line each logs when it starts, and the count of the sweep table a core process registers. */
+function jobs() {
+  const registered = logEvents('core', 'SWEEP_JOBS_REGISTERED');
+  check(
+    `core registers the whole sweep: one SWEEP_JOBS_REGISTERED line, count ${String(SWEEP_JOB_NAMES.length)} (SWEEP_JOB_NAMES)`,
+    registered.length === 1 && registered[0].count === SWEEP_JOB_NAMES.length,
+    JSON.stringify(registered.map((e) => e.count)),
+  );
+  const names = (service) =>
+    logEvents(service, 'JOB_STARTED')
+      .map((e) => e.job)
+      .sort();
+  const want = {
+    core: ['outbox', 'sweep', 'telemetry-drain'],
+    'ops-api': ['admin-challenge-purge', 'curator-rejection-watch'],
+  };
+  for (const [service, expected] of Object.entries(want))
+    check(
+      `${service} starts its jobs: one JOB_STARTED line per job (${expected.join(', ')})`,
+      JSON.stringify(names(service)) === JSON.stringify(expected),
+      names(service).join(', '),
+    );
 }
 
 // ------------------------------------------------------------------------------------------ origins
@@ -246,6 +288,41 @@ async function signin() {
     'sign-in: POST /api/v1/auth/email/start through the edge answers 202',
     start.status === 202,
     String(start.status ?? start.error),
+  );
+  // ENG-T8 P6-0 proof 6: core refuses a request the edge gave no address for (503). A client that names the address header in `Connection` must not be that request: the journeys a visitor starts all
+  // still reach their handler through the REAL edge and the REAL core under the production profile (the control, the same rendering without the rule, is in the edge image suite)
+  const naming = { connection: 'X-Prom-Client-Ip' };
+  const named = await https(app, '/api/v1/auth/email/start', {
+    ca,
+    method: 'POST',
+    body: JSON.stringify({
+      email: `smoke-conn-${now()}@example.com`,
+      preferred_language: 'en',
+      turnstile_token: 'rehearsal',
+    }),
+    headers: naming,
+  });
+  check(
+    'client address: sign-in start with Connection: X-Prom-Client-Ip is 202, not the 503 of a request without an address',
+    named.status === 202,
+    String(named.status ?? named.error),
+  );
+  const quote = await https(app.replace('app.', ''), '/api/v1/public/campaign', { ca, headers: naming });
+  check(
+    'client address: a public read with Connection: X-Prom-Client-Ip is not 503',
+    quote.status !== undefined && quote.status !== 503,
+    String(quote.status ?? quote.error),
+  );
+  const pay = await https(app.replace('app.', 'pay.'), '/api/v1/pay/resolve', {
+    ca,
+    method: 'POST',
+    body: JSON.stringify({ token: 'smoke-token' }),
+    headers: naming,
+  });
+  check(
+    'client address: parent pay with Connection: X-Prom-Client-Ip is not 503 (a bad token is a 4xx of its own)',
+    pay.status !== undefined && pay.status !== 503 && pay.status >= 400 && pay.status < 500,
+    String(pay.status ?? pay.error),
   );
   let code;
   for (let i = 0; i < 20 && code === undefined; i += 1) {

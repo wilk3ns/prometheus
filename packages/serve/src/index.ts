@@ -8,6 +8,7 @@ export {
   nodeApp,
   plainHttp,
   startBackgroundJobs,
+  stopJobsThenClose,
   startManagedServer,
   tlsOnly,
   type AppHandler,

@@ -92,7 +92,8 @@ describe('[R1 cycle 2] production still runs every job', () => {
 
   it('both ops-api entries start the jobs that openOpsApi returns, and the composition starts no timer of its own', () => {
     expect(read('ops-server-prod.ts')).toContain('jobs: runtime.jobs');
-    expect(read('ops-server.ts')).toContain('startBackgroundJobs(runtime.jobs)');
+    expect(read('ops-server.ts')).toContain('startBackgroundJobs(runtime.jobs, log)');
+    expect(read('ops-server.ts')).toContain('stopJobsThenClose(schedule, () => runtime.close(), log)');
     const composition = read('composition/ops-api.ts');
     expect(composition).not.toMatch(/\.start\(|setInterval/);
     expect(composition).toMatch(/name: 'admin-challenge-purge'/);
