@@ -10,7 +10,7 @@ import {
 import { assertCassettesIntact } from './cassettes.js';
 import { assertDockerUsable, type Docker } from './docker.js';
 import { SelfhostError } from './errors.js';
-import { IMAGE_ROLES, resolveImages, settingKey } from './images.js';
+import { IMAGE_ROLES, assertImagesCurrent, resolveImages, settingKey } from './images.js';
 import type { InitState } from './init-state.js';
 import {
   CASSETTES_DIR,
@@ -274,6 +274,9 @@ export async function runUp(ctx: UpContext, options: UpOptions): Promise<void> {
 
   // ---- 2. the definition, before anything is built: the settings written by an earlier version, the live values, the safety rules, the four facts
   assertSettingsComplete(settings, mode);
+  // R1 S-4: images built from older sources than the ones on this computer are refused here, with the command to run, before anything is rendered or started
+  if (!options.build)
+    await assertImagesCurrent({ docker: ctx.docker, project: ctx.project, say: ctx.say }, settings);
   // a rehearsal plays the recorded answers of src/cassettes: they must be exactly the reviewed ones (A1 H-1); a live deployment mounts none
   if (mode === 'rehearsal') assertCassettesIntact(CASSETTES_DIR, CASSETTES_LIST);
   const placeholder = await render(PLACEHOLDER_IMAGES);

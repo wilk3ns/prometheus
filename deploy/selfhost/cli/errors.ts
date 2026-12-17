@@ -31,6 +31,7 @@ export type SelfhostErrorCode =
   | 'CASSETTE_HASH_MISMATCH'
   | 'IMAGE_DIGEST_CHANGED'
   | 'IMAGE_MISSING_LOCALLY'
+  | 'IMAGES_OUTDATED'
   | 'IMAGE_BUILD_FAILED'
   | 'CERT_EXPIRED'
   | 'FILES_TAMPERED'
@@ -58,6 +59,7 @@ const STATUS: Readonly<Record<SelfhostErrorCode, ExitStatus>> = {
   CASSETTE_HASH_MISMATCH: EXIT.integrity,
   IMAGE_DIGEST_CHANGED: EXIT.precondition,
   IMAGE_MISSING_LOCALLY: EXIT.precondition,
+  IMAGES_OUTDATED: EXIT.precondition,
   IMAGE_BUILD_FAILED: EXIT.precondition,
   CERT_EXPIRED: EXIT.precondition,
   FILES_TAMPERED: EXIT.integrity,

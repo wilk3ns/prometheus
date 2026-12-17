@@ -4,6 +4,7 @@ import { SelfhostError } from './errors.js';
 import { DOCKERFILE, REPO_ROOT } from './layout.js';
 import { lastLines } from './redact.js';
 import type { Settings } from './settings.js';
+import { SOURCE_HASH_LABEL, sourceHash } from './source-hash.js';
 
 export const IMAGE_ROLES = ['core', 'ops-api', 'migrate', 'edge', 'web-ssr'] as const;
 export type ImageRole = (typeof IMAGE_ROLES)[number];
@@ -36,7 +37,7 @@ export interface ResolvedImages {
   readonly changed: readonly string[];
 }
 
-async function build(ctx: ImageContext, role: ImageRole, webBuild: string): Promise<string> {
+async function build(ctx: ImageContext, role: ImageRole, webBuild: string, source: string): Promise<string> {
   ctx.say(
     `Building the ${role} image (the first build takes several minutes; later ones reuse what has not changed)...`,
   );
@@ -47,6 +48,9 @@ async function build(ctx: ImageContext, role: ImageRole, webBuild: string): Prom
     '--target',
     role,
     ...(WEB_ROLES.includes(role) ? ['--build-arg', `WEB_BUILD=${webBuild}`] : []),
+    // what this image was built from, compared by `assertImagesCurrent` (a label does not change a layer, so the build cache is not disturbed)
+    '--label',
+    `${SOURCE_HASH_LABEL}=${source}`,
     '-t',
     localTag(ctx.project, role),
     REPO_ROOT,
@@ -115,9 +119,10 @@ export async function resolveImages(
   }
   if (WEB_ROLES.some((role) => toBuild.has(role))) for (const role of WEB_ROLES) toBuild.add(role);
   const webBuild = randomBytes(6).toString('hex');
+  const source = toBuild.size === 0 ? '' : sourceHash(REPO_ROOT);
   for (const role of IMAGE_ROLES) {
     if (!toBuild.has(role)) continue;
-    const id = await build(ctx, role, webBuild);
+    const id = await build(ctx, role, webBuild, source);
     const previous = settings.get(settingKey(role));
     if (previous !== undefined && previous !== '' && !previous.endsWith(`@${id}`))
       changed.push(`${role}: ${previous.split('@')[1]?.slice(0, 19) ?? '?'} -> ${id.slice(0, 19)}`);
@@ -127,4 +132,50 @@ export async function resolveImages(
     IMAGE_ROLES.map((role) => [role, `${repository(ctx.project, role)}@${ids.get(role) ?? ''}`]),
   ) as Record<ImageRole, string>;
   return { pins, changed };
+}
+
+/** The source hash an image was built from, `''` when it carries none (built before the label existed), `undefined` when the image is not on this computer. */
+async function builtFrom(docker: Docker, reference: string): Promise<string | undefined> {
+  const result = await docker.run([
+    'image',
+    'inspect',
+    reference,
+    '--format',
+    `{{ index .Config.Labels "${SOURCE_HASH_LABEL}" }}`,
+  ]);
+  if (result.code !== 0) return undefined;
+  const label = result.stdout.trim();
+  return /^[0-9a-f]{64}$/.test(label) ? label : '';
+}
+
+/**
+ * R1 S-4, before anything is started: the images this deployment would start (the pinned ones, else the local tags) must have been built from the sources that are on this computer now. After
+ * an update of the program they were not, and the old images met the new settings in a restart loop. The refusal is one sentence and the command: `up --build`. An image that does not exist yet
+ * is not outdated (it is built); `--build` skips the check because it rebuilds.
+ */
+export async function assertImagesCurrent(
+  ctx: ImageContext,
+  settings: Settings,
+  root: string = REPO_ROOT,
+): Promise<void> {
+  const current = sourceHash(root);
+  const stale: string[] = [];
+  for (const role of IMAGE_ROLES) {
+    const pinned = settings.get(settingKey(role));
+    const reference = pinned !== undefined && pinned !== '' ? pinned : localTag(ctx.project, role);
+    const was = await builtFrom(ctx.docker, reference);
+    if (was === undefined || was === current) continue;
+    stale.push(
+      was === ''
+        ? `${role}: built before images recorded their sources`
+        : `${role}: built from ${was.slice(0, 12)}, the sources now are ${current.slice(0, 12)}`,
+    );
+  }
+  if (stale.length > 0)
+    throw new SelfhostError(
+      'IMAGES_OUTDATED',
+      'The program was updated, but the images of this deployment were built from an older version, so they would not start correctly with the new settings.',
+      'Run pnpm selfhost:up --build: it builds the images again (a few minutes) and starts the deployment. Your data is not affected. Nothing was started.',
+      stale,
+    );
 }
