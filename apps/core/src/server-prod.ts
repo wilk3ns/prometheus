@@ -32,9 +32,12 @@ async function main(): Promise<void> {
     secrets,
   });
   const adapters = await buildProdAdapters(credentialed, secrets);
-  const runtime = await openCoreRuntime(config, config.ai, adapters, {
-    bootChecks: deploymentMarkerCheck(config.deployment.vendorMode),
-  });
+  const runtime = await openCoreRuntime(
+    config,
+    config.ai,
+    adapters,
+    deploymentMarkerCheck(config.deployment.vendorMode),
+  );
   const { fetch } = buildApp({ ...runtime, devRoutes: [] });
   // COMMERCE_DRIVE: the settlement workers run in this process (4 per replica, 1 reserved for payments / disputes)
   runtime.commerce.driver.start();

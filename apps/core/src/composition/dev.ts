@@ -22,6 +22,8 @@ import {
   ValkeyStream,
 } from '@prometheus/infra-adapters/valkey';
 import { openCoreRuntime, type CoreRuntime, type CoreRuntimeOptions } from '../bootstrap.js';
+import type { BootChecks } from '../serve/boot-checks.js';
+import { noBootChecks } from './dev-boot-checks.js';
 import type { CoreAdapters } from './adapters.js';
 
 /**
@@ -159,11 +161,14 @@ export async function openDevRuntime(
   config: DevCoreConfig,
   ai: AiConfig,
   prepare: (adapters: DevAdapters) => void = () => undefined,
-  options: CoreRuntimeOptions & { readonly mailEvents?: MailEventWiring } = {},
+  options: CoreRuntimeOptions & {
+    readonly mailEvents?: MailEventWiring;
+    readonly bootChecks?: BootChecks;
+  } = {},
 ): Promise<DevRuntime> {
-  const { mailEvents, ...runtimeOptions } = options;
+  const { mailEvents, bootChecks = noBootChecks, ...runtimeOptions } = options;
   const adapters = await buildDevAdapters(config, mailEvents);
   prepare(adapters);
-  const runtime = await openCoreRuntime(config, ai, adapters, runtimeOptions);
+  const runtime = await openCoreRuntime(config, ai, adapters, bootChecks, runtimeOptions);
   return { ...runtime, adapters };
 }

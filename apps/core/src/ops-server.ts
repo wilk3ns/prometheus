@@ -2,6 +2,7 @@
 import { serve } from '@hono/node-server';
 import { loadOpsApiConfig } from '@prometheus/config';
 import { FileSecretsAdapter } from '@prometheus/infra-adapters/local';
+import { noBootChecks } from './composition/dev-boot-checks.js';
 import { openOpsApi } from './composition/ops-api.js';
 
 /**
@@ -17,7 +18,7 @@ async function main(): Promise<void> {
     );
   if (config.secrets.kind !== 'dir')
     throw new Error('the dev-test profile reads its secrets from a directory');
-  const runtime = await openOpsApi(config, new FileSecretsAdapter(config.secrets.dir));
+  const runtime = await openOpsApi(config, new FileSecretsAdapter(config.secrets.dir), noBootChecks);
   const server = serve({ fetch: runtime.fetch, port: config.httpPort, hostname: '127.0.0.1' }, (info) =>
     console.log(JSON.stringify({ service: 'ops-api', listening: `http://127.0.0.1:${info.port}` })),
   );

@@ -468,6 +468,20 @@ describe('[ADR-S-T8-01][F-12] prod-entry-never-local can FAIL', () => {
     expect(clean.out).not.toContain('prod-entry-never-local');
   }, 120_000);
 
+  it('[R1 H-1 residual] a production entry that passes the dev no-op boot checks is refused (omitting the parameter does not compile; this is the other way out)', () => {
+    const r = cruise(
+      fixture(
+        'apps/core/src',
+        'prod-dc-fixture-entry-noboot.ts',
+        "import { noBootChecks } from './composition/dev-boot-checks.js';\nexport const x = noBootChecks;\n",
+      ),
+    );
+    expect(r.status, r.out).not.toBe(0);
+    expect(r.out).toContain('prod-entry-never-local');
+    for (const real of ['apps/core/src/server-prod.ts', 'apps/core/src/ops-server-prod.ts'])
+      expect(cruise(join(ROOT, real)).out, real).not.toContain('prod-entry-never-local');
+  }, 120_000);
+
   it('a production fixture that imports the dev-test config loader (@prometheus/config/dev) is refused (ruling P4/P5 s3)', () => {
     const r = cruise(
       fixture(

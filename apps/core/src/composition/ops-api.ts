@@ -67,6 +67,7 @@ import { KyselyAnalyticsOptOut, KyselyExperimentAdmin, ServerEventEmitter } from
 import { TicketIncidentSink, type IncidentSinkPort } from '../modules/ops/index.js';
 import { HmacRecipientHasher, KyselyHumanMessages, KyselyThreadTakeover } from '../modules/msg/index.js';
 import { readRecipientHmacKey } from './msg-secrets.js';
+import type { BootChecks } from '../serve/boot-checks.js';
 
 export interface OpsApiRuntime extends BuiltOpsApp {
   readonly db: Database;
@@ -241,15 +242,11 @@ export async function openStripeReadPort(
  * and `ops_api`, holds NO `ops_admin` membership and is not a wiki_writer), the WebAuthn verifier, the Valkey rate limiter
  * and the `aud = 'ops'` session key. Nothing here is reachable from the public core's composition.
  */
-export interface OpsApiOptions {
-  /** Checks that need the database (production entries: the rehearsal marker). Run right after the connection is verified; a throw closes the pool and ends the boot. */
-  readonly bootChecks?: (db: Database) => Promise<void>;
-}
-
 export async function openOpsApi(
   config: OpsApiConfig,
   secrets: SecretsPort,
-  options: OpsApiOptions = {},
+  /** REQUIRED (R1 H-1 residual): checks that need the database (production entries: the rehearsal marker). Run right after the connection is verified; a throw closes the pool and ends the boot. The dev entry passes `noBootChecks`. */
+  bootChecks: BootChecks,
 ): Promise<OpsApiRuntime> {
   const db = await connectAsOpsApi({
     host: config.postgres.host,
@@ -265,7 +262,7 @@ export async function openOpsApi(
   // production only (`deployment` exists for the production profiles): no ops_local / migrator_local login may hold ops_admin here, and the rehearsal marker is read (ADR-S-T8-02, A1 H-2)
   try {
     if (config.deployment !== undefined) await assertOpsAdminSealedIn(db);
-    await options.bootChecks?.(db);
+    await bootChecks(db);
   } catch (error) {
     await db.destroy();
     throw error;

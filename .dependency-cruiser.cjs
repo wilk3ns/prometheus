@@ -251,7 +251,7 @@ module.exports = {
         ),
       },
       to: {
-        path: '^(packages/infra-adapters/(local|testing)/|apps/core/src/composition/(dev|dev-routes)[.]ts$|packages/config/(src|dist)/dev-core[.]|deploy/(compose|images/test)/)|mock-oidc',
+        path: '^(packages/infra-adapters/(local|testing)/|apps/core/src/composition/(dev|dev-routes|dev-boot-checks)[.]ts$|packages/config/(src|dist)/dev-core[.]|deploy/(compose|images/test)/)|mock-oidc',
         reachable: true,
       },
     },

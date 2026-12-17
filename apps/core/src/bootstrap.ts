@@ -79,6 +79,7 @@ import { BlobErasureDrainer, type DocumentWorkflowOptions } from './modules/vaul
 import { TicketIncidentSink, readInstanceEpoch, type IncidentSinkPort } from './modules/ops/index.js';
 import { CachedCatalogueReader, KyselyPublicWikiReader, PublicWikiService } from './modules/wikipub/index.js';
 import { publicReadThrottle, type PublicReadThrottle } from './http/public-read-throttle.js';
+import type { BootChecks } from './serve/boot-checks.js';
 
 /**
  * Wiring of apps/core (the only place services are assembled; adapters come from composition/dev.ts or
@@ -191,17 +192,17 @@ export interface CoreRuntimeOptions {
   readonly wrapModelAdapters?: (
     real: Readonly<Record<ModelFamily, ModelAdapterPort>>,
   ) => Readonly<Record<ModelFamily, ModelAdapterPort>>;
-  /**
-   * Checks that need the database and so cannot be made by the config loader (production entries: the rehearsal marker, `REHEARSAL_DATA_PRESENT`). They run right after the connection is
-   * verified and BEFORE anything else is composed; a throw ends the boot, and the pool is closed first.
-   */
-  readonly bootChecks?: (db: Database) => Promise<void>;
 }
 
+/**
+ * `bootChecks` is REQUIRED (R1 H-1 residual): checks that need the database and so cannot be made by the config loader (production entries: the rehearsal marker, `REHEARSAL_DATA_PRESENT`). They run
+ * right after the connection is verified and BEFORE anything else is composed; a throw ends the boot, and the pool is closed first. The dev entries pass `noBootChecks`.
+ */
 export async function openCoreRuntime(
   config: CoreConfig,
   ai: AiConfig,
   composed: CoreAdapters,
+  bootChecks: BootChecks,
   options: CoreRuntimeOptions = {},
 ): Promise<CoreRuntime> {
   // the verbatim legal copy is verified once, whole, before anything is built from it (a drifted catalog must not serve a single request)
@@ -218,7 +219,7 @@ export async function openCoreRuntime(
   // production only: a local database holds the dev logins (ops_local) as ops_admin members by design
   if (!config.devEndpoints) await assertOpsAdminSealedIn(db);
   try {
-    await options.bootChecks?.(db);
+    await bootChecks(db);
   } catch (error) {
     await db.destroy();
     throw error;

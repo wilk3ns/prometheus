@@ -35,9 +35,7 @@ async function main(): Promise<void> {
     bindAddress: process.env['HTTP_BIND_ADDRESS'],
     secrets,
   });
-  const runtime = await openOpsApi(config, secrets, {
-    bootChecks: deploymentMarkerCheck(deployment.vendorMode),
-  });
+  const runtime = await openOpsApi(config, secrets, deploymentMarkerCheck(deployment.vendorMode));
   const server = await startManagedServer({
     service: 'ops-api',
     app: fetchApp(runtime.fetch),
