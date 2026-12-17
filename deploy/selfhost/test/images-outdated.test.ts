@@ -97,7 +97,6 @@ describe('[R1 S-4] the source hash', () => {
   });
 });
 
-const NOW = 'a'.repeat(64);
 const OLD = 'b'.repeat(64);
 
 /** Docker with images whose source label is given per reference (`undefined`: no such image; `''`: an image without the label). */
