@@ -6,6 +6,7 @@
 //   phases: up origins signin leaks network datapw stop modes down
 // The deployment's volumes, secrets and certificates are made by the REAL `selfhost:init` (T8 P6-1, R1 S-3), run on this project; the smoke has no copy of init. A failed check prints `FAIL <name>` and the run exits 1 after the cleanup.
 import { spawnSync } from 'node:child_process';
+import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { request } from 'node:https';
 import { tmpdir } from 'node:os';
@@ -1007,6 +1008,93 @@ async function stop() {
   await steadyHealth('second start');
 }
 
+/**
+ * A LIVE core over `network`: the real `core` image, the environment of the live compose file, and what a live configuration needs to get past the config loader (a named TURNSTILE host, a
+ * sign-in route, pinned PII hosts, document checking, an imprint). Its secrets are the stack's own plus the four vendor secrets a live core reads before it touches the database. Those four are
+ * obviously fake, are made HERE at run time (nothing of them is in the repository) and live in a probe volume that `down` removes. Only the marker is under test: a live core that gets past the
+ * marker check goes on to read the vendor secrets of its adapters, which are not there (the control below).
+ */
+const LIVE_ENV = {
+  EDGE_MODE: 'acme',
+  PUBLIC_BASE_DOMAIN: 'example.test',
+  PUBLIC_PORT_SUFFIX: '',
+  EDGE_HTTPS_PORT: '443',
+};
+const LIVE_SECRETS = 'prometheus-probe-p5b4b-livesecrets';
+function liveCoreOver(network) {
+  const rendered = JSON.parse(
+    compose(['config', '--format', 'json'], LIVE, { env: { ...env, ...LIVE_ENV } }).out,
+  ).services.core;
+  const settings = {
+    ...rendered.environment,
+    TURNSTILE_HOSTNAMES: 'example.test',
+    MAIL_PROVIDER: 'resend',
+    MAIL_FROM: 'noreply@example.test',
+    OPENAI_PII_ALLOWED_HOSTS: 'eu.openai.azure.com',
+    VERTEX_PII_ALLOWED_HOSTS: 'europe-west4-aiplatform.googleapis.com',
+    DOCUMENT_CHECKING: 'enabled',
+    SANDBOX_URL: 'https://sandbox.example.test',
+    IMPRINT_REGISTRY_CODE: '12345678',
+    IMPRINT_REGISTERED_ADDRESS: 'Example street 1, Tallinn, Estonia',
+    IMPRINT_VAT_NUMBER: 'NOT_VAT_REGISTERED',
+  };
+  const fake = {
+    resend_api_key: `fake-${randomBytes(24).toString('hex')}`,
+    turnstile_secret_key: `fake-${randomBytes(24).toString('hex')}`,
+    ops_alert_bot_token: `123456789:${randomBytes(27).toString('base64url')}`,
+    sandbox_job_signing_private_jwk: JSON.stringify(
+      generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ format: 'jwk' }),
+    ),
+  };
+  docker(['volume', 'rm', LIVE_SECRETS]);
+  docker(['volume', 'create', LIVE_SECRETS]);
+  const written = docker([
+    'run',
+    '--rm',
+    ...Object.entries(fake).flatMap(([name, value]) => ['-e', `F_${name}=${value}`]),
+    '-v',
+    `${NET('secrets_core')}:/from:ro`,
+    '-v',
+    `${LIVE_SECRETS}:/to`,
+    NODE_IMAGE,
+    'sh',
+    '-c',
+    `cp -a /from/. /to/ && ${Object.keys(fake)
+      .map((name) => `printf %s "$F_${name}" > /to/${name} && chmod 0400 /to/${name}`)
+      .join(' && ')} && chown -R 10010:10010 /to`,
+  ]);
+  if (written.code !== 0) throw new Error(`live core secrets: ${written.err}`);
+  const name = 'prometheus-probe-p5b4b-live-core';
+  docker(['rm', '-f', name]);
+  const result = docker(
+    [
+      'run',
+      '--rm',
+      '--name',
+      name,
+      '--network',
+      network,
+      '--user',
+      rendered.user,
+      '--read-only',
+      '--cap-drop',
+      'ALL',
+      '--init',
+      '--tmpfs',
+      '/tmp:rw,mode=1777',
+      ...Object.entries(settings).flatMap(([k, v]) => ['-e', `${k}=${v}`]),
+      '-v',
+      `${LIVE_SECRETS}:/run/prometheus/secrets:ro`,
+      '-v',
+      `${NET('pki_public')}:/run/prometheus/pki:ro`,
+      rendered.image,
+    ],
+    { timeout: 120_000 },
+  );
+  docker(['rm', '-f', name]);
+  return result;
+}
+
 function refusedBoot(label, result, code) {
   const text = `${result.out}\n${result.err}`;
   check(
@@ -1042,6 +1130,12 @@ async function modes() {
     },
   );
   refusedBoot('a live ops-api over the rehearsal database is refused', live, 'REHEARSAL_DATA_PRESENT');
+  // the same direction on the real CORE entry (R1 gate leftover): over the stack's own rehearsal database
+  refusedBoot(
+    'a live core over the rehearsal database is refused',
+    liveCoreOver(NET('data')),
+    'REHEARSAL_DATA_PRESENT',
+  );
   compose(['up', '-d', '--wait', '--wait-timeout', '240']);
 
   // (b) the other way round: rehearsal core and ops-api over the LIVE cluster of the previous phase
@@ -1084,6 +1178,23 @@ async function modes() {
       'REHEARSAL_MARKER_MISSING',
     );
   }
+
+  // CONTROL of the live core row: the same container and the same configuration over the LIVE cluster is not stopped by the marker. It stops later (exit 2, SECRET_MISSING) on the first vendor secret that
+  // is not there, a secret the refused run above never got to read, so what refused it was the database and not the configuration.
+  const past = liveCoreOver(PG2.net);
+  const pastText = `${past.out}\n${past.err}`;
+  check(
+    'control: the same live core over the LIVE database passes the marker check (it stops later, on a vendor secret)',
+    past.code === 2 &&
+      /Secret '\w+' is not available/.test(pastText) &&
+      !pastText.includes('REHEARSAL_DATA_PRESENT') &&
+      !pastText.includes('REHEARSAL_MARKER_MISSING'),
+    `exit ${String(past.code)} ${pastText
+      .split('\n')
+      .filter((l) => l.includes('BOOT'))
+      .join(' ')
+      .slice(0, 200)}`,
+  );
 }
 
 // ------------------------------------------------------------------------------------------ down
