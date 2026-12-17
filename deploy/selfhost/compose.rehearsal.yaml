@@ -51,6 +51,8 @@ services:
       MP_UI_TLS_CERT: /run/prometheus/secrets/tls.crt
       MP_UI_TLS_KEY: /run/prometheus/secrets/tls.key
       MP_MAX_MESSAGES: '500'
+      # Mailpit asks GitHub for its newest version by default: the one call it makes by itself, and the one that showed on Docker Desktop that a network without masquerade is not a closed door there
+      MP_DISABLE_VERSION_CHECK: 'true'
       MP_DATABASE: /tmp/mailpit.db
     ports:
       - '127.0.0.1:${MAILPIT_PORT:-8825}:8025'
@@ -58,7 +60,9 @@ services:
       - secrets_mailpit:/run/prometheus/secrets:ro
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777,uid=65532,gid=65532
-    networks: [mail_net]
+    # mail_net carries the sign-in mail from the core and has no route out. mail_pub is only what lets Docker publish the UI on 127.0.0.1: a network without masquerade, so nothing Mailpit sends
+    # to an outside address is translated (a Linux engine then drops it; Docker Desktop's own NAT can still translate it, README "T8 P6-2")
+    networks: [mail_net, mail_pub]
     mem_limit: 128m
     healthcheck:
       test: [CMD, /mailpit, readyz]
@@ -108,8 +112,14 @@ services:
       <<: [*rehearsal-facts, *rehearsal-toggles]
 
 networks:
-  # core and Mailpit only; not internal, because Mailpit's UI is published on loopback for the person reading the codes
-  mail_net: {}
+  # core and Mailpit only; internal: the mail between them needs no route out (R1 phase A)
+  mail_net:
+    internal: true
+  # Mailpit only: an internal network cannot publish a port, and the UI is published on loopback for the person reading the codes. The bridge does not masquerade, so a packet to an outside
+  # address leaves with a private source and has no way back
+  mail_pub:
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: 'false'
 
 volumes:
   secrets_mailpit: {}

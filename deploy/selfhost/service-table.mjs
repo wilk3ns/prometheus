@@ -130,7 +130,7 @@ export const SERVICE_TABLE = Object.freeze(
       gid: 65532,
       volumes: [{ name: 'secrets_mailpit', kind: 'secret', manifest: true }],
       reads: [],
-      networks: ['mail_net'],
+      networks: ['mail_net', 'mail_pub'],
       oneShot: false,
       rehearsalOnly: true,
     },

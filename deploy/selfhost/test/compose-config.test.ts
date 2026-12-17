@@ -257,6 +257,30 @@ const CONTROLS: readonly Control[] = [
     yaml: `networks:\n  front:\n    internal: !override false\n`,
   },
   {
+    rule: 'T8 P6-2: mail_net with a route out again (it was the one non-internal network of the rehearsal)',
+    code: 'NETWORK_NOT_INTERNAL',
+    files: 'rehearsal',
+    yaml: `networks:\n  mail_net:\n    internal: !override false\n`,
+  },
+  {
+    rule: 'T8 P6-2: the publishing mail network masquerades again (the option is gone)',
+    code: 'NETWORK_MASQUERADES',
+    files: 'rehearsal',
+    yaml: `networks:\n  mail_pub:\n    driver_opts: !reset {}\n`,
+  },
+  {
+    rule: 'T8 P6-2: the publishing mail network masquerades (the option is true)',
+    code: 'NETWORK_MASQUERADES',
+    files: 'rehearsal',
+    yaml: `networks:\n  mail_pub:\n    driver_opts:\n      com.docker.network.bridge.enable_ip_masquerade: 'true'\n`,
+  },
+  {
+    rule: 'T8 P6-2: core on the publishing mail network (only Mailpit may be on it)',
+    code: 'NETWORK_NOT_ALLOWED',
+    files: 'rehearsal',
+    yaml: `services:\n  core:\n    networks: [mail_pub]\n`,
+  },
+  {
     rule: 'a missing hardening flag: writable root',
     code: 'HARDENING_MISSING',
     files: 'base',

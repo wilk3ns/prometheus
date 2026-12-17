@@ -24,7 +24,18 @@ export const OWN_SECRET_VOLUME = Object.freeze(ownSecretVolumes(SERVICE_TABLE));
 export const ALLOWED_NETWORKS = Object.freeze(allowedNetworks(SERVICE_TABLE));
 
 /** The networks that carry no route out (`internal: true`), by the ruling. A change of this flag would give a service a path to the internet or the host. */
-export const MUST_BE_INTERNAL = Object.freeze(['front', 'ops_front', 'data', 'blob_net', 'sbx_internal']);
+export const MUST_BE_INTERNAL = Object.freeze([
+  'front',
+  'ops_front',
+  'data',
+  'blob_net',
+  'sbx_internal',
+  'mail_net',
+]);
+
+/** Networks that publish a port and so cannot be internal: they must at least not masquerade, so that what leaves them has no way back (the rehearsal's Mailpit UI, T8 P6-2). */
+export const MUST_NOT_MASQUERADE = Object.freeze(['mail_pub']);
+export const MASQUERADE_OPTION = 'com.docker.network.bridge.enable_ip_masquerade';
 
 /** Services whose listener binds ONE fixed address of its network (ruling SSR-TLS), and the network and the variable the address is on. */
 export const FIXED_LISTENERS = Object.freeze({
@@ -118,6 +129,15 @@ export function checkRenderedCompose(config, options = {}) {
   for (const [name, definition] of Object.entries(networks)) {
     if (MUST_BE_INTERNAL.includes(name) && definition?.internal !== true)
       add('NETWORK_NOT_INTERNAL', undefined, `${name} must be internal: true`);
+    if (
+      MUST_NOT_MASQUERADE.includes(name) &&
+      (definition?.internal === true || definition?.driver_opts?.[MASQUERADE_OPTION] !== 'false')
+    )
+      add(
+        'NETWORK_MASQUERADES',
+        undefined,
+        `${name} must set ${MASQUERADE_OPTION}: 'false' and not be internal (it is the one network that publishes, and it does not masquerade)`,
+      );
   }
 
   for (const [name, service] of Object.entries(services)) {

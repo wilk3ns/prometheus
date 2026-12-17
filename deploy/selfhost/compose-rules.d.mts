@@ -9,6 +9,8 @@ export const PUBLISHABLE: Readonly<Record<string, readonly number[]>>;
 export const OWN_SECRET_VOLUME: Readonly<Record<string, string>>;
 export const ALLOWED_NETWORKS: Readonly<Record<string, readonly string[]>>;
 export const MUST_BE_INTERNAL: readonly string[];
+export const MUST_NOT_MASQUERADE: readonly string[];
+export const MASQUERADE_OPTION: string;
 export const FIXED_LISTENERS: Readonly<Record<string, { readonly network: string; readonly port: number }>>;
 export const SHARED_FACTS: readonly string[];
 export function seconds(duration: unknown): number;

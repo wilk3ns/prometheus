@@ -3,12 +3,13 @@
 // dev stack (`prometheus`), never starts the project `prometheus-selfhost`, and holds no real credential: every secret and certificate is generated for the run and dies with `down -v`.
 //
 //   node --conditions=@prometheus/source --import tsx tests/selfhost/smoke.mjs [phase ...]     (no phase = all, in order)
-//   phases: up origins signin leaks network datapw stop modes down
+//   phases: up origins signin leaks network mailnet datapw stop modes down
 // The deployment's volumes, secrets and certificates are made by the REAL `selfhost:init` (T8 P6-1, R1 S-3), run on this project; the smoke has no copy of init. A failed check prints `FAIL <name>` and the run exits 1 after the cleanup.
 import { spawnSync } from 'node:child_process';
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { request } from 'node:https';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -708,6 +709,119 @@ async function network() {
   );
 }
 
+// ------------------------------------------------------------------------------------------ the mail networks (T8 P6-2, R1 phase A)
+/** One outside address, one TCP connect and nothing sent: whether a container has a way out at all. */
+const OUTSIDE = { host: '1.1.1.1', port: 443 };
+const inspectNetwork = (name) => JSON.parse(docker(['network', 'inspect', name]).out)[0];
+
+/** The probe in the network namespace of a RUNNING container (Mailpit's image has no shell to exec into): the same interfaces, routes and addresses. */
+function probeInNamespaceOf(target, host, port) {
+  const name = 'prometheus-probe-p5b4b-ns';
+  docker(['rm', '-f', name]);
+  const r = docker([
+    'run',
+    '--rm',
+    '--name',
+    name,
+    '--network',
+    `container:${target}`,
+    NODE_IMAGE,
+    'node',
+    '-e',
+    PROBE_JS,
+    host,
+    String(port),
+  ]);
+  return r.out.split('\n').pop();
+}
+
+async function mailnet() {
+  const mailNet = inspectNetwork(NET('mail_net'));
+  check(
+    'mail_net is internal (the sign-in mail between core and Mailpit needs no route out)',
+    mailNet.Internal === true,
+  );
+  const attached = (net) =>
+    Object.values(net.Containers ?? {})
+      .map((c) => c.Name)
+      .sort();
+  check(
+    'mail_net carries core and Mailpit only (the ops-api is not on it)',
+    attached(mailNet).join() === [container('core'), container('mailpit')].sort().join(),
+    attached(mailNet).join(),
+  );
+  const mailPub = inspectNetwork(NET('mail_pub'));
+  check(
+    'mail_pub (the network that lets Docker publish the Mailpit UI) does not masquerade, is not internal, and only Mailpit is on it',
+    mailPub.Options['com.docker.network.bridge.enable_ip_masquerade'] === 'false' &&
+      mailPub.Internal === false &&
+      attached(mailPub).join() === container('mailpit'),
+    `${JSON.stringify(mailPub.Options)} ${attached(mailPub).join()}`,
+  );
+  // publishing still works through it: the UI answers on loopback (the same TLS door the sign-in row reads the code through)
+  const ui = await mailpit('/readyz');
+  check(
+    'the Mailpit UI is published on 127.0.0.1 and answers through mail_pub',
+    ui.status === 200,
+    String(ui.status ?? ui.error),
+  );
+
+  // the one call Mailpit makes by itself is off (with it on, `LatestVersion` was filled in from GitHub on Docker Desktop: the way out this engine leaves open)
+  const info = await mailpit('/api/v1/info');
+  check(
+    "Mailpit's own version check is off (no call of its own to an outside host)",
+    info.status === 200 && JSON.parse(info.body).LatestVersion === 'disabled',
+    info.body?.slice(0, 80) ?? String(info.error),
+  );
+
+  // the old shape as CONTROL: an ordinary bridge has a route out, and Mailpit on one would too (the probe can see a way out)
+  const plain = 'prometheus-probe-p5b4b-egress-plain';
+  const bare = 'prometheus-probe-p5b4b-egress-nomasq';
+  for (const [network, options] of [
+    [plain, []],
+    [bare, ['-o', 'com.docker.network.bridge.enable_ip_masquerade=false']],
+  ]) {
+    docker(['network', 'rm', network]);
+    docker(['network', 'create', ...options, network]);
+  }
+  const control = probeFrom({ id: 'egress-plain', networks: [plain] }, OUTSIDE.host, OUTSIDE.port);
+  check(
+    'control: a container on an ordinary bridge (the old mail_net) reaches an outside address',
+    control === 'connected',
+    control,
+  );
+  // the engine's own behaviour for a network without masquerade, measured with a container that is not Mailpit
+  const calibration = probeFrom({ id: 'egress-nomasq', networks: [bare] }, OUTSIDE.host, OUTSIDE.port);
+  docker(['network', 'rm', plain]);
+  docker(['network', 'rm', bare]);
+  const mailpitReach = probeInNamespaceOf(container('mailpit'), OUTSIDE.host, OUTSIDE.port);
+  if (calibration === 'connected')
+    console.log(
+      `SKIP Mailpit has no way to an outside address: not provable on this engine. A container on a plain no-masquerade network connected (${calibration}), so something below Docker (Docker Desktop's own NAT) translates its addresses; Mailpit's own probe: ${mailpitReach}`,
+    );
+  else
+    check(
+      'Mailpit cannot reach an outside address (mail_pub does not masquerade; the same engine blocks the plain no-masquerade probe)',
+      mailpitReach !== 'connected',
+      `mailpit ${mailpitReach}, calibration ${calibration}`,
+    );
+
+  // what core and ops-api can still reach on the HOST (README "T8 P6-2"): measured, not asserted. They sit on core_out, an ordinary bridge. A service of the host that listens on loopback only, and the
+  // ports Docker publishes there, are reachable through the engine's host name where the engine defines one (Docker Desktop does; a Linux engine does not unless the service says host-gateway)
+  const hostService = createServer((socket) => socket.end());
+  await new Promise((resolve) => hostService.listen(0, '127.0.0.1', resolve));
+  const loopbackOnly = hostService.address().port;
+  for (const [what, port] of [
+    ['a service bound to 127.0.0.1 only on the host', loopbackOnly],
+    ['the published Mailpit UI', 8826],
+    ['the published edge', PORT],
+  ])
+    console.log(
+      `INFO from core_out (where core and ops-api sit), host.docker.internal:${String(port)} (${what}): ${probeFrom({ id: 'host-reach', networks: [NET('core_out')] }, 'host.docker.internal', port)}`,
+    );
+  hostService.close();
+}
+
 // ------------------------------------------------------------------------------------------ dev passwords on the real migrate image over TLS Postgres
 const PG2 = {
   net: 'prometheus-probe-p5b4b-livenet',
@@ -1227,7 +1341,7 @@ function down() {
   check('cleanup: the settings and lock files of the real init are gone', !existsSync(GENERATED));
 }
 
-const PHASES = { up, origins, signin, leaks, network, datapw, stop, modes, down };
+const PHASES = { up, origins, signin, leaks, network, mailnet, datapw, stop, modes, down };
 const wanted = process.argv.slice(2);
 const order = wanted.length > 0 ? wanted : Object.keys(PHASES);
 let failure;
