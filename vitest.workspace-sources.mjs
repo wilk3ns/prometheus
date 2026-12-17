@@ -1,6 +1,6 @@
 import { fileURLToPath } from 'node:url';
 
-const src = (path: string): string => fileURLToPath(new URL(path, import.meta.url));
+const src = (path) => fileURLToPath(new URL(path, import.meta.url));
 
 // Workspace packages resolve to their TypeScript sources in tests (no build step needed). Explicit aliases
 // keep third-party resolution untouched (custom export conditions break CJS deps such as `pg`).

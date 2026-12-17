@@ -1,6 +1,6 @@
 import { defineConfig } from 'vitest/config';
 import { applyLocalDefaults } from './scripts/env.mjs';
-import { workspaceSources } from './vitest.workspace-sources';
+import { workspaceSources } from './vitest.workspace-sources.mjs';
 
 /** The T7 frontend workspaces: their tests run in the 'web' project, never in 'unit'. */
 const WEB_SURFACES = [
