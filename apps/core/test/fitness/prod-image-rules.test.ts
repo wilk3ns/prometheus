@@ -532,3 +532,18 @@ describe('[R1 early read M-11] the allow-list of what an image carries (one list
     expect(manifest({ './smtp': './dist/smtp/index.js' })).toEqual([]);
   });
 });
+
+describe('[R1 HIGH-2a] the Caddy binary rule reports, it never aborts', () => {
+  it('an image without usr/bin/caddy is a caddy-binary violation (IMAGE_UNPINNED); the same bytes as the pinned image are none; other bytes are one', () => {
+    expect(checkCaddyBinary({ actual: undefined, expected: 'b' })).toEqual([
+      {
+        code: 'IMAGE_UNPINNED',
+        rule: 'caddy-binary',
+        path: 'usr/bin/caddy',
+        detail: 'usr/bin/caddy is not in the image',
+      },
+    ]);
+    expect(checkCaddyBinary({ actual: 'b', expected: 'b' })).toEqual([]);
+    expect(checkCaddyBinary({ actual: 'a', expected: 'b' }).map((v) => v.rule)).toEqual(['caddy-binary']);
+  });
+});

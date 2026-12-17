@@ -105,7 +105,7 @@ function realImage(reference) {
   return JSON.parse(inspected.stdout);
 }
 
-/** sha256 of one file of an image, read with `docker cp` from a created (never started) container. */
+/** sha256 of one file of an image, read with `docker cp` from a created (never started) container; `undefined` when the image has no such file. */
 async function fileHashInImage(image, path) {
   const name = `${PREFIX}-${process.pid}-hash`;
   const created = docker(['create', '--name', name, image]);
@@ -117,7 +117,6 @@ async function fileHashInImage(image, path) {
     for await (const entry of readTar(child.stdout, () => true))
       if (entry.content !== undefined) hash = createHash('sha256').update(entry.content).digest('hex');
     await exited;
-    if (hash === undefined) throw new Error(`${path} is not in ${image}`);
     return hash;
   } finally {
     docker(['rm', '-f', name]);
@@ -151,10 +150,11 @@ export async function scanImage({ image, role, edgeImage }) {
     }),
   ];
   if (role === 'edge') {
-    const [actual, expected] = [
-      await fileHashInImage(image, 'usr/bin/caddy'),
-      await fileHashInImage(`caddy@${pins['caddy']}`, 'usr/bin/caddy'),
-    ];
+    const actual = await fileHashInImage(image, 'usr/bin/caddy');
+    // the pinned caddy image is the reference, not the subject: a reference without its binary is a broken check (exit 3), never a violation of the image under test
+    const expected = await fileHashInImage(`caddy@${pins['caddy']}`, 'usr/bin/caddy');
+    if (expected === undefined)
+      throw new Error(`usr/bin/caddy is not in the pinned caddy image caddy@${pins['caddy']}`);
     violations.push(...checkCaddyBinary({ actual, expected }));
   }
   const name = `${PREFIX}-${process.pid}`;

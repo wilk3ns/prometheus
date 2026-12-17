@@ -389,8 +389,13 @@ export function checkConfig({ config, pinnedBase, role, pinnedCaddy, entry, base
   return out;
 }
 
-/** The Caddy binary of the edge image must be byte-for-byte the pinned caddy image's: the label is hand-written, the hash is not. `actual` and `expected` are sha256 hex strings. */
+/**
+ * The Caddy binary of the edge image must be byte-for-byte the pinned caddy image's: the label is hand-written, the hash is not. `actual` and `expected` are sha256 hex strings;
+ * `actual` is `undefined` when the image has no `usr/bin/caddy` at all, which is a violation like any other (R1 HIGH-2a: it used to abort the check).
+ */
 export function checkCaddyBinary({ actual, expected }) {
+  if (actual === undefined)
+    return [violation('caddy-binary', 'usr/bin/caddy', 'usr/bin/caddy is not in the image')];
   return actual === expected
     ? []
     : [
