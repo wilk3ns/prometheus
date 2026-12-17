@@ -1,5 +1,6 @@
 import { generateKeyPairSync } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ConfigError, loadProdCoreConfig } from '@prometheus/config';
 import { SecretNotFoundError, type SecretsPort } from '@prometheus/infra-ports';
 import { CaddyEdgeContext } from '@prometheus/infra-adapters/caddy';
@@ -353,5 +354,82 @@ describe('[ADR-S-T8-02] azure', () => {
       S3_ACCESS_KEY_ID: undefined,
     });
     await expect(buildProdAdapters(azure, recordingSecrets())).rejects.toBeInstanceOf(ConfigError);
+  });
+});
+
+/**
+ * [T8-P6-2][R1 phase A item 9] The literal the web app sends when Turnstile is off (`REHEARSAL_BOT_TOKEN`, the one source line below) must be a token only the REHEARSAL policy accepts. The live
+ * guarantee used to rest on a remote call nobody tested: here the production composition's bot protection runs against a Cloudflare double that confirms only tokens it issued itself.
+ */
+describe('[T8-P6-2] REHEARSAL-TURNSTILE-OFF passes the rehearsal bot policy and nothing else', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+  const portsSource = readFileSync(new URL('../../web-app/src/adapters/ports.ts', import.meta.url), 'utf8');
+  const literal = /REHEARSAL_BOT_TOKEN = '([^']+)'/.exec(portsSource)?.[1] ?? '';
+  const ISSUED = 'cf-issued-token-for-this-test';
+
+  /** Cloudflare's siteverify as far as the adapter can tell: success only for a token it issued, for the right action and one of the stack's hostnames; every call is recorded. */
+  function cloudflareDouble() {
+    const calls: URLSearchParams[] = [];
+    const fetchDouble = vi.fn((_url: unknown, init?: RequestInit) => {
+      const form = new URLSearchParams(String(init?.body));
+      calls.push(form);
+      const known = form.get('response') === ISSUED;
+      return Promise.resolve(
+        new Response(
+          JSON.stringify(
+            known
+              ? { success: true, action: 'signin', hostname: 'prometheusedu.eu' }
+              : { success: false, 'error-codes': ['invalid-input-response'] },
+          ),
+          { status: 200 },
+        ),
+      );
+    });
+    return { calls, fetchDouble };
+  }
+
+  it('the web app source still names the literal this test pins', () => {
+    expect(literal).toBe('REHEARSAL-TURNSTILE-OFF');
+  });
+
+  it('LIVE: the composed bot protection sends the literal to Cloudflare and refuses it; a token Cloudflare issued still passes (control)', async () => {
+    const adapters = await buildProdAdapters(loadProdCoreConfig(liveSelfHostedEnv()), recordingSecrets());
+    const cloudflare = cloudflareDouble();
+    vi.stubGlobal('fetch', cloudflare.fetchDouble);
+    const check = { remoteIp: '203.0.113.7', action: 'signin' };
+    expect(await adapters.bot.verify({ ...check, token: literal })).toBe(false);
+    expect(cloudflare.calls).toHaveLength(1);
+    expect(cloudflare.calls[0]?.get('response')).toBe(literal);
+    expect(cloudflare.calls[0]?.get('secret')).toBe(VENDOR_VALUES['turnstile_secret_key']);
+    // control: the double and the adapter do accept a token Cloudflare issued, so the refusal above is about the literal
+    expect(await adapters.bot.verify({ ...check, token: ISSUED })).toBe(true);
+    // and Cloudflare out of reach refuses it too (fail closed), never lets the literal through
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.reject(new Error('unreachable'))),
+    );
+    expect(await adapters.bot.verify({ ...check, token: literal })).toBe(false);
+    await adapters.close();
+  });
+
+  it('REHEARSAL: the rehearsal policy accepts the literal without asking Cloudflare (the control that the LIVE refusal is the adapter, not the token)', async () => {
+    const adapters = await buildProdAdapters(
+      loadProdCoreConfig(rehearsalSelfHostedEnv()),
+      recordingSecrets(),
+    );
+    const cloudflare = cloudflareDouble();
+    vi.stubGlobal('fetch', cloudflare.fetchDouble);
+    expect(adapters.bot).toBeInstanceOf(RehearsalBotPolicy);
+    expect(await adapters.bot.verify({ token: literal, remoteIp: undefined, action: 'signin' })).toBe(true);
+    expect(cloudflare.calls).toHaveLength(0);
+    await adapters.close();
+  });
+
+  it('a live environment cannot select the rehearsal policy: TURNSTILE=disabled is refused at load', () => {
+    expect(() => loadProdCoreConfig(liveSelfHostedEnv({ TURNSTILE: 'disabled' }))).toThrow(
+      /TURNSTILE_DISABLED_FORBIDDEN|TURNSTILE=disabled/,
+    );
   });
 });
