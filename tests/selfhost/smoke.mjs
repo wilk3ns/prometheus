@@ -3,7 +3,7 @@
 // dev stack (`prometheus`), never starts the project `prometheus-selfhost`, and holds no real credential: every secret and certificate is generated for the run and dies with `down -v`.
 //
 //   node --conditions=@prometheus/source --import tsx tests/selfhost/smoke.mjs [phase ...]     (no phase = all, in order)
-//   phases: up origins signin leaks network mailnet datapw stop modes down
+//   phases: up minio origins signin leaks network mailnet datapw stop modes down
 // The deployment's volumes, secrets and certificates are made by the REAL `selfhost:init` (T8 P6-1, R1 S-3), run on this project; the smoke has no copy of init. A failed check prints `FAIL <name>` and the run exits 1 after the cleanup.
 import { spawnSync } from 'node:child_process';
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
@@ -13,6 +13,14 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  expiryRules,
+  root as minioRoot,
+  runContract,
+  runMatrix,
+  snapshot,
+  sweepProbes,
+} from '../../deploy/selfhost/proof/minio-matrix.mjs';
 import { SWEEP_JOB_NAMES } from '../../apps/core/src/serve/sweep-jobs.ts';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -65,7 +73,20 @@ function docker(args, options = {}) {
 const compose = (args, files = BASE, options = {}) =>
   docker(['compose', ...files, ...args], { cwd: DEPLOY, ...options });
 const container = (service) => `${PROJECT}-${service}-1`;
-const SERVICES = ['postgres', 'valkey', 'minio', 'mailpit', 'migrate', 'core', 'ops-api', 'web-ssr', 'edge'];
+const SERVICES = [
+  'postgres',
+  'valkey',
+  'minio',
+  'mailpit',
+  'minio-init',
+  'migrate',
+  'core',
+  'ops-api',
+  'web-ssr',
+  'edge',
+];
+/** The services that run once and exit 0 (they are never "running" afterwards). */
+const ONE_SHOT = ['minio-init', 'migrate'];
 
 function check(name, ok, detail = '') {
   results.push({ name, ok });
@@ -1107,7 +1128,7 @@ async function stop() {
       '{{.State.ExitCode}}|{{.State.OOMKilled}}',
     ]).out.split('|');
     check(
-      `${s} exited ${s === 'migrate' ? 'earlier with 0' : 'on SIGTERM with 0'}`,
+      `${s} exited ${ONE_SHOT.includes(s) ? 'earlier with 0' : 'on SIGTERM with 0'}`,
       i[0] === '0' && i[1] === 'false',
       `exit ${i[0]}`,
     );
@@ -1364,7 +1385,130 @@ function down() {
   check('cleanup: the settings and lock files of the real init are gone', !existsSync(GENERATED));
 }
 
-const PHASES = { up, origins, signin, leaks, network, mailnet, datapw, stop, modes, down };
+// ------------------------------------------------------------------------------------------ minio
+/** T8 P6-3: the object store's setup step and its three users, on the running stack: minio-init finished with 0 and says what it made, `status` has a row for it, every user x bucket x operation is as ADR-S-T8-06 says, the adapters' contract passes as the application user, the expiry is read back from the server. */
+function minio() {
+  const core = readFileSync(join(DEPLOY, 'selfhost', 'smoke.env'), 'utf8').match(
+    /^PROMETHEUS_CORE_IMAGE=(.+)$/m,
+  )?.[1];
+  const minioImage = readFileSync(join(DEPLOY, 'selfhost', 'compose.yaml'), 'utf8').match(
+    /image: &minio-image (cgr\.dev\/chainguard\/minio@sha256:[0-9a-f]{64})/,
+  )?.[1];
+  if (core === undefined || minioImage === undefined)
+    throw new Error('the core or MinIO image is not named in smoke.env / compose.yaml');
+  const base = { project: PROJECT, coreImage: core, minioImage };
+  const init = docker([
+    'inspect',
+    container('minio-init'),
+    '--format',
+    '{{.State.Status}}|{{.State.ExitCode}}',
+  ]).out;
+  check('minio-init ran once and exited 0', init === 'exited|0', init);
+  const log = docker(['logs', container('minio-init')]);
+  const said = `${log.out}\n${log.err}`;
+  check(
+    'its log lists the four buckets and the three users',
+    /buckets: quarantine clean-vault exports wiki-snapshots/.test(said) &&
+      /users: application, curator, ops-read/.test(said),
+  );
+  const inspected = docker(['inspect', container('minio-init')]).out;
+  const keys = [
+    'root_password',
+    's3_app_secret_access_key',
+    's3_curator_secret_access_key',
+    's3_ops_read_secret_access_key',
+  ];
+  const asVolume = (name) =>
+    docker([
+      'run',
+      '--rm',
+      '--name',
+      `${PROBE}-sec`,
+      '--network',
+      'none',
+      '--cap-drop',
+      'ALL',
+      '--cap-add',
+      'DAC_READ_SEARCH',
+      '--user',
+      '0:0',
+      '--entrypoint',
+      'cat',
+      '-v',
+      `${PROJECT}_secrets_minio_init:/s:ro`,
+      NODE_IMAGE,
+      `/s/${name}`,
+    ]).out;
+  const values = keys.map(asVolume);
+  check(
+    "no key or root password is in minio-init's `docker inspect` or its log",
+    values.every((v) => v.length >= 8 && !inspected.includes(v) && !said.includes(v)),
+  );
+  const holders = docker([
+    'ps',
+    '-a',
+    '--filter',
+    `label=com.docker.compose.project=${PROJECT}`,
+    '--format',
+    '{{.Names}}',
+  ])
+    .out.split('\n')
+    .filter(Boolean);
+  const withRoot = holders.filter((name) =>
+    docker(['inspect', name, '--format', '{{json .Mounts}}{{json .Config.Env}}']).out.match(
+      /secrets_minio_init|MINIO_ROOT/,
+    ),
+  );
+  check(
+    'only minio-init mounts the MinIO administrator volume or names a root variable among the one-shot/app services (the server itself reads its two *_FILE paths)',
+    withRoot.every((name) => /-minio(-init)?-1$/.test(name)),
+    withRoot.join(' '),
+  );
+  const status = spawnSync(
+    process.execPath,
+    ['--conditions=@prometheus/source', '--import', 'tsx', 'deploy/selfhost/cli/run.ts', 'status'],
+    { cwd: root, encoding: 'utf8', env: { ...env, SELFHOST_PROJECT: PROJECT } },
+  );
+  const row = `${status.stdout}`.split('\n').find((line) => /minio-init/.test(line)) ?? '';
+  check(
+    'selfhost status has a row for minio-init and it says it finished',
+    status.status === 0 && /minio-init/.test(row) && /(finished|completed|exited 0|ok)/i.test(row),
+    row.trim() || status.stderr.trim().split('\n')[0],
+  );
+  const matrix = runMatrix({ ...base, tag: 'smoke' });
+  sweepProbes(base);
+  check(
+    `allow/deny matrix: ${String(matrix.rows.length)} rows (3 users x 4 buckets x list/get/head/put/delete, administration, anonymous, presigned URLs), none red`,
+    matrix.rows.length > 200 && matrix.failed.length === 0 && matrix.seeded,
+    JSON.stringify(matrix.failed.slice(0, 3)),
+  );
+  const contract = runContract(base);
+  check(
+    `s3-vault contract as the application user: ${String(contract.lines.filter((l) => l.endsWith(' PASS')).length)} checks pass`,
+    contract.code === 0 && contract.failed.length === 0,
+    contract.failed.join(' / '),
+  );
+  const rules = expiryRules(snapshot(base));
+  check(
+    'expiry read back from the server: quarantine and exports one day, the vault and the snapshots none',
+    JSON.stringify(rules) ===
+      JSON.stringify({
+        quarantine: ['1:Enabled'],
+        'clean-vault': null,
+        exports: ['1:Enabled'],
+        'wiki-snapshots': null,
+      }),
+    JSON.stringify(rules),
+  );
+  const unauth = minioRoot({ ...base, tag: 'smoke', script: 'mc --quiet admin user ls root --json' });
+  check(
+    'control: the administrator toolbox does see all three users (a matrix that cannot sign in would also show no allow row)',
+    unauth.code === 0 &&
+      ['prometheus-app', 'prometheus-curator', 'prometheus-ops-read'].every((n) => unauth.out.includes(n)),
+  );
+}
+
+const PHASES = { up, minio, origins, signin, leaks, network, mailnet, datapw, stop, modes, down };
 const wanted = process.argv.slice(2);
 const order = wanted.length > 0 ? wanted : Object.keys(PHASES);
 let failure;
