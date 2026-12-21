@@ -388,19 +388,24 @@ export async function runUp(ctx: UpContext, options: UpOptions): Promise<void> {
       );
       lines.push(`--- last log lines of ${service} ---`, ...lastLines(`${logs.stdout}\n${logs.stderr}`, 40));
     }
+    // The root cause comes first: a one-shot that really ran and exited non-zero. When minio-init failed, compose stops the rest of the start, so migrate may show as not finished only because of that.
+    const ranAndFailed = (service: string): boolean =>
+      verdict.problems.some(
+        (p) => p.startsWith(`${service}: exited, exit code `) && !p.includes('exit code 0 '),
+      );
+    // T8 P6-3: the object store's one-shot ends non-zero; the core, the ops-api and everything that waits for it were NOT started (their `depends_on` is service_completed_successfully)
+    if (ranAndFailed('minio-init') && !ranAndFailed('migrate'))
+      throw new SelfhostError(
+        'MINIO_INIT_FAILED',
+        'The object store setup step (minio-init) did not finish cleanly, so the application was not started.',
+        'Read the lines below (they name the step that failed). A wrong or changed MinIO administrator credential, an unreachable MinIO or a policy it refused are the usual causes; fix that, then run pnpm selfhost:up again. Your stored objects are untouched.',
+        lines,
+      );
     if (verdict.problems.some((p) => p.startsWith('migrate:')))
       throw new SelfhostError(
         'MIGRATE_FAILED',
         'The database setup step (migrate) did not finish cleanly, so the application was not started.',
         'Read the lines below, fix what they name, then run pnpm selfhost:up again.',
-        lines,
-      );
-    // T8 P6-3: the object store's one-shot ends non-zero; the core, the ops-api and everything that waits for it were NOT started (their `depends_on` is service_completed_successfully)
-    if (verdict.problems.some((p) => p.startsWith('minio-init:')))
-      throw new SelfhostError(
-        'MINIO_INIT_FAILED',
-        'The object store setup step (minio-init) did not finish cleanly, so the application was not started.',
-        'Read the lines below (they name the step that failed). A wrong or changed MinIO administrator credential, an unreachable MinIO or a policy it refused are the usual causes; fix that, then run pnpm selfhost:up again. Your stored objects are untouched.',
         lines,
       );
     throw new SelfhostError(

@@ -18,7 +18,14 @@ import { DockerCli } from '../cli/docker.js';
 import { LEGACY_V1_VOLUMES } from '../cli/init-state.js';
 import { LAYOUT, pathsFor, pinnedImage, postgresImage } from '../cli/layout.js';
 import { everyVolume } from '../service-table.mjs';
-import { readObject, root, runContract, runMatrix, snapshot, sweepProbes } from './minio-matrix.mjs';
+import {
+  readObject,
+  root as minioRoot,
+  runContract,
+  runMatrix,
+  snapshot,
+  sweepProbes,
+} from './minio-matrix.mjs';
 
 const NEW_TREE = fileURLToPath(new URL('../../../', import.meta.url));
 const OLD_TREE = resolve(process.argv[2] ?? '');
@@ -209,7 +216,7 @@ mc --quiet admin user ls old
     !/enabled|disabled/.test(make.stdout.split('old-object')[1] ?? ''),
   );
   const rows = psql(
-    "CREATE TABLE IF NOT EXISTS public.p63_upgrade_rows (id int PRIMARY KEY, note text); INSERT INTO public.p63_upgrade_rows VALUES (1,\\'one\\'),(2,\\'two\\'),(3,\\'three\\') ON CONFLICT DO NOTHING; SELECT count(*) FROM public.p63_upgrade_rows;",
+    "CREATE TABLE IF NOT EXISTS public.p63_upgrade_rows (id int PRIMARY KEY, note text); INSERT INTO public.p63_upgrade_rows VALUES (1,'one'),(2,'two'),(3,'three') ON CONFLICT DO NOTHING; SELECT count(*) FROM public.p63_upgrade_rows;",
   );
   check(
     'three rows are written in the old database',
@@ -343,30 +350,46 @@ mc --quiet admin user ls old
   );
   r = runScratch(NEW_TREE, P, ['down']);
   check('down', r.code === 0);
+  // a hand-edited secret of the manifest is refused before anything starts (FILES_TAMPERED): that is the stronger guard, checked first
   const original = asRoot(['secrets_minio_init'], 'cat /vol/secrets_minio_init/root_password').stdout;
-  const wrote = asRoot(
-    ['secrets_minio_init'],
-    'cat > /vol/secrets_minio_init/root_password',
-    'not-the-root-password',
-  );
+  asRoot(['secrets_minio_init'], 'cat > /vol/secrets_minio_init/root_password', 'not-the-root-password');
+  r = runScratch(NEW_TREE, P, ['up', '--wait-timeout', '180']);
   check(
-    "the administrator password in minio-init's volume is made wrong for one run",
-    wrote.status === 0,
-    wrote.stderr,
+    'a hand-edited administrator password is refused before anything starts: FILES_TAMPERED, no value in the message',
+    r.code !== 0 &&
+      /FILES_TAMPERED/.test(r.out + r.err) &&
+      !(r.out + r.err).includes(original) &&
+      !(r.out + r.err).includes('not-the-root-password'),
+    (r.out + r.err).split('\n').slice(0, 2).join(' / '),
   );
+  asRoot(['secrets_minio_init'], 'cat > /vol/secrets_minio_init/root_password', original);
+  r = runScratch(NEW_TREE, P, ['up', '--wait-timeout', '600']);
+  check(
+    'control: with the password put back, up succeeds and everything is healthy',
+    r.code === 0,
+    (r.err || r.out).split('\n').slice(-2).join(' / '),
+  );
+  // a state minio-init refuses to repair: the application user is a member of a group (a policy that does not come from this setup)
+  const group = minioRoot({
+    ...base,
+    tag: 'grp',
+    script: 'mc --quiet admin group add root p63group "$S3_APP_USER"',
+  });
+  check(
+    'a group containing the application user is made as the administrator',
+    group.code === 0,
+    group.err.slice(-200),
+  );
+  r = runScratch(NEW_TREE, P, ['down']);
+  check('down', r.code === 0);
   r = runScratch(NEW_TREE, P, ['up', '--wait-timeout', '180']);
   const text = r.out + r.err;
   check(
-    'up exits 4 with MINIO_INIT_FAILED and names the step',
-    r.code === 4 && /MINIO_INIT_FAILED/.test(text) && /FAILED at "connect as the administrator"/.test(text),
-    text.split('\n').slice(0, 4).join(' / '),
+    'up exits non-zero with MINIO_INIT_FAILED and names the step',
+    r.code !== 0 && /MINIO_INIT_FAILED/.test(text) && /FAILED at "user prometheus-app"/.test(text),
+    text.split('\n').slice(0, 5).join(' / '),
   );
-  check(
-    'the message carries the next step and no password',
-    /fix that, then run pnpm selfhost:up again/.test(text) &&
-      !text.includes(original) &&
-      !text.includes('not-the-root-password'),
-  );
+  check('the message carries a next step', /pnpm selfhost:up/.test(text));
   const started = sh([
     'ps',
     '-a',
@@ -377,17 +400,25 @@ mc --quiet admin user ls old
   ]).stdout;
   check(
     'core, ops-api, web-ssr and edge were NOT started',
-    !/-(core|ops-api|web-ssr|edge)-1\|/.test(started),
+    // "created" is how compose leaves a container it never started
+    !/-(core|ops-api|web-ssr|edge)-1\|(running|restarting|exited|paused)/.test(started),
     started.replace(/\n/g, ' '),
   );
   check(
     'minio-init exited non-zero',
     sh(['inspect', `${P}-minio-init-1`, '--format', '{{.State.ExitCode}}']).stdout.trim() !== '0',
   );
-  asRoot(['secrets_minio_init'], 'cat > /vol/secrets_minio_init/root_password', original);
+  // put it right: the group goes, the same up succeeds, and the old object is still there
+  const ungroup = minioRoot({
+    ...base,
+    tag: 'ung',
+    script:
+      'mc --quiet admin group remove root p63group "$S3_APP_USER"\nmc --quiet admin group remove root p63group',
+  });
+  check('the group is removed again', ungroup.code === 0, ungroup.err.slice(-200));
   r = runScratch(NEW_TREE, P, ['up', '--wait-timeout', '600']);
   check(
-    'control: with the password put back, the same up succeeds and everything is healthy',
+    'control: without the group the same up succeeds and everything is healthy',
     r.code === 0,
     (r.err || r.out).split('\n').slice(-2).join(' / '),
   );

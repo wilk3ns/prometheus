@@ -260,7 +260,7 @@ export function readObject({ project, minioImage, user, bucket, key, tag = 'rd' 
 export MC_CONFIG_DIR=/tmp/mc MC_NO_COLOR=1
 mkdir -p "$MC_CONFIG_DIR/certs/CAs" && cp /run/prometheus/pki/stack-ca.pem "$MC_CONFIG_DIR/certs/CAs/"
 k="$(cat /run/prometheus/secrets/${file})"
-printf '%s\\n%s\\n' "${variable}" "$k" | mc --quiet alias set me "$MATRIX_ENDPOINT" >/dev/null
+printf '%s\\n%s\\n' "$${variable}" "$k" | mc --quiet alias set me "$MATRIX_ENDPOINT" >/dev/null
 mc --quiet cat "me/${bucket}/${key}"
 `,
   });
