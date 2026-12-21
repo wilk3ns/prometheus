@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PLACEHOLDER_IMAGES } from '../cli/compose.js';
 import { DockerCli } from '../cli/docker.js';
+import { sweepStaleProbes } from './probe-sweep.js';
 import { runInit } from '../cli/init.js';
 import { composeHead, pinnedImage, pathsFor, postgresImage } from '../cli/layout.js';
 import {
@@ -140,6 +141,9 @@ const configCopy = (name: string): string => {
   cpSync(new URL('.', CONFIG), directory, { recursive: true });
   return directory;
 };
+
+// a killed earlier run leaves its volumes: sweep them (exact prefix) before this run makes its own
+beforeAll(() => sweepStaleProbes('prometheus-probe-p63-mi-'));
 
 beforeAll(async () => {
   if (!imagePresent) return;

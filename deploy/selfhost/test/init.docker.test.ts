@@ -3,8 +3,9 @@
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { DockerCli } from '../cli/docker.js';
+import { sweepStaleProbes } from './probe-sweep.js';
 import { SelfhostError } from '../cli/errors.js';
 import { runHelper } from '../cli/helper.js';
 import { runInit, type InitContext, type InitStep } from '../cli/init.js';
@@ -41,6 +42,9 @@ async function purge(project: string): Promise<void> {
   const present = await volumes.existing();
   await volumes.remove(EVERY_VOLUME.filter((volume) => present.has(volume)));
 }
+
+// a killed earlier run leaves its volumes: sweep them (exact prefix) before this run makes its own
+beforeAll(() => sweepStaleProbes('prometheus-probe-p63-in-'));
 
 afterAll(async () => {
   for (const project of created) await purge(project);
