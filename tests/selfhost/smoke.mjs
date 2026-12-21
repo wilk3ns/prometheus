@@ -21,6 +21,7 @@ import {
   snapshot,
   sweepProbes,
 } from '../../deploy/selfhost/proof/minio-matrix.mjs';
+import { judgeHealth, parsePs } from '../../deploy/selfhost/cli/up.ts';
 import { SWEEP_JOB_NAMES } from '../../apps/core/src/serve/sweep-jobs.ts';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -1344,7 +1345,12 @@ async function modes() {
     past.code === 2 &&
       /Secret '\w+' is not available/.test(pastText) &&
       !bootRefusals(pastText).some((entry) => (entry.codes ?? []).some((c) => /^REHEARSAL_/.test(c))) &&
-      bootRefusals(pastText).every((entry) => (entry.issues ?? []).length === 0) &&
+      bootRefusals(pastText).length > 0 &&
+      bootRefusals(pastText).every(
+        (entry) =>
+          (entry.codes ?? []).every((c) => c === 'SECRET_MISSING') &&
+          (entry.issues ?? []).every((issue) => /^Secret '\w+' is not available$/.test(issue)),
+      ) &&
       !pastText.includes('REHEARSAL_DATA_PRESENT') &&
       !pastText.includes('REHEARSAL_MARKER_MISSING'),
     `exit ${String(past.code)} ${pastText
@@ -1464,16 +1470,23 @@ function minio() {
     withRoot.every((name) => /-minio(-init)?-1$/.test(name)),
     withRoot.join(' '),
   );
-  const status = spawnSync(
-    process.execPath,
-    ['--conditions=@prometheus/source', '--import', 'tsx', 'deploy/selfhost/cli/run.ts', 'status'],
-    { cwd: root, encoding: 'utf8', env: { ...env, SELFHOST_PROJECT: PROJECT } },
-  );
-  const row = `${status.stdout}`.split('\n').find((line) => /minio-init/.test(line)) ?? '';
+  // `selfhost status` and `up` judge the stack with ONE function (judgeHealth) over `compose ps --all`; the smoke stack is started by the smoke's own compose invocation, so the real rows of THIS stack are given to that function
+  const rows = parsePs(compose(['ps', '--all', '--format', 'json']).out);
+  const verdict = judgeHealth(rows, SERVICES);
+  const initRow = rows.find((r) => r.Service === 'minio-init');
   check(
-    'selfhost status has a row for minio-init and it says it finished',
-    status.status === 0 && /minio-init/.test(row) && /(finished|completed|exited 0|ok)/i.test(row),
-    row.trim() || status.stderr.trim().split('\n')[0],
+    'the status row of minio-init: the real health judgement of this stack names it as finished with exit code 0, and finds no problem anywhere',
+    initRow?.State === 'exited' && initRow.ExitCode === 0 && verdict.problems.length === 0,
+    JSON.stringify({ state: initRow?.State, exit: initRow?.ExitCode, problems: verdict.problems }),
+  );
+  const broken = judgeHealth(
+    rows.map((r) => (r.Service === 'minio-init' ? { ...r, ExitCode: 1 } : r)),
+    SERVICES,
+  );
+  check(
+    'control: the same rows with minio-init exiting 1 are a problem that names minio-init',
+    broken.problems.length === 1 && broken.problems[0].startsWith('minio-init:'),
+    broken.problems.join(' / '),
   );
   const matrix = runMatrix({ ...base, tag: 'smoke' });
   sweepProbes(base);
