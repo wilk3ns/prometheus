@@ -1,5 +1,5 @@
 // T8 P5b-4b: the throwaway start of the whole production stack, with the REAL entries (migrate, core, ops-api, web-ssr, edge over Postgres, Valkey and MinIO on TLS, rehearsal overlay, Mailpit), and the
-// proofs that need a running stack. Project `prometheus-selfhost-smoke` ONLY; every other Docker object it creates is named `prometheus-probe-p5b4b*` and removed by exact name at the end. It never touches the
+// proofs that need a running stack. Project `prometheus-selfhost-smoke` ONLY; every other Docker object it creates is named `prometheus-probe-p63*` and removed by exact name at the end. It never touches the
 // dev stack (`prometheus`), never starts the project `prometheus-selfhost`, and holds no real credential: every secret and certificate is generated for the run and dies with `down -v`.
 //
 //   node --conditions=@prometheus/source --import tsx tests/selfhost/smoke.mjs [phase ...]     (no phase = all, in order)
@@ -17,8 +17,10 @@ import { SWEEP_JOB_NAMES } from '../../apps/core/src/serve/sweep-jobs.ts';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const PROJECT = 'prometheus-selfhost-smoke';
+/** The name every other Docker object of this smoke carries (removed by exact name at the end). */
+const PROBE = 'prometheus-probe-p63';
 const GENERATED = join(root, 'deploy', 'selfhost', 'generated', PROJECT);
-const WORK = process.env.SMOKE_WORK ?? join(tmpdir(), 'prometheus-probe-p5b4b-work');
+const WORK = process.env.SMOKE_WORK ?? join(tmpdir(), `${PROBE}-work`);
 const DEPLOY = join(root, 'deploy');
 const BASE = [
   '-p',
@@ -36,7 +38,26 @@ const NODE_IMAGE = 'node:24-alpine';
 const PG_IMAGE = 'pgvector/pgvector@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd';
 const results = [];
 
-const env = { ...process.env, MSYS_NO_PATHCONV: '1' };
+/**
+ * The environment every command of this smoke runs in: the caller's, MINUS everything the stack's configuration reads (every `${NAME}` of the two Compose files and every name of smoke.env, and `COMPOSE_*`), except the
+ * image names the caller passes. Compose gives the process environment precedence over the env file, so a caller that exports AI_MODE (GitHub's job does: AI_MODE=replay, for the unit tests) would change the
+ * rendered configuration of every service: the live core of the "modes" rows then wanted AI_CASSETTE_DIR and stopped on its configuration before it reached the marker check (CI run 50036354619). A run
+ * depends on its own files, not on the shell it was started from.
+ */
+function scrubbedEnvironment(source) {
+  const read = (file) => readFileSync(join(DEPLOY, file), 'utf8');
+  const names = new Set();
+  for (const file of ['selfhost/compose.yaml', 'selfhost/compose.rehearsal.yaml'])
+    for (const m of read(file).matchAll(/\$\{([A-Z0-9_]+)/g)) names.add(m[1]);
+  for (const m of read('selfhost/smoke.env').matchAll(/^([A-Z0-9_]+)=/gm)) names.add(m[1]);
+  const kept = {};
+  for (const [key, value] of Object.entries(source)) {
+    const image = /^PROMETHEUS_[A-Z_]+_IMAGE$/.test(key);
+    if (image || (!names.has(key) && !key.startsWith('COMPOSE_'))) kept[key] = value;
+  }
+  return kept;
+}
+const env = { ...scrubbedEnvironment(process.env), MSYS_NO_PATHCONV: '1' };
 function docker(args, options = {}) {
   const r = spawnSync('docker', args, { encoding: 'utf8', env, maxBuffer: 64 * 1024 * 1024, ...options });
   return { code: r.status ?? 1, out: (r.stdout ?? '').trim(), err: (r.stderr ?? '').trim() };
@@ -71,7 +92,7 @@ function realInit() {
       '--mailpit-port',
       '8826',
     ],
-    { cwd: root, encoding: 'utf8', env: { ...process.env, SELFHOST_PROJECT: PROJECT } },
+    { cwd: root, encoding: 'utf8', env: { ...env, SELFHOST_PROJECT: PROJECT } },
   );
   console.log(r.stdout.trim());
   if (r.status !== 0) throw new Error(`selfhost:init failed (${String(r.status)}): ${r.stderr.trim()}`);
@@ -140,7 +161,7 @@ async function up() {
     'run',
     '--rm',
     '--name',
-    'prometheus-probe-p5b4b-mem',
+    `${PROBE}-mem`,
     '--entrypoint',
     'sh',
     NODE_IMAGE,
@@ -535,7 +556,7 @@ const lookupJs = `require('node:dns').lookup(process.argv[1], (e, a) => console.
 function probeFrom(where, host, port) {
   if (where.exec !== undefined)
     return docker(['exec', where.exec, 'node', '-e', PROBE_JS, host, String(port)]).out;
-  const name = `prometheus-probe-p5b4b-${where.id}`;
+  const name = `${PROBE}-${where.id}`;
   docker(['rm', '-f', name]);
   const create = docker([
     'create',
@@ -595,19 +616,15 @@ async function network() {
     dataSide === 'ECONNREFUSED',
     dataSide,
   );
-  docker(['network', 'rm', 'prometheus-probe-p5b4b-curator-out']);
-  docker(['network', 'create', 'prometheus-probe-p5b4b-curator-out']);
-  const curOut = probeFrom(
-    { id: 'cur-out', networks: ['prometheus-probe-p5b4b-curator-out'] },
-    core.front,
-    8787,
-  );
+  docker(['network', 'rm', `${PROBE}-curator-out`]);
+  docker(['network', 'create', `${PROBE}-curator-out`]);
+  const curOut = probeFrom({ id: 'cur-out', networks: [`${PROBE}-curator-out`] }, core.front, 8787);
   check(
     "from a container on a curator_out-style bridge, core's front address is not routable",
     curOut !== 'connected',
     curOut,
   );
-  docker(['network', 'rm', 'prometheus-probe-p5b4b-curator-out']);
+  docker(['network', 'rm', `${PROBE}-curator-out`]);
 
   for (const [net, address] of Object.entries(core).filter(([n]) => n !== 'front')) {
     const r = probeFrom({ exec: container('ops-api') }, address, 8787);
@@ -634,7 +651,7 @@ async function network() {
   check('from the edge, Postgres on data is not reachable (A1 M-5)', edgeToData !== 'connected', edgeToData);
 
   // the failing control (ruling SSR-TLS): a listener on 0.0.0.0 on the same networks IS reachable from the sandbox network, so the probe above is a real test.
-  const ctl = 'prometheus-probe-p5b4b-wild';
+  const ctl = `${PROBE}-wild`;
   const listener = (bind) => `require('node:net').createServer((s) => s.end()).listen(8787, '${bind}')`;
   for (const bind of ['0.0.0.0', core.front]) {
     docker(['rm', '-f', ctl]);
@@ -677,12 +694,12 @@ async function network() {
   const environment = Object.entries({ ...rendered.environment, HTTP_BIND_ADDRESS: '0.0.0.0' }).flatMap(
     ([k, v]) => ['-e', `${k}=${v}`],
   );
-  docker(['rm', '-f', 'prometheus-probe-p5b4b-wildcore']);
+  docker(['rm', '-f', `${PROBE}-wildcore`]);
   const wild = docker([
     'run',
     '--rm',
     '--name',
-    'prometheus-probe-p5b4b-wildcore',
+    `${PROBE}-wildcore`,
     '--network',
     NET('data'),
     '--user',
@@ -716,7 +733,7 @@ const inspectNetwork = (name) => JSON.parse(docker(['network', 'inspect', name])
 
 /** The probe in the network namespace of a RUNNING container (Mailpit's image has no shell to exec into): the same interfaces, routes and addresses. */
 function probeInNamespaceOf(target, host, port) {
-  const name = 'prometheus-probe-p5b4b-ns';
+  const name = `${PROBE}-ns`;
   docker(['rm', '-f', name]);
   const r = docker([
     'run',
@@ -775,8 +792,8 @@ async function mailnet() {
   );
 
   // the old shape as CONTROL: an ordinary bridge has a route out, and Mailpit on one would too (the probe can see a way out)
-  const plain = 'prometheus-probe-p5b4b-egress-plain';
-  const bare = 'prometheus-probe-p5b4b-egress-nomasq';
+  const plain = `${PROBE}-egress-plain`;
+  const bare = `${PROBE}-egress-nomasq`;
   for (const [network, options] of [
     [plain, []],
     [bare, ['-o', 'com.docker.network.bridge.enable_ip_masquerade=false']],
@@ -824,9 +841,9 @@ async function mailnet() {
 
 // ------------------------------------------------------------------------------------------ dev passwords on the real migrate image over TLS Postgres
 const PG2 = {
-  net: 'prometheus-probe-p5b4b-livenet',
-  name: 'prometheus-probe-p5b4b-livepg',
-  vol: 'prometheus-probe-p5b4b-livepg-data',
+  net: `${PROBE}-livenet`,
+  name: `${PROBE}-livepg`,
+  vol: `${PROBE}-livepg-data`,
 };
 
 function startLiveCluster() {
@@ -933,7 +950,7 @@ function migrateArgs(name, vendorMode, extra = []) {
     '-v',
     `${NET('pki_public')}:/run/prometheus/pki:ro`,
     ...extra,
-    process.env.PROMETHEUS_MIGRATE_IMAGE ?? 'prometheus-probe-p5b4b/migrate:p5b4b',
+    process.env.PROMETHEUS_MIGRATE_IMAGE ?? 'prometheus-probe-p63/migrate:p63',
   ];
 }
 
@@ -995,17 +1012,17 @@ async function datapw() {
   );
 
   // the real migrate image, started with `docker run` exactly as compose runs it; frozen the moment dbmate up is done, before role provisioning
-  docker(['rm', '-f', 'prometheus-probe-p5b4b-migrate-a']);
-  const args = migrateArgs('prometheus-probe-p5b4b-migrate-a', 'live');
+  docker(['rm', '-f', `${PROBE}-migrate-a`]);
+  const args = migrateArgs(`${PROBE}-migrate-a`, 'live');
   const started = docker([args[0], '-d', ...args.slice(1)]);
   if (started.code !== 0) throw new Error(started.err);
   const frozen = await waitFor(
-    () => docker(['logs', 'prometheus-probe-p5b4b-migrate-a']).out.includes('MIGRATIONS_APPLIED'),
+    () => docker(['logs', `${PROBE}-migrate-a`]).out.includes('MIGRATIONS_APPLIED'),
     90,
     'MIGRATIONS_APPLIED',
   );
-  docker(['pause', 'prometheus-probe-p5b4b-migrate-a']);
-  const log = docker(['logs', 'prometheus-probe-p5b4b-migrate-a']).out;
+  docker(['pause', `${PROBE}-migrate-a`]);
+  const log = docker(['logs', `${PROBE}-migrate-a`]).out;
   check(
     'the real migrate image was frozen right after `dbmate up` (MIGRATIONS_APPLIED logged, ROLES_PROVISIONED not yet)',
     frozen && !log.includes('ROLES_PROVISIONED'),
@@ -1057,12 +1074,12 @@ async function datapw() {
     accepted.length >= 3,
     accepted.join(','),
   );
-  docker(['kill', 'prometheus-probe-p5b4b-migrate-a']);
-  docker(['rm', '-f', 'prometheus-probe-p5b4b-migrate-a']);
+  docker(['kill', `${PROBE}-migrate-a`]);
+  docker(['rm', '-f', `${PROBE}-migrate-a`]);
 
   // the full live migrate on that cluster (resumes where the first stopped): exit 0, no marker
-  const full = docker(migrateArgs('prometheus-probe-p5b4b-migrate-b', 'live'));
-  docker(['rm', '-f', 'prometheus-probe-p5b4b-migrate-b']);
+  const full = docker(migrateArgs(`${PROBE}-migrate-b`, 'live'));
+  docker(['rm', '-f', `${PROBE}-migrate-b`]);
   check(
     'a live migrate over the same cluster finishes (exit 0, no REHEARSAL_MARKER_SET)',
     full.code === 0 && !full.out.includes('REHEARSAL_MARKER_SET'),
@@ -1134,7 +1151,7 @@ const LIVE_ENV = {
   PUBLIC_PORT_SUFFIX: '',
   EDGE_HTTPS_PORT: '443',
 };
-const LIVE_SECRETS = 'prometheus-probe-p5b4b-livesecrets';
+const LIVE_SECRETS = `${PROBE}-livesecrets`;
 function liveCoreOver(network) {
   const rendered = JSON.parse(
     compose(['config', '--format', 'json'], LIVE, { env: { ...env, ...LIVE_ENV } }).out,
@@ -1146,6 +1163,8 @@ function liveCoreOver(network) {
     MAIL_FROM: 'noreply@example.test',
     OPENAI_PII_ALLOWED_HOSTS: 'eu.openai.azure.com',
     VERTEX_PII_ALLOWED_HOSTS: 'europe-west4-aiplatform.googleapis.com',
+    // every setting the live core needs is named HERE, whatever the caller's shell says (AI_MODE=replay would want a cassette directory)
+    AI_MODE: 'live',
     DOCUMENT_CHECKING: 'enabled',
     SANDBOX_URL: 'https://sandbox.example.test',
     IMPRINT_REGISTRY_CODE: '12345678',
@@ -1178,7 +1197,7 @@ function liveCoreOver(network) {
       .join(' && ')} && chown -R 10010:10010 /to`,
   ]);
   if (written.code !== 0) throw new Error(`live core secrets: ${written.err}`);
-  const name = 'prometheus-probe-p5b4b-live-core';
+  const name = `${PROBE}-live-core`;
   docker(['rm', '-f', name]);
   const result = docker(
     [
@@ -1209,20 +1228,26 @@ function liveCoreOver(network) {
   return result;
 }
 
+/** The BOOT_REFUSED lines of a start: { codes, issues } of each (one JSON line per refusal). */
+function bootRefusals(text) {
+  return text.split('\n').flatMap((line) => {
+    try {
+      const entry = JSON.parse(line);
+      return entry.event === 'BOOT_REFUSED' ? [entry] : [];
+    } catch {
+      return [];
+    }
+  });
+}
+
+/** The start must exit 2 AND carry a BOOT_REFUSED line whose own `codes` name `code`: a refusal for any other reason (a missing setting, a missing secret) is a failure of the row, not a pass. */
 function refusedBoot(label, result, code) {
-  const text = `${result.out}\n${result.err}`;
+  const refusals = bootRefusals(`${result.out}\n${result.err}`);
+  const named = refusals.some((entry) => Array.isArray(entry.codes) && entry.codes.includes(code));
   check(
     label,
-    result.code === 2 && text.includes(code),
-    `exit ${String(result.code)}${
-      text.includes(code)
-        ? `, ${code}`
-        : `, ${text
-            .split('\n')
-            .filter((l) => l.includes('BOOT'))
-            .join(' ')
-            .slice(0, 200)}`
-    }`,
+    result.code === 2 && named,
+    `exit ${String(result.code)}${named ? `, ${code}` : `, NOT ${code}: ${JSON.stringify(refusals).slice(0, 240)}`}`,
   );
 }
 
@@ -1230,19 +1255,15 @@ async function modes() {
   // (a) a LIVE start over the rehearsal volumes: the ops-api, from the live-only file, is refused by the two-way marker
   compose(['stop', 'ops-api', 'core', 'web-ssr', 'edge']);
   // the live file alone, with a public domain and an ACME edge (a loopback origin would be refused first); the variables reach Compose's interpolation through ITS environment
-  const live = compose(
-    ['run', '--rm', '--no-deps', '--name', 'prometheus-probe-p5b4b-live-opsapi', 'ops-api'],
-    LIVE,
-    {
-      env: {
-        ...env,
-        EDGE_MODE: 'acme',
-        PUBLIC_BASE_DOMAIN: 'example.test',
-        PUBLIC_PORT_SUFFIX: '',
-        EDGE_HTTPS_PORT: '443',
-      },
+  const live = compose(['run', '--rm', '--no-deps', '--name', `${PROBE}-live-opsapi`, 'ops-api'], LIVE, {
+    env: {
+      ...env,
+      EDGE_MODE: 'acme',
+      PUBLIC_BASE_DOMAIN: 'example.test',
+      PUBLIC_PORT_SUFFIX: '',
+      EDGE_HTTPS_PORT: '443',
     },
-  );
+  });
   refusedBoot('a live ops-api over the rehearsal database is refused', live, 'REHEARSAL_DATA_PRESENT');
   // the same direction on the real CORE entry (R1 gate leftover): over the stack's own rehearsal database
   refusedBoot(
@@ -1259,7 +1280,7 @@ async function modes() {
     ['core', ''],
   ]) {
     const environment = Object.entries(rendered[svc].environment).flatMap(([k, v]) => ['-e', `${k}=${v}`]);
-    const name = `prometheus-probe-p5b4b-rehearsal-${svc}`;
+    const name = `${PROBE}-rehearsal-${svc}`;
     docker(['rm', '-f', name]);
     const volumes = ['secrets_' + svc.replace('-', '_'), 'pki_public'].flatMap((v, i) => [
       '-v',
@@ -1301,6 +1322,8 @@ async function modes() {
     'control: the same live core over the LIVE database passes the marker check (it stops later, on a vendor secret)',
     past.code === 2 &&
       /Secret '\w+' is not available/.test(pastText) &&
+      !bootRefusals(pastText).some((entry) => (entry.codes ?? []).some((c) => /^REHEARSAL_/.test(c))) &&
+      bootRefusals(pastText).every((entry) => (entry.issues ?? []).length === 0) &&
       !pastText.includes('REHEARSAL_DATA_PRESENT') &&
       !pastText.includes('REHEARSAL_MARKER_MISSING'),
     `exit ${String(past.code)} ${pastText
@@ -1316,15 +1339,15 @@ function down() {
   compose(['down', '-v', '--remove-orphans']);
   for (const name of docker(['ps', '-a', '--format', '{{.Names}}'])
     .out.split('\n')
-    .filter((n) => n.startsWith('prometheus-probe-p5b4b')))
+    .filter((n) => n.startsWith(PROBE)))
     docker(['rm', '-f', name]);
   for (const name of docker(['volume', 'ls', '--format', '{{.Name}}'])
     .out.split('\n')
-    .filter((n) => n.startsWith('prometheus-probe-p5b4b') || n.startsWith(`${PROJECT}_`)))
+    .filter((n) => n.startsWith(PROBE) || n.startsWith(`${PROJECT}_`)))
     docker(['volume', 'rm', name]);
   for (const name of docker(['network', 'ls', '--format', '{{.Name}}'])
     .out.split('\n')
-    .filter((n) => n.startsWith('prometheus-probe-p5b4b') || n.startsWith(`${PROJECT}_`)))
+    .filter((n) => n.startsWith(PROBE) || n.startsWith(`${PROJECT}_`)))
     docker(['network', 'rm', name]);
   rmSync(GENERATED, { recursive: true, force: true });
   rmSync(WORK, { recursive: true, force: true });
@@ -1332,7 +1355,7 @@ function down() {
     ...docker(['ps', '-a', '--format', '{{.Names}}']).out.split('\n'),
     ...docker(['volume', 'ls', '--format', '{{.Name}}']).out.split('\n'),
     ...docker(['network', 'ls', '--format', '{{.Name}}']).out.split('\n'),
-  ].filter((n) => n.startsWith('prometheus-probe-p5b4b') || n.startsWith(PROJECT));
+  ].filter((n) => n.startsWith(PROBE) || n.startsWith(PROJECT));
   check(
     'cleanup: no container, volume or network of the smoke project or the probes is left',
     left.length === 0,
