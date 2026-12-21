@@ -162,6 +162,31 @@ describe('[T8-P6-1 item 1] the real definitions and the table describe the same 
     };
     expect(codes(writable as Rendered)).toEqual(['READ_VOLUME_WRITABLE']);
   });
+
+  it("[T8-P6-3] minio-init's secrets are its own: no other service may mount them, and the MinIO server does not hold the user keys", async () => {
+    const config = await render('rehearsal');
+    const services = config['services'] as Record<string, { volumes?: unknown[] }>;
+    const mounts = (name: string): string[] =>
+      (services[name]?.volumes ?? []).map((v) => (v as { source?: string }).source ?? '');
+    expect(mounts('minio-init').sort()).toEqual(['pki_public', 'secrets_minio_init']);
+    for (const other of Object.keys(services).filter((name) => name !== 'minio-init'))
+      expect(mounts(other), other).not.toContain('secrets_minio_init');
+    expect(mounts('minio')).toContain('secrets_minio');
+    const stolen = {
+      ...config,
+      services: {
+        ...services,
+        core: {
+          ...services['core'],
+          volumes: [
+            ...(services['core']?.volumes ?? []),
+            { type: 'volume', source: 'secrets_minio_init', target: '/z', read_only: true },
+          ],
+        },
+      },
+    };
+    expect(codes(stolen as Rendered)).toEqual(['SECRET_NOT_NEEDED']);
+  });
 });
 
 describe('[T8-P6-1 item 1] layout, owners, manifest, health and purge all read the table', () => {
@@ -172,9 +197,13 @@ describe('[T8-P6-1 item 1] layout, owners, manifest, health and purge all read t
     for (const row of SERVICE_TABLE) for (const read of row.reads) expect(names).toContain(read);
   });
 
-  it('the layout of today is the fourteen volumes of f26a3ae (thirteen live) and may only GROW: nothing of the frozen set is ever dropped from the table', () => {
-    expect([...volumesFor('rehearsal')].sort()).toEqual([...LEGACY_V1_VOLUMES.rehearsal].sort());
-    expect([...volumesFor('live')].sort()).toEqual([...LEGACY_V1_VOLUMES.live].sort());
+  it('the layout of today is the fourteen volumes of f26a3ae (thirteen live) plus exactly what a later part added, and may only GROW: nothing of the frozen set is ever dropped from the table', () => {
+    // P6-3 added secrets_minio_init (the object-store setup step's own secrets); the next part that adds a volume adds it HERE, in the same commit
+    const ADDED_SINCE = ['secrets_minio_init'];
+    expect([...volumesFor('rehearsal')].sort()).toEqual(
+      [...LEGACY_V1_VOLUMES.rehearsal, ...ADDED_SINCE].sort(),
+    );
+    expect([...volumesFor('live')].sort()).toEqual([...LEGACY_V1_VOLUMES.live, ...ADDED_SINCE].sort());
     expect(LEGACY_V1_VOLUMES.rehearsal).toHaveLength(14);
     for (const mode of ['rehearsal', 'live'] as const)
       for (const volume of LEGACY_V1_VOLUMES[mode]) expect(volumesFor(mode)).toContain(volume);
@@ -196,12 +225,12 @@ describe('[T8-P6-1 item 1] layout, owners, manifest, health and purge all read t
     expect(Object.keys(VOLUME_OWNERS).sort()).toEqual(LAYOUT.ofKind('secret').slice().sort());
     expect(CADDY_OWNER).toEqual({ uid: 10013, gid: 10013 });
     expect(MANIFEST_VOLUMES.slice(0, 2)).toEqual(['init_state', 'pki_public']);
-    expect([...EVERY_VOLUME].sort()).toEqual([...LEGACY_V1_VOLUMES.rehearsal].sort());
+    expect([...EVERY_VOLUME].sort()).toEqual([...LEGACY_V1_VOLUMES.rehearsal, 'secrets_minio_init'].sort());
     expect(EVERY_VOLUME).not.toContain('valkey_data');
   });
 
   it('health: the one-shot services are the table’s (migrate must exit 0, a new one-shot is judged the same way, a long-running one is not)', () => {
-    expect(oneShotServices()).toEqual(['migrate']);
+    expect(oneShotServices()).toEqual(['minio-init', 'migrate']);
     const rows = [
       { Service: 'migrate', State: 'exited', ExitCode: 0 },
       { Service: 'core', State: 'running', Health: 'healthy' },
@@ -210,6 +239,15 @@ describe('[T8-P6-1 item 1] layout, owners, manifest, health and purge all read t
     expect(judgeHealth([{ ...rows[0], ExitCode: 1 }, rows[1]!], ['migrate', 'core']).problems[0]).toContain(
       'migrate: exited, exit code 1',
     );
+    // T8 P6-3: the object-store setup step is judged the same way: it must have exited with 0
+    const withInit = [{ Service: 'minio-init', State: 'exited', ExitCode: 0 }, ...rows];
+    expect(judgeHealth(withInit, ['minio-init', 'migrate', 'core']).problems).toEqual([]);
+    expect(
+      judgeHealth([{ ...withInit[0], ExitCode: 1 }, ...rows], ['minio-init', 'migrate', 'core']).problems,
+    ).toEqual(['minio-init: exited, exit code 1 (it must finish with 0)']);
+    expect(judgeHealth(rows, ['minio-init', 'migrate', 'core']).problems).toEqual([
+      'minio-init: not started',
+    ]);
     // control: the same rows are judged as one-shot or not by the TABLE'S list, not by a name in the code
     expect(judgeHealth(rows, ['migrate', 'core'], []).problems).toEqual(['migrate: exited']);
     expect(judgeHealth(rows, ['migrate', 'core'], ['migrate', 'core']).problems).toEqual([

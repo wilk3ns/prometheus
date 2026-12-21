@@ -72,6 +72,18 @@ export const SERVICE_TABLE = Object.freeze(
       rehearsalOnly: false,
     },
     {
+      // T8 P6-3: makes the buckets, the one-day expiry and the three users with their policies, then exits. It owns its own secret volume (the root credential and the three user keys): MinIO's server never
+      // mounts the user keys, and no other service ever mounts any of this. Its volume is a table row, so `up` creates it on a deployment that exists.
+      service: 'minio-init',
+      uid: 65532,
+      gid: 65532,
+      volumes: [{ name: 'secrets_minio_init', kind: 'secret', manifest: true }],
+      reads: ['pki_public'],
+      networks: ['data'],
+      oneShot: true,
+      rehearsalOnly: false,
+    },
+    {
       service: 'migrate',
       uid: 10014,
       gid: 10014,

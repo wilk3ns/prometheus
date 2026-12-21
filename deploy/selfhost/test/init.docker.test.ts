@@ -1,4 +1,4 @@
-// T8 P5c: `selfhost:init` against REAL Docker. Only objects named `prometheus-probe-p5c-*` are created (volumes, and the helper containers, which remove themselves) and every one is removed by exact name at the end.
+// T8 P5c: `selfhost:init` against REAL Docker. Only objects named `prometheus-probe-p63-*` are created (volumes, and the helper containers, which remove themselves) and every one is removed by exact name at the end.
 //   pnpm test:selfhost            (needs Docker Desktop running; about 10 minutes: every scenario is a real init)
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -84,7 +84,7 @@ const refused = async (run: Promise<unknown>): Promise<SelfhostError> => {
 };
 
 describe('[T8-P5c] init on real Docker: labelled volumes, secrets, two CAs, state, idempotence', () => {
-  const project = 'prometheus-probe-p5c-it-main';
+  const project = 'prometheus-probe-p63-in-main';
   const { ctx, said, volumes } = context(project);
 
   it('a first init creates labelled volumes, secrets with the right owner and mode, two CAs and eight certificates, and records mode and domain', async () => {
@@ -216,7 +216,7 @@ describe('[T8-P5c] init on real Docker: labelled volumes, secrets, two CAs, stat
 });
 
 describe('[T8-P5c] init: an expired leaf is seen, refused by `up`, and renewed by init', () => {
-  const project = 'prometheus-probe-p5c-it-expiry';
+  const project = 'prometheus-probe-p63-in-expiry';
   it('control: leaves valid for one day are expired two days on -> CERT_EXPIRED for up (injected clock); init renews exactly the leaves, keeps the authorities and every secret', async () => {
     const first = context(project, { leafDays: 1 });
     const outcome = await runInit(first.ctx, {});
@@ -259,7 +259,7 @@ describe('[T8-P5c] init interrupted at each step resumes with the SAME generatio
   ];
   for (const step of STEPS) {
     it(`crash after "${step}": the next run resumes (or starts clean) and ends with one consistent, complete deployment`, async () => {
-      const project = `prometheus-probe-p5c-it-int-${step.replace(/[^a-z]/g, '')}`;
+      const project = `prometheus-probe-p63-in-int-${step.replace(/[^a-z]/g, '')}`;
       const { ctx, volumes } = context(project, {
         afterStep: (reached) => {
           if (reached === step) throw new Error(`simulated crash after ${step}`);

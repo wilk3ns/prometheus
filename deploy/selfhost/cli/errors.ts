@@ -37,6 +37,7 @@ export type SelfhostErrorCode =
   | 'CERT_EXPIRED'
   | 'FILES_TAMPERED'
   | 'MIGRATE_FAILED'
+  | 'MINIO_INIT_FAILED'
   | 'SUBNET_IN_USE'
   | 'PURGE_NOT_CONFIRMED'
   | 'PROJECT_NAME_REFUSED'
@@ -66,6 +67,7 @@ const STATUS: Readonly<Record<SelfhostErrorCode, ExitStatus>> = {
   CERT_EXPIRED: EXIT.precondition,
   FILES_TAMPERED: EXIT.integrity,
   MIGRATE_FAILED: EXIT.unhealthy,
+  MINIO_INIT_FAILED: EXIT.unhealthy,
   SUBNET_IN_USE: EXIT.precondition,
   PURGE_NOT_CONFIRMED: EXIT.usage,
   PROJECT_NAME_REFUSED: EXIT.usage,

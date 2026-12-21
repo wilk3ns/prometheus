@@ -158,9 +158,15 @@ describe('[T8-P5c] init: the first facts', () => {
 });
 
 // ---- T8 P6-1: additive init (R1 S-1). A volume the record does not list is an addition; a volume it lists and that is gone is a loss.
+// The mechanism is proven against the table AS IT WAS at f26a3ae (the frozen 14/13 volumes); a part that grows the real table (P6-3: secrets_minio_init) does not change what these tests prove. The real table
+// against the old record has its own test at the end.
 const ADDED = 'secrets_probe';
+const LEGACY = {
+  volumesFor: (mode: 'rehearsal' | 'live') => [...LEGACY_V1_VOLUMES[mode]],
+  settingsVersion: 0,
+};
 const GROWN = {
-  volumesFor: (mode: 'rehearsal' | 'live') => [...volumesFor(mode), ADDED],
+  volumesFor: (mode: 'rehearsal' | 'live') => [...LEGACY_V1_VOLUMES[mode], ADDED],
   settingsVersion: 0,
 };
 /** A deployment made at f26a3ae: a format-1 record, the 14 volumes. */
@@ -190,12 +196,12 @@ describe('[T8-P6-1 item 2] a volume the table gained is created, never mistaken 
   });
 
   it('nothing to add and no migration due: no upgrade at all (a second `up` changes nothing, and a format-1 record stays format 1)', () => {
-    const plan = planInit(observe({ state: OLD }), {}, { volumesFor, settingsVersion: 0 });
+    const plan = planInit(observe({ state: OLD }), {}, LEGACY);
     expect(plan).toMatchObject({ kind: 'verify', additions: [], upgrade: false });
   });
 
   it('a settings migration that is due is an upgrade even when no volume is added', () => {
-    expect(planInit(observe({ state: OLD }), {}, { volumesFor, settingsVersion: 1 })).toMatchObject({
+    expect(planInit(observe({ state: OLD }), {}, { ...LEGACY, settingsVersion: 1 })).toMatchObject({
       additions: [],
       upgrade: true,
     });
@@ -270,9 +276,29 @@ describe('[T8-P6-1 item 2] a volume the table gained is created, never mistaken 
   });
 
   it('upgradeNeeded: the pure question `up` asks before it plans anything', () => {
-    expect(upgradeNeeded(OLD, { volumesFor, settingsVersion: 0 })).toBe(false);
+    expect(upgradeNeeded(OLD, LEGACY)).toBe(false);
     expect(upgradeNeeded(OLD, GROWN)).toBe(true);
-    expect(upgradeNeeded(state({ status: 'upgrading' }), { volumesFor, settingsVersion: 0 })).toBe(true);
-    expect(upgradeNeeded(OLD, { volumesFor, settingsVersion: 2 })).toBe(true);
+    expect(upgradeNeeded(state({ status: 'upgrading' }), LEGACY)).toBe(true);
+    expect(upgradeNeeded(OLD, { ...LEGACY, settingsVersion: 2 })).toBe(true);
+  });
+});
+
+describe('[T8-P6-3] the object-store setup volume is an addition to every deployment that exists', () => {
+  const REAL = { volumesFor, settingsVersion: 0 };
+  it("a deployment of 98e5510 (the frozen 14 volumes, record format 1) under today's table: the ONE addition is secrets_minio_init, an upgrade is due, nothing is lost", () => {
+    expect(volumesFor('rehearsal').filter((volume) => !LEGACY_V1_VOLUMES.rehearsal.includes(volume))).toEqual(
+      ['secrets_minio_init'],
+    );
+    expect(volumesFor('live').filter((volume) => !LEGACY_V1_VOLUMES.live.includes(volume))).toEqual([
+      'secrets_minio_init',
+    ]);
+    expect(
+      planInit(observe({ state: OLD, volumes: new Set(LEGACY_V1_VOLUMES.rehearsal) }), {}, REAL),
+    ).toMatchObject({ kind: 'verify', additions: ['secrets_minio_init'], upgrade: true, repairs: [] });
+    expect(upgradeNeeded(OLD, REAL)).toBe(true);
+  });
+
+  it('control: the same record and the same volumes under the LEGACY table need no upgrade, so the addition above is the new volume and nothing else', () => {
+    expect(upgradeNeeded(OLD, LEGACY)).toBe(false);
   });
 });

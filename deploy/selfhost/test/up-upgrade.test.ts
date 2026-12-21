@@ -8,7 +8,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import type { RunOptions } from '../cli/docker.js';
 import { SelfhostError } from '../cli/errors.js';
 import { LEGACY_V1_VOLUMES, serialiseInitState, type InitState } from '../cli/init-state.js';
-import { layoutOf, pathsFor, volumesFor } from '../cli/layout.js';
+import { layoutOf, pathsFor } from '../cli/layout.js';
 import { buildManifest, parseInspect } from '../cli/manifest.js';
 import { REHEARSAL_EXPLICIT_SETTINGS, Settings, writeSettings } from '../cli/settings.js';
 import { loadDeployment, runUp, type UpContext } from '../cli/up.js';
@@ -68,7 +68,8 @@ function scenario(recorded: InitState, absent: readonly string[] = []) {
       }),
     ),
   );
-  const names = `${volumesFor('rehearsal')
+  // the volumes that EXIST are the old deployment's (the frozen 14); the table of today (and GROWN) has more, and those are what the upgrade adds
+  const names = `${LEGACY_V1_VOLUMES.rehearsal
     .filter((v) => !absent.includes(v))
     .map((v) => `${PROJECT}_${v}`)
     .join('\n')}\n`;

@@ -126,7 +126,7 @@ services:
 
   minio:
     <<: *hardened
-    image: cgr.dev/chainguard/minio@sha256:b9b1cce81a4a6cc9bf250e68d621cc0b9fb8ed15aefe18fcd1840525eab6a81a # RELEASE.2026-11-23T00-10-37Z, pinned
+    image: &minio-image cgr.dev/chainguard/minio@sha256:b9b1cce81a4a6cc9bf250e68d621cc0b9fb8ed15aefe18fcd1840525eab6a81a # RELEASE.2026-11-23T00-10-37Z, pinned (it carries `mc`; minio-init runs the same image)
     user: '65532:65532'
     command: [server, /data, --address, ':9000', --certs-dir, /run/prometheus/secrets/certs]
     environment:
@@ -153,6 +153,38 @@ services:
       interval: 3s
       timeout: 10s
       retries: 40
+
+  # ---------------------------------------------------------------- one-shot: the buckets, their expiry and the three users with their policies (T8 P6-3, ADR-S-T8-06). The core, the ops-api and everything after them wait for its
+  # exit code 0; a failing step stops them (no `|| true` in the script). The root credential and the three keys are FILES of its own secret volume, handed to `mc` on standard input; the CA is the stack CA.
+  minio-init:
+    <<: *hardened
+    image: *minio-image
+    user: '65532:65532'
+    restart: 'no'
+    entrypoint: [/usr/bin/bash, /etc/minio-init/minio-init.sh]
+    environment:
+      S3_APP_USER: ${S3_APP_USER:-prometheus-app}
+      S3_CURATOR_USER: ${S3_CURATOR_USER:-prometheus-curator}
+      S3_OPS_READ_USER: ${S3_OPS_READ_USER:-prometheus-ops-read}
+    configs:
+      - source: minio_init_script
+        target: /etc/minio-init/minio-init.sh
+      - source: minio_policy_app
+        target: /etc/minio-init/minio-policy-app.json
+      - source: minio_policy_curator
+        target: /etc/minio-init/minio-policy-curator.json
+      - source: minio_policy_ops_read
+        target: /etc/minio-init/minio-policy-ops-read.json
+    volumes:
+      - secrets_minio_init:/run/prometheus/secrets:ro
+      - pki_public:/run/prometheus/pki:ro
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777
+    networks: [data]
+    mem_limit: 128m
+    depends_on:
+      minio:
+        condition: service_healthy
 
   # ---------------------------------------------------------------- one-shot: the only holder of the database administrator's secret (BUILDER-P5b-1)
   migrate:
@@ -270,6 +302,8 @@ services:
         condition: service_healthy
       minio:
         condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
 
   ops-api:
     <<: *hardened
@@ -285,6 +319,10 @@ services:
       VALKEY_URL: rediss://valkey:6379
       VALKEY_CA_PATH: /run/prometheus/pki/stack-ca.pem
       OPS_ORIGIN: https://ops.${PUBLIC_BASE_DOMAIN}${PUBLIC_PORT_SUFFIX:-}
+      # the back office's READ-ONLY reader of `clean-vault` (P6-3 makes the user, P8b builds the port): who it is, where MinIO is, which CA signs it. The key is the secret file `s3_ops_read_secret_access_key`.
+      S3_OPS_READ_USER: ${S3_OPS_READ_USER:-prometheus-ops-read}
+      S3_INTERNAL_ENDPOINT: https://minio:9000
+      S3_CA_PATH: /run/prometheus/pki/stack-ca.pem
     volumes:
       - secrets_ops_api:/run/prometheus/secrets:ro
       - pki_public:/run/prometheus/pki:ro
@@ -309,6 +347,8 @@ services:
         condition: service_healthy
       valkey:
         condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
 
   web-ssr:
     <<: *hardened
@@ -397,6 +437,15 @@ configs:
     file: ./config/pg_hba.conf
   valkey_conf:
     file: ./config/valkey.conf
+  # minio-init: the script and the three policies (one file each, the least privilege of ADR-S-T8-06)
+  minio_init_script:
+    file: ./config/minio-init.sh
+  minio_policy_app:
+    file: ./config/minio-policy-app.json
+  minio_policy_curator:
+    file: ./config/minio-policy-curator.json
+  minio_policy_ops_read:
+    file: ./config/minio-policy-ops-read.json
 
 # ---- networks (rulings SSR-TLS and A1 M-5). The subnets carry the fixed addresses the listeners bind; a second stack on the same machine (the smoke) passes its own through the environment.
 networks:
@@ -437,6 +486,8 @@ volumes:
   secrets_pg: {}
   secrets_valkey: {}
   secrets_minio: {}
+  # minio-init's own: the root credential (a copy of the server's) and the three user keys; no other service mounts it
+  secrets_minio_init: {}
   secrets_migrate: {}
   secrets_core: {}
   secrets_ops_api: {}

@@ -1,4 +1,4 @@
-// T8 P6-1: additive init on REAL Docker (R1 S-1). Only objects named `prometheus-probe-p61-*` are created (volumes, and the helper containers, which remove themselves); every project is removed by exact
+// T8 P6-1: additive init on REAL Docker (R1 S-1). Only objects named `prometheus-probe-p63-*` are created (volumes, and the helper containers, which remove themselves); every project is removed by exact
 // volume name at the end. The founder's project `prometheus-selfhost` is never named here.
 //   pnpm test:selfhost            (needs Docker Desktop running)
 // A deployment "made at f26a3ae" is made by today's init and then given the record exactly as f26a3ae wrote it (format 1, no volume set); the upgrade from the REAL f26a3ae code runs in the proof script
@@ -130,7 +130,7 @@ const FLIP: SettingsMigration = {
 };
 
 describe('[T8-P6-1 items 2, 3, 4] a deployment made at f26a3ae gains volumes and a settings migration, and keeps everything it had', () => {
-  const project = 'prometheus-probe-p61-it-main';
+  const project = 'prometheus-probe-p63-ad-main';
   const { ctx, volumes, paths, said } = context(project);
 
   it('before anything: a deployment with nothing to add keeps its format-1 record byte for byte (a rollback can still read it), and init changes nothing', async () => {
@@ -206,7 +206,7 @@ describe('[T8-P6-1 items 2, 3, 4] a deployment made at f26a3ae gains volumes and
 });
 
 describe('[T8-P6-1 item 2] a recorded volume that is gone is a loss; the same volume not recorded is an addition', () => {
-  const project = 'prometheus-probe-p61-it-loss';
+  const project = 'prometheus-probe-p63-ad-loss';
   const { ctx, volumes } = context(project);
 
   it('delete a recorded volume: init and up refuse, name it, and create nothing', async () => {
@@ -251,7 +251,7 @@ describe('[T8-P6-1 item 2] a recorded volume that is gone is a loss; the same vo
 });
 
 describe('[T8-P6-1 item 3] an addition made without its intent record is refused (skip the intent record: refused)', () => {
-  const project = 'prometheus-probe-p61-it-nointent';
+  const project = 'prometheus-probe-p63-ad-nointent';
   const { ctx, volumes } = context(project);
 
   it('a volume of the table that exists, is labelled and is not recorded, while the record is complete, is of unknown origin', async () => {
@@ -277,7 +277,7 @@ describe('[T8-P6-1 item 3] an upgrade interrupted after each step is resumed: sa
   STEPS.forEach((step, index) => {
     // a project name of 40 or more name characters is, rightly, a secret-looking value to the compose rules (COMPOSE_PROJECT_NAME of migrate)
     it(`crash after "${step}"`, async () => {
-      const project = `prometheus-probe-p61-it-crash-${String(index)}`;
+      const project = `prometheus-probe-p63-ad-crash-${String(index)}`;
       const { ctx, volumes } = context(project);
       await runInit(ctx, {});
       await asWrittenByF26a3ae(project);
@@ -315,7 +315,7 @@ describe('[T8-P6-1 item 3] an upgrade interrupted after each step is resumed: sa
 });
 
 describe('[T8-P6-1 item 6] a NEW edge authority is constrained for IP and e-mail names as well as DNS; an existing one is never replaced', () => {
-  const project = 'prometheus-probe-p61-it-ca';
+  const project = 'prometheus-probe-p63-ad-ca';
   const { ctx, volumes } = context(project);
   const SCRIPT = `
 set -eu

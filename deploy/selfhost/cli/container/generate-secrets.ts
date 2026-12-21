@@ -172,16 +172,54 @@ const valkey = sharedValue(
 install('secrets_valkey', 'valkey_password', valkey);
 install('secrets_valkey', 'valkey-auth.conf', `requirepass ${valkey}\n`);
 
-// 4. MinIO's root credential (read through MINIO_ROOT_*_FILE)
+// 4. MinIO's root credential (read through MINIO_ROOT_*_FILE by the server) and minio-init's own volume (T8 P6-3): the SAME root value copied (an existing one is read back from whichever volume has it,
+// never drawn again), and the three keys of the users minio-init makes. The application's and the ops-read key are the ones the core and the ops-api already hold (an existing deployment keeps them);
+// the curator's is new and waits here for the curator's own volume (P6-5). Only minio-init mounts this volume.
+const initVolume = 'secrets_minio_init';
+const rootUser = sharedValue(
+  [
+    { volume: 'secrets_minio', name: 'root_user' },
+    { volume: initVolume, name: 'root_user' },
+  ],
+  `root-${randomBytes(6).toString('hex')}`,
+);
+const rootPassword = sharedValue(
+  [
+    { volume: 'secrets_minio', name: 'root_password' },
+    { volume: initVolume, name: 'root_password' },
+  ],
+  token(24),
+);
+install('secrets_minio', 'root_user', rootUser);
+install('secrets_minio', 'root_password', rootPassword);
+install(initVolume, 'root_user', rootUser);
+install(initVolume, 'root_password', rootPassword);
 install(
-  'secrets_minio',
-  'root_user',
-  sharedValue([{ volume: 'secrets_minio', name: 'root_user' }], `root-${randomBytes(6).toString('hex')}`),
+  initVolume,
+  's3_app_secret_access_key',
+  sharedValue(
+    [
+      { volume: initVolume, name: 's3_app_secret_access_key' },
+      { volume: 'secrets_core', name: 's3_secret_access_key' },
+    ],
+    generated('s3_secret_access_key'),
+  ),
 );
 install(
-  'secrets_minio',
-  'root_password',
-  sharedValue([{ volume: 'secrets_minio', name: 'root_password' }], token(24)),
+  initVolume,
+  's3_ops_read_secret_access_key',
+  sharedValue(
+    [
+      { volume: initVolume, name: 's3_ops_read_secret_access_key' },
+      { volume: 'secrets_ops_api', name: 's3_ops_read_secret_access_key' },
+    ],
+    generated('s3_ops_read_secret_access_key'),
+  ),
+);
+install(
+  initVolume,
+  's3_curator_secret_access_key',
+  sharedValue([{ volume: initVolume, name: 's3_curator_secret_access_key' }], token(24)),
 );
 
 for (const volume of volumes) sealDirectories(volume);
