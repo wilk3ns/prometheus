@@ -4,7 +4,7 @@ import { dirname } from 'node:path';
 import { assertDockerUsable, runCommand, type CommandResult, type Docker } from './docker.js';
 import { SelfhostError } from './errors.js';
 import { runHelper } from './helper.js';
-import { PKI_VOLUME, postgresImage, type Paths } from './layout.js';
+import { PKI_VOLUME, postgresImage, volumeName, type Paths } from './layout.js';
 
 /**
  * The OPTIONAL Windows trust step, separate from everything else and run only by the founder. The browser warning on a rehearsal is expected and harmless; trusting the stack's EDGE certificate
@@ -34,6 +34,9 @@ export function thumbprint(pem: string): string {
 
 /** The public certificate of the edge CA on the `pki_public` volume, `undefined` when the volume or the file is not there (never initialised, or purged). */
 async function readEdgeCa(ctx: Pick<TrustContext, 'docker' | 'project'>): Promise<string | undefined> {
+  // asked first: mounting a volume that does not exist would CREATE it, and the next `init` would find a volume it did not make
+  const volume = await ctx.docker.run(['volume', 'inspect', volumeName(ctx.project, PKI_VOLUME)]);
+  if (volume.code !== 0) return undefined;
   const result = await runHelper(ctx.docker, {
     project: ctx.project,
     image: postgresImage(),
