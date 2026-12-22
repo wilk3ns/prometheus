@@ -33,7 +33,9 @@ export type RefusalCode =
   | 'SETTING_REQUIRED'
   | 'DOCUMENT_CHECKING_DISABLED_FORBIDDEN'
   | 'DOCUMENT_CHECKING_UNCOMPOSED'
-  | 'EGRESS_RULES_MISSING';
+  | 'EGRESS_RULES_MISSING'
+  | 'EGRESS_PROOF_NOT_IMPLEMENTED'
+  | 'VAULT_READER_REQUIRED';
 
 export class ConfigError extends Error {
   override readonly name = 'ConfigError';

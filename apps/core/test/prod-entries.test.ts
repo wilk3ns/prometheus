@@ -198,6 +198,8 @@ describe('[ADR-S-T8-03] production entries refuse a missing or half-set configur
 const opsApiEnv = (over: Record<string, string | undefined> = {}): Record<string, string | undefined> => ({
   INFRA_PROFILE: 'self-hosted',
   OPS_API_SERVER_DATABASE_URL: 'postgres://ops_api_server@postgres:5432/prometheus?sslmode=verify-full',
+  S3_OPS_READ_USER: 'prometheus-ops-read',
+  S3_ENDPOINT: 'https://blob.prometheusedu.eu',
   PG_SSLROOTCERT: CA,
   VALKEY_URL: 'rediss://valkey:6379',
   VALKEY_CA_PATH: CA,

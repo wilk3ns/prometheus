@@ -17,6 +17,8 @@ const NO_DB = {} as unknown as Database;
 const opsApiEnv = (over: Record<string, string | undefined>): Record<string, string | undefined> => ({
   INFRA_PROFILE: 'self-hosted',
   OPS_API_SERVER_DATABASE_URL: 'postgres://ops_api_server@postgres:5432/prometheus',
+  S3_OPS_READ_USER: 'prometheus-ops-read',
+  S3_ENDPOINT: 'https://blob.prometheusedu.eu',
   PG_SSLROOTCERT: CA,
   VALKEY_URL: 'rediss://valkey:6379',
   VALKEY_CA_PATH: CA,

@@ -105,6 +105,12 @@ export function loadOpsApiConfig(env: Readonly<Record<string, string | undefined
     : undefined;
   const origin = resolveOpsOrigin(profile, e.OPS_ORIGIN, domain, deployment?.edgeMode);
   if (!origin.ok) refusals.addPlain(origin.issue);
+  // R2 M-4: without its reader the back office answers a silent `download_url: null` to a break-glass view, so a self-hosted ops-api does not start without one
+  if (profile === 'self-hosted' && e.S3_OPS_READ_USER === undefined)
+    refusals.add(
+      'VAULT_READER_REQUIRED',
+      'S3_OPS_READ_USER: required when INFRA_PROFILE=self-hosted (the read-only user of the vault)',
+    );
   if (e.S3_OPS_READ_USER !== undefined) {
     if (e.S3_ENDPOINT === undefined)
       refusals.addPlain(

@@ -217,6 +217,8 @@ describe('[ADR-S-T8-01][P4/P5 ruling c1] VALKEY_TLS_REQUIRED, VALKEY_PASSWORD_IN
   it('the ops-api refuses the same on both production profiles', () => {
     const opsApi = (profile: string, valkey: string): Env => ({
       INFRA_PROFILE: profile,
+      S3_OPS_READ_USER: 'prometheus-ops-read',
+      S3_ENDPOINT: 'https://blob.prometheusedu.eu',
       OPS_API_SERVER_DATABASE_URL: 'postgres://ops_api_server@pg:5432/prometheus',
       VALKEY_URL: valkey,
       VALKEY_CA_PATH: CA,
@@ -256,6 +258,8 @@ describe('[ADR-S-T8-01][P4/P5 ruling c1] VALKEY_TLS_REQUIRED, VALKEY_PASSWORD_IN
 describe('[P5b-2 H-2][GEO-AZURE s2] CLIENT_IP_HEADER is required on every production profile and is the edge header', () => {
   const opsApi = (profile: string, header: string | undefined): Record<string, string | undefined> => ({
     INFRA_PROFILE: profile,
+    S3_OPS_READ_USER: 'prometheus-ops-read',
+    S3_ENDPOINT: 'https://blob.prometheusedu.eu',
     OPS_API_SERVER_DATABASE_URL: 'postgres://ops_api_server@pg:5432/prometheus',
     VALKEY_URL: 'rediss://valkey:6379',
     VALKEY_CA_PATH: CA,
@@ -353,6 +357,8 @@ describe('[P5b-2 H-3] a live profile must be operable: MAIL_REQUIRED_FOR_PAYMENT
 describe('[P5b-2 M-4][GEO-AZURE s2] the ops-api database URL carries no password in production; the secrets location is one shape', () => {
   const opsApi = (profile: string, over: Record<string, string | undefined> = {}) => ({
     INFRA_PROFILE: profile,
+    S3_OPS_READ_USER: 'prometheus-ops-read',
+    S3_ENDPOINT: 'https://blob.prometheusedu.eu',
     OPS_API_SERVER_DATABASE_URL: 'postgres://ops_api_server@pg:5432/prometheus',
     VALKEY_URL: 'rediss://valkey:6379',
     VALKEY_CA_PATH: CA,
@@ -373,6 +379,14 @@ describe('[P5b-2 M-4][GEO-AZURE s2] the ops-api database URL carries no password
       return error.codes;
     }
   };
+
+  it('[R2 M-4] a self-hosted ops-api without the reader of the vault does not start (control: with it, and Azure, pass)', () => {
+    expect(codesOfOps(opsApi('self-hosted', { S3_OPS_READ_USER: undefined }))).toEqual([
+      'VAULT_READER_REQUIRED',
+    ]);
+    expect(codesOfOps(opsApi('self-hosted'))).toEqual([]);
+    expect(codesOfOps(opsApi('azure', { S3_OPS_READ_USER: undefined }))).toEqual([]);
+  });
 
   it.each(['self-hosted', 'azure'] as const)(
     '%s: a password in the URL is PG_PASSWORD_IN_URL, and the message never carries it',
@@ -452,6 +466,8 @@ describe('[ADR-S-T8-01] FIXTURE_HOSTS_FORBIDDEN', () => {
     }
     const opsApi: Env = {
       INFRA_PROFILE: 'self-hosted',
+      S3_OPS_READ_USER: 'prometheus-ops-read',
+      S3_ENDPOINT: 'https://blob.prometheusedu.eu',
       OPS_API_SERVER_DATABASE_URL: 'postgres://ops_api_server@pg:5432/prometheus',
       VALKEY_URL: 'rediss://valkey:6379',
       VALKEY_CA_PATH: CA,
@@ -1034,6 +1050,8 @@ describe('[P4/P5 ruling s1] OPS_ALERTS=telegram|disabled, independent of TELEGRA
 describe('[P4/P5 ruling s2] the ops-api states its edge mode, and a rehearsal needs a localhost one', () => {
   const opsApi = (over: Record<string, string | undefined>): Record<string, string | undefined> => ({
     INFRA_PROFILE: 'self-hosted',
+    S3_OPS_READ_USER: 'prometheus-ops-read',
+    S3_ENDPOINT: 'https://blob.prometheusedu.eu',
     OPS_API_SERVER_DATABASE_URL: 'postgres://ops_api_server@pg:5432/prometheus',
     VALKEY_URL: 'rediss://valkey:6379',
     VALKEY_CA_PATH: CA,
