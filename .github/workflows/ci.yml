@@ -160,11 +160,11 @@ jobs:
       # rehearsal overlay) runs the real entries of all five images over Postgres, Valkey and MinIO on TLS and proves origins, sign-in, leaks, network isolation, the migrate password rotation, stop and modes.
       - name: Throwaway stack of the five images (smoke:selfhost)
         run: |
-          docker tag prometheus/core:ci prometheus-probe-p5b4b/core:p5b4b
-          docker tag prometheus/ops-api:ci prometheus-probe-p5b4b/ops-api:p5b4b
-          docker tag prometheus/migrate:ci prometheus-probe-p5b4b/migrate:p5b4b
-          docker tag prometheus/edge:ci prometheus-probe-p5b4b/edge:p5b4b
-          docker tag prometheus/web-ssr:ci prometheus-probe-p5b4b/web-ssr:p5b4b
+          docker tag prometheus/core:ci prometheus-probe-p8b/core:p8b
+          docker tag prometheus/ops-api:ci prometheus-probe-p8b/ops-api:p8b
+          docker tag prometheus/migrate:ci prometheus-probe-p8b/migrate:p8b
+          docker tag prometheus/edge:ci prometheus-probe-p8b/edge:p8b
+          docker tag prometheus/web-ssr:ci prometheus-probe-p8b/web-ssr:p8b
           pnpm smoke:selfhost
 
   # Reviewer R3 M-1: the commerce transaction guard (lock order, no vendor call under L0, statement budget, hand-reviewed baselines in apps/core/test/sql-trace) runs on every push and pull request.
