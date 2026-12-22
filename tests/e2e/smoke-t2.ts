@@ -15,7 +15,8 @@ import { fileURLToPath } from 'node:url';
 import { loadCacheConfig, loadWikiCuratorConfig } from '@prometheus/config';
 import { MatchResult, SliceCard } from '@prometheus/contracts';
 import { ValkeyCacheAdapter } from '@prometheus/infra-adapters/valkey';
-import { openRuntime, openWikiServices } from '../../apps/wiki-curator/src/bootstrap.js';
+import { openWikiServices } from '../../apps/wiki-curator/src/bootstrap.js';
+import { openRuntime } from '../../apps/wiki-curator/src/composition/dev.js';
 import { SCENARIOS } from '../../apps/wiki-curator/test/support/curator-scenarios.js';
 import {
   seedScenarioContext,

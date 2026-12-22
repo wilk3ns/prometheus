@@ -575,6 +575,12 @@ importers:
       '@prometheus/kernel':
         specifier: workspace:*
         version: link:../../packages/kernel
+      '@prometheus/secrets-file':
+        specifier: workspace:*
+        version: link:../../packages/secrets-file
+      '@prometheus/serve':
+        specifier: workspace:*
+        version: link:../../packages/serve
       domhandler:
         specifier: ^6.0.1
         version: 6.0.1

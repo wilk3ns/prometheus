@@ -258,3 +258,22 @@ describe('[T8 P9 M-5][T4-G2 9.5] every vendor port refuses a call under L0', () 
     expect(referencesPort('const x = 1;', 'TelegramPort')).toBe(false);
   });
 });
+
+/**
+ * [T8 P6-5, C26] The wiki-curator's vendor ports (crawler fetch and render, extraction, the model router, the snapshot store) need no L0 decorator because the curator process never takes L0 at all:
+ * no commerce transaction and no L0 lock statement in its sources.
+ */
+describe('[T8 P6-5][C26] the wiki-curator never holds L0, so none of its vendor calls can run under it', () => {
+  const TAKES_L0 = /\bL0_(ADVISORY_KEY|ACQUIRE_SQL)\b|'COMMERCE'|\b7401\b|\brunTx\b|AgainstL0/;
+
+  it('no curator source takes L0', () => {
+    const files = tsFiles(join(ROOT, 'apps/wiki-curator/src'));
+    expect(files.length, 'the scan is blind').toBeGreaterThan(40);
+    expect(files.filter((f) => TAKES_L0.test(readFileSync(f, 'utf8')))).toEqual([]);
+  });
+
+  it('CONTROL: the commerce sources that do take L0 are found by the same scan', () => {
+    expect(tsFiles(COMMERCE_SRC).some((f) => TAKES_L0.test(readFileSync(f, 'utf8')))).toBe(true);
+    expect(TAKES_L0.test("await runTx(db, 'COMMERCE', work);")).toBe(true);
+  });
+});

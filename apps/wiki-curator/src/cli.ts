@@ -9,12 +9,11 @@ import {
   openCurator,
   openDurableCurator,
   openModelRouter,
-  openCrawlRunGate,
-  openRequestServices,
-  openRuntime,
+  openRequestServer,
   openWikiServices,
   type CuratorRuntime,
 } from './bootstrap.js';
+import { openRuntime } from './composition/dev.js';
 import { DomainAllowlist } from './crawler/allowlist.js';
 import { evaluateLiveAgainstGolden, type LiveEvalTarget } from './curator/eval-live.js';
 import { importGolden, readGoldenPlan } from './curator/golden-importer.js';
@@ -25,7 +24,7 @@ import { logEvent } from './curator/log.js';
 import { unquarantine, validateUnquarantineRequest } from './curator/unquarantine.js';
 import type { BaselineTargetSpec } from './curator/workflows.js';
 import { runCrawlBatch } from './ops/crawl-batch.js';
-import { serveRequestLoops } from './ops/serve-loops.js';
+import { SERVE_INTERVAL_MS, serveRequestLoops } from './ops/serve-loops.js';
 import { revalidateQuarantined, validateRevalidateRequest } from './ops/revalidate-quarantined.js';
 import { VerifyRequestServer } from './ops/verify-requests.js';
 import { KyselyVerifyRequestSource } from './persistence/kysely-verify-request-source.js';
@@ -283,11 +282,9 @@ async function main(argv: readonly string[]): Promise<void> {
   if (command === 'serve-requests') {
     await withWiki(async (runtime, services) => {
       const router = await openModelRouter(runtime, loadAiConfig(process.env));
-      const durable = await openDurableCurator(runtime, services, router, {
-        baselineGate: openCrawlRunGate(runtime),
-      });
+      const server = await openRequestServer(runtime, services, router);
       try {
-        const { processor, executor } = openRequestServices(runtime, services, durable);
+        const { processor, executor } = server;
         if (values.once) {
           const inbox = await processor.tick();
           const runs = await executor.tick();
@@ -301,11 +298,11 @@ async function main(argv: readonly string[]): Promise<void> {
           inbox: processor,
           runs: executor,
           signal: stop.signal,
-          intervalMs: 2_000,
+          intervalMs: SERVE_INTERVAL_MS,
           log: logEvent,
         });
       } finally {
-        await durable.close();
+        await server.close();
       }
     });
     return;

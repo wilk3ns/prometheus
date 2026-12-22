@@ -1,11 +1,11 @@
 import { pgUrlSslQuery, type AiConfig, type CacheConfig, type WikiCuratorConfig } from '@prometheus/config';
 import { buildAdapters, KyselyEconomics, ModelRouter } from '@prometheus/ai';
-import { connectAs, type Database } from '@prometheus/db';
-import { FileSecretsAdapter, S3BlobStoreAdapter } from '@prometheus/infra-adapters/local';
+import type { Database } from '@prometheus/db';
 import { ValkeyCacheAdapter } from '@prometheus/infra-adapters/valkey';
 import type { BlobStorePort, SecretsPort } from '@prometheus/infra-ports';
 import { SimpleWebAuthnVerifier } from '@prometheus/infra-adapters/webauthn';
 import { createUuidV7Generator, systemClock, type ClockPort, type IdGen } from '@prometheus/kernel';
+import type { CuratorInfra } from './composition/infra.js';
 import { DomainAllowlist } from './crawler/allowlist.js';
 import { GuardedHttpClient } from './crawler/guarded-http.js';
 import { CrawlRunner } from './crawler/crawl-runner.js';
@@ -38,11 +38,7 @@ import { KyselyWikiRepository } from './persistence/kysely-wiki-repository.js';
 import type { WikiLayerRepository } from './persistence/wiki-layer-repository.js';
 import type { WikiRepository } from './persistence/wiki-repository.js';
 
-/** Composition root of the wiki-curator. The only place adapters are chosen. */
-
-export class UnsupportedProfileError extends Error {
-  override readonly name = 'UnsupportedProfileError';
-}
+/** Wiring of the wiki-curator over an opened {@link CuratorInfra}. The adapters are chosen by `composition/dev.ts` or `composition/prod.ts`, never here. */
 
 export interface CuratorRuntime {
   readonly db: Database;
@@ -55,23 +51,8 @@ export interface CuratorRuntime {
   close(): Promise<void>;
 }
 
-export async function openRuntime(config: WikiCuratorConfig): Promise<CuratorRuntime> {
-  if (config.profile !== 'dev-test') {
-    // The production compositions (self-hosted secrets directory + stack CA, Azure Key Vault + managed-identity Blob client) are delivered in T8 P4.
-    throw new UnsupportedProfileError(`INFRA_PROFILE=${config.profile} is not composable yet (T8)`);
-  }
-  const secrets = new FileSecretsAdapter(config.secretsDir);
-  // The curator connects ONLY as wiki_writer; connectAs verifies current_user before returning.
-  const db = await connectAs('wiki_writer', {
-    ...config.postgres,
-    password: await secrets.getSecret('wiki_writer_db_password'),
-    applicationName: 'wiki-curator',
-  });
-  const blobs = new S3BlobStoreAdapter({
-    ...config.s3,
-    secretAccessKey: await secrets.getSecret('s3_secret_access_key'),
-    bucket: config.snapshotBucket,
-  });
+export function assembleRuntime(config: WikiCuratorConfig, infra: CuratorInfra): CuratorRuntime {
+  const { db, blobs, secrets } = infra;
   const clock = systemClock;
   return {
     db,
@@ -97,7 +78,7 @@ export interface WikiServices {
 }
 
 export function openWikiServices(runtime: CuratorRuntime, cache: CacheConfig): WikiServices {
-  const valkey = new ValkeyCacheAdapter(cache.valkeyUrl);
+  const valkey = new ValkeyCacheAdapter(cache.valkeyUrl, cache.valkeyCaPath);
   return {
     layers: new KyselyWikiLayerRepository(runtime.db, runtime.ids),
     materializer: new Materializer(),
@@ -268,4 +249,20 @@ export function openRequestServices(
       log: logEvent,
     }),
   };
+}
+
+export interface RequestServer extends RequestServices {
+  close(): Promise<void>;
+}
+
+/** What `serve-requests` runs, in the CLI and in production alike: the gated durable curator, the inbox processor and the crawl-run executor. */
+export async function openRequestServer(
+  runtime: CuratorRuntime,
+  services: WikiServices,
+  router: ModelRouter,
+): Promise<RequestServer> {
+  const durable = await openDurableCurator(runtime, services, router, {
+    baselineGate: openCrawlRunGate(runtime),
+  });
+  return { ...openRequestServices(runtime, services, durable), close: () => durable.close() };
 }

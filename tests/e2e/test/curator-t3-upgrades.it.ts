@@ -5,11 +5,11 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { loadCacheConfig, loadWikiCuratorConfig } from '@prometheus/config';
 import type { Citation } from '@prometheus/contracts';
 import {
-  openRuntime,
   openWikiServices,
   type CuratorRuntime,
   type WikiServices,
 } from '../../../apps/wiki-curator/src/bootstrap.js';
+import { openRuntime } from '../../../apps/wiki-curator/src/composition/dev.js';
 import {
   GoldenNodeInvalidError,
   importGolden,

@@ -1,3 +1,8 @@
+/** The two independent loops of `serve-requests`. */
+export const SERVE_LOOPS = ['inbox', 'runs'] as const;
+export type ServeLoopName = (typeof SERVE_LOOPS)[number];
+export const SERVE_INTERVAL_MS = 2_000;
+
 export interface ServeLoopsDeps {
   /** The inbox processor: one pass over the pending backoffice requests. */
   readonly inbox: { tick(): Promise<unknown> };
@@ -7,6 +12,8 @@ export interface ServeLoopsDeps {
   readonly intervalMs: number;
   /** How long a stop waits for the runs in flight before leaving them to the abandon sweep (default `SHUTDOWN_GRACE_MS`). */
   readonly shutdownGraceMs?: number;
+  /** Told after each pass of a loop that succeeded (the production heartbeat). */
+  readonly onPass?: (loop: ServeLoopName) => void;
   readonly log: (event: Record<string, unknown>) => void;
 }
 
@@ -32,10 +39,11 @@ const sleep = (ms: number, signal: AbortSignal): Promise<void> =>
  * abandon sweep fails it as RUN_ABANDONED (a P1 is logged so the exit is not silent).
  */
 export async function serveRequestLoops(d: ServeLoopsDeps): Promise<void> {
-  const loop = async (name: string, pass: () => Promise<unknown>): Promise<void> => {
+  const loop = async (name: ServeLoopName, pass: () => Promise<unknown>): Promise<void> => {
     while (!d.signal.aborted) {
       try {
         await pass();
+        d.onPass?.(name);
       } catch (error) {
         d.log({
           event: 'WIKI_REQUEST_TICK_FAILED',

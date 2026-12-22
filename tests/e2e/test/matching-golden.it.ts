@@ -4,11 +4,11 @@ import { loadAiConfig, loadCacheConfig, loadWikiCuratorConfig } from '@prometheu
 import { loadCoreConfig } from '@prometheus/config/dev';
 import type { SliceCard } from '@prometheus/contracts';
 import {
-  openRuntime,
   openWikiServices,
   type CuratorRuntime,
   type WikiServices,
 } from '../../../apps/wiki-curator/src/bootstrap.js';
+import { openRuntime } from '../../../apps/wiki-curator/src/composition/dev.js';
 import { importGolden, readGoldenPlan } from '../../../apps/wiki-curator/src/curator/golden-importer.js';
 import { openDevRuntime, type DevRuntime } from '../../../apps/core/src/composition/dev.js';
 import { evaluateL1, KyselyMatchCatalog } from '../../../apps/core/src/modules/matching/index.js';

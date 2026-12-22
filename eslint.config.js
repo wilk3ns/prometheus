@@ -24,6 +24,7 @@ export default tseslint.config(
   {
     ignores: [
       '**/dist/**',
+      '**/dist-prod/**',
       '**/dist-probe/**',
       '**/.astro/**',
       '**/node_modules/**',

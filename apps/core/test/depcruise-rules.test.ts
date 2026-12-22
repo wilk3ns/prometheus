@@ -685,3 +685,23 @@ describe('[R1 HIGH-2b] fixtures live in a private copy of the tree and are never
     expect(link).not.toBe(realpathSync(join(REAL_ROOT, 'packages/kernel')));
   });
 });
+
+describe('[T8 P6-5] the curator production composition and entry never reach the dev composition or a local adapter', () => {
+  it.each([
+    ['composition/prod', 'apps/wiki-curator/src/composition', 'prod-dc-fixture-curator-local.ts'],
+    ['the production entry', 'apps/wiki-curator/src', 'prod-dc-fixture-curator.ts'],
+  ])('%s importing the dev composition fails', (_what, dir, name) => {
+    const path = dir.endsWith('composition') ? './dev.js' : './composition/dev.js';
+    const source = `import { openRuntime } from '${path}';\nexport const x = openRuntime;\n`;
+    const result = cruise(fixture(dir, name, source));
+    expect(result.status).not.toBe(0);
+    expect(result.out).toContain(
+      dir.endsWith('composition') ? 'curator-prod-composition-never-local' : 'prod-entry-never-local',
+    );
+  });
+
+  it('CONTROL: the real production entry and composition pass', () => {
+    for (const real of ['curator-server-prod.ts', 'composition/prod.ts', 'bootstrap.ts'])
+      expect(cruise(join(root(), `apps/wiki-curator/src/${real}`)).status, real).toBe(0);
+  });
+});
