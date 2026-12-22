@@ -33,6 +33,7 @@ export {
 export { renderTicketAlert, type TicketAlertFacts } from './domain/alert-text.js';
 export { readInstanceEpoch } from './infra/kysely-instance-epoch.js';
 export { KyselyTicketAlertStore } from './infra/kysely-ticket-alert-store.js';
+export { type TicketCounts } from './app/ticket-counts.js';
 export {
   DEFAULT_MAX_PASS_PERIODS,
   SWEEP_KEYS,

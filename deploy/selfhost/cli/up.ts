@@ -156,7 +156,7 @@ export function assertFilesIntact(
     );
 }
 
-interface ComposeRow {
+export interface ComposeRow {
   Service?: string;
   State?: string;
   Health?: string;

@@ -5,6 +5,7 @@ import { MANIFEST_VOLUMES, composeHead, type Paths } from './layout.js';
 import { EXPIRY_WARNING_DAYS, judgeManifest, reportExpiry } from './manifest.js';
 import { parsePs, judgeHealth, loadDeployment, originsFor } from './up.js';
 import { PLACEHOLDER_IMAGES, composeRunOptions, renderCompose } from './compose.js';
+import { readTicketCounts, ticketLines } from './ticket-counts.js';
 
 export interface StatusContext {
   readonly docker: Docker;
@@ -63,6 +64,10 @@ export async function runStatus(ctx: StatusContext): Promise<ExitStatus> {
       for (const problem of verdict.problems) say(`  ${problem}`);
     }
   }
+
+  say('');
+  const counts = await readTicketCounts(ctx.docker, head, environment, rows);
+  for (const line of ticketLines(counts, settings.get('OPS_ALERTS') === 'disabled')) say(line);
 
   say('');
   say('Images');
