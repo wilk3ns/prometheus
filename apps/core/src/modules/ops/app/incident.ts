@@ -60,6 +60,7 @@ export function incidentKey(kind: 'wiki-discrepancy-lock', cb04DedupeKey: string
 export function incidentKey(kind: 'cb04-paid-flag', specNodeKey: string): IncidentKey;
 export function incidentKey(kind: 'stepup-assertion-fail', challengeSha256Prefix: string): IncidentKey;
 export function incidentKey(kind: 'admin-refusal-spike', securityEventKind: string): IncidentKey;
+export function incidentKey(kind: 'scanner-signatures', level: 'P1' | 'P2'): IncidentKey;
 export function incidentKey(kind: string, subject: string, extra?: string): IncidentKey {
   const key = extra === undefined ? `${kind}:${subject}` : `${kind}:${subject}:${extra}`;
   if (key.length > 200) throw new RangeError('incident key too long');
@@ -77,6 +78,7 @@ export const AUTO_RESOLVABLE_CATEGORIES: ReadonlySet<Incident['category']> = new
   'REFUND_BLOCKS_ERASURE',
   'REFUND_BLOCKS_ERASURE_D20',
   'TELEGRAM_UNDELIVERABLE_SPIKE',
+  'SCANNER_SIGNATURES_STALE',
 ]);
 
 export interface VestStalledSummary {
@@ -424,6 +426,13 @@ export type Incident =
         readonly actionType: string | null;
         readonly reason: string;
       };
+    }
+  | {
+      /** The malware scanner's signature database is older than 3 days (P2) or 7 days (P1): the updater cannot reach its mirror, or stopped (T8 P6-4). Documents are still scanned, with the old database. */
+      readonly priority: 'P1' | 'P2';
+      readonly category: 'SCANNER_SIGNATURES_STALE';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: { readonly databaseVersion: number; readonly ageDays: number };
     }
   | {
       /** More than the threshold of one kind of admin-plane refusal inside ten minutes (a login guesser, a raw-export probe, a break-glass probe). */

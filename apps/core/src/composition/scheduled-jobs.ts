@@ -15,6 +15,7 @@ import {
 import {
   AssertionAuditor,
   KyselyAssertionAuditStore,
+  SignatureWatch,
   TicketIncidentSink,
   type IncidentSinkPort,
 } from '../modules/ops/index.js';
@@ -25,6 +26,8 @@ export interface ScheduledJobs {
   readonly breakers: Wf15;
   /** R-STEPUP-1: re-verifies every stored admin assertion outside the ops-api. */
   readonly assertionAudit: AssertionAuditor;
+  /** T8 P6-4: the age of the malware signatures (P2 after 3 days, P1 after 7); does nothing without a scanner. */
+  readonly signatures: SignatureWatch;
 }
 
 /**
@@ -35,7 +38,7 @@ export function wireScheduledJobs(deps: {
   readonly db: Database;
   readonly ids: IdGen;
   readonly config: Pick<CoreConfig, 'commerce' | 'opsWebAuthn'>;
-  readonly adapters: Pick<CoreAdapters, 'rateLimit'>;
+  readonly adapters: Pick<CoreAdapters, 'rateLimit' | 'scanner'>;
   readonly incidents: IncidentSinkPort;
   readonly log: (event: Record<string, unknown>) => void;
 }): ScheduledJobs {
@@ -43,6 +46,12 @@ export function wireScheduledJobs(deps: {
     CB05.registrationMarkets.filter((m) => deps.config.commerce.vatTin[m] !== undefined),
   );
   return {
+    signatures: new SignatureWatch({
+      scanner: deps.adapters.scanner,
+      incidents: deps.incidents,
+      rateLimit: deps.adapters.rateLimit,
+      now: () => new Date(),
+    }),
     breakers: new Wf15({
       inputs: new KyselyBreakerInputs(deps.db, registered),
       breakers: new KyselyBreakerState(deps.db),

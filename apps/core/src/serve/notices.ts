@@ -5,7 +5,7 @@ import type { DocumentChecking, VendorCapabilities } from '@prometheus/config';
  * without a process.
  *   - `OPS_ALERTS_DISABLED` (ruling P4/P5 section 1): nobody is paged about P0/P1 tickets; they stay in the admin inbox.
  *   - `DOCUMENT_CHECKING_DISABLED` (R1 early read M-13): the document pipeline is not composed, so every document route answers 503 and no file is accepted, scanned or stored as clean. The
- *     configuration loader allows it in a rehearsal only; the line makes the state a named fact instead of a silent absence (until the sandbox is wired, P6).
+ *     configuration loader allows it in a rehearsal only; the line makes the state a named fact instead of a silent absence (the deliberate off state of a rehearsal).
  */
 export function capabilityNotices(
   service: string,
@@ -25,7 +25,7 @@ export function capabilityNotices(
       event: 'DOCUMENT_CHECKING_DISABLED',
       severity: 'P2',
       detail:
-        'document checking is off: every document route answers 503 and no file is accepted, scanned or stored as clean (rehearsal only; the sandbox arrives with P6)',
+        'document checking is off: every document route answers 503 and no file is accepted, scanned or stored as clean (a rehearsal setting; a live deployment never runs without document checking)',
     });
   return notices;
 }

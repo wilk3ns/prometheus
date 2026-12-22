@@ -9,6 +9,7 @@ import type {
   RateLimitPort,
   StreamPort,
   SandboxClientPort,
+  ScannerStatusPort,
   SecretsPort,
   VaultBlobStorePort,
   VaultObjectStreamPort,
@@ -57,5 +58,7 @@ export interface CoreAdapters {
   readonly vaultStreams?: VaultObjectStreamPort;
   /** The air-gapped doc-sandbox client (ES256-signed jobs). Absent = no document pipeline. */
   readonly sandbox?: SandboxClientPort;
+  /** The age of the scanner's signatures, for the alert (T8 P6-4). Composed in production only: the dev stack's clamd keeps the database baked into its image. */
+  readonly scanner?: ScannerStatusPort;
   close(): Promise<void>;
 }

@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { SandboxConfig } from './config.js';
-import { ping } from './clamd.js';
+import { engineVersion, ping } from './clamd.js';
 import { jobsDirResidue, runJob, type JobRequest, type JobResult } from './job.js';
 import type { Kind } from './magic.js';
 import type { JobVerifier } from './signature.js';
@@ -135,7 +135,9 @@ export function createSandboxServer(
       if (busy && now() - busySince > config.jobDeadlineMs) return send(res, 503, { status: 'WEDGED' });
       if (!(await ping(config.clamdHost, config.clamdPort)))
         return send(res, 503, { status: 'SCANNER_DOWN' });
-      return send(res, 200, { status: 'ok' });
+      // what the engine has loaded: the core warns when the signatures grow old (T8 P6-4); absent when clamd does not tell
+      const scanner = await engineVersion(config.clamdHost, config.clamdPort);
+      return send(res, 200, { status: 'ok', ...(scanner === undefined ? {} : { scanner }) });
     }
     if (req.method !== 'POST' || req.url !== '/v1/jobs') return send(res, 404, { code: 'NOT_FOUND' });
     const body = await readBody(req);

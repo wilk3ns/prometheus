@@ -21,6 +21,7 @@
   },
   "dependencies": {
     "@prometheus/config": "workspace:*",
+    "@prometheus/contracts": "workspace:*",
     "esbuild": "0.28.2"
   }
 }

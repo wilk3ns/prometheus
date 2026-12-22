@@ -62,6 +62,7 @@ export {
   SandboxJobFailedError,
   SandboxUnavailableError,
 } from './sandbox-client.js';
+export type { ScannerStatusPort } from './scanner-status.js';
 export {
   type PresignRequest,
   type VaultBlobStorePort,

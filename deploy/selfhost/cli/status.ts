@@ -6,6 +6,7 @@ import { EXPIRY_WARNING_DAYS, judgeManifest, reportExpiry } from './manifest.js'
 import { parsePs, judgeHealth, loadDeployment, originsFor } from './up.js';
 import { PLACEHOLDER_IMAGES, composeRunOptions, renderCompose } from './compose.js';
 import { readTicketCounts, ticketLines } from './ticket-counts.js';
+import { readSignatureDatabase, signatureLines } from './signature-status.js';
 
 export interface StatusContext {
   readonly docker: Docker;
@@ -30,7 +31,7 @@ export async function runStatus(ctx: StatusContext): Promise<ExitStatus> {
   say(
     settings.get('DOCUMENT_CHECKING') === 'enabled'
       ? 'Documents    checking is on (a sandbox is configured)'
-      : `Documents    checking is ${settings.get('DOCUMENT_CHECKING') === 'disabled' ? 'OFF (a rehearsal setting: uploads answer 503 until the document sandbox arrives with P6)' : 'NOT DECIDED (run pnpm selfhost:init, then set DOCUMENT_CHECKING)'}`,
+      : `Documents    checking is ${settings.get('DOCUMENT_CHECKING') === 'disabled' ? 'OFF (a rehearsal setting: uploads answer 503; set DOCUMENT_CHECKING=enabled and SANDBOX_URL to turn it on)' : 'NOT DECIDED (run pnpm selfhost:init, then set DOCUMENT_CHECKING)'}`,
   );
   say(`Set up       ${state.completedAt ?? state.createdAt} (generation ${state.generation})`);
 
@@ -55,7 +56,7 @@ export async function runStatus(ctx: StatusContext): Promise<ExitStatus> {
     for (const row of rows) {
       const health = row.Health === undefined || row.Health === '' ? '' : `, ${row.Health}`;
       const exit = row.State === 'exited' ? `, exit code ${String(row.ExitCode)}` : '';
-      say(`  ${(row.Service ?? '?').padEnd(10)} ${row.State ?? '?'}${health}${exit}`);
+      say(`  ${(row.Service ?? '?').padEnd(14)} ${row.State ?? '?'}${health}${exit}`);
     }
     if (verdict.problems.length > 0) {
       status = EXIT.unhealthy;
@@ -70,10 +71,14 @@ export async function runStatus(ctx: StatusContext): Promise<ExitStatus> {
   for (const line of ticketLines(counts, settings.get('OPS_ALERTS') === 'disabled')) say(line);
 
   say('');
+  for (const line of signatureLines(await readSignatureDatabase(ctx.docker, head, environment, rows), now))
+    say(line);
+
+  say('');
   say('Images');
   for (const role of IMAGE_ROLES)
     say(
-      `  ${role.padEnd(8)} ${(settings.get(settingKey(role)) ?? 'not built yet').replace(/^.*@sha256:/, 'sha256:').slice(0, 19)}`,
+      `  ${role.padEnd(12)} ${(settings.get(settingKey(role)) ?? 'not built yet').replace(/^.*@sha256:/, 'sha256:').slice(0, 19)}`,
     );
 
   const seen = await volumes.inspect(MANIFEST_VOLUMES);

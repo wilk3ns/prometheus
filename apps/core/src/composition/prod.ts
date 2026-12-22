@@ -150,7 +150,7 @@ export async function buildProdAdapters(config: ProdCoreConfig, secrets: Secrets
     vaultBlobs: { quarantine, cleanVault, exports: exportsEraser },
     vaultStore,
     vaultStreams: vaultStore,
-    ...(sandbox === undefined ? {} : { sandbox }),
+    ...(sandbox === undefined ? {} : { sandbox, scanner: sandbox }),
     blueprintCache,
     nonceCache,
     telemetryStream,

@@ -3,6 +3,7 @@
  * `ops.discrepancy_ticket`. The admin plane (sessions, step-up, endpoints) arrives with M-C.
  */
 export { incidentKey } from './app/incident.js';
+export { SignatureWatch, SIGNATURE_WATCH_COOLDOWN_MS } from './app/signature-watch.js';
 export type {
   Incident,
   IncidentCategory,

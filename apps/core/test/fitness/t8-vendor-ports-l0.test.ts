@@ -47,6 +47,7 @@ const CLASSES: Readonly<Record<string, Classification>> = {
     reason: 'commerce mail goes through InviteMailPort (guarded below) and the outbox',
   },
   SandboxClientPort: { kind: 'unguarded-vendor', reason: 'document sandbox, vault module only' },
+  ScannerStatusPort: { kind: 'unguarded-vendor', reason: 'sandbox health read, the signature-age job only' },
   TelegramPort: { kind: 'unguarded-vendor', reason: 'messaging channel, msg module only' },
   VaultBlobStorePort: { kind: 'unguarded-vendor', reason: 'vault object store, vault module only' },
   VaultObjectStreamPort: { kind: 'unguarded-vendor', reason: 'vault object read, vault module only' },

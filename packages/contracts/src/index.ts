@@ -12,6 +12,7 @@ export * from './commerce.js';
 export * from './commerce-responses.js';
 export * from './compliance.js';
 export * from './vault.js';
+export * from './scanner.js';
 export * from './apps.js';
 export * from './feedback.js';
 export * from './route-text.js';
