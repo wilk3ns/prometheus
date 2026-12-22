@@ -40,5 +40,11 @@
       "PROMETHEUS_SERVICE": "web-ssr",
       "WEB_SSR_HTTP_PORT": "7111"
     }
+  },
+  "doc-sandbox": {
+    "cmd": "dist/main.js",
+    "source": "apps/doc-sandbox/src/main.ts",
+    "from": "^apps/doc-sandbox/src/",
+    "env": {}
   }
 }

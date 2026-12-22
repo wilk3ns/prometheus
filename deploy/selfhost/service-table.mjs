@@ -137,6 +137,50 @@ export const SERVICE_TABLE = Object.freeze(
       rehearsalOnly: false,
     },
     {
+      // T8 P6-4 (ADR-S-T8-06): the scanner, alone with the guard on its own network. It reads the signature volume the updater writes and never writes it.
+      service: 'clamd',
+      uid: 100,
+      gid: 101,
+      volumes: [],
+      reads: ['clamav_db'],
+      networks: ['clamd_internal'],
+      oneShot: false,
+      rehearsalOnly: false,
+    },
+    {
+      // the one way to the scanner: PING, VERSION and INSTREAM pass, everything else is reset
+      service: 'clamd-guard',
+      uid: 65534,
+      gid: 65534,
+      volumes: [],
+      reads: [],
+      networks: ['clamd_internal', 'sbx_internal'],
+      oneShot: false,
+      rehearsalOnly: false,
+    },
+    {
+      // the only service with a route to the signature mirror, on a network nobody else joins; `clamav_db` is a cache (it can be downloaded again, and the image carries one)
+      service: 'clamav-updater',
+      uid: 100,
+      gid: 101,
+      volumes: [{ name: 'clamav_db', kind: 'cache' }],
+      reads: [],
+      networks: ['clamav_out'],
+      oneShot: false,
+      rehearsalOnly: false,
+    },
+    {
+      // the only process that parses an untrusted document. Its one secret is the PUBLIC job key (the core signs with the private half): no secret of any other service, no database, no way out
+      service: 'doc-sandbox',
+      uid: 10001,
+      gid: 10001,
+      volumes: [{ name: 'secrets_sandbox', kind: 'secret', manifest: true }],
+      reads: ['pki_public'],
+      networks: ['sbx_internal'],
+      oneShot: false,
+      rehearsalOnly: false,
+    },
+    {
       service: 'mailpit',
       uid: 65532,
       gid: 65532,

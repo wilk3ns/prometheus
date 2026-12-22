@@ -167,9 +167,16 @@ describe('[M-12] the digest record CI carries as an artifact', () => {
   );
   const input = { commit: 'abc', packageManager: rootPackage.packageManager, bases: pins, images };
 
-  it('names all five roles with their content ids, the pnpm pin and both base pins', () => {
+  it('names all six roles with their content ids, the pnpm pin and both base pins', () => {
     const record = buildDigestRecord(input);
-    expect(Object.keys(record.images)).toEqual(['core', 'ops-api', 'migrate', 'edge', 'web-ssr']);
+    expect(Object.keys(record.images)).toEqual([
+      'core',
+      'ops-api',
+      'migrate',
+      'edge',
+      'web-ssr',
+      'doc-sandbox',
+    ]);
     expect(record.bases).toEqual(pins);
     expect(record.packageManager).toBe(rootPackage.packageManager);
   });
@@ -182,10 +189,10 @@ describe('[M-12] the digest record CI carries as an artifact', () => {
     ).toThrow(/no content id/);
   });
 
-  it('CI uploads it from the job that builds the five images and checks them', () => {
+  it('CI uploads it from the job that builds the six images and checks them', () => {
     const ci = readFileSync(join(REPO, '.github/workflows/ci.yml'), 'utf8');
     expect(ci).toMatch(
-      /node scripts\/image-digests\.mjs[^\n]*core=prometheus\/core:ci[^\n]*web-ssr=prometheus\/web-ssr:ci/,
+      /node scripts\/image-digests\.mjs[^\n]*core=prometheus\/core:ci[^\n]*web-ssr=prometheus\/web-ssr:ci[^\n]*doc-sandbox=prometheus\/doc-sandbox:ci/,
     );
     expect(ci).toMatch(/actions\/upload-artifact@v4[\s\S]*?name: image-digests/);
   });

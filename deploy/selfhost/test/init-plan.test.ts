@@ -285,16 +285,17 @@ describe('[T8-P6-1 item 2] a volume the table gained is created, never mistaken 
 
 describe('[T8-P6-3] the object-store setup volume is an addition to every deployment that exists', () => {
   const REAL = { volumesFor, settingsVersion: 0 };
-  it("a deployment of 98e5510 (the frozen 14 volumes, record format 1) under today's table: the ONE addition is secrets_minio_init, an upgrade is due, nothing is lost", () => {
+  const ADDITIONS = ['secrets_minio_init', 'clamav_db', 'secrets_sandbox'];
+  it("a deployment of 98e5510 (the frozen 14 volumes, record format 1) under today's table: the additions are the volumes of P6-3 and P6-4, an upgrade is due, nothing is lost", () => {
     expect(volumesFor('rehearsal').filter((volume) => !LEGACY_V1_VOLUMES.rehearsal.includes(volume))).toEqual(
-      ['secrets_minio_init'],
+      ADDITIONS,
     );
-    expect(volumesFor('live').filter((volume) => !LEGACY_V1_VOLUMES.live.includes(volume))).toEqual([
-      'secrets_minio_init',
-    ]);
+    expect(volumesFor('live').filter((volume) => !LEGACY_V1_VOLUMES.live.includes(volume))).toEqual(
+      ADDITIONS,
+    );
     expect(
       planInit(observe({ state: OLD, volumes: new Set(LEGACY_V1_VOLUMES.rehearsal) }), {}, REAL),
-    ).toMatchObject({ kind: 'verify', additions: ['secrets_minio_init'], upgrade: true, repairs: [] });
+    ).toMatchObject({ kind: 'verify', additions: ADDITIONS, upgrade: true, repairs: [] });
     expect(upgradeNeeded(OLD, REAL)).toBe(true);
   });
 

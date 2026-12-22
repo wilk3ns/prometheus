@@ -4,7 +4,7 @@ import { IMAGE_ROLES, resolveImages, settingKey } from '../cli/images.js';
 import { Settings } from '../cli/settings.js';
 import { FakeDocker, type Responder } from './support/fake-docker.js';
 
-const ID = (n: number): string => `sha256:${String(n).repeat(64)}`;
+const ID = (n: number): string => `sha256:${n.toString(16).repeat(64)}`;
 const PROJECT = 'prometheus-probe-p5c-unit';
 
 /** A Docker with a table of image references and their ids; `build` and `tag` are recorded. */
@@ -38,7 +38,7 @@ const refusal = async (run: Promise<unknown>): Promise<SelfhostError> => {
 };
 
 describe('[T8-P5c] images are built or found, and pinned by digest (IMAGE_DIGEST_CHANGED, IMAGE_MISSING_LOCALLY)', () => {
-  it('no image yet: all five are built, edge and web-ssr together with one web build id, and pinned name@sha256', async () => {
+  it('no image yet: all six are built, edge and web-ssr together with one web build id, and pinned name@sha256', async () => {
     const { docker: fake, built } = docker({});
     const result = await resolveImages(ctx(fake), new Settings(), false);
     expect(built).toEqual([...IMAGE_ROLES]);

@@ -13,8 +13,8 @@ const tagged = (ci: string): string[] =>
 describe('[ENG-T8 P8b] ci.yml tags the images smoke.env names', () => {
   const env = read('../smoke.env');
   const ci = read('../../../.github/workflows/ci.yml');
-  it('the five tags are the five names', () => {
-    expect(named(env)).toHaveLength(5);
+  it('the six tags are the six names', () => {
+    expect(named(env)).toHaveLength(6);
     expect(tagged(ci)).toEqual(named(env));
   });
   it('CONTROL: a tag that differs is seen', () => {

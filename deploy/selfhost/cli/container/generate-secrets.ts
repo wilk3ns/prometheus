@@ -15,7 +15,11 @@ import {
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { loadProdCoreConfig } from '@prometheus/config';
-import { generateSecretSet } from '../../../../apps/core/src/composition/prod-secret-set.js';
+import {
+  freshSandboxJobKey,
+  generateSecretSet,
+  publicJwkOf,
+} from '../../../../apps/core/src/composition/prod-secret-set.js';
 
 interface Owner {
   readonly uid: number;
@@ -127,6 +131,14 @@ const generated = (name: string): string => {
   if (entry?.value === undefined) throw new Error(`the secret set has no value for ${name}`);
   return entry.value;
 };
+
+// the sandbox's job keypair (T8 P6-4): the private half in the core's volume ONLY (it signs), the public half derived from it in the sandbox's volume (it verifies)
+const jobKey = sharedValue(
+  [{ volume: 'secrets_core', name: 'sandbox_job_signing_private_jwk' }],
+  freshSandboxJobKey(),
+);
+install('secrets_core', 'sandbox_job_signing_private_jwk', jobKey);
+install('secrets_sandbox', 'job_public_jwk', publicJwkOf(jobKey));
 
 // 2. the logins `migrate` sets, and the administrator password the Postgres server starts with
 const loginNames = [

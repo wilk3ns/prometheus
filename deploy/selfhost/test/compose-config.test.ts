@@ -32,6 +32,7 @@ const SAMPLE_ENV: Record<string, string> = {
   PROMETHEUS_MIGRATE_IMAGE: digest('migrate'),
   PROMETHEUS_EDGE_IMAGE: digest('edge'),
   PROMETHEUS_WEB_SSR_IMAGE: digest('web-ssr'),
+  PROMETHEUS_DOC_SANDBOX_IMAGE: digest('doc-sandbox'),
 };
 
 /** The environment of one render: the process environment minus every variable the compose files read (so the developer's shell cannot change the result), plus the sample values. */
@@ -177,6 +178,30 @@ const CONTROLS: readonly Control[] = [
     code: 'SECRET_NOT_NEEDED',
     files: 'base',
     yaml: `services:\n  core:\n    volumes:\n      - secrets_migrate:/run/prometheus/migrate:ro\n`,
+  },
+  {
+    rule: 'the sandbox reading the key the core signs with',
+    code: 'SECRET_NOT_NEEDED',
+    files: 'base',
+    yaml: `services:\n  doc-sandbox:\n    volumes:\n      - secrets_core:/run/prometheus/core:ro\n`,
+  },
+  {
+    rule: 'the core reading the sandbox volume',
+    code: 'SECRET_NOT_NEEDED',
+    files: 'base',
+    yaml: `services:\n  core:\n    volumes:\n      - secrets_sandbox:/run/prometheus/sandbox:ro\n`,
+  },
+  {
+    rule: 'clamd with a route out',
+    code: 'NETWORK_NOT_INTERNAL',
+    files: 'base',
+    yaml: `networks:\n  clamd_internal:\n    internal: false\n`,
+  },
+  {
+    rule: 'the signature updater on a network of the stack',
+    code: 'NETWORK_NOT_ALLOWED',
+    files: 'base',
+    yaml: `services:\n  clamav-updater:\n    networks:\n      - clamd_internal\n`,
   },
   {
     rule: 'a writable secret mount',

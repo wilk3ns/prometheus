@@ -18,7 +18,7 @@ import { DockerCli } from '../cli/docker.js';
 import { type SelfhostError } from '../cli/errors.js';
 import { IMAGE_ROLES, settingKey } from '../cli/images.js';
 import { composeRequiredNames, liveSettingsMissing } from '../cli/live-settings.js';
-import { REHEARSAL_EXPLICIT_SETTINGS, Settings } from '../cli/settings.js';
+import { REHEARSAL_EXPLICIT_SETTINGS, SANDBOX_ADDRESS, Settings } from '../cli/settings.js';
 
 const DIR = fileURLToPath(new URL('..', import.meta.url));
 const work = mkdtempSync(join(tmpdir(), 'selfhost-compose-'));
@@ -34,6 +34,7 @@ const REHEARSAL = {
   MAILPIT_PORT: '8825',
   BREAKER_UAH_PER_EUR: '45',
   ...REHEARSAL_EXPLICIT_SETTINGS,
+  SANDBOX_URL: SANDBOX_ADDRESS,
 };
 const LIVE = {
   SELFHOST_MODE: 'live',
@@ -188,9 +189,10 @@ describe('[R1 early read M-12] rehearsal and live run the same image digests', (
     migrate: ['migrate'],
     edge: ['edge'],
     'web-ssr': ['web-ssr'],
+    'doc-sandbox': ['doc-sandbox'],
   };
 
-  it('given one set of five digests, every first-party service runs exactly its digest in both modes, and the overlay adds only Mailpit', async () => {
+  it('given one set of six digests, every first-party service runs exactly its digest in both modes, and the overlay adds only Mailpit', async () => {
     const rehearsal = imagesOf(await render('rehearsal', { ...REHEARSAL, ...digests }));
     const live = imagesOf(await render('live', { ...LIVE, BREAKER_UAH_PER_EUR: '45', ...digests }));
     for (const role of IMAGE_ROLES)

@@ -3,7 +3,7 @@
 #   docker build -f deploy/images/Dockerfile --target core    -t prometheus/core:<tag>    .
 #   docker build -f deploy/images/Dockerfile --target ops-api -t prometheus/ops-api:<tag> .
 #   docker build -f deploy/images/Dockerfile --target web-ssr --build-arg WEB_BUILD=<id> -t prometheus/web-ssr:<tag> .   (and the edge target with the SAME WEB_BUILD)
-# One build stage, one pruned production tree (`pnpm deploy --prod`), two runtime targets that differ only by their user and their command. The SAME image digests serve the self-hosted stack and Azure:
+# One build stage, one pruned production tree (`pnpm deploy --prod`), two runtime targets that differ only by their user and their command (the doc-sandbox target is built from its own sources alone). The SAME image digests serve the self-hosted stack and Azure:
 # nothing in an image knows which. No secret is ever an ARG, an ENV or a label; secrets are files mounted at run time (`/run/prometheus/secrets`).
 #
 # The base is pinned by digest (`deploy/images/base-digests.json` carries the same value; `pnpm prod-image-check` compares the label below with it).
@@ -156,4 +156,41 @@ USER 10015:10015
 EXPOSE 7111
 HEALTHCHECK --interval=10s --timeout=3s --start-period=20s --retries=3 \
   CMD ["node", "/app/healthcheck.mjs"]
+CMD ["node", "dist/main.js"]
+
+# ---- doc-sandbox (ENG-T5 5.1, ADR-019; T8 P6-4): the only process that parses an untrusted document, built here so `up --build` produces it with no prior host build. The runtime stages are the SAME
+# commands on the same pinned base as `apps/doc-sandbox/Dockerfile` (the dev stack's; `test/doc-sandbox-image.test.ts` holds the two together): the apk packages are pinned by version and jpeg-js by
+# lockfile, so a preview hash (the key of a VLM cassette) changes only when one of these is bumped on purpose (`pnpm smoke:t5:rekey`). The app imports nothing from the monorepo.
+FROM node:24-alpine@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5 AS build-sandbox
+ENV CI=true
+RUN corepack enable && corepack prepare pnpm@12.21.0+sha512.66fd8278ee28935ce951792d34367ff3af5c432a2756445823029533835b8da529bbe0be5130afd56ed0713fb8789e47bad82d93bd5ae2fe54b15562d6276ef0 --activate
+WORKDIR /repo
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
+COPY apps/ apps/
+COPY packages/ packages/
+COPY tests/ tests/
+# only the sandbox's own dependencies (no `...`: its workspace devDependencies are for its tests, and the sources import none of them)
+RUN pnpm install --frozen-lockfile --filter "@prometheus/doc-sandbox"
+RUN pnpm --filter "@prometheus/doc-sandbox" build \
+ && find apps/doc-sandbox/dist -name '*.map' -delete \
+ && find apps/doc-sandbox/dist -name '*.js' -exec sed -i '/^\/\/# sourceMappingURL=/d' {} +
+
+# Build stage ONLY (TC-23 gate vi): an EMPTY NSS database for pdfsig, so it never needs a writable HOME or a tmpfs DB. certutil (nss-tools) is never installed in the final image.
+FROM node:24-alpine@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5 AS nssdb
+RUN apk add --no-cache nss-tools=3.133-r0 && mkdir /nssdb && certutil -N --empty-password -d sql:/nssdb && chmod -R a=rX /nssdb && ls -l /nssdb
+
+FROM node:24-alpine@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5 AS doc-sandbox
+LABEL org.opencontainers.image.base.digest="sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5" \
+      org.opencontainers.image.source="prometheus/deploy/images/Dockerfile"
+RUN apk add --no-cache qpdf=12.3.2-r0 mupdf-tools=1.27.2-r0 poppler-utils=25.12.0-r1 util-linux-misc=2.42.3-r1 openssl=3.5.10-r0
+COPY --from=nssdb /nssdb /opt/pdfsig-nssdb
+RUN chmod -R a=rX /opt/pdfsig-nssdb
+WORKDIR /app
+COPY apps/doc-sandbox/package.container.json ./package.json
+COPY apps/doc-sandbox/package-lock.json ./package-lock.json
+RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund && npm cache clean --force
+COPY --from=build-sandbox --chown=0:0 /repo/apps/doc-sandbox/dist ./dist
+# uid 10001 owns nothing: every writable path is a tmpfs mounted by the compose file
+USER 10001:10001
+ENV NODE_ENV=production
 CMD ["node", "dist/main.js"]

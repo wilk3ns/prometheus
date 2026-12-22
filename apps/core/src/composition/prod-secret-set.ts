@@ -1,4 +1,9 @@
-import { generateKeyPairSync, randomBytes as cryptoRandomBytes } from 'node:crypto';
+import {
+  createPrivateKey,
+  createPublicKey,
+  generateKeyPairSync,
+  randomBytes as cryptoRandomBytes,
+} from 'node:crypto';
 import type { ProdCoreConfig } from '@prometheus/config';
 import { isPlaceholderSecret, minimumSecretChars } from '@prometheus/infra-adapters/file-secrets';
 import { coreSecretNames, LISTENER_TLS_SECRETS, OPS_API_SECRETS } from './prod-secrets.js';
@@ -151,5 +156,25 @@ export function generateSecretSet(
       value: freshValue(name, format, random),
       services,
     };
+  });
+}
+
+/**
+ * The job keypair of the doc-sandbox (ADR-003, T8 P6-4). Only the core holds the private half (it signs every job); the sandbox gets the public half and nothing else. A deployment has the pair whether or
+ * not document checking is on, because the sandbox service runs either way; `init` keeps a private key that exists and derives the public one from it.
+ */
+export function freshSandboxJobKey(random: RandomBytes = cryptoRandomBytes): string {
+  const value = es256Jwk('sandbox')(random);
+  if (value === undefined) throw new RangeError('no sandbox job key could be generated');
+  return value;
+}
+
+/** The public JWK of a private one (the private member `d` never leaves the input). */
+export function publicJwkOf(privateJwk: string): string {
+  const jwk = JSON.parse(privateJwk) as { kid?: string };
+  const publicKey = createPublicKey(createPrivateKey({ key: jwk as object, format: 'jwk' }));
+  return JSON.stringify({
+    ...publicKey.export({ format: 'jwk' }),
+    ...(jwk.kid === undefined ? {} : { kid: jwk.kid }),
   });
 }

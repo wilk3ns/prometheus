@@ -30,6 +30,7 @@ export const MUST_BE_INTERNAL = Object.freeze([
   'data',
   'blob_net',
   'sbx_internal',
+  'clamd_internal',
   'mail_net',
 ]);
 

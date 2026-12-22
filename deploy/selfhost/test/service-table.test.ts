@@ -198,8 +198,8 @@ describe('[T8-P6-1 item 1] layout, owners, manifest, health and purge all read t
   });
 
   it('the layout of today is the fourteen volumes of f26a3ae (thirteen live) plus exactly what a later part added, and may only GROW: nothing of the frozen set is ever dropped from the table', () => {
-    // P6-3 added secrets_minio_init (the object-store setup step's own secrets); the next part that adds a volume adds it HERE, in the same commit
-    const ADDED_SINCE = ['secrets_minio_init'];
+    // P6-3 added secrets_minio_init (the object-store setup step's own secrets), P6-4 secrets_sandbox and clamav_db; the next part that adds a volume adds it HERE, in the same commit
+    const ADDED_SINCE = ['secrets_minio_init', 'secrets_sandbox', 'clamav_db'];
     expect([...volumesFor('rehearsal')].sort()).toEqual(
       [...LEGACY_V1_VOLUMES.rehearsal, ...ADDED_SINCE].sort(),
     );
@@ -225,7 +225,9 @@ describe('[T8-P6-1 item 1] layout, owners, manifest, health and purge all read t
     expect(Object.keys(VOLUME_OWNERS).sort()).toEqual(LAYOUT.ofKind('secret').slice().sort());
     expect(CADDY_OWNER).toEqual({ uid: 10013, gid: 10013 });
     expect(MANIFEST_VOLUMES.slice(0, 2)).toEqual(['init_state', 'pki_public']);
-    expect([...EVERY_VOLUME].sort()).toEqual([...LEGACY_V1_VOLUMES.rehearsal, 'secrets_minio_init'].sort());
+    expect([...EVERY_VOLUME].sort()).toEqual(
+      [...LEGACY_V1_VOLUMES.rehearsal, 'secrets_minio_init', 'secrets_sandbox', 'clamav_db'].sort(),
+    );
     expect(EVERY_VOLUME).not.toContain('valkey_data');
   });
 
@@ -322,5 +324,26 @@ describe('[T8-P6-1 S-6] the duplicates R1 named are gone', () => {
     // control: a list with one fact missing, or one more, is not the compose blocks
     expect(SHARED_FACTS.slice(1).sort()).not.toEqual(fromCompose);
     expect([...SHARED_FACTS, 'EXTRA'].sort()).not.toEqual(fromCompose);
+  });
+});
+
+describe('[ENG-T8 ADR-06/07, P6-4] the document pipeline in the table', () => {
+  const row = (name: string) => SERVICE_TABLE.find((r) => r.service === name)!;
+  const sharing = (name: string): string[] =>
+    SERVICE_TABLE.filter(
+      (r) => r.service !== name && r.networks.some((n) => row(name).networks.includes(n)),
+    ).map((r) => r.service);
+
+  it('the signature updater shares no network with any service; clamd is reachable by the guard only', () => {
+    expect(sharing('clamav-updater')).toEqual([]);
+    expect(sharing('clamd')).toEqual(['clamd-guard']);
+    // CONTROL: the sandbox does share one (with the guard and the core)
+    expect(sharing('doc-sandbox')).toContain('clamd-guard');
+  });
+
+  it('clamd only reads the database the updater writes; the database is a cache, not data to keep', () => {
+    expect(row('clamd').reads).toContain('clamav_db');
+    expect(row('clamd').volumes).toEqual([]);
+    expect(volumeRows().find((v) => v.name === 'clamav_db')?.kind).toBe('cache');
   });
 });

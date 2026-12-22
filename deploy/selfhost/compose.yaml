@@ -2,8 +2,7 @@
 #
 #   docker compose -f deploy/selfhost/compose.yaml [-f deploy/selfhost/compose.rehearsal.yaml] --env-file <the stack's environment file> up -d --wait
 #
-# What this file is NOT: the founder's init, PKI and CLI (P5c: they create the secret volumes and the environment file before `up`), and the document pipeline, the curator and the sandbox (P6: curator, clamd, the
-# clamd guard and doc-sandbox are ABSENT here, not stubbed; see "Without P6" in the README). Every secret is a FILE in a named volume the service mounts read-only; no secret is an environment value, a command
+# What this file is NOT: the founder's init, PKI and CLI (P5c: they create the secret volumes and the environment file before `up`), and the curator (P6-5/6: ABSENT here, not stubbed; see the README). Every secret is a FILE in a named volume the service mounts read-only; no secret is an environment value, a command
 # argument or a label. The checks that keep this file honest run on its RENDERED form (`deploy/selfhost/compose-rules.mjs`, test `deploy/selfhost/test/compose-config.test.ts`).
 name: prometheus-selfhost
 
@@ -211,6 +210,124 @@ services:
       postgres:
         condition: service_healthy
 
+  # ---------------------------------------------------------------- the document pipeline (ADR-S-T8-06, T8 P6-4). clamd loads its signatures from the volume `clamav_db`: an empty volume is filled from the image on the
+  # first mount (the image carries a database, so the first start works offline); the updater refreshes it. No database at all means clamd never becomes healthy, so no document is accepted.
+  clamd:
+    <<: *hardened
+    image: &clamav-image clamav/clamav@sha256:cc5dfc094ba3afcec914ce00a860e9263d24ac6625131fc69c943cdd2bae5f56 # ClamAV 1.5.5, pinned (the dev stack's digest)
+    user: '100:101'
+    # not the image's /init entrypoint (it needs root to chown): the scanner alone, as the image's own clamav user, with every capability dropped
+    entrypoint: [clamd, --foreground, --config-file=/etc/clamd/clamd.conf]
+    configs:
+      - source: clamd_conf
+        target: /etc/clamd/clamd.conf
+    volumes:
+      - clamav_db:/var/lib/clamav:ro
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=256m,mode=1777
+    networks: [clamd_internal]
+    mem_limit: 3072m
+    pids_limit: 64
+    healthcheck:
+      # not the image's clamdcheck.sh: it asks `localhost`, which busybox resolves to ::1 first, and clamd listens on IPv4
+      test: [CMD-SHELL, "printf 'zPING\\0' | nc 127.0.0.1 3310 | grep -q PONG"]
+      interval: 5s
+      timeout: 10s
+      retries: 60
+      start_period: 180s
+
+  clamd-guard:
+    <<: *hardened
+    image: node:24-alpine@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5 # the pinned base of the first-party images; the guard is one file, mounted
+    user: '65534:65534'
+    command: [node, /etc/clamd-guard/guard.mjs]
+    configs:
+      - source: clamd_guard_script
+        target: /etc/clamd-guard/guard.mjs
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=8m,mode=1777
+    # sbx_internal: the sandbox reaches it; clamd_internal: it reaches clamd. Nothing else is on either of them but clamd itself.
+    networks: [clamd_internal, sbx_internal]
+    mem_limit: 64m
+    pids_limit: 32
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "const s=require('node:net').connect(3310,'127.0.0.1',()=>s.write('zPING\\0'));let d='';s.on('data',c=>d+=c);s.on('end',()=>process.exit(d.startsWith('PONG')?0:1));s.on('error',()=>process.exit(1));setTimeout(()=>process.exit(1),3000)"
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    depends_on:
+      clamd:
+        condition: service_healthy
+
+  # The ONLY service with a route out for signatures, on a network nobody else joins. It writes the volume clamd mounts read-only; clamd notices the new database by itself (RELOAD is blocked).
+  clamav-updater:
+    <<: *hardened
+    image: *clamav-image
+    user: '100:101'
+    entrypoint: [sh, /etc/clamav-updater/clamav-updater.sh]
+    environment:
+      CLAMAV_DATABASE_MIRROR: ${CLAMAV_DATABASE_MIRROR:-database.clamav.net}
+    configs:
+      - source: clamav_updater_script
+        target: /etc/clamav-updater/clamav-updater.sh
+    volumes:
+      - clamav_db:/var/lib/clamav
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=256m,mode=1777
+    networks: [clamav_out]
+    mem_limit: 512m
+    # the image's own check asks a clamd that is not in this container: this one only says that the updater runs
+    healthcheck:
+      test: [CMD, pidof, freshclam]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    pids_limit: 32
+    depends_on:
+      # clamd is created first, so an empty volume is filled from the image before anything writes to it
+      clamd:
+        condition: service_started
+
+  # The only process that parses an untrusted document. No route out, no name resolves (`dns: 127.0.0.1`), no secret but the public job key; presigned URLs reach MinIO over TLS with the stack CA.
+  doc-sandbox:
+    <<: *hardened
+    image: ${PROMETHEUS_DOC_SANDBOX_IMAGE:?PROMETHEUS_DOC_SANDBOX_IMAGE is required (the pinned image, name@sha256:...)}
+    user: '10001:10001'
+    dns: ['127.0.0.1']
+    environment:
+      PORT: '8080'
+      JOB_PUBLIC_JWK_FILE: /run/prometheus/secrets/job_public_jwk
+      BLOB_HOSTS: minio:9000
+      JOB_DEADLINE_MS: '120000'
+      CLAMD_HOST: clamd-guard
+      CLAMD_PORT: '3310'
+      JOBS_DIR: /jobs
+      RECYCLE_AFTER_JOBS: '25'
+      NODE_EXTRA_CA_CERTS: /run/prometheus/pki/stack-ca.pem
+    volumes:
+      - secrets_sandbox:/run/prometheus/secrets:ro
+      - pki_public:/run/prometheus/pki:ro
+    tmpfs:
+      - /jobs:rw,noexec,nosuid,nodev,size=256m,mode=0700,uid=10001,gid=10001
+    networks: [sbx_internal]
+    mem_limit: 1024m
+    pids_limit: 64
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, 'http://127.0.0.1:8080/healthz']
+      interval: 3s
+      timeout: 4s
+      retries: 30
+      start_period: 5s
+    depends_on:
+      clamd-guard:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+
   # ---------------------------------------------------------------- application
   core:
     <<: *hardened
@@ -270,7 +387,7 @@ services:
       PRICING_CATALOG: ${PRICING_CATALOG:-}
       ACTIVE_SEASON: ${ACTIVE_SEASON:-}
       CAMPAIGNS_ENABLED: ${CAMPAIGNS_ENABLED:-}
-      # the document pipeline is an explicit state: `disabled` only in a rehearsal (no sandbox exists before P6), `enabled` needs SANDBOX_URL
+      # the document pipeline is an explicit state: `disabled` only in a rehearsal, `enabled` needs SANDBOX_URL (the `doc-sandbox` below, plain HTTP on the air-gapped `sbx_internal`: every job is signed)
       DOCUMENT_CHECKING: ${DOCUMENT_CHECKING:-}
       SANDBOX_URL: ${SANDBOX_URL:-}
     volumes:
@@ -304,6 +421,8 @@ services:
         condition: service_healthy
       minio-init:
         condition: service_completed_successfully
+      doc-sandbox:
+        condition: service_healthy
 
   ops-api:
     <<: *hardened
@@ -448,6 +567,12 @@ configs:
     file: ./config/minio-policy-curator.json
   minio_policy_ops_read:
     file: ./config/minio-policy-ops-read.json
+  clamd_conf:
+    file: ./config/clamd.conf
+  clamd_guard_script:
+    file: ../images/clamd-guard/guard.mjs
+  clamav_updater_script:
+    file: ./config/clamav-updater.sh
 
 # ---- networks (rulings SSR-TLS and A1 M-5). The subnets carry the fixed addresses the listeners bind; a second stack on the same machine (the smoke) passes its own through the environment.
 networks:
@@ -474,9 +599,14 @@ networks:
   # the edge and MinIO only (A1 M-5): the edge cannot reach Postgres or Valkey
   blob_net:
     internal: true
-  # the air-gapped document pipeline's network (P6): the core and MinIO are on it; no route out
+  # the air-gapped document pipeline's network: the core, MinIO, the sandbox and the clamd guard; no route out
   sbx_internal:
     internal: true
+  # clamd and the guard only (T8 P6-4): nothing else can reach the scanner
+  clamd_internal:
+    internal: true
+  # the signature updater alone: the route to database.clamav.net, joined by no other service
+  clamav_out: {}
   # vendor calls leave through here: the core and the ops-api
   core_out: {}
 
@@ -495,5 +625,9 @@ volumes:
   secrets_ops_api: {}
   secrets_web_ssr: {}
   secrets_edge: {}
+  # the PUBLIC job key of the sandbox (the core signs with the private half, which only the core holds)
+  secrets_sandbox: {}
+  # the ClamAV signatures: a cache (the image carries a database and the updater fetches newer ones)
+  clamav_db: {}
   # the public certificates (the stack CA, the edge CA): no key
   pki_public: {}

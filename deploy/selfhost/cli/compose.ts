@@ -48,9 +48,9 @@ export function composeRunOptions(mode: Mode, settings: Settings): RunOptions {
 
 /** Placeholders so a render that happens BEFORE the images exist (init, the live-settings check) can still resolve the required image variables. They are never started. */
 export const PLACEHOLDER_IMAGES: Readonly<Record<string, string>> = Object.fromEntries(
-  ['CORE', 'OPS_API', 'MIGRATE', 'EDGE', 'WEB_SSR'].map((name) => [
-    `PROMETHEUS_${name}_IMAGE`,
-    `registry.invalid/prometheus/${name.toLowerCase()}@sha256:${'0'.repeat(64)}`,
+  IMAGE_ROLES.map((role) => [
+    settingKey(role),
+    `registry.invalid/prometheus/${role}@sha256:${'0'.repeat(64)}`,
   ]),
 );
 

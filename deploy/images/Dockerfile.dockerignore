@@ -42,6 +42,8 @@
 !/packages/telemetry-core
 !/packages/ui-tokens
 !/packages/feedback-whisper
+# the doc-sandbox image: its own sources and the two files its runtime install is pinned by (it imports no workspace package)
+!/apps/doc-sandbox
 # never in any image: secrets, tests, fixtures, build output, maps, local state
 **/.env*
 **/.secrets
