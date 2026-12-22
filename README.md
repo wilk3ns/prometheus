@@ -990,3 +990,46 @@ Two services joined the self-host stack (eight first-party images, eighteen volu
 pnpm exec vitest run --project selfhost deploy/selfhost/test/curator-egress.docker.test.ts   # block/allow matrix with controls, start orders, 20 restarts each; about 20 minutes
 node --conditions=@prometheus/source --import tsx deploy/selfhost/proof/upgrade-from-969f870.mjs <old-tree>   # 17 -> 18 volumes from the real previous code
 ```
+
+## T8 P6-7: the whole stack, proved at full size
+
+No new feature. What changed, and how to prove it again.
+
+- **A changed config file now recreates its container.** Compose does not look inside the file behind a `configs:` entry, so a new `clamd.conf`, `guard.mjs`, `pg_hba.conf`, `valkey.conf`, MinIO policy or updater script was on disk while the old process kept running. Each service that mounts one carries a label `com.prometheus.config.<name>` whose value the CLI fills with the file's sha256 (`deploy/selfhost/cli/config-hash.ts`). The egress rules are inside the `curator-net` image, so a change there is `IMAGES_OUTDATED` and needs `up --build`.
+- **`selfhost:status` prints a line for every service of the table**, `not running (no container)` when there is none; health is shown only for a running container.
+
+### Memory
+
+`REQUIRED_AVAILABLE_MIB` (`deploy/selfhost/cli/preflight.ts`) is **4608 MiB**. Rule: the measured peak of every service, as if all came at once, plus 1024 MiB, rounded up to 256.
+
+| Service             | Peak MiB | Limit MiB | Service     | Peak MiB | Limit MiB |
+| ------------------- | -------- | --------- | ----------- | -------- | --------- |
+| clamd               | 961      | 3072      | curator     | 227      | 1536      |
+| clamav-updater      | 820      | 1536      | postgres    | 170      | 1024      |
+| minio               | 318      | 512       | core        | 150      | 768       |
+| migrate (its limit) | 256      | 256       | doc-sandbox | 149      | 1024      |
+| minio-init          | 128      | 128       | ops-api     | 93       | 384       |
+| edge                | 75       | 128       | web-ssr     | 60       | 256       |
+| clamd-guard         | 34       | 64        | curator-net | 28       | 64        |
+| mailpit             | 24       | 128       | valkey      | 16       | 192       |
+
+Sum of the peaks 3509 + 1024 = 4533, rounded up **4608**. The sum of the limits is 11072 MiB; a limit is a ceiling against a runaway, not a reservation. A second `up` counts what the deployment's own containers already hold as available.
+
+In use (measured, largest moment of all samples): **about 2.0 GiB** for the whole stack, during the document phase with a signature update. A computer with 16 GB gives Docker about 7.8 GB by default (WSL2: half) and passes. A computer with 8 GB gives about 3.9 GB and is refused with `SELFHOST_MEMORY_LOW`; `--accept-low-memory` starts it, and it has not been tried on such a computer.
+
+Not measured: a 15 MB document in the sandbox, a heavy page in the curator, a grown database.
+
+### Proofs
+
+```text
+pnpm smoke:selfhost                      # now with the full network matrix (phase `matrix`, with its failing control), status rows, a pending document resuming
+node --conditions=@prometheus/source --import tsx deploy/selfhost/proof/whole-stack.mjs <copy of f26a3ae>   # see the head of the file
+node deploy/selfhost/proof/signatures.mjs            # on a smoke stack left up by `smoke:selfhost up signin documents`; downloads signatures once from database.clamav.net
+node deploy/selfhost/proof/memory-sample.mjs prometheus-selfhost-smoke out.json stopfile    # beside any run; ends when stopfile exists
+```
+
+### Known, not changed here
+
+- **A published port is reachable across open networks** (seen on Docker Desktop): containers on `core_out` and `clamav_out` can connect to the edge's two ports and, in a rehearsal, to Mailpit's viewer, which holds the sign-in codes. Internal networks and the curator's namespace cannot. The matrix lists these pairs by name.
+- **`up --build` recreates the first-party containers** even when no source changed: a rebuilt image has a new id. A plain `up` changes nothing.
+- A rehearsal judges documents with recorded answers: a document it has no recording for ends `REJECTED PROCESSING_FAILED`.

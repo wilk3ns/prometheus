@@ -3,7 +3,7 @@
 // dev stack (`prometheus`), never starts the project `prometheus-selfhost`, and holds no real credential: every secret and certificate is generated for the run and dies with `down -v`.
 //
 //   node --conditions=@prometheus/source --import tsx tests/selfhost/smoke.mjs [phase ...]     (no phase = all, in order)
-//   phases: up minio opsscope origins signin documents tickets leaks network mailnet datapw stop modes down
+//   phases: up minio curator opsscope origins signin documents tickets leaks network matrix mailnet datapw stop modes down
 // The deployment's volumes, secrets and certificates are made by the REAL `selfhost:init` (T8 P6-1, R1 S-3), run on this project; the smoke has no copy of init. A failed check prints `FAIL <name>` and the run exits 1 after the cleanup.
 import { spawnSync } from 'node:child_process';
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
@@ -30,6 +30,7 @@ import {
   probeContainer,
   secretHashes,
 } from '../../deploy/selfhost/proof/ops-api-scope.mjs';
+import { describeRow, runMatrix as runNetworkMatrix } from '../../deploy/selfhost/proof/network-matrix.mjs';
 import { pathsFor } from '../../deploy/selfhost/cli/layout.ts';
 import { SERVICE_TABLE, volumesOfKind } from '../../deploy/selfhost/service-table.mjs';
 import { OPS_API_SECRETS } from '../../apps/core/src/composition/prod-secrets.ts';
@@ -809,6 +810,48 @@ async function network() {
     wild.code === 2 && /HTTP_BIND_WILDCARD/.test(`${wild.err}${wild.out}`),
     `exit ${String(wild.code)} ${`${wild.err}${wild.out}`.split('\n').pop().slice(0, 200)}`,
   );
+}
+
+// ------------------------------------------------------------------------------------------ the full network matrix (T8 P6-7)
+/** Every pair of the final topology against the service table, then the failing control: one service put on an extra network turns rows red. */
+async function matrix() {
+  const run = () => runNetworkMatrix({ project: PROJECT, probeName: `${PROBE}-matrix` });
+  const result = run();
+  const connected = result.rows.filter((row) => row.outcome === 'connected').length;
+  check(
+    `matrix: every running container is on exactly the table's networks`,
+    result.attachments.length === 0,
+    result.attachments.join(' ; '),
+  );
+  check(
+    'matrix: every listening socket of every container is one the matrix tries',
+    result.listeners.length === 0,
+    result.listeners.join(' ; '),
+  );
+  check(
+    `matrix: ${String(result.rows.length)} pairs from ${String(result.sources)} services, ${String(connected)} allowed and ${String(result.rows.length - connected)} refused, all as the service table says`,
+    result.red.length === 0 && connected > 0 && connected < result.rows.length,
+    result.red.slice(0, 8).map(describeRow).join(' ; '),
+  );
+  console.log(
+    `INFO published ports reached from another open network (the engine's behaviour, not the table's): ${result.crossings.map((r) => `${r.source}->${r.target}:${String(r.port)}`).join(' ') || 'none'}`,
+  );
+  const extra = NET('data');
+  const attached = docker(['network', 'connect', extra, container('web-ssr')]);
+  try {
+    const widened = run();
+    const red = widened.red.filter((row) => row.source === 'web-ssr');
+    check(
+      'FAILING CONTROL: web-ssr put on the data network turns rows red (it now reaches the stores)',
+      attached.code === 0 &&
+        ['postgres', 'valkey', 'minio'].every((store) => red.some((row) => row.target === store)) &&
+        widened.attachments.some((line) => line.startsWith('web-ssr:')),
+      `${String(widened.red.length)} red: ${red.slice(0, 4).map(describeRow).join(' ; ')}`,
+    );
+  } finally {
+    docker(['network', 'disconnect', extra, container('web-ssr')]);
+  }
+  check('matrix: with the extra network removed it is clean again', run().red.length === 0);
 }
 
 // ------------------------------------------------------------------------------------------ the mail networks (T8 P6-2, R1 phase A)
@@ -1867,6 +1910,28 @@ async function tickets() {
   );
   compose(['stop', 'core']);
   const stopped = status();
+  // T8 P6-7: a row for every service of the table, whatever its state; a stopped one never reads healthy
+  const rowsOf = (text) =>
+    new Map(
+      SERVICE_TABLE.filter((row) => row.service !== 'cli').map((row) => [
+        row.service,
+        text.split('\n').find((l) => l.startsWith(`  ${row.service.padEnd(14)} `)),
+      ]),
+    );
+  const missing = [...rowsOf(stopped)].filter(([, row]) => row === undefined).map(([service]) => service);
+  check(
+    `status: a row for every one of the ${String(rowsOf(stopped).size)} services of the table`,
+    missing.length === 0,
+    missing.join(),
+  );
+  const coreRow = rowsOf(stopped).get('core') ?? '';
+  check(
+    'control: the stopped core reads exited, never healthy',
+    /exited/.test(coreRow) &&
+      !/healthy/.test(coreRow) &&
+      /running, healthy/.test(rowsOf(stopped).get('edge') ?? ''),
+    coreRow.trim(),
+  );
   check(
     'status: a stopped core reads "unknown: core is not running"',
     line(stopped, 'Tickets').includes('unknown: core is not running'),
@@ -1890,6 +1955,7 @@ const PHASES = {
   tickets,
   leaks,
   network,
+  matrix,
   mailnet,
   datapw,
   stop,

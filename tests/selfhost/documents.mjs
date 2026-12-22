@@ -121,7 +121,8 @@ export async function documentsPhase(ctx) {
 
   const held = cleanObjects().length;
   check('documents: the scanner stops', compose(['stop', 'clamd']).code === 0);
-  const unscanned = await upload(slots[2], plainPdf({ visible: 'Recommendation' }));
+  // the slot and the bytes of the control above: a rehearsal judges with recorded answers, one per document type and content
+  const unscanned = await upload(slots[1], plainPdf());
   const unscannedView = unscanned.id === undefined ? unscanned : await settled(unscanned.id, 60);
   check(
     'documents: with the scanner stopped nothing is accepted (not VALIDATED, no link, nothing new in clean-vault)',
@@ -134,6 +135,16 @@ export async function documentsPhase(ctx) {
   check(
     'documents: the scanner starts again and is healthy',
     compose(['up', '-d', '--wait', '--wait-timeout', '300', '--no-deps', 'clamd']).code === 0,
+  );
+
+  // T8 P6-7: the document that was left pending goes on by itself, with nobody re-sending anything
+  const startedWaiting = Date.now();
+  const resumed = unscanned.id === undefined ? unscanned : await settled(unscanned.id, 900);
+  const late = cleanObjects().length - held;
+  check(
+    'documents: the pending document continues by itself once the scanner is back (it leaves PENDING/VALIDATING and reaches clean-vault)',
+    !['PENDING', 'VALIDATING', 'REJECTED'].includes(resumed.validation_status) && late > 0,
+    `${String(unscannedView.validation_status)} -> ${String(resumed.validation_status)} ${JSON.stringify(resumed.reason_codes ?? [])} after ${String(Math.round((Date.now() - startedWaiting) / 1000))}s, new objects ${String(late)}`,
   );
 
   // the sandbox parses hostile files: it has no route out and no resolver
