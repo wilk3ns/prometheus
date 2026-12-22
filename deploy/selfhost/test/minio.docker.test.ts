@@ -155,7 +155,7 @@ beforeAll(async () => {
   if (up.status !== 0) throw new Error(`minio did not start: ${up.stderr}`);
 }, 600_000);
 
-afterAll(async () => {
+afterAll(() => {
   compose(['down', '--remove-orphans']);
   for (const name of sh(['ps', '-a', '--format', '{{.Names}}']).out.split('\n'))
     if (name.startsWith(`${PROJECT}-`) || name.startsWith('prometheus-probe-p63-mi-')) sh(['rm', '-f', name]);
