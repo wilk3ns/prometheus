@@ -1,8 +1,10 @@
 import { ApiError, BREAK_GLASS_TTL_SECONDS, type STEP_UP_ACTIONS } from '@prometheus/contracts';
 import { pgErrorCode } from '@prometheus/db';
+import { BlobMimeForbiddenError, type VaultBlobReaderPort } from '@prometheus/infra-ports';
 import type { IdGen } from '@prometheus/kernel';
 import type { z } from 'zod';
 import { auditState, type AuditDraft } from '../domain/audit.js';
+import { documentDownloadName, readLinkTtlSeconds } from './document-link.js';
 import { presentIdentity } from '../domain/masking.js';
 import type { ActionOutcome } from './action-runner.js';
 import { withStepUpRefusal } from './db-refusal.js';
@@ -11,7 +13,6 @@ import {
   ART9_ROLES,
   type Applicant360ReadPort,
   type BreakGlassPort,
-  type DocumentLinkPort,
   type DocumentOpsPort,
   type LiveGrant,
 } from './resolution-ports.js';
@@ -209,12 +210,13 @@ export class Applicant360Service {
 
 /**
  * `GET /admin/documents/:docId/break-glass` (docs/08 section 4): the document's facts and a short-lived read link, for the admin who holds a LIVE grant on it (the table's
- * `grant: REQUIRED` refused anyone else with BREAK_GLASS_REQUIRED before this runs). The link never outlives the grant: its TTL is the grant's remaining seconds.
+ * `grant: REQUIRED` refused anyone else with BREAK_GLASS_REQUIRED before this runs). The link never outlives the grant: it lives `min(60, seconds left on the grant)` seconds, and a grant with less
+ * than 5 left gets no link (open a new one). HTML and SVG are never linked (`BLOB_MIME_FORBIDDEN`).
  */
 export class DocumentBreakGlassService {
   constructor(
     private readonly documents: DocumentOpsPort,
-    private readonly links: DocumentLinkPort | undefined,
+    private readonly links: VaultBlobReaderPort | undefined,
     private readonly now: () => Date,
   ) {}
 
@@ -226,10 +228,10 @@ export class DocumentBreakGlassService {
     if (grant === undefined) throw new ApiError('BREAK_GLASS_REQUIRED');
     const doc = await this.documents.facts(tx.scope, documentId);
     if (doc === undefined) throw new ApiError('NOT_FOUND');
-    const remaining = Math.floor((grant.expiresAt.getTime() - this.now().getTime()) / 1000);
-    const ttl = Math.max(1, Math.min(BREAK_GLASS_TTL_SECONDS, remaining));
     const url =
-      this.links === undefined || doc.cleanKey === null ? null : await this.links.readLink(doc.cleanKey, ttl);
+      this.links === undefined || doc.cleanKey === null
+        ? null
+        : await this.link(this.links, grant, { id: doc.id, cleanKey: doc.cleanKey, mime: doc.mime });
     return {
       result: {
         document_id: doc.id,
@@ -256,5 +258,25 @@ export class DocumentBreakGlassService {
         reason: 'document read under a live break-glass grant',
       },
     };
+  }
+
+  private async link(
+    reader: VaultBlobReaderPort,
+    grant: LiveGrant,
+    doc: { readonly id: string; readonly cleanKey: string; readonly mime: string },
+  ): Promise<string> {
+    const ttlSeconds = readLinkTtlSeconds(grant.expiresAt, this.now());
+    if (ttlSeconds === undefined) throw new ApiError('BREAK_GLASS_REQUIRED');
+    try {
+      return await reader.readLink({
+        key: doc.cleanKey,
+        ttlSeconds,
+        filename: documentDownloadName(doc.id, doc.mime),
+        mime: doc.mime,
+      });
+    } catch (error) {
+      if (error instanceof BlobMimeForbiddenError) throw new ApiError('BLOB_MIME_FORBIDDEN');
+      throw error;
+    }
   }
 }

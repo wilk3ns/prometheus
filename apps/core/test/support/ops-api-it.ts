@@ -40,7 +40,7 @@ import {
   type SecurityEvent,
 } from '../../src/modules/admin/index.js';
 import { KyselyRefundApprover, ObligationWriter } from '../../src/modules/commerce/index.js';
-import type { PaymentPort, VaultBlobStorePort } from '@prometheus/infra-ports';
+import type { PaymentPort, VaultBlobReaderPort } from '@prometheus/infra-ports';
 import { HmacRecipientHasher, KyselyThreadTakeover } from '../../src/modules/msg/index.js';
 import { KyselyBreakerClear, KyselyChannelSpend } from '../../src/modules/econ/index.js';
 import { KyselyExperimentAdmin } from '../../src/modules/tel/index.js';
@@ -159,7 +159,7 @@ export async function openOpsApiIt(
     payments?: VendorFactsFake;
     /** The process has no read-only vendor key (H-2): the settlement CLAIM / SETTLE routes answer 503. */
     noVendorKey?: true;
-    blobs?: VaultBlobStorePort;
+    vaultReader?: VaultBlobReaderPort;
     /** The address policy of the app (default: the dev-test header rule, never required). */
     clientAddress?: ClientAddressGate;
   } = {},
@@ -213,7 +213,7 @@ export async function openOpsApiIt(
       digester: new FieldDigester(secret('compliance_digest_key', 'it-digest-key-'.repeat(4))),
       recipientHasher: IT_RECIPIENT_HASHER,
       log: () => undefined,
-      ...(overrides.blobs === undefined ? {} : { blobs: overrides.blobs }),
+      ...(overrides.vaultReader === undefined ? {} : { vaultReader: overrides.vaultReader }),
     }),
     money: composeMoneyOps({
       db,

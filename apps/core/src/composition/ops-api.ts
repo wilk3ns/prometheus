@@ -3,13 +3,14 @@ import type { OpsApiConfig } from '@prometheus/config';
 import { assertOpsAdminSealedIn, connectAsOpsApi, type Database } from '@prometheus/db';
 import { SimpleWebAuthnVerifier } from '@prometheus/infra-adapters/webauthn';
 import { StripeReadPayments } from '@prometheus/infra-adapters/stripe';
+import { S3VaultBlobReader } from '@prometheus/infra-adapters/s3-vault';
 import { ValkeyRateLimiter, ValkeyStream } from '@prometheus/infra-adapters/valkey';
 import {
   SecretNotFoundError,
   type PaymentReadPort,
   type ServerEventPort,
   type SecretsPort,
-  type VaultBlobStorePort,
+  type VaultBlobReaderPort,
 } from '@prometheus/infra-ports';
 import { createUuidV7Generator, systemClock, type IdGen } from '@prometheus/kernel';
 import { ClientAddressGate, clientAddressPolicyOf } from '../http/client-address.js';
@@ -17,7 +18,7 @@ import { buildOpsApp, type BuiltOpsApp } from '../http/ops-app.js';
 import { KyselyApplicationOps, KyselyStage6Store } from '../modules/apps/index.js';
 import { FieldDigester } from '../modules/compliance/index.js';
 import { KyselyProfileCorrection, canonicalEmail, emailCanonicalHmac } from '../modules/identity/index.js';
-import { KyselyDocumentAdmin, VaultDocumentLinks } from '../modules/vault/index.js';
+import { KyselyDocumentAdmin, guardBlobReaderAgainstL0 } from '../modules/vault/index.js';
 import {
   KyselyDisputeUnlock,
   KyselyManualRefund,
@@ -194,7 +195,7 @@ export function composeIntelligence(): IntelligencePorts {
 
 /**
  * The owning modules' side of the M3 routes (student 360, document override, profile correction, staff messages, application actions, dispute unlock), built ONCE for the process and
- * for the integration tests. Each adapter runs INSIDE the admin transaction. `blobs` is the vault object store, when the process has one: without it the break-glass document
+ * for the integration tests. Each adapter runs INSIDE the admin transaction. `vaultReader` is the read-only face of the vault's clean bucket, when the process has one: without it the break-glass document
  * view answers `download_url: null` (its facts are still audited and served). `digester` seals the Stage 6 attestation an operator's `mark-submitted` appends.
  */
 export function composeResolutionOps(d: {
@@ -205,14 +206,14 @@ export function composeResolutionOps(d: {
   /** Keys the recipient identifier of a staff message pushed to the student's Telegram chat. */
   readonly recipientHasher: HmacRecipientHasher;
   readonly log: (event: Record<string, unknown>) => void;
-  readonly blobs?: VaultBlobStorePort;
+  readonly vaultReader?: VaultBlobReaderPort;
 }): { readonly resolution: ResolutionPorts; readonly grants: BreakGlassPort } {
   return {
     grants: new KyselyBreakGlassStore(),
     resolution: {
       view: new KyselyApplicant360Reader(),
       documents: new KyselyDocumentAdmin(d.now),
-      documentLinks: d.blobs === undefined ? undefined : new VaultDocumentLinks(d.blobs),
+      documentLinks: d.vaultReader,
       profiles: new KyselyProfileCorrection(),
       messages: new KyselyHumanMessages(d.ids, d.recipientHasher),
       applications: new KyselyApplicationOps(new KyselyStage6Store(d.db, d.ids, d.now, d.digester)),
@@ -244,6 +245,25 @@ export async function openStripeReadPort(
   if (profile !== 'dev-test' && key.startsWith('rk_test_local_'))
     throw new Error(`${STRIPE_OPS_READ_KEY} is a local placeholder outside the dev-test profile`);
   return guardPaymentReadsAgainstL0(new StripeReadPayments({ restrictedKey: key }));
+}
+
+/** The one object-store credential the ops-api holds: the key of the `ops-read` user (GET on the clean bucket, nothing else). It never reads the application's or the curator's key. */
+export const S3_OPS_READ_KEY = 's3_ops_read_secret_access_key';
+
+/**
+ * The vault reader of this process, or `undefined` when it is not configured (`S3_OPS_READ_USER` unset: dev-test without an object store, and azure until P16 binds its own adapter). A configured reader
+ * whose key is missing fails the boot. Behind the no-vendor-call-under-L0 guard; `destroy` releases the signing client.
+ */
+export async function openVaultReader(
+  config: OpsApiConfig['vaultReader'],
+  secrets: SecretsPort,
+): Promise<{ readonly port: VaultBlobReaderPort; destroy(): void } | undefined> {
+  if (config === undefined) return undefined;
+  const reader = new S3VaultBlobReader({
+    ...config,
+    secretAccessKey: (await secrets.getSecret(S3_OPS_READ_KEY)).trim(),
+  });
+  return { port: guardBlobReaderAgainstL0(reader), destroy: () => reader.destroy() };
 }
 
 /**
@@ -309,6 +329,7 @@ export async function openOpsApi(
         }),
     },
   ];
+  const vaultReader = await openVaultReader(config.vaultReader, secrets);
   const built = buildOpsApp({
     store,
     verifier: new SimpleWebAuthnVerifier(),
@@ -349,6 +370,7 @@ export async function openOpsApi(
       digester: new FieldDigester(await secrets.getSecret('compliance_digest_key')),
       recipientHasher: new HmacRecipientHasher(await readRecipientHmacKey(secrets)),
       log: logLine,
+      ...(vaultReader === undefined ? {} : { vaultReader: vaultReader.port }),
     }),
     money: composeMoneyOps({
       db,
@@ -379,6 +401,7 @@ export async function openOpsApi(
     async close() {
       await rateLimit.close();
       await telemetryStream.close();
+      vaultReader?.destroy();
       await db.destroy();
     },
   };

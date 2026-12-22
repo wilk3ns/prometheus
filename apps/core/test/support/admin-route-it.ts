@@ -1,6 +1,6 @@
 import { ADMIN_ROLES, type AdminRole } from '@prometheus/contracts';
 import { adminSql } from '@prometheus/db/testing';
-import type { RateLimitPort, VaultBlobStorePort } from '@prometheus/infra-ports';
+import type { RateLimitPort, VaultBlobReaderPort } from '@prometheus/infra-ports';
 import { ORIGIN, openOpsApiIt, type OpsApiIt, type TestAdmin, type VendorFactsFake } from './ops-api-it.js';
 
 /**
@@ -42,7 +42,7 @@ export async function openRouteHarness(
   overrides: {
     payments?: VendorFactsFake;
     noVendorKey?: true;
-    blobs?: VaultBlobStorePort;
+    vaultReader?: VaultBlobReaderPort;
     rateLimit?: RateLimitPort;
   } = {},
 ): Promise<RouteHarness> {

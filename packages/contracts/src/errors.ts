@@ -61,6 +61,8 @@ export const ErrorCode = z.enum([
   'STALE_SNAPSHOT',
   'REFUND_AWAITING_APPROVAL',
   'BREAK_GLASS_REQUIRED',
+  /** ENG-T8 P8b 422: a stored HTML or SVG object is never linked for download (the break-glass document view). */
+  'BLOB_MIME_FORBIDDEN',
   /** 409: a payment of this order is processing or already succeeded at the vendor; nothing can be re-signed (the pay. screen shows its processing state, never "the order changed"). */
   'PAYMENT_IN_PROGRESS',
   /** ENG-T7 M-Q 409: a programme + season of the request is already in a PAID order of the applicant (`program_ids` / `conflicts` name them). */
@@ -164,6 +166,7 @@ export const ERROR_STATUS: Readonly<Record<ErrorCode, number>> = {
   STALE_SNAPSHOT: 409,
   REFUND_AWAITING_APPROVAL: 409,
   BREAK_GLASS_REQUIRED: 403,
+  BLOB_MIME_FORBIDDEN: 422,
   PAYMENT_IN_PROGRESS: 409,
   PROGRAM_ALREADY_PURCHASED: 409,
   PROGRAM_IN_OPEN_ORDER: 409,

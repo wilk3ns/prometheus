@@ -57,6 +57,7 @@ const TITLES: Readonly<Record<ErrorCode, string>> = {
   STALE_SNAPSHOT: 'The record changed since it was read',
   REFUND_AWAITING_APPROVAL: 'The refund is still awaiting approval',
   BREAK_GLASS_REQUIRED: 'A break-glass grant is required',
+  BLOB_MIME_FORBIDDEN: 'This file type cannot be downloaded',
   PAYMENT_IN_PROGRESS: 'A payment of this order is in progress',
   PROGRAM_ALREADY_PURCHASED: 'A programme of the order is already purchased',
   PROGRAM_IN_OPEN_ORDER: 'A programme of the order is already in an open order',

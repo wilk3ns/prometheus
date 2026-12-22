@@ -233,6 +233,40 @@ describe('[M-3] CLIENT_IP_HEADER is required on the azure deploy target', () => 
   });
 });
 
+/** [ENG-T8 P8b][ADR-S-T8-06] the ops-api's read-only vault reader is composed only when its user is named, and then signs for a public https host. */
+describe('[ENG-T8 P8b] the ops-api vault reader settings', () => {
+  const opsApi = {
+    INFRA_PROFILE: 'azure',
+    OPS_API_SERVER_DATABASE_URL: 'postgres://ops_api_server@pg.internal:5432/prometheus',
+    VALKEY_URL: 'rediss://valkey.internal:6380',
+    EDGE_MODE: 'acme',
+    PUBLIC_BASE_DOMAIN: 'prometheus.example',
+    SECRETS_DIR: abs,
+    AZURE_KEY_VAULT_URL: 'https://kv.vault.azure.net',
+    CLIENT_IP_HEADER: 'x-prom-client-ip',
+  };
+  const reader = { S3_OPS_READ_USER: 'prometheus-ops-read', S3_ENDPOINT: 'https://blob.prometheus.example' };
+
+  it('no user, no reader (even with an endpoint set: dev-test shares it with the core)', () => {
+    expect(loadOpsApiConfig(opsApi).vaultReader).toBeUndefined();
+    expect(loadOpsApiConfig({ ...opsApi, S3_ENDPOINT: reader.S3_ENDPOINT }).vaultReader).toBeUndefined();
+  });
+  it('a user and a public endpoint compose it, with the clean bucket and region defaults', () => {
+    expect(loadOpsApiConfig({ ...opsApi, ...reader }).vaultReader).toEqual({
+      endpoint: 'https://blob.prometheus.example',
+      region: 'eu-central-1',
+      accessKeyId: 'prometheus-ops-read',
+      cleanVaultBucket: 'clean-vault',
+    });
+  });
+  it('refuses a user without an endpoint, and an http endpoint on a production profile', () => {
+    expect(() => loadOpsApiConfig({ ...opsApi, S3_OPS_READ_USER: 'u' })).toThrow(/S3_ENDPOINT/);
+    expect(() => loadOpsApiConfig({ ...opsApi, ...reader, S3_ENDPOINT: 'http://minio:9000' })).toThrow(
+      /S3_TLS_REQUIRED/,
+    );
+  });
+});
+
 /**
  * [T6-M-C3][carry PUBLIC_BASE_DOMAIN, reviewer MC2B C1 L-5][guardrails: ops WebAuthn rpId and pay links come from the domain; a defaulted domain on a deployed process guards the wrong name]
  * the domain has a default for INFRA_PROFILE=local only; core, ops-api, ops CLI and wiki-curator refuse to boot without it anywhere else.

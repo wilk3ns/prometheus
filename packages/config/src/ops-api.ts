@@ -39,7 +39,23 @@ const OpsApiEnv = z.object({
   ALLOW_LOCAL_FIXTURE_HOSTS: z.enum(['true', 'false']).default('false'),
   LOCAL_FIXTURE_HOSTS: z.string().default('localhost'),
   EDGE_MODE: EdgeModeEnv.optional(),
+  /**
+   * The back office's READ-ONLY reader of the vault (ADR-S-T8-06, user `ops-read`): composed only when `S3_OPS_READ_USER` is set; its key is the secret `s3_ops_read_secret_access_key`. `S3_ENDPOINT`
+   * is the PUBLIC host the operator's browser reaches, because a presigned link is valid only for the host it was signed for.
+   */
+  S3_OPS_READ_USER: z.string().min(1).optional(),
+  S3_ENDPOINT: HttpUrl.optional(),
+  S3_REGION: z.string().min(1).default('eu-central-1'),
+  VAULT_CLEAN_BUCKET: z.string().min(1).default('clean-vault'),
 });
+
+export interface OpsVaultReaderConfig {
+  /** The public host a download link is signed for. */
+  readonly endpoint: string;
+  readonly region: string;
+  readonly accessKeyId: string;
+  readonly cleanVaultBucket: string;
+}
 
 export interface OpsApiConfig {
   readonly infraProfile: InfraProfile;
@@ -54,6 +70,8 @@ export interface OpsApiConfig {
   /** The only origin an admin assertion may come from. */
   readonly origin: string;
   readonly clientIpHeader: string | undefined;
+  /** `undefined` when the process has no vault reader: the break-glass document view then answers `download_url: null`. */
+  readonly vaultReader: OpsVaultReaderConfig | undefined;
   /** Exact fixture hostnames the Option B host policy exempts; empty unless `INFRA_PROFILE=dev-test` and `ALLOW_LOCAL_FIXTURE_HOSTS=true`. */
   readonly fixtureHosts: readonly string[];
   /** Production profiles only: the vendor mode the boot-time rehearsal-marker check compares with. */
@@ -87,6 +105,14 @@ export function loadOpsApiConfig(env: Readonly<Record<string, string | undefined
     : undefined;
   const origin = resolveOpsOrigin(profile, e.OPS_ORIGIN, domain, deployment?.edgeMode);
   if (!origin.ok) refusals.addPlain(origin.issue);
+  if (e.S3_OPS_READ_USER !== undefined) {
+    if (e.S3_ENDPOINT === undefined)
+      refusals.addPlain(
+        'S3_ENDPOINT: required with S3_OPS_READ_USER (the public host a download link is signed for)',
+      );
+    else if (isProduction(profile) && !e.S3_ENDPOINT.startsWith('https://'))
+      refusals.add('S3_TLS_REQUIRED', `S3_ENDPOINT: https is required when INFRA_PROFILE=${profile}`);
+  }
   const secrets = resolveSecretsLocation(
     profile,
     { SECRETS_DIR: e.SECRETS_DIR, AZURE_KEY_VAULT_URL: e.AZURE_KEY_VAULT_URL },
@@ -119,6 +145,15 @@ export function loadOpsApiConfig(env: Readonly<Record<string, string | undefined
     rpId: `ops.${domain}`,
     origin: origin.origin,
     clientIpHeader: e.CLIENT_IP_HEADER,
+    vaultReader:
+      e.S3_OPS_READ_USER === undefined || e.S3_ENDPOINT === undefined
+        ? undefined
+        : {
+            endpoint: e.S3_ENDPOINT,
+            region: e.S3_REGION,
+            accessKeyId: e.S3_OPS_READ_USER,
+            cleanVaultBucket: e.VAULT_CLEAN_BUCKET,
+          },
     fixtureHosts:
       isDevTestProfile(profile) && e.ALLOW_LOCAL_FIXTURE_HOSTS === 'true'
         ? e.LOCAL_FIXTURE_HOSTS.split(',')

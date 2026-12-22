@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { PresignRequest, VaultBlobStorePort } from '@prometheus/infra-ports';
+import type { ReadLinkRequest, VaultBlobReaderPort } from '@prometheus/infra-ports';
 import { adminSql } from '@prometheus/db/testing';
 import { auditCountOf, auditText, openRouteHarness, type RouteHarness } from './support/admin-route-it.js';
 import { M3_EMAIL_LOCAL, M3_NAME, M3Fixtures } from './support/m3-fixtures.js';
@@ -18,13 +18,12 @@ describe('[T6-M-C3][M3] GET /applicants/:id/360, POST /applicants/:id/pii-reveal
   const fx = new M3Fixtures();
   const base = '/api/v1/admin';
   const q = (text: string): string => adminSql(text);
-  const links: PresignRequest[] = [];
-  const blobs: VaultBlobStorePort = {
-    presign: (request) => {
+  const links: ReadLinkRequest[] = [];
+  const vaultReader: VaultBlobReaderPort = {
+    readLink: (request) => {
       links.push(request);
       return Promise.resolve(`https://blob.it.example.eu/${request.key}?ttl=${request.ttlSeconds}`);
     },
-    head: () => Promise.resolve(undefined),
   };
   const reason = 'the student asked us to read the passport page aloud on the call';
   const reveal = (id: string, over: Record<string, unknown> = {}): Record<string, unknown> => ({
@@ -56,7 +55,7 @@ describe('[T6-M-C3][M3] GET /applicants/:id/360, POST /applicants/:id/pii-reveal
 
   beforeAll(async () => {
     clock = fileClock();
-    h = await openRouteHarness({ blobs });
+    h = await openRouteHarness({ vaultReader });
     restoreRolePermissions(h.admin('SUPER_ADMIN').id);
   });
   afterAll(async () => {
@@ -339,7 +338,7 @@ describe('[T6-M-C3][M3] GET /applicants/:id/360, POST /applicants/:id/pii-reveal
       return { applicant: s.id, doc: fx.document(s.id, group) };
     };
 
-    it('without a grant the read is 403 BREAK_GLASS_REQUIRED (even for a document that does not exist: nothing leaks); with one it returns the facts and a link that outlives neither the grant nor 300 s', async () => {
+    it('without a grant the read is 403 BREAK_GLASS_REQUIRED (even for a document that does not exist: nothing leaks); with one it returns the facts and a link that outlives neither the grant nor 60 s', async () => {
       const { doc } = setup('TRANSCRIPT_OF_RECORDS');
       const none = await h.get('OPS_MANAGER', `${base}/documents/${doc}/break-glass`);
       expect([none.status, none.body['code']]).toEqual([403, 'BREAK_GLASS_REQUIRED']);
@@ -364,9 +363,13 @@ describe('[T6-M-C3][M3] GET /applicants/:id/360, POST /applicants/:id/pii-reveal
       });
       expect(String(read.body['download_url'])).toContain(`doc/${doc}/c`);
       expect(links).toHaveLength(1);
-      expect(links[0]).toMatchObject({ op: 'GET', bucket: 'clean-vault', key: `doc/${doc}/c` });
-      expect(links[0]?.ttlSeconds).toBeGreaterThan(0);
-      expect(links[0]?.ttlSeconds).toBeLessThanOrEqual(300);
+      expect(links[0]).toMatchObject({
+        key: `doc/${doc}/c`,
+        mime: 'application/pdf',
+        filename: `document-${doc}.pdf`,
+      });
+      // the grant has its full 300 s left, so the link is capped at 60
+      expect(links[0]?.ttlSeconds).toBe(60);
       // the audit rows say that a document was read, never what it holds nor where it lives
       const audit = auditText('BREAK_GLASS_DOCUMENT_READ', doc);
       expect(audit).toContain('"link_issued": true');
@@ -393,6 +396,31 @@ describe('[T6-M-C3][M3] GET /applicants/:id/360, POST /applicants/:id/pii-reveal
       fx.ageGrants(h.admin('OPS_MANAGER').id, 301);
       const late = await h.get('OPS_MANAGER', `${base}/documents/${doc}/break-glass`);
       expect([late.status, late.body['code']]).toEqual([403, 'BREAK_GLASS_REQUIRED']);
+    });
+
+    it('a grant with 30 s left gives a link of at most 30 s; with less than 5 s left no link is issued and the read is 403 BREAK_GLASS_REQUIRED', async () => {
+      const { doc } = setup('TRANSCRIPT_OF_RECORDS');
+      expect(
+        (
+          await h.signed(
+            'OPS_MANAGER',
+            'POST',
+            `${base}/documents/${doc}/break-glass`,
+            'BREAK_GLASS_DOCUMENT',
+            openDoc(doc),
+          )
+        ).status,
+      ).toBe(201);
+      fx.ageGrants(h.admin('OPS_MANAGER').id, 270);
+      links.length = 0;
+      expect((await h.get('OPS_MANAGER', `${base}/documents/${doc}/break-glass`)).status).toBe(200);
+      expect(links[0]?.ttlSeconds).toBeGreaterThanOrEqual(5);
+      expect(links[0]?.ttlSeconds).toBeLessThanOrEqual(30);
+      fx.ageGrants(h.admin('OPS_MANAGER').id, 27);
+      links.length = 0;
+      const late = await h.get('OPS_MANAGER', `${base}/documents/${doc}/break-glass`);
+      expect([late.status, late.body['code']]).toEqual([403, 'BREAK_GLASS_REQUIRED']);
+      expect(links).toHaveLength(0);
     });
 
     it('a GDPR Art. 9 document is readable under a grant by OPS_MANAGER and SUPER_ADMIN (lock L3), flagged art9', async () => {

@@ -81,3 +81,11 @@ export type {
   RegistrationVerdict,
   VerifiedRegistration,
 } from './webauthn.js';
+export {
+  type ReadLinkRequest,
+  type VaultBlobReaderPort,
+  BlobMimeForbiddenError,
+  assertReadableMime,
+  MAX_READ_LINK_TTL_SECONDS,
+  MIN_READ_LINK_TTL_SECONDS,
+} from './vault-blob-reader.js';

@@ -42,7 +42,6 @@ export {
   type BreakGlassPort,
   type DisputeUnlockPort,
   type DocumentFacts,
-  type DocumentLinkPort,
   type DocumentOpsPort,
   type DocumentOverrideOutcome,
   type GrantTarget,

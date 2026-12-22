@@ -10,6 +10,7 @@ import {
   guardPaymentReadsAgainstL0,
   guardPaymentsAgainstL0,
 } from '../../src/modules/commerce/infra/l0-guard.js';
+import { guardBlobReaderAgainstL0 } from '../../src/modules/vault/infra/blob-reader-l0-guard.js';
 
 /**
  * [ADR-S-T8-14, reviewer P9 M-5] No vendor port is called while L0 is held, enforced for every port that exists, not by convention.
@@ -33,6 +34,7 @@ const CLASSES: Readonly<Record<string, Classification>> = {
     exempt: { verifyStripeWebhook: 'local HMAC verification of a signature, no vendor round trip' },
   },
   PaymentReadPort: { kind: 'guarded', exempt: {} },
+  VaultBlobReaderPort: { kind: 'guarded', exempt: {} },
   BlobEraserPort: {
     kind: 'unguarded-vendor',
     reason: 'object-store deletes run from the erasure drainer, outside any transaction',
@@ -192,6 +194,7 @@ describe('[T8 P9 M-5][T4-G2 9.5] every vendor port refuses a call under L0', () 
   const guardedCalls: Record<string, () => Record<string, unknown>> = {
     PaymentPort: () => guardPaymentsAgainstL0(reached()) as unknown as Record<string, unknown>,
     PaymentReadPort: () => guardPaymentReadsAgainstL0(reached()),
+    VaultBlobReaderPort: () => guardBlobReaderAgainstL0(reached()) as unknown as Record<string, unknown>,
   };
 
   for (const [port, cls] of Object.entries(CLASSES)) {

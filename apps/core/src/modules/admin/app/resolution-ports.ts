@@ -1,3 +1,4 @@
+import type { VaultBlobReaderPort } from '@prometheus/infra-ports';
 import type { TxScope } from '@prometheus/db';
 import type { AdminRole, ApplicationNoteCode, WaiverReasonCode } from '@prometheus/contracts';
 
@@ -152,11 +153,6 @@ export interface DocumentOpsPort {
   ): Promise<DocumentOverrideOutcome>;
 }
 
-/** A short-lived read link for a sanitised vault object (<= 300 s). Composed only where a blob store is; the break-glass view answers `download_url: null` without one. */
-export interface DocumentLinkPort {
-  readLink(cleanKey: string, ttlSeconds: number): Promise<string>;
-}
-
 // ---- identity: the profile correction -------------------------------------------------------------------------------------------------------------------
 export type ProfileCorrectionOutcome =
   | { readonly kind: 'CORRECTED'; readonly profileVersion: number }
@@ -265,7 +261,8 @@ export interface DisputeUnlockPort {
 export interface ResolutionPorts {
   readonly view: Applicant360ReadPort;
   readonly documents: DocumentOpsPort;
-  readonly documentLinks: DocumentLinkPort | undefined;
+  /** Composed only where the vault's read-only store user is; the break-glass view answers `download_url: null` without it. */
+  readonly documentLinks: VaultBlobReaderPort | undefined;
   readonly profiles: ProfileCorrectionPort;
   readonly messages: HumanMessagePort;
   readonly applications: ApplicationOpsPort;

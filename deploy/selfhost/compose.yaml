@@ -319,8 +319,10 @@ services:
       VALKEY_URL: rediss://valkey:6379
       VALKEY_CA_PATH: /run/prometheus/pki/stack-ca.pem
       OPS_ORIGIN: https://ops.${PUBLIC_BASE_DOMAIN}${PUBLIC_PORT_SUFFIX:-}
-      # the back office's READ-ONLY reader of `clean-vault` (P6-3 makes the user, P8b builds the port): who it is, where MinIO is, which CA signs it. The key is the secret file `s3_ops_read_secret_access_key`.
+      # the back office's READ-ONLY reader of `clean-vault` (the user of minio-init): who it is and the PUBLIC host its download links are signed for (a presigned link holds for one host only). The key is the
+      # secret file `s3_ops_read_secret_access_key`. The internal endpoint and the CA are how a process inside this network reaches the store (the scope proof uses them); signing needs no connection.
       S3_OPS_READ_USER: ${S3_OPS_READ_USER:-prometheus-ops-read}
+      S3_ENDPOINT: https://blob.${PUBLIC_BASE_DOMAIN}${PUBLIC_PORT_SUFFIX:-}
       S3_INTERNAL_ENDPOINT: https://minio:9000
       S3_CA_PATH: /run/prometheus/pki/stack-ca.pem
     volumes:
