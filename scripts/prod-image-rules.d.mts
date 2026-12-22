@@ -17,6 +17,7 @@ export interface ImageRule {
 export interface ImageEntry {
   readonly cmd: string;
   readonly env?: Readonly<Record<string, string>>;
+  readonly oneShots?: readonly string[];
 }
 export interface RealBase {
   readonly layers: readonly string[];
@@ -35,6 +36,10 @@ export declare const DEV_PASSWORD_EXEMPTION: {
   readonly sha256: string;
 };
 export declare function checkPath(path: string, role?: string, allowlist?: ImageAllowlist): ImageViolation[];
+export declare function checkOneShots(input: {
+  entry: ImageEntry | undefined;
+  paths: Iterable<string>;
+}): ImageViolation[];
 export declare function checkSize(input: { path: string; size: number }): ImageViolation[];
 export declare function checkContent(entry: {
   role: string;

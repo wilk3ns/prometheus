@@ -55,6 +55,7 @@ export const RULES = Object.freeze([
   { id: 'label-secret', code: 'IMAGE_SECRET_ENV', scope: 'any' },
   { id: 'entrypoint-mismatch', code: 'IMAGE_ENTRY_MISMATCH', scope: 'any' },
   { id: 'cmd-mismatch', code: 'IMAGE_ENTRY_MISMATCH', scope: 'any' },
+  { id: 'one-shot-missing', code: 'IMAGE_ENTRY_MISMATCH', scope: 'any' },
   { id: 'caddy-label', code: 'IMAGE_UNPINNED', scope: 'edge' },
   { id: 'caddy-binary', code: 'IMAGE_UNPINNED', scope: 'edge' },
   { id: 'web-build-label', code: 'IMAGE_WEB_BUILD_MISMATCH', scope: 'web-ssr' },
@@ -438,6 +439,19 @@ export function checkConfig({ config, pinnedBase, role, pinnedCaddy, entry, base
       );
   }
   return out;
+}
+
+/**
+ * The entries an image is run with besides its `Cmd` (`oneShots` of its `image-entries.json` row, e.g. the restore replay of the core image): the founder's CLI starts them by path, so an image without
+ * one fails here and not in the middle of a restore. `paths` = the files of the image's merged filesystem.
+ */
+export function checkOneShots({ entry, paths }) {
+  const present = new Set([...paths].map((path) => path.replace(/^\.?\//, '')));
+  return (entry?.oneShots ?? [])
+    .filter((file) => !present.has(`app/${file}`))
+    .map((file) =>
+      violation('one-shot-missing', `app/${file}`, 'an entry the deployment runs in this image is not in it'),
+    );
 }
 
 /**

@@ -60,6 +60,7 @@ RUN rm /app/dist-prod/residue-key.json
 # RULE dev-route-bytes  RULE dev-password  RULE test-hook-x-test  RULE test-hook-stripe-fake  RULE test-hook-turnstile-fake  RULE test-hook-mock-oidc  RULE file-unscanned
 # RULE base-layers: the base is another image (above)
 # RULE entrypoint-mismatch  RULE cmd-mismatch: this image has no node entrypoint and a Cmd of its own (below)
+# RULE one-shot-missing: the role `core` runs one-shot entries by path and this image has none of them
 # RULE user-root: no USER instruction, the image runs as root
 # role edge: RULE caddy-label (no caddy label)  RULE caddy-binary (the file above is overwritten); `--expect-path srv/dist/public/leak.js,srv/dist/app/assets/leak.js` proves the web roots are scanned
 # role web-ssr: RULE ssr-client-files (the html above)  RULE web-build-label (no label)  RULE web-build-pair-label  RULE web-build-pair-id (no label and no id file)

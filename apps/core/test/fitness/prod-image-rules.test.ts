@@ -16,6 +16,8 @@ import {
   checkConfig,
   checkContent,
   checkLayerResidue,
+  type ImageEntry,
+  checkOneShots,
   checkPath,
   checkSize,
   checkWebBuildPair,
@@ -148,6 +150,9 @@ describe('[ADR-S-T8-03] prod-image rules', () => {
         `${jwk({ kty: 'EC', crv: 'P-256', d: MEMBER })} ${SK_LIVE} ${WHSEC}`,
       ).map((v) => v.rule),
       ...checkLayerResidue({ layers: residueLayers() }).map((v) => v.rule),
+      ...checkOneShots({ entry: { ...entry, oneShots: ['dist-prod/prod-ticket-counts.js'] }, paths: [] }).map(
+        (v) => v.rule,
+      ),
     ]);
     expect([...raised].sort()).toEqual([...RULE_IDS].sort());
     expect(new Set(RULES.map((r) => r.code))).toEqual(new Set(CODES));
@@ -480,6 +485,20 @@ describe('[R1 early read M-10] what the check no longer takes on trust', () => {
     ).toEqual(expect.arrayContaining(['env-value-not-allowed', 'env-mode-value']));
     // one role's variable is not another's: ops-api's port on a core image
     expect(rules(withEnv('OPS_API_HTTP_PORT=8788'))).toEqual(['env-name-not-allowed']);
+  });
+
+  it('the entries run by path are in the core image: present under /app passes, a missing one is named (the restore replay)', () => {
+    const rows = JSON.parse(readFileSync(join(REPO, 'deploy/images/image-entries.json'), 'utf8')) as Record<
+      string,
+      ImageEntry
+    >;
+    const entry = rows['core'];
+    expect(entry?.oneShots).toContain('dist-prod/prod-restore-replay.js');
+    const paths = ['app/dist-prod/prod-ticket-counts.js', './app/dist-prod/prod-restore-replay.js'];
+    expect(checkOneShots({ entry, paths })).toEqual([]);
+    expect(checkOneShots({ entry, paths: paths.slice(0, 1) }).map((v) => [v.rule, v.path])).toEqual([
+      ['one-shot-missing', 'app/dist-prod/prod-restore-replay.js'],
+    ]);
   });
 
   it("Cmd and Entrypoint are the role's: another entry file, a shell, or a different entrypoint is refused", () => {

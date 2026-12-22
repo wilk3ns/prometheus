@@ -22,6 +22,7 @@ import {
   WEB_BUILD_LABEL,
   checkCaddyBinary,
   checkConfig,
+  checkOneShots,
   checkContent,
   checkLayerResidue,
   checkPath,
@@ -166,6 +167,7 @@ export async function scanImage({ image, role, edgeImage }) {
   const created = docker(['create', '--name', name, image]);
   if (created.status !== 0) throw new Error(`docker create ${image}: ${created.stderr.trim()}`);
   let files = 0;
+  const paths = [];
   let webBuildId;
   try {
     const child = spawn('docker', ['export', name], { stdio: ['ignore', 'pipe', 'pipe'] });
@@ -178,6 +180,7 @@ export async function scanImage({ image, role, edgeImage }) {
     )) {
       if (tarEntry.type === '5') continue;
       files += 1;
+      paths.push(tarEntry.path);
       violations.push(...checkPath(tarEntry.path, role));
       violations.push(...checkSize({ path: tarEntry.path, size: tarEntry.size }));
       if (tarEntry.path.replace(/^\.?\//, '') === WEB_BUILD_ID_PATH)
@@ -192,6 +195,7 @@ export async function scanImage({ image, role, edgeImage }) {
   } finally {
     docker(['rm', '-f', name]);
   }
+  violations.push(...checkOneShots({ entry, paths }));
   // what the merged filesystem above cannot show: key material that one layer added and a later one removed is still in the earlier layer
   violations.push(
     ...checkLayerResidue({

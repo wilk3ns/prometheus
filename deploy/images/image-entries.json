@@ -3,6 +3,7 @@
     "cmd": "dist-prod/server-prod.js",
     "source": "apps/core/src/server-prod.ts",
     "from": "^apps/core/src/server-prod[.]ts$",
+    "oneShots": ["dist-prod/prod-ticket-counts.js", "dist-prod/prod-restore-replay.js"],
     "env": {
       "PROMETHEUS_SERVICE": "core",
       "CORE_HTTP_PORT": "8787"
