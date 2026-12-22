@@ -99,9 +99,16 @@ describe('[ENG-T8 P8a][N-1] the durable records of an erased document', () => {
       `SELECT count(*) FROM dbos_core.workflow_status WHERE (workflow_uuid LIKE 'wf04:${doc}%' OR workflow_uuid LIKE 'wf04-sbx:${doc}%') AND status IN ('PENDING','ENQUEUED','DELAYED')`,
     ) === '0';
 
+  /** `settled` is the document's status; the engine writes its own last records after it, so nothing is counted, drained or purged until no run of the document is under way. */
+  const finished = async (s: Session, doc: string) => {
+    const done = await v.settled(s, doc);
+    await waitFor('the runs ended', () => (engineIdle(doc) ? true : undefined), 60_000);
+    return done;
+  };
+
   it('a finished health run is purged after the withdrawal: zero rows for BOTH id prefixes in all four engine tables (CONTROL: before the drain they exist; the purge call removed leaves them)', async () => {
     const r = await healthRun('n1-purge');
-    const done = await v.settled(r.s, r.doc);
+    const done = await finished(r.s, r.doc);
     expect(done['validation_status']).toBe('NEEDS_HUMAN_GLANCE');
     const before = records(r.doc);
     for (const [table, n] of Object.entries(before)) expect(n, table).toBeGreaterThan(0);
@@ -164,8 +171,8 @@ describe('[ENG-T8 P8a][N-1] the durable records of an erased document', () => {
   it("[P8a delta M-2] purging one withdrawn document leaves every other document's records in all four engine tables, and a workflow whose id merely starts with the purged id (CONTROL: the exact-or-:r<n> filter removed deletes the decoy)", async () => {
     const a = await healthRun('n1-two-a');
     const b = await healthRun('n1-two-b');
-    await v.settled(a.s, a.doc);
-    await v.settled(b.s, b.doc);
+    await finished(a.s, a.doc);
+    await finished(b.s, b.doc);
     const keptBefore = records(b.doc);
     const queueBefore = queueOf(b.doc);
     for (const [table, n] of Object.entries(keptBefore)) expect(n, table).toBeGreaterThan(0);
@@ -192,7 +199,7 @@ describe('[ENG-T8 P8a][N-1] the durable records of an erased document', () => {
 
   it('a REJECTED document whose row is deleted (account erasure; trigger trg_document_blob_del) queues its quarantine key and the drain after 10 minutes purges the records (CONTROL: the old trigger queued nothing for a row that held no object)', async () => {
     const r = await healthRun('n1-rejected', { failJob: true });
-    const done = await v.settled(r.s, r.doc);
+    const done = await finished(r.s, r.doc);
     expect(done['validation_status']).toBe('REJECTED');
     expect(total(r.doc)).toBeGreaterThan(0);
     // the refusal queued the sandbox's objects and the untrusted upload; they are drained while the document still exists (its records stay), so the queue holds nothing of it
@@ -219,7 +226,7 @@ describe('[ENG-T8 P8a][N-1] the durable records of an erased document', () => {
 
   it('a withdrawal that re-queues the key between the claim and the final DELETE keeps its row, and the next drain removes it (CONTROL: the not_before condition removed deletes the newer erasure)', async () => {
     const r = await healthRun('n1-lost-wakeup');
-    await v.settled(r.s, r.doc);
+    await finished(r.s, r.doc);
     expect((await withdraw(r.s)).status).toBe(200);
     const real = h.runtime.vault.validation;
     if (real === undefined) throw new Error('no validation workflow');
@@ -255,9 +262,7 @@ describe('[ENG-T8 P8a][N-1] the durable records of an erased document', () => {
 
   it('an ordinary document whose queue row is drained keeps its durable records (CONTROL: forcing erased = true would delete them)', async () => {
     const r = await healthRun('n1-keep');
-    await v.settled(r.s, r.doc);
-    // `settled` is the document's status; the engine writes its own last records after that, so the count is taken once no run of this document is under way
-    await waitFor('the runs ended', () => (engineIdle(r.doc) ? true : undefined), 60_000);
+    await finished(r.s, r.doc);
     const before = total(r.doc);
     expect(before).toBeGreaterThan(0);
     q(
