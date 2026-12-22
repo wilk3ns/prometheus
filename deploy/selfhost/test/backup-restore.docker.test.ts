@@ -478,9 +478,73 @@ describe('[T8-P7][C20][C62] backup, purge, restore', () => {
     await cli('down', '--purge-data', '--confirm', PROJECT, '--no-erasures-export');
   }, 1_800_000);
 
+  it('[R2 H-1][B1] a restore killed just after the database is back: nothing starts what it left (CONTROL: without the recorded intent it starts and serves the erased person)', async () => {
+    const child = spawn(
+      process.execPath,
+      [
+        '--conditions=@prometheus/source',
+        '--import',
+        'tsx',
+        'deploy/selfhost/cli/run.ts',
+        'restore',
+        '--from',
+        backup,
+        '--passphrase-file',
+        passphraseFile,
+        '--confirm',
+        PROJECT,
+      ],
+      {
+        cwd: REPO_ROOT,
+        env: { ...process.env, SELFHOST_PROJECT: PROJECT },
+        stdio: ['ignore', 'pipe', 'inherit'],
+      },
+    );
+    const ended = new Promise<void>((resolve) => child.once('close', () => resolve()));
+    let killed = false;
+    child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
+      process.stdout.write(chunk);
+      if (killed || !chunk.includes('The database is restored')) return;
+      killed = true;
+      if (process.platform === 'win32') spawnSync('taskkill', ['/T', '/F', '/PID', String(child.pid)]);
+      else child.kill('SIGKILL');
+    });
+    await ended;
+    expect(killed).toBe(true);
+    for (const command of [
+      ['up'],
+      ['backup', '--out', backups, '--passphrase-file', passphraseFile],
+      ['secret', 'rotate', 'valkey_password'],
+      ['seed-az-launch'],
+      ['admin', 'suspend', '--email', 'founder@p7.example', '--reason', 'x'],
+    ])
+      expect(await refusal(() => cli(...command)), command[0]).toBe('RESTORE_INTERRUPTED');
+    const lines: string[] = [];
+    const spy = vi.spyOn(console, 'log').mockImplementation((line: string) => void lines.push(line));
+    await main(['status']).finally(() => spy.mockRestore());
+    expect(lines.join('\n')).toContain('INTERRUPTED');
+    expect(await refusal(() => restore(backup, []))).toBe('RESTORE_TARGET_NOT_EMPTY');
+    // CONTROL: the same half-restored deployment without the intent in its record starts, with the erased person in it
+    const volumes = new StackVolumes(docker, PROJECT, postgresImage());
+    const state = await volumes.readState();
+    expect(state?.restore).toBeDefined();
+    const { restore: _intent, ...forgotten } = state as NonNullable<typeof state>;
+    await volumes.writeState(forgotten);
+    await cli('up');
+    expect(await psql(`SELECT count(*) FROM identity.applicant WHERE id = '${erased.id}';`)).toEqual(['1']);
+    await cli('down', '--purge-data', '--confirm', PROJECT, '--no-erasures-export');
+    expect(volumeList()).toEqual([]);
+  }, 1_800_000);
+
   it('the real restore: the erased stay erased with their original instant, and their files go again', async () => {
     const output = await restore(backup, []);
     expect(output).toContain('1 account(s), 1 document(s)');
+    expect(output).toContain('Consent withdrawals and unsubscribes made after the backup are undone');
+    const [report = ''] = readdirSync(paths.generated).filter((f) => f.startsWith('restore-report-'));
+    expect(JSON.parse(readFileSync(join(paths.generated, report), 'utf8'))).toMatchObject({
+      accountsErasedAgain: 1,
+      documentsWithdrawnAgain: 1,
+    });
     expect(await psql(`SELECT count(*) FROM identity.applicant WHERE id = '${erased.id}';`)).toEqual(['0']);
     expect(
       await psql(`SELECT count(*) FROM identity.applicant WHERE id IN ('${keeper.id}', '${withdrawer.id}');`),

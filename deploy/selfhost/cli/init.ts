@@ -6,7 +6,7 @@ import { SelfhostError } from './errors.js';
 import { edgeServedNames } from './edge-names.js';
 import { containerScript, runHelper } from './helper.js';
 import { planInit, validatePort, type InitFlags, type InitPlan } from './init-plan.js';
-import { INIT_STATE_FORMAT, rotationInterrupted, type InitState } from './init-state.js';
+import { INIT_STATE_FORMAT, restoreInterrupted, rotationInterrupted, type InitState } from './init-state.js';
 import {
   CADDY_VOLUME,
   LAYOUT,
@@ -128,6 +128,8 @@ export async function runInit(
   const httpPort = validatePort('--http-port', flags.httpPort, DEFAULT_HTTP_PORT);
   const existing = await volumes.existing();
   const state = await volumes.readState();
+  // before the files are judged: a half-restored deployment is neither repaired nor renewed
+  if (state?.restore !== undefined) throw restoreInterrupted(ctx.project);
   const inspected: Inspected =
     state === undefined && existing.size <= (existing.has(STATE_VOLUME) ? 1 : 0)
       ? { files: new Map(), directories: new Map(), certificates: new Map() }

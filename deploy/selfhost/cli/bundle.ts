@@ -1,7 +1,7 @@
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 
-export type ContainerScript = 'generate-secrets' | 'restore-job' | 'admin-job';
+export type ContainerScript = 'generate-secrets' | 'admin-job';
 
 /**
  * A script of `container/` as ONE text, built in memory (nothing is written to disk) from the production code it imports. It is piped to `node -` inside a short-lived container: it is therefore never part
@@ -16,9 +16,8 @@ export async function bundleContainerScript(name: ContainerScript, request?: unk
     format: 'esm',
     target: 'node24',
     conditions: ['@prometheus/source'],
-    // parts that are not installed and never loaded here: the native and edge-runtime variants of `pg`, and the log and trace exporters of the workflow engine, which it requires only inside functions that
-    // run when OTLP export is switched on (the restore job imports commerce, whose code reaches the engine; it starts none)
-    external: ['pg-native', 'cloudflare:sockets', '@opentelemetry/*', 'winston', 'winston-transport'],
+    // parts that are not installed and never loaded here: the native and edge-runtime variants of `pg`
+    external: ['pg-native', 'cloudflare:sockets'],
     logLevel: 'silent',
     legalComments: 'none',
     // a CommonJS dependency inside an ES module bundle needs `require`

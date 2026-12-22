@@ -3,6 +3,8 @@ import { runTx } from '@prometheus/db';
 import { sql } from 'kysely';
 import { S3BlobEraserAdapter, S3BlobStoreAdapter } from '@prometheus/infra-adapters/local';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { replayRestoredErasures } from '../src/composition/restore-replay.js';
+import { FieldDigester } from '../src/modules/compliance/index.js';
 import { KyselyArt9WithdrawalStore } from '../src/modules/vault/infra/kysely-art9-withdrawal-store.js';
 import { KyselyHandoverStore } from '../src/modules/vault/infra/kysely-handover-store.js';
 import { BlobErasureDrainer } from '../src/modules/vault/infra/blob-erasure-drainer.js';
@@ -237,6 +239,55 @@ describe('[ENG-T8 P8a][H-4] Art. 9 consent withdrawal', () => {
           `SELECT count(*) FROM ops.break_glass_grant WHERE target_kind = 'DOCUMENT' AND document_id = '${doc}' AND revoked_at IS NULL AND expires_at > now()`,
         ),
       ).toBe('0');
+    });
+  });
+
+  describe('[R2 H-2] the restore replay (the entry `selfhost:restore` runs in the core image)', () => {
+    const replay = async (request: {
+      accounts: string[];
+      documents: { documentId: string; applicantId: string }[];
+    }) => {
+      const digester = new FieldDigester(await h.runtime.adapters.secrets.getSecret('compliance_digest_key'));
+      const emitted: Record<string, unknown>[] = [];
+      const verified = await replayRestoredErasures(db(), testIds(), digester, request, (line) =>
+        emitted.push(line),
+      );
+      return { verified, emitted };
+    };
+
+    it('a withdrawn document of a SUBMITTED application: the item reopens, the P2 ticket is raised, its three files are queued (CONTROL: before the replay none of it)', async () => {
+      const b = await buyer('r-withdrawn');
+      const { doc, group } = await document(b);
+      q(`UPDATE apps.application SET status = 'SUBMITTED', submitted_at = now() WHERE id = '${b.app.id}'`);
+      expect([itemOf(b.app.id, group), tickets(doc), queued(doc)]).toEqual([`VALIDATED|${doc}`, '', '']);
+      const out = await replay({
+        accounts: [],
+        documents: [{ documentId: doc, applicantId: b.s.applicantId }],
+      });
+      expect(out.verified).toBe(true);
+      expect(docState(doc)).toBe(ERASED);
+      expect(itemOf(b.app.id, group)).toBe('MISSING|-');
+      expect(tickets(doc)).toBe(`SUBMITTED_DOCUMENT_ERASED|P2|${doc}`);
+      expect(queued(doc)).toBe(`clean-vault:doc/${doc}/c,clean-vault:doc/${doc}/p,quarantine:doc/${doc}/q`);
+    });
+
+    it('an erased account: the applicant goes and ALL three keys of each document are queued, also the ones the restored row did not name', async () => {
+      const b = await buyer('r-account');
+      const { doc } = await document(b);
+      // as a backup taken during a sandbox write restores it: the row names one object only
+      q(`UPDATE vault.document SET quarantine_blob = NULL, preview_blob = NULL WHERE id = '${doc}'`);
+      q(`DELETE FROM vault.blob_erasure_queue WHERE object_key LIKE 'doc/${doc}/%'`);
+      const out = await replay({ accounts: [b.s.applicantId], documents: [] });
+      expect(out.verified).toBe(true);
+      expect(q(`SELECT count(*) FROM identity.applicant WHERE id = '${b.s.applicantId}'`)).toBe('0');
+      expect(queued(doc)).toBe(`clean-vault:doc/${doc}/c,clean-vault:doc/${doc}/p,quarantine:doc/${doc}/q`);
+    });
+
+    it('a document the database refuses to withdraw ends the replay with an error', async () => {
+      const b = await buyer('r-refused');
+      await expect(
+        replay({ accounts: [], documents: [{ documentId: randomUUID(), applicantId: b.s.applicantId }] }),
+      ).rejects.toThrow(/refused/);
     });
   });
 

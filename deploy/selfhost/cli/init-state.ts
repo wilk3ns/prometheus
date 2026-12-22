@@ -42,6 +42,17 @@ export interface InitState {
   readonly files: Readonly<Record<string, string | null>>;
   /** A secret change that has not finished (`selfhost:secret`): the intent record a killed run is resumed from. Absent otherwise. */
   readonly rotation?: PendingRotation;
+  /**
+   * A restore that has not finished (`selfhost:restore`): written before anything is restored and removed only after the erasures were applied again and the compliance records verified. While it is here,
+   * the data on the volumes may still hold people who were erased, so nothing starts or reads it. There is no resume: the deployment is purged and restored again.
+   */
+  readonly restore?: PendingRestore;
+}
+
+export interface PendingRestore {
+  readonly startedAt: string;
+  /** When the backup that is being restored was written. */
+  readonly backupCreatedAt: string;
 }
 
 /**
@@ -103,6 +114,7 @@ interface RawState {
   settingsVersion?: unknown;
   files?: unknown;
   rotation?: unknown;
+  restore?: unknown;
 }
 
 const isStringArray = (value: unknown): value is string[] =>
@@ -155,6 +167,7 @@ export function parseInitState(text: string): InitState | undefined {
     settingsVersion: format === 2 ? (raw.settingsVersion as number) : 0,
     files: raw.files as Readonly<Record<string, string | null>>,
     ...(raw.rotation === undefined ? {} : { rotation: parseRotation(raw.rotation) }),
+    ...(raw.restore === undefined ? {} : { restore: parseRestore(raw.restore) }),
   };
 }
 
@@ -169,6 +182,21 @@ function parseRotation(value: unknown): PendingRotation {
     throw new Error('init.json holds an unreadable secret change');
   return { name: r.name, phase: r.phase, startedAt: r.startedAt };
 }
+
+function parseRestore(value: unknown): PendingRestore {
+  const r = value as Partial<PendingRestore> | null;
+  if (r === null || typeof r.startedAt !== 'string' || typeof r.backupCreatedAt !== 'string')
+    throw new Error('init.json holds an unreadable restore');
+  return { startedAt: r.startedAt, backupCreatedAt: r.backupCreatedAt };
+}
+
+/** A deployment whose restore did not finish is never started, copied or changed: erased people may still be in it. */
+export const restoreInterrupted = (project: string): SelfhostError =>
+  new SelfhostError(
+    'RESTORE_INTERRUPTED',
+    'A restore into this deployment did not finish, so its data may still hold people who were erased.',
+    `Remove it and restore again: pnpm selfhost:down --purge-data --no-erasures-export --confirm ${project}, then pnpm selfhost:restore. The backup is not touched.`,
+  );
 
 /** Nothing else changes a deployment while one of its secrets is half changed. */
 export const rotationInterrupted = (name: string): SelfhostError =>

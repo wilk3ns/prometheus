@@ -118,7 +118,7 @@ export {
   type PublicPriceQuote,
 } from './app/public-quote-service.js';
 export { KyselyPostPaymentStore } from './infra/kysely-post-payment-store.js';
-export { KyselyErasureStore } from './infra/kysely-erasure-store.js';
+export { KyselyErasureStore, replayErasureIn, type ReplayedErasure } from './infra/kysely-erasure-store.js';
 export type { ErasureOutcome } from './domain/erasure.js';
 export { KyselySwapStore } from './infra/kysely-swap-store.js';
 export { KyselyScenarioAStore } from './infra/scenario-a-store.js';

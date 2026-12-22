@@ -115,15 +115,17 @@ export async function erasuresSince(
   dir: string,
   passphrase: string,
   backupCreatedAt: string,
-): Promise<{ files: number; rows: LedgerRow[] }> {
+): Promise<{ files: number; rows: LedgerRow[]; newest: string | undefined }> {
   const names = existsSync(dir) ? readdirSync(dir).filter((name) => ERASURES_PATTERN.test(name)) : [];
   const rows = new Map<string, LedgerRow>();
   let files = 0;
+  let newest: string | undefined;
   for (const name of names.sort()) {
     const file = await readErasuresFile(join(dir, name), passphrase);
     if (Date.parse(file.createdAt) <= Date.parse(backupCreatedAt)) continue;
     files += 1;
+    if (newest === undefined || Date.parse(file.createdAt) > Date.parse(newest)) newest = file.createdAt;
     for (const row of file.rows) rows.set(`${row.kind}|${row.subjectId}`, row);
   }
-  return { files, rows: [...rows.values()] };
+  return { files, rows: [...rows.values()], newest };
 }

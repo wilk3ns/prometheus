@@ -10,6 +10,8 @@ import { WRITERS, openStack, type OpenStack, type OpsContext } from '../stack.js
 import { assertFilesIntact } from '../up.js';
 import { deriveKey, newHeader, serialiseHeader, type BackupKey } from './crypto.js';
 import { readLedger, writeErasuresFile } from './erasures.js';
+import { BACKUP_MARKER } from './marker.js';
+import { LAST_BACKUP_FILE, LAST_EXPORT_FILE, recordInstant } from './export-age.js';
 import {
   HEADER_FILE,
   MANIFEST_FILE,
@@ -120,27 +122,32 @@ async function dump(
 }
 
 /**
- * Stops what writes, keeps the database up for the export, and restores exactly what was running before, whatever happens in between. Downtime is stated: the site answers nothing while this runs.
+ * Stops what writes, keeps the database up for the export, and starts again exactly what it stopped, whatever happens in between: `compose start` changes no definition and no image, so a backup
+ * never becomes a second way to deploy. Downtime is stated: the site answers nothing while this runs.
  */
-async function quiesced<T>(
-  stack: OpenStack,
-  say: (line: string) => void,
-  work: () => Promise<T>,
-): Promise<T> {
+async function quiesced<T>(ctx: OpsContext, stack: OpenStack, work: () => Promise<T>): Promise<T> {
   const before = await stack.running();
-  const stopped = WRITERS.filter((service) => before.includes(service));
+  const writers = WRITERS.filter((service) => before.includes(service));
+  // the object store is stopped too, after the database export
+  const stopped = [...writers, ...(before.includes('minio') ? ['minio'] : [])];
   if (!before.includes('postgres')) await stack.compose(['up', '-d', '--wait', '--no-deps', 'postgres']);
+  const marker = join(ctx.paths.generated, BACKUP_MARKER);
   try {
-    if (stopped.length > 0) {
-      say('Stopping the application while the copy is taken (the site does not answer until it is done)...');
-      await stack.compose(['stop', ...stopped]);
+    if (writers.length > 0) {
+      ctx.say(
+        'Stopping the application while the copy is taken (the site does not answer until it is done)...',
+      );
+      writeFileSync(marker, `${JSON.stringify({ stopped })}\n`);
+      await stack.compose(['stop', ...writers]);
     }
     return await work();
   } finally {
-    if (before.length > 0) {
-      await stack.compose(['up', '-d', '--wait', '--wait-timeout', '300']);
-      say('The application is running again.');
-    } else await stack.compose(['rm', '-s', '-f', 'postgres']);
+    if (stopped.length > 0) {
+      await stack.compose(['start', '--wait', '--wait-timeout', '300', ...stopped]);
+      ctx.say('The application is running again.');
+    }
+    if (!before.includes('postgres')) await stack.compose(['rm', '-s', '-f', 'postgres']);
+    rmSync(marker, { force: true });
   }
 }
 
@@ -176,7 +183,7 @@ export async function runBackup(ctx: OpsContext, options: BackupOptions): Promis
     const files: Record<string, FileFact> = {};
     let counts: Record<string, number> = {};
     let migration = '';
-    await quiesced(stack, ctx.say, async () => {
+    await quiesced(ctx, stack, async () => {
       await readLedger(stack); // the purge of rows no backup can need, before the copy
       counts = await tableCounts(stack);
       migration = (await stack.psql('SELECT max(version) FROM public.schema_migrations;'))[0] ?? '';
@@ -238,10 +245,7 @@ export async function runBackup(ctx: OpsContext, options: BackupOptions): Promis
     rmSync(dir, { recursive: true, force: true });
     throw error;
   }
-  writeFileSync(
-    join(ctx.paths.generated, 'last-backup.json'),
-    `${JSON.stringify({ at: now.toISOString() })}\n`,
-  );
+  recordInstant(ctx.paths, LAST_BACKUP_FILE, now);
   ctx.say(`Backup written: ${final}`);
   ctx.say(
     `Keep it for ${'30'} days at most, and keep the passphrase somewhere else: without it the backup cannot be read.`,
@@ -259,12 +263,9 @@ export async function runErasuresExport(ctx: OpsContext, options: BackupOptions)
   if (!wasUp) await stack.compose(['up', '-d', '--wait', '--no-deps', 'postgres']);
   try {
     const rows = await readLedger(stack);
-    const path = await writeErasuresFile(
-      options.out,
-      options.passphrase,
-      rows,
-      (ctx.now ?? ((): Date => new Date()))(),
-    );
+    const at = (ctx.now ?? ((): Date => new Date()))();
+    const path = await writeErasuresFile(options.out, options.passphrase, rows, at);
+    recordInstant(ctx.paths, LAST_EXPORT_FILE, at);
     ctx.say(`Erasures written: ${path} (${String(rows.length)} on record).`);
     return path;
   } finally {

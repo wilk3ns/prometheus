@@ -1,4 +1,9 @@
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { BACKUP_MARKER } from './backup/marker.js';
+import { exportAgeLines } from './backup/export-age.js';
 import { assertDockerUsable, type Docker } from './docker.js';
+import { restoreInterrupted } from './init-state.js';
 import { EXIT, type ExitStatus } from './errors.js';
 import { IMAGE_ROLES, settingKey } from './images.js';
 import { MANIFEST_VOLUMES, composeHead, type Paths } from './layout.js';
@@ -45,7 +50,7 @@ export function serviceLines(rows: readonly ComposeRow[], services: readonly str
 /** Prints the state of the deployment and returns the exit status: 0 when it is stopped or entirely healthy, 4 when something that should be running is not healthy. Changes nothing. */
 export async function runStatus(ctx: StatusContext): Promise<ExitStatus> {
   await assertDockerUsable(ctx.docker);
-  const { settings, state, volumes } = await loadDeployment(ctx);
+  const { settings, state, volumes } = await loadDeployment(ctx, { reportRestore: true });
   const now = (ctx.now ?? ((): Date => new Date()))();
   const say = ctx.say;
   say(`Deployment   ${ctx.project}`);
@@ -59,7 +64,18 @@ export async function runStatus(ctx: StatusContext): Promise<ExitStatus> {
       ? 'Documents    checking is on (a sandbox is configured)'
       : `Documents    checking is ${settings.get('DOCUMENT_CHECKING') === 'disabled' ? 'OFF (a rehearsal setting: uploads answer 503; set DOCUMENT_CHECKING=enabled and SANDBOX_URL to turn it on)' : 'NOT DECIDED (run pnpm selfhost:init, then set DOCUMENT_CHECKING)'}`,
   );
+  if (state.restore !== undefined) {
+    const refusal = restoreInterrupted(ctx.project);
+    say(`RESTORE      INTERRUPTED (started ${state.restore.startedAt}). ${refusal.sentence}`);
+    say(`             ${refusal.nextStep}`);
+    return EXIT.unhealthy;
+  }
   say(`Set up       ${state.completedAt ?? state.createdAt} (generation ${state.generation})`);
+  for (const line of exportAgeLines(ctx.paths, now)) say(line);
+  if (existsSync(join(ctx.paths.generated, BACKUP_MARKER)))
+    say(
+      'Backup       a backup is running, or one was killed and left the application stopped: then run pnpm selfhost:up',
+    );
 
   const head = composeHead(ctx.project, state.mode, ctx.paths.settings);
   const environment = composeRunOptions(state.mode, settings);

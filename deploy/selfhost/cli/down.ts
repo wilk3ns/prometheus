@@ -1,10 +1,13 @@
 import { existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { BACKUP_MARKER } from './backup/marker.js';
+import { LAST_BACKUP_FILE, LAST_EXPORT_FILE } from './backup/export-age.js';
 import { composeRunOptions } from './compose.js';
 import { assertDockerUsable, type Docker } from './docker.js';
 import { SelfhostError } from './errors.js';
 import { EVERY_VOLUME, composeHead, postgresImage, type Mode, type Paths } from './layout.js';
 import { readSettings } from './settings.js';
+import { WRITERS } from './stack.js';
 import { purgeTrustNote } from './trust.js';
 import { StackVolumes } from './volumes.js';
 
@@ -36,6 +39,20 @@ async function projectContainers(docker: Docker, project: string): Promise<strin
   return result.stdout.split(/\r?\n/).filter((id) => id.trim() !== '');
 }
 
+async function stopWriters(ctx: DownContext): Promise<void> {
+  const settings = readSettings(ctx.paths.settings);
+  if (settings === undefined || (await projectContainers(ctx.docker, ctx.project)).length === 0) return;
+  const mode = (settings.get('SELFHOST_MODE') ?? 'rehearsal') as Mode;
+  const result = await ctx.docker.run(
+    [...composeHead(ctx.project, mode, ctx.paths.settings), 'stop', ...WRITERS],
+    composeRunOptions(mode, settings),
+  );
+  if (result.code !== 0)
+    throw new Error(
+      `docker compose stop failed: ${result.stderr.trim().split(/\r?\n/).slice(-3).join(' / ')}`,
+    );
+}
+
 /**
  * `down` stops and removes the containers and the networks and KEEPS every volume. With `--purge-data` AND the typed project name it also removes every volume of the deployment as ONE set
  * (Postgres, MinIO, Valkey, the secrets, the certificates, the init record): a deployment's data never survives without the secrets that open it, or the other way round, and a new mode needs a new,
@@ -53,7 +70,7 @@ export async function runDown(ctx: DownContext, options: DownOptions): Promise<v
     options.purgeData &&
     options.exportErasures === undefined &&
     options.withoutErasuresExport !== true &&
-    existsSync(join(ctx.paths.generated, 'last-backup.json'))
+    existsSync(join(ctx.paths.generated, LAST_BACKUP_FILE))
   )
     throw new SelfhostError(
       'PURGE_NEEDS_ERASURES',
@@ -61,7 +78,11 @@ export async function runDown(ctx: DownContext, options: DownOptions): Promise<v
       'Add --erasures-out <folder of your backups> --passphrase-file <file>, or --no-erasures-export if you will never restore those backups. Nothing was stopped or removed.',
     );
   await assertDockerUsable(ctx.docker);
-  if (options.purgeData) await options.exportErasures?.();
+  if (options.purgeData && options.exportErasures !== undefined) {
+    // nothing may be erased between the export and the removal: what writes is stopped first
+    await stopWriters(ctx);
+    await options.exportErasures();
+  }
   const containers = await projectContainers(ctx.docker, ctx.project);
   if (containers.length === 0) ctx.say(`Nothing of ${ctx.project} is running.`);
   else {
@@ -94,7 +115,8 @@ export async function runDown(ctx: DownContext, options: DownOptions): Promise<v
   await volumes.remove(doomed);
   rmSync(ctx.paths.settings, { force: true });
   rmSync(ctx.paths.edgeCaCopy, { force: true });
-  rmSync(join(ctx.paths.generated, 'last-backup.json'), { force: true });
+  for (const file of [LAST_BACKUP_FILE, LAST_EXPORT_FILE, BACKUP_MARKER])
+    rmSync(join(ctx.paths.generated, file), { force: true });
   ctx.say(
     `Erased: ${String(doomed.length)} volumes (database, files, secrets, certificates) and the settings file. Run pnpm selfhost:init to start a new deployment.`,
   );

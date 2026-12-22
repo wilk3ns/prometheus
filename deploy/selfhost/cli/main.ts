@@ -28,7 +28,7 @@ const HELP = `Prometheus self-hosted deployment
   pnpm selfhost:down     stop everything; your data is kept
   pnpm selfhost:backup   one encrypted copy of data, files, secrets and certificates (the site pauses while it runs); --erasures-only for the daily export
   pnpm selfhost:restore  bring a backup into an EMPTY deployment
-  pnpm selfhost:secret   rotate <name> | set <name> (value on standard input) | resume
+  pnpm selfhost:secret   rotate <name> | set <name> (value on standard input) | resume [--build] (--accept-low-memory on any)
   pnpm selfhost:admin    enroll | finish | suspend | revoke-credential (back-office administrators)
   pnpm seed:az-launch    put the launch catalogue into the running application
   pnpm selfhost:trust    optional: trust this deployment's certificate in Windows (--show explains; --remove undoes)
@@ -38,7 +38,7 @@ up options     --build  --accept-low-memory  --wait-timeout <seconds>
 down options   --purge-data --confirm <project>   (erases ALL data of the deployment; never the default)
                after a backup also: --erasures-out <dir> --passphrase-file <file>, or --no-erasures-export
 backup options --out <dir> --passphrase-file <file> [--erasures-only]
-restore options --from <backup dir> --passphrase-file <file> --confirm <project> [--erasures <dir>] [--accept-missing-erasures]
+restore options --from <backup dir> --passphrase-file <file> --confirm <project> [--erasures <dir>] [--accept-missing-erasures] [--accept-stale-erasures]
 admin options  enroll --email --name --role --reason --out <file>; finish --state <file> --response <file> --reason;
                suspend --email --reason; revoke-credential --credential <id> --reason
 trust options  --show  --remove`;
@@ -91,17 +91,23 @@ function needed(name: string, value: string | undefined): string {
 /** A path as the founder typed it: relative to the folder the command was run from, not to the program's. */
 const here = (path: string): string => resolve(process.env['INIT_CWD'] ?? process.cwd(), path);
 
-function secretCommand(positionals: readonly string[]): SecretCommand {
+function secretCommand(
+  positionals: readonly string[],
+  flags: { readonly build: boolean; readonly acceptLowMemory: boolean },
+): SecretCommand {
   const [action, name, ...rest] = positionals;
+  const { acceptLowMemory } = flags;
+  if (flags.build && action !== 'resume')
+    throw usage('--build goes with selfhost:secret resume only (selfhost:up --build builds otherwise).');
   if (rest.length === 0) {
-    if (action === 'resume' && name === undefined) return { action };
-    if (action === 'rotate' && name !== undefined) return { action, name };
+    if (action === 'resume' && name === undefined) return { action, build: flags.build, acceptLowMemory };
+    if (action === 'rotate' && name !== undefined) return { action, name, acceptLowMemory };
     if (action === 'set' && name !== undefined) {
       if (process.stdin.isTTY)
         throw usage(
           'set reads the value from standard input, for example: Get-Content -Raw key.txt | pnpm selfhost:secret set <name>',
         );
-      return { action, name, value: readFileSync(0, 'utf8').replace(/\r?\n$/, '') };
+      return { action, name, value: readFileSync(0, 'utf8').replace(/\r?\n$/, ''), acceptLowMemory };
     }
   }
   throw usage(
@@ -172,6 +178,7 @@ export async function main(argv: readonly string[]): Promise<ExitStatus> {
         from: { type: 'string' },
         erasures: { type: 'string' },
         'accept-missing-erasures': { type: 'boolean' },
+        'accept-stale-erasures': { type: 'boolean' },
         email: { type: 'string' },
         name: { type: 'string' },
         role: { type: 'string' },
@@ -271,12 +278,19 @@ export async function main(argv: readonly string[]): Promise<ExitStatus> {
             passphrase: passphraseFrom(o['passphrase-file']),
             confirm: o.confirm,
             acceptMissingErasures: o['accept-missing-erasures'] === true,
+            acceptStaleErasures: o['accept-stale-erasures'] === true,
             ...(o.erasures === undefined ? {} : { erasures: here(o.erasures) }),
           },
         );
         return EXIT.ok;
       case 'secret':
-        await runSecret({ ...ops, ...probes }, secretCommand(parsed.positionals));
+        await runSecret(
+          { ...ops, ...probes },
+          secretCommand(parsed.positionals, {
+            build: o.build === true,
+            acceptLowMemory: o['accept-low-memory'] === true,
+          }),
+        );
         return EXIT.ok;
       case 'admin':
         await runAdmin(ops, adminCommand(parsed.positionals, o));

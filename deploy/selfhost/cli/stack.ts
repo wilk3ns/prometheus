@@ -27,6 +27,8 @@ export interface OpenStack {
   readonly volumes: StackVolumes;
   /** `docker compose <args>` of this deployment; a failure is thrown with its last lines. */
   compose(args: readonly string[], input?: string): Promise<CommandResult>;
+  /** `compose`, whose exit status the caller judges. */
+  tryCompose(args: readonly string[], input?: string): Promise<CommandResult>;
   /** The services that have a running container. */
   running(): Promise<string[]>;
   /** SQL as the cluster administrator through the database's own local socket (no password travels); unaligned rows, `|` between columns. */
@@ -67,11 +69,13 @@ export function stackOf(
   volumes: StackVolumes,
 ): OpenStack {
   const head = composeHead(ctx.project, state.mode, ctx.paths.settings);
-  const compose = async (args: readonly string[], input?: string): Promise<CommandResult> => {
-    const result = await ctx.docker.run([...head, ...args], {
+  const tryCompose = (args: readonly string[], input?: string): Promise<CommandResult> =>
+    ctx.docker.run([...head, ...args], {
       ...composeRunOptions(state.mode, settings),
       ...(input === undefined ? {} : { input }),
     });
+  const compose = async (args: readonly string[], input?: string): Promise<CommandResult> => {
+    const result = await tryCompose(args, input);
     if (result.code !== 0)
       throw new Error(
         `docker compose ${args.slice(0, 3).join(' ')} failed (exit ${String(result.code)}): ${lastLines(result.stderr, 6).join(' / ')}`,
@@ -83,6 +87,7 @@ export function stackOf(
     settings,
     volumes,
     compose,
+    tryCompose,
     async running() {
       const ps = await compose(['ps', '--all', '--format', 'json']);
       return parsePs(ps.stdout)

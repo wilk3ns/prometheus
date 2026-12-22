@@ -164,6 +164,7 @@ describe('[T8-P7][C20] the daily erasures export', () => {
     expect(readFileSync(old).includes(row(1).subjectId)).toBe(false);
     expect(await erasuresSince(dir, PASSPHRASE, at.toISOString())).toEqual({
       files: 2,
+      newest: '2027-01-12T00:00:00.000Z',
       rows: [row(2), row(3)],
     });
     expect(await erasuresSince(join(work, 'nowhere'), PASSPHRASE, at.toISOString())).toEqual({

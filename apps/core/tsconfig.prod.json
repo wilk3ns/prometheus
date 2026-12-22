@@ -9,5 +9,10 @@
     "sourceMap": false,
     "removeComments": true
   },
-  "include": ["src/server-prod.ts", "src/ops-server-prod.ts", "src/prod-ticket-counts.ts"]
+  "include": [
+    "src/server-prod.ts",
+    "src/ops-server-prod.ts",
+    "src/prod-ticket-counts.ts",
+    "src/prod-restore-replay.ts"
+  ]
 }

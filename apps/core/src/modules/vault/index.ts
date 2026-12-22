@@ -48,6 +48,11 @@ export {
 } from './app/art9-withdrawal-service.js';
 export { KyselyArt9WithdrawalStore } from './infra/kysely-art9-withdrawal-store.js';
 export {
+  documentIdsOfApplicantIn,
+  makeErasureDueIn,
+  nameEveryObjectOfApplicantIn,
+} from './infra/erasure-replay-queue.js';
+export {
   vaultPurgeHandlers,
   handoverExpiryHandlers,
   type PurgeTimerStore,
