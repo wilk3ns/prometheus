@@ -996,6 +996,7 @@ node --conditions=@prometheus/source --import tsx deploy/selfhost/proof/upgrade-
 No new feature. What changed, and how to prove it again.
 
 - **A changed config file now recreates its container.** Compose does not look inside the file behind a `configs:` entry, so a new `clamd.conf`, `guard.mjs`, `pg_hba.conf`, `valkey.conf`, MinIO policy or updater script was on disk while the old process kept running. Each service that mounts one carries a label `com.prometheus.config.<name>` whose value the CLI fills with the file's sha256 (`deploy/selfhost/cli/config-hash.ts`). The egress rules are inside the `curator-net` image, so a change there is `IMAGES_OUTDATED` and needs `up --build`.
+- **The smoke’s "curator cannot reach X" rows have three answers** (`proof/blocked-row.mjs`): blocked while the same networks without the rules connect is a pass; a target they cannot reach either is a declared SKIP; a connection from inside fails. The host is addressed by the engine’s `host-gateway` address (the name `host.docker.internal` does not exist on a Linux engine), with a service of the host opened for the row. On a Linux engine the published edge (bound to 127.0.0.1) is expected to be a SKIP; this is not proven on Linux until GitHub runs it.
 - **`selfhost:status` prints a line for every service of the table**, `not running (no container)` when there is none; health is shown only for a running container.
 
 ### Memory

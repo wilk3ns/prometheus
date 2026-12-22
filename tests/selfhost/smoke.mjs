@@ -30,6 +30,7 @@ import {
   probeContainer,
   secretHashes,
 } from '../../deploy/selfhost/proof/ops-api-scope.mjs';
+import { judgeBlocked } from '../../deploy/selfhost/proof/blocked-row.mjs';
 import { describeRow, runMatrix as runNetworkMatrix } from '../../deploy/selfhost/proof/network-matrix.mjs';
 import { pathsFor } from '../../deploy/selfhost/cli/layout.ts';
 import { SERVICE_TABLE, volumesOfKind } from '../../deploy/selfhost/service-table.mjs';
@@ -1034,8 +1035,38 @@ async function curator() {
     const got = inside(store, port);
     check(`curator -> ${store}:${String(port)} works`, got === 'connected', got);
   }
+  // The host, by the address the engine gives for `host-gateway` (an address, not `host.docker.internal`: a Linux engine does not define that name, and nothing of the production topology should). A service of
+  // the host is opened there for the row: on a Linux engine the address is on a bridge of this machine, so it can be bound; Docker Desktop's is not ours to bind, and it forwards to the host's loopback. The
+  // published edge is bound to 127.0.0.1, which a Linux engine does not forward to from a container: that row is then a SKIP.
+  const gatewayProbe = docker([
+    'run',
+    '--rm',
+    '--name',
+    `${PROBE}-gateway`,
+    '--add-host',
+    'the-host:host-gateway',
+    NODE_IMAGE,
+    'node',
+    '-e',
+    lookupJs,
+    'the-host',
+  ]);
+  const hostAddress = gatewayProbe.out.trim();
+  check(
+    'the engine gives an address for the host (host-gateway)',
+    /^[\d.a-f:]+$/.test(hostAddress),
+    hostAddress,
+  );
+  const hostService = createServer((socket) => socket.end());
+  const listen = (address) =>
+    new Promise((resolve) => {
+      hostService.once('error', () => resolve(false));
+      hostService.listen(0, address, () => resolve(true));
+    });
+  if (!(await listen(hostAddress))) await listen('127.0.0.1');
   for (const [what, host, port] of [
-    ['the published edge on the host (private address)', 'host.docker.internal', PORT],
+    ['a service of the host (private address)', hostAddress, hostService.address().port],
+    ['the published edge on the host (private address)', hostAddress, PORT],
     ['a public address on port 80', OUTSIDE.host, 80],
     ['the cloud metadata address', '169.254.169.254', 80],
     ['the core on the front network', addresses(container('core')).front, 8787],
@@ -1043,12 +1074,15 @@ async function curator() {
   ]) {
     const got = inside(host, port);
     const control = without(host, port);
-    check(
-      `curator -> ${what} is blocked`,
-      got === 'timeout',
-      `inside ${got}; without rules ${control}${control === 'connected' ? '' : ' (nothing to block on this host: proved only by curator-egress.docker.test)'}`,
-    );
+    const verdict = judgeBlocked(got, control);
+    const detail = `${host}:${String(port)} inside ${got}; without rules ${control}`;
+    if (verdict === 'SKIP')
+      console.log(
+        `SKIP curator -> ${what} is blocked: not provable here, the same networks without the rules cannot reach it either (${detail}); proved by curator-egress.docker.test`,
+      );
+    else check(`curator -> ${what} is blocked`, verdict === 'PASS', detail);
   }
+  hostService.close();
   const publicTls = without(OUTSIDE.host, OUTSIDE.port);
   if (publicTls === 'connected') {
     const got = inside(OUTSIDE.host, OUTSIDE.port);
