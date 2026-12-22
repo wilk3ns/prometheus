@@ -122,8 +122,14 @@ function zodIssues(error: z.ZodError, fallback: string): ConfigError {
   );
 }
 
-/** Parses and validates the wiki-curator environment. Error messages name variables, never values. */
-export function loadWikiCuratorConfig(env: Readonly<Record<string, string | undefined>>): WikiCuratorConfig {
+/**
+ * Parses and validates the wiki-curator environment. Error messages name variables, never values. `refusals` lets the production loader (`loadProdCuratorConfig`) report its own violations together
+ * with these.
+ */
+export function loadWikiCuratorConfig(
+  env: Readonly<Record<string, string | undefined>>,
+  refusals: Refusals = new Refusals(),
+): WikiCuratorConfig {
   const profileParsed = InfraProfileEnv.safeParse(env['INFRA_PROFILE']);
   if (!profileParsed.success) throw zodIssues(profileParsed.error, 'INFRA_PROFILE');
   const profile: InfraProfile = profileParsed.data;
@@ -131,7 +137,6 @@ export function loadWikiCuratorConfig(env: Readonly<Record<string, string | unde
   const parsed = schema.safeParse(env);
   if (!parsed.success) throw zodIssues(parsed.error, 'INFRA_PROFILE');
   const e = parsed.data;
-  const refusals = new Refusals();
   const tls: PgTls = resolvePgTls(
     profile,
     { sslmode: e.PG_SSLMODE, sslrootcert: e.PG_SSLROOTCERT },

@@ -56,6 +56,7 @@ const STRONG_SECRETS: ReadonlySet<string> = new Set([
   'valkey_password',
   's3_secret_access_key',
   's3_ops_read_secret_access_key',
+  's3_curator_secret_access_key',
   'identity_email_pepper',
   'identity_anchor_pepper',
   'identity_ip_pepper',

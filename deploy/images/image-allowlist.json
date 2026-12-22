@@ -29,6 +29,7 @@
         "ai",
         "cache",
         "core",
+        "curator",
         "deployment-facts",
         "edge",
         "elevenlabs",

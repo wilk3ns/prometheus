@@ -8,6 +8,8 @@ const CacheEnv = z.object({ VALKEY_URL: z.url({ protocol: /^rediss?$/ }) });
 
 export interface CacheConfig {
   readonly valkeyUrl: string;
+  /** The CA of a `rediss://` Valkey on our own PKI (production). */
+  readonly valkeyCaPath?: string;
 }
 
 export function loadCacheConfig(env: Readonly<Record<string, string | undefined>>): CacheConfig {
