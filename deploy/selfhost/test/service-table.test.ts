@@ -198,8 +198,8 @@ describe('[T8-P6-1 item 1] layout, owners, manifest, health and purge all read t
   });
 
   it('the layout of today is the fourteen volumes of f26a3ae (thirteen live) plus exactly what a later part added, and may only GROW: nothing of the frozen set is ever dropped from the table', () => {
-    // P6-3 added secrets_minio_init (the object-store setup step's own secrets), P6-4 secrets_sandbox and clamav_db; the next part that adds a volume adds it HERE, in the same commit
-    const ADDED_SINCE = ['secrets_minio_init', 'secrets_sandbox', 'clamav_db'];
+    // P6-3 added secrets_minio_init (the object-store setup step's own secrets), P6-4 secrets_sandbox and clamav_db, P6-6 secrets_curator; the next part that adds a volume adds it HERE, in the same commit
+    const ADDED_SINCE = ['secrets_minio_init', 'secrets_sandbox', 'clamav_db', 'secrets_curator'];
     expect([...volumesFor('rehearsal')].sort()).toEqual(
       [...LEGACY_V1_VOLUMES.rehearsal, ...ADDED_SINCE].sort(),
     );
@@ -226,7 +226,13 @@ describe('[T8-P6-1 item 1] layout, owners, manifest, health and purge all read t
     expect(CADDY_OWNER).toEqual({ uid: 10013, gid: 10013 });
     expect(MANIFEST_VOLUMES.slice(0, 2)).toEqual(['init_state', 'pki_public']);
     expect([...EVERY_VOLUME].sort()).toEqual(
-      [...LEGACY_V1_VOLUMES.rehearsal, 'secrets_minio_init', 'secrets_sandbox', 'clamav_db'].sort(),
+      [
+        ...LEGACY_V1_VOLUMES.rehearsal,
+        'secrets_minio_init',
+        'secrets_sandbox',
+        'clamav_db',
+        'secrets_curator',
+      ].sort(),
     );
     expect(EVERY_VOLUME).not.toContain('valkey_data');
   });

@@ -186,7 +186,7 @@ install('secrets_valkey', 'valkey-auth.conf', `requirepass ${valkey}\n`);
 
 // 4. MinIO's root credential (read through MINIO_ROOT_*_FILE by the server) and minio-init's own volume (T8 P6-3): the SAME root value copied (an existing one is read back from whichever volume has it,
 // never drawn again), and the three keys of the users minio-init makes. The application's and the ops-read key are the ones the core and the ops-api already hold (an existing deployment keeps them);
-// the curator's is new and waits here for the curator's own volume (P6-5). Only minio-init mounts this volume.
+// the curator's was drawn here first and is copied into the curator's own volume below. Only minio-init mounts this volume.
 const initVolume = 'secrets_minio_init';
 const rootUser = sharedValue(
   [
@@ -228,10 +228,27 @@ install(
     generated('s3_ops_read_secret_access_key'),
   ),
 );
-install(
-  initVolume,
-  's3_curator_secret_access_key',
-  sharedValue([{ volume: initVolume, name: 's3_curator_secret_access_key' }], token(24)),
+const curatorKey = sharedValue(
+  [
+    { volume: initVolume, name: 's3_curator_secret_access_key' },
+    { volume: 'secrets_curator', name: 's3_curator_secret_access_key' },
+  ],
+  token(24),
 );
+install(initVolume, 's3_curator_secret_access_key', curatorKey);
+
+// 5. the curator's own volume (T8 P6-6): copies of values that exist, never a new one. The database password `migrate` sets for `wiki_writer`, Valkey's, and the object-store key of the user minio-init makes
+const curatorVolume = 'secrets_curator';
+install(curatorVolume, 's3_curator_secret_access_key', curatorKey);
+install(curatorVolume, 'valkey_password', valkey);
+const wikiWriter = readExisting('secrets_migrate', 'wiki_writer_db_password');
+if (wikiWriter === undefined) throw new Error('the wiki_writer password is missing from secrets_migrate');
+install(curatorVolume, 'wiki_writer_db_password', wikiWriter);
+// the model keys are the operator's: a live curator gets a copy of those the core holds, a rehearsal gets none
+if (config.ai.mode === 'live')
+  for (const name of ['openai_api_key', 'gemini_api_key']) {
+    const value = readExisting('secrets_core', name);
+    if (value !== undefined) install(curatorVolume, name, value);
+  }
 
 for (const volume of volumes) sealDirectories(volume);

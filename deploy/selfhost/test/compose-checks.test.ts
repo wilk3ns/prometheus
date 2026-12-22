@@ -190,6 +190,8 @@ describe('[R1 early read M-12] rehearsal and live run the same image digests', (
     edge: ['edge'],
     'web-ssr': ['web-ssr'],
     'doc-sandbox': ['doc-sandbox'],
+    'wiki-curator': ['curator'],
+    'curator-net': ['curator-net'],
   };
 
   it('given one set of six digests, every first-party service runs exactly its digest in both modes, and the overlay adds only Mailpit', async () => {

@@ -19,6 +19,10 @@ export interface TableService {
   readonly networks: readonly string[];
   readonly oneShot: boolean;
   readonly rehearsalOnly: boolean;
+  /** Capabilities the service may add back, by name (an exception to the hardening rules). */
+  readonly capAdd?: readonly string[];
+  /** The service whose network namespace this one lives in (`network_mode: service:<name>`). */
+  readonly joins?: string;
 }
 
 export type ServiceTable = readonly TableService[];

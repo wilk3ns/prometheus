@@ -40,10 +40,18 @@ const PROBE_ROW: TableService = {
   rehearsalOnly: false,
 };
 /** The table of f26a3ae and 98e5510 (14 volumes): today's table without the row P6-3 added. Used only to show that a table which adds nothing changes nothing; P6-3's own upgrade is proved from the real 98e5510 code. */
-const SINCE_LEGACY = ['minio-init', 'clamd', 'clamd-guard', 'clamav-updater', 'doc-sandbox'];
+const SINCE_LEGACY = [
+  'minio-init',
+  'clamd',
+  'clamd-guard',
+  'clamav-updater',
+  'doc-sandbox',
+  'curator-net',
+  'curator',
+];
 const LEGACY = layoutOf(SERVICE_TABLE.filter((row) => !SINCE_LEGACY.includes(row.service)));
 /** The volumes the later parts added (P6-3: minio-init's; P6-4: the signature cache and the sandbox's key), in the table's order. */
-const LATER = ['secrets_minio_init', 'clamav_db', 'secrets_sandbox'];
+const LATER = ['secrets_minio_init', 'clamav_db', 'secrets_sandbox', 'secrets_curator'];
 const GROWN = layoutOf([...SERVICE_TABLE, PROBE_ROW]);
 /** What the upgrade adds: the volumes of the later parts and the two of the test's extra service. */
 const ADDED = [...LATER, 'probe_data', 'secrets_probe'];

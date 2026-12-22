@@ -107,6 +107,19 @@ services:
     environment:
       <<: *rehearsal-facts
 
+  curator:
+    environment:
+      <<: *rehearsal-facts
+      AI_MODE: replay
+      AI_CASSETTE_DIR: /run/prometheus/cassettes
+    volumes:
+      - type: bind
+        source: ../../cassettes
+        target: /run/prometheus/cassettes
+        read_only: true
+        bind:
+          create_host_path: false
+
   edge:
     environment:
       <<: [*rehearsal-facts, *rehearsal-toggles]

@@ -45,6 +45,13 @@ export const FIXED_LISTENERS = Object.freeze({
   'web-ssr': { network: 'front', port: 7111 },
 });
 
+/** The egress sidecar's rules allow the three stores by ADDRESS: each variable must be the fixed address the store really has on `data` (T8 P6-6). */
+export const EGRESS_STORES = Object.freeze({
+  EGRESS_POSTGRES_ADDRESS: 'postgres',
+  EGRESS_VALKEY_ADDRESS: 'valkey',
+  EGRESS_MINIO_ADDRESS: 'minio',
+});
+
 /** The environment names that are facts of the deployment: every service that carries one must carry the same value (ruling P4/P5 section 2, A1 H-1). */
 export const SHARED_FACTS = Object.freeze([
   'INFRA_PROFILE',
@@ -156,11 +163,21 @@ export function checkRenderedCompose(config, options = {}) {
           `binds ${String(port.host_ip ?? 'every address')}, only ${LOOPBACK} is allowed`,
         );
     }
-    if (service.network_mode !== undefined || service.privileged === true || service.pid !== undefined)
-      add('SERVICE_ESCAPES_ISOLATION', name, 'network_mode, privileged or pid is set');
+    const row = rows.get(name);
+    if (service.privileged === true || service.pid !== undefined)
+      add('SERVICE_ESCAPES_ISOLATION', name, 'privileged or pid is set');
+    // ---- a shared network namespace: only the one the table names for this service (C265), and then no network of its own; a service that must join one and does not is as wrong
+    const namespace = row?.joins === undefined ? undefined : `service:${row.joins}`;
+    if (service.network_mode !== namespace)
+      add(
+        'SERVICE_ESCAPES_ISOLATION',
+        name,
+        namespace === undefined
+          ? 'network_mode is set'
+          : `network_mode is ${String(service.network_mode)}, the table says ${namespace}`,
+      );
 
     // ---- the user is the table's; a named volume is the service's own or one it may read (read-only); one secret volume per service, read-only; no engine socket
-    const row = rows.get(name);
     if (row !== undefined && String(service.user) !== `${String(row.uid)}:${String(row.gid)}`)
       add(
         'USER_NOT_IN_TABLE',
@@ -220,8 +237,8 @@ export function checkRenderedCompose(config, options = {}) {
     if (service.read_only !== true) add('HARDENING_MISSING', name, 'read_only is not true');
     const dropped = service.cap_drop ?? [];
     if (!dropped.includes('ALL')) add('HARDENING_MISSING', name, 'cap_drop does not contain ALL');
-    if ((service.cap_add ?? []).length > 0)
-      add('HARDENING_MISSING', name, `cap_add ${service.cap_add.join(',')}`);
+    const extra = (service.cap_add ?? []).filter((capability) => !(row?.capAdd ?? []).includes(capability));
+    if (extra.length > 0) add('HARDENING_MISSING', name, `cap_add ${extra.join(',')}`);
     if (!(service.security_opt ?? []).includes('no-new-privileges:true'))
       add('HARDENING_MISSING', name, 'security_opt lacks no-new-privileges:true');
     if (service.init !== true) add('HARDENING_MISSING', name, 'init is not true');
@@ -243,6 +260,20 @@ export function checkRenderedCompose(config, options = {}) {
         );
     }
   }
+
+  // ---- the addresses the curator's egress rules let through are the stores' own, nothing else
+  const sidecar = services['curator-net'];
+  if (sidecar !== undefined)
+    for (const [variable, store] of Object.entries(EGRESS_STORES)) {
+      const address = services[store]?.networks?.data?.ipv4_address;
+      const allowedAddress = sidecar.environment?.[variable];
+      if (address === undefined || allowedAddress !== address)
+        add(
+          'EGRESS_ADDRESS_MISMATCH',
+          'curator-net',
+          `${variable} is ${String(allowedAddress)}, the data address of ${store} is ${String(address)}`,
+        );
+    }
 
   // ---- one deployment, one set of facts
   for (const fact of SHARED_FACTS) {

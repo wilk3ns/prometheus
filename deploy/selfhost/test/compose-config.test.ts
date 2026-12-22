@@ -33,6 +33,8 @@ const SAMPLE_ENV: Record<string, string> = {
   PROMETHEUS_EDGE_IMAGE: digest('edge'),
   PROMETHEUS_WEB_SSR_IMAGE: digest('web-ssr'),
   PROMETHEUS_DOC_SANDBOX_IMAGE: digest('doc-sandbox'),
+  PROMETHEUS_WIKI_CURATOR_IMAGE: digest('wiki-curator'),
+  PROMETHEUS_CURATOR_NET_IMAGE: digest('curator-net'),
 };
 
 /** The environment of one render: the process environment minus every variable the compose files read (so the developer's shell cannot change the result), plus the sample values. */
@@ -327,6 +329,66 @@ const CONTROLS: readonly Control[] = [
     code: 'HARDENING_MISSING',
     files: 'base',
     yaml: `services:\n  core:\n    cap_add: [NET_ADMIN]\n`,
+  },
+  {
+    rule: 'the curator given the capability its sidecar holds (the exception is by name)',
+    code: 'HARDENING_MISSING',
+    files: 'base',
+    yaml: `services:\n  curator:\n    cap_add: [NET_ADMIN]\n`,
+  },
+  {
+    rule: 'the egress sidecar given a second capability',
+    code: 'HARDENING_MISSING',
+    files: 'base',
+    yaml: `services:\n  curator-net:\n    cap_add: [NET_RAW]\n`,
+  },
+  {
+    rule: 'a privileged egress sidecar',
+    code: 'SERVICE_ESCAPES_ISOLATION',
+    files: 'base',
+    yaml: `services:\n  curator-net:\n    privileged: true\n`,
+  },
+  {
+    rule: 'the curator in another namespace than its sidecar',
+    code: 'SERVICE_ESCAPES_ISOLATION',
+    files: 'base',
+    yaml: `services:\n  curator:\n    network_mode: service:minio\n`,
+  },
+  {
+    rule: 'the curator on the host network',
+    code: 'SERVICE_ESCAPES_ISOLATION',
+    files: 'base',
+    yaml: `services:\n  curator:\n    network_mode: host\n`,
+  },
+  {
+    rule: 'the curator with networks of its own instead of the namespace',
+    code: 'SERVICE_ESCAPES_ISOLATION',
+    files: 'base',
+    yaml: `services:\n  curator:\n    network_mode: !reset null\n    networks: [data]\n`,
+  },
+  {
+    rule: "another service joining the sidecar's namespace",
+    code: 'SERVICE_ESCAPES_ISOLATION',
+    files: 'base',
+    yaml: `services:\n  web-ssr:\n    networks: !reset []\n    network_mode: service:curator-net\n`,
+  },
+  {
+    rule: 'the sidecar on a network that leads to the core',
+    code: 'NETWORK_NOT_ALLOWED',
+    files: 'base',
+    yaml: `services:\n  curator-net:\n    networks: [front]\n`,
+  },
+  {
+    rule: 'the sidecar allowing an address that is not the store (the core)',
+    code: 'EGRESS_ADDRESS_MISMATCH',
+    files: 'base',
+    yaml: `services:\n  curator-net:\n    environment:\n      EGRESS_MINIO_ADDRESS: 172.29.42.10\n`,
+  },
+  {
+    rule: 'the curator reading the core secrets',
+    code: 'SECRET_NOT_NEEDED',
+    files: 'base',
+    yaml: `services:\n  curator:\n    volumes:\n      - secrets_core:/run/prometheus/core:ro\n`,
   },
   {
     rule: 'a missing hardening flag: privileges may grow',

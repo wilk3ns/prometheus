@@ -18,6 +18,8 @@ export const VOLUME_KINDS = Object.freeze(['secret', 'data', 'cache', 'state']);
  * `reads`     volumes it only mounts read-only
  * `networks`  the networks it may join (a network it is not listed for is refused)
  * `oneShot`   it runs to completion with exit code 0 and is never "running"
+ * `capAdd`    capabilities it may add back, BY NAME (C265: an exception to the hardening rules belongs to one row, never to a pattern)
+ * `joins`     the service whose network namespace it lives in (`network_mode: service:<name>`), the one exception of its kind, by name
  * `rehearsalOnly`  present in a rehearsal, absent in a live deployment
  */
 export const SERVICE_TABLE = Object.freeze(
@@ -181,6 +183,30 @@ export const SERVICE_TABLE = Object.freeze(
       rehearsalOnly: false,
     },
     {
+      // T8 P6-6 (ADR-S-T8-06): owns the wiki-curator's network namespace and loads its egress rules. Root with NET_ADMIN and nothing else: the only service that holds a capability
+      service: 'curator-net',
+      uid: 0,
+      gid: 0,
+      volumes: [],
+      reads: [],
+      networks: ['data', 'curator_out'],
+      oneShot: false,
+      rehearsalOnly: false,
+      capAdd: ['NET_ADMIN'],
+    },
+    {
+      // the crawler and curator: no network of its own, it lives behind the sidecar's rules, so it cannot reach the core, the ops-api, the edge or any private address
+      service: 'curator',
+      uid: 10012,
+      gid: 10012,
+      volumes: [{ name: 'secrets_curator', kind: 'secret', manifest: true }],
+      reads: ['pki_public'],
+      networks: [],
+      oneShot: false,
+      rehearsalOnly: false,
+      joins: 'curator-net',
+    },
+    {
       service: 'mailpit',
       uid: 65532,
       gid: 65532,
@@ -198,6 +224,7 @@ export const SERVICE_TABLE = Object.freeze(
       ),
       reads: Object.freeze(row.reads),
       networks: Object.freeze(row.networks),
+      capAdd: Object.freeze(row.capAdd ?? []),
     }),
   ),
 );

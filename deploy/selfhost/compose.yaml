@@ -2,7 +2,7 @@
 #
 #   docker compose -f deploy/selfhost/compose.yaml [-f deploy/selfhost/compose.rehearsal.yaml] --env-file <the stack's environment file> up -d --wait
 #
-# What this file is NOT: the founder's init, PKI and CLI (P5c: they create the secret volumes and the environment file before `up`), and the curator (P6-5/6: ABSENT here, not stubbed; see the README). Every secret is a FILE in a named volume the service mounts read-only; no secret is an environment value, a command
+# What this file is NOT: the founder's init, PKI and CLI (P5c: they create the secret volumes and the environment file before `up`). Every secret is a FILE in a named volume the service mounts read-only; no secret is an environment value, a command
 # argument or a label. The checks that keep this file honest run on its RENDERED form (`deploy/selfhost/compose-rules.mjs`, test `deploy/selfhost/test/compose-config.test.ts`).
 name: prometheus-selfhost
 
@@ -36,6 +36,16 @@ x-public-values: &public-values
   TELEGRAM_BOT_USERNAME: ${TELEGRAM_BOT_USERNAME:-}
   GOOGLE_OIDC_WEB_CLIENT_ID: ${GOOGLE_OIDC_WEB_CLIENT_ID:-}
   APPLE_OIDC_WEB_CLIENT_ID: ${APPLE_OIDC_WEB_CLIENT_ID:-}
+
+# The model router's deployment settings, read by the core AND the curator from the same names (live-only values: empty means "not set", and a live start with one missing is refused). API keys are secret FILES.
+x-ai-settings: &ai-settings
+  AI_MODE: ${AI_MODE:-live}
+  OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
+  OPENAI_PII_ALLOWED_HOSTS: ${OPENAI_PII_ALLOWED_HOSTS:-}
+  GEMINI_MODE: ${GEMINI_MODE:-}
+  VERTEX_PROJECT: ${VERTEX_PROJECT:-}
+  VERTEX_LOCATION: ${VERTEX_LOCATION:-}
+  VERTEX_PII_ALLOWED_HOSTS: ${VERTEX_PII_ALLOWED_HOSTS:-}
 
 # The hardening every service carries (the rendered-config test fails a service without it): read-only root, every capability dropped, no privilege gain, a reaping init, a drain window above the 20 s the processes need.
 x-hardened: &hardened
@@ -335,7 +345,7 @@ services:
     image: ${PROMETHEUS_CORE_IMAGE:?PROMETHEUS_CORE_IMAGE is required (the pinned image, name@sha256:...)}
     user: '10010:10010'
     environment:
-      <<: [*mode-facts, *vendor-toggles]
+      <<: [*mode-facts, *vendor-toggles, *ai-settings]
       HTTP_BIND_ADDRESS: ${SELFHOST_CORE_ADDRESS:-172.29.42.10}
       SECRETS_DIR: /run/prometheus/secrets
       PG_HOST: postgres
@@ -360,15 +370,8 @@ services:
       OPS_ALERTS: ${OPS_ALERTS:-telegram}
       MAIL_PROVIDER: ${MAIL_PROVIDER:-none}
       MAIL_FROM: ${MAIL_FROM:-}
-      AI_MODE: ${AI_MODE:-live}
       # The live-only values (settings file, never secrets): empty means "not set", and a live start with any of them missing is refused with the COMPLETE list (selfhost:up), because the core's own loader
       # would refuse it one value at a time. A rehearsal leaves them empty. The API keys themselves are secret FILES, not variables.
-      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
-      OPENAI_PII_ALLOWED_HOSTS: ${OPENAI_PII_ALLOWED_HOSTS:-}
-      GEMINI_MODE: ${GEMINI_MODE:-}
-      VERTEX_PROJECT: ${VERTEX_PROJECT:-}
-      VERTEX_LOCATION: ${VERTEX_LOCATION:-}
-      VERTEX_PII_ALLOWED_HOSTS: ${VERTEX_PII_ALLOWED_HOSTS:-}
       GOOGLE_OIDC_CLIENT_IDS: ${GOOGLE_OIDC_CLIENT_IDS:-}
       APPLE_OIDC_CLIENT_IDS: ${APPLE_OIDC_CLIENT_IDS:-}
       TURNSTILE_HOSTNAMES: ${TURNSTILE_HOSTNAMES:-}
@@ -502,6 +505,86 @@ services:
       core:
         condition: service_healthy
 
+  # ---------------------------------------------------------------- the wiki-curator behind its egress rules (ADR-S-T8-06, T8 P6-6). The sidecar OWNS the network namespace: it loads one nftables file and proves it
+  # before it is healthy; the curator joins the namespace with no capability, so it cannot change a rule. The rules allow the three stores by their fixed addresses, Docker's DNS and public TCP 443, and drop the
+  # rest: the core, the ops-api, the edge, every private address, the cloud metadata address, UDP and IPv6. NET_ADMIN is granted here and nowhere else.
+  curator-net:
+    <<: *hardened
+    image: ${PROMETHEUS_CURATOR_NET_IMAGE:?PROMETHEUS_CURATOR_NET_IMAGE is required (the pinned image, name@sha256:...)}
+    user: '0:0'
+    cap_add: [NET_ADMIN]
+    environment:
+      EGRESS_POSTGRES_ADDRESS: ${SELFHOST_POSTGRES_ADDRESS:-172.29.40.2}
+      EGRESS_VALKEY_ADDRESS: ${SELFHOST_VALKEY_ADDRESS:-172.29.40.3}
+      EGRESS_MINIO_ADDRESS: ${SELFHOST_MINIO_ADDRESS:-172.29.40.4}
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=8m,mode=1777
+    # data: the three stores (internal); curator_out: the only route out
+    networks: [data, curator_out]
+    mem_limit: 64m
+    pids_limit: 32
+    healthcheck:
+      test: [CMD, node, /app/curator-net.mjs, check]
+      interval: 5s
+      timeout: 10s
+      retries: 30
+      start_period: 5s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+
+  # No listener. It refuses to start unless the guard port of its namespace is dropped, and it exits when the rules or the namespace's network are gone: the restart policy then joins the sidecar's current
+  # namespace. Health is its heartbeat file.
+  curator:
+    <<: *hardened
+    image: ${PROMETHEUS_WIKI_CURATOR_IMAGE:?PROMETHEUS_WIKI_CURATOR_IMAGE is required (the pinned image, name@sha256:...)}
+    user: '10012:10012'
+    network_mode: 'service:curator-net'
+    environment:
+      <<: [*mode-facts, *ai-settings]
+      SECRETS_DIR: /run/prometheus/secrets
+      PG_HOST: postgres
+      PG_PORT: '5432'
+      PG_DATABASE: prometheus
+      PG_SSLMODE: verify-full
+      PG_SSLROOTCERT: /run/prometheus/pki/stack-ca.pem
+      VALKEY_URL: rediss://valkey:6379
+      VALKEY_CA_PATH: /run/prometheus/pki/stack-ca.pem
+      S3_ENDPOINT: https://minio:9000
+      S3_CA_PATH: /run/prometheus/pki/stack-ca.pem
+      S3_ACCESS_KEY_ID: ${S3_CURATOR_USER:-prometheus-curator}
+    volumes:
+      - secrets_curator:/run/prometheus/secrets:ro
+      - pki_public:/run/prometheus/pki:ro
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=256m,mode=1777
+    mem_limit: 1536m
+    # the headless browser's processes and threads
+    pids_limit: 512
+    healthcheck:
+      test: [CMD, node, /app/heartbeat-check.mjs]
+      interval: 5s
+      timeout: 10s
+      retries: 30
+      start_period: 30s
+    depends_on:
+      curator-net:
+        condition: service_healthy
+        # `compose restart` or a recreation of the sidecar restarts the curator with it (its namespace goes with the sidecar)
+        restart: true
+      migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+
   # The only service with published ports, and only on loopback; the edge holds a static leaf certificate and no CA key (A1 M-8). It is on neither `data` nor `sbx_internal` (A1 M-5).
   edge:
     <<: *hardened
@@ -610,6 +693,8 @@ networks:
   clamav_out: {}
   # vendor calls leave through here: the core and the ops-api
   core_out: {}
+  # the crawler's route out, joined by the curator's sidecar alone
+  curator_out: {}
 
 volumes:
   pg_data: {}
@@ -628,6 +713,7 @@ volumes:
   secrets_edge: {}
   # the PUBLIC job key of the sandbox (the core signs with the private half, which only the core holds)
   secrets_sandbox: {}
+  secrets_curator: {}
   # the ClamAV signatures: a cache (the image carries a database and the updater fetches newer ones)
   clamav_db: {}
   # the public certificates (the stack CA, the edge CA): no key
