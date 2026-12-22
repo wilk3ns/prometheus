@@ -1,4 +1,4 @@
-// T8 P6-3: the orchestrator of the object-store proofs, used by `test/minio.docker.test.ts`, by the smoke and by the upgrade proof. It runs throwaway containers (named `prometheus-probe-p63-*`, removed by exact name)
+// T8 P6-3: the orchestrator of the object-store proofs, used by `test/minio.docker.test.ts`, by the smoke and by the upgrade proof. It runs throwaway containers (named `prometheus-probe-p8b-*`, removed by exact name)
 // on a stack's `data` network that mount `<project>_secrets_minio_init` and `<project>_pki_public` read-only as uid 65532 and are given their program on STANDARD INPUT:
 //   data plane      minio-matrix-runner.mjs      core image   every user x bucket x operation, presigned URLs, anonymous
 //   administration  minio-admin-plane.sh         MinIO image  policies, users, configuration, public buckets: all refused
@@ -33,7 +33,7 @@ export const DEV_POLICY = JSON.stringify({
   ],
 });
 
-const PROBE_NAME = /^prometheus-probe-p63[a-z0-9-]*$/;
+const PROBE_NAME = /^prometheus-probe-p8b[a-z0-9-]*$/;
 function docker(args, input) {
   const result = spawnSync('docker', args, {
     encoding: 'utf8',
@@ -47,7 +47,7 @@ function docker(args, input) {
 /** One throwaway container of the stack: no capability, read-only root, its two read-only volumes, a name that is ours, removed by that exact name. */
 function proofContainer({ project, name, image, entrypoint, args, input, env = {} }) {
   if (!PROBE_NAME.test(name))
-    throw new Error(`refused: the container name ${name} is not a prometheus-probe-p63 name`);
+    throw new Error(`refused: the container name ${name} is not a prometheus-probe-p8b name`);
   docker(['rm', '-f', name]);
   const settings = { ...USER_NAMES, ...env };
   const result = docker(
@@ -101,7 +101,7 @@ const rowsOf = (text) =>
 export function runMatrix({ project, coreImage, minioImage, tag = 'm' }) {
   const data = proofContainer({
     project,
-    name: `prometheus-probe-p63-${tag}-data`,
+    name: `prometheus-probe-p8b-${tag}-data`,
     image: coreImage,
     entrypoint: 'node',
     args: ['--input-type=module', '-'],
@@ -109,7 +109,7 @@ export function runMatrix({ project, coreImage, minioImage, tag = 'm' }) {
   });
   const admin = proofContainer({
     project,
-    name: `prometheus-probe-p63-${tag}-admin`,
+    name: `prometheus-probe-p8b-${tag}-admin`,
     image: minioImage,
     entrypoint: '/usr/bin/bash',
     args: ['-s'],
@@ -129,7 +129,7 @@ export function runMatrix({ project, coreImage, minioImage, tag = 'm' }) {
 export function runContract({ project, coreImage, tag = 'c' }) {
   const result = proofContainer({
     project,
-    name: `prometheus-probe-p63-${tag}-contract`,
+    name: `prometheus-probe-p8b-${tag}-contract`,
     image: coreImage,
     entrypoint: 'node',
     args: ['--input-type=module', '-'],
@@ -157,7 +157,7 @@ unset rp
 export function root({ project, minioImage, script, tag = 'r' }) {
   return proofContainer({
     project,
-    name: `prometheus-probe-p63-${tag}-root`,
+    name: `prometheus-probe-p8b-${tag}-root`,
     image: minioImage,
     entrypoint: '/usr/bin/bash',
     args: ['-s'],
@@ -252,7 +252,7 @@ export function readObject({ project, minioImage, user, bucket, key, tag = 'rd' 
   if (file === undefined) throw new Error(`unknown user ${user}`);
   return proofContainer({
     project,
-    name: `prometheus-probe-p63-${tag}-read`,
+    name: `prometheus-probe-p8b-${tag}-read`,
     image: minioImage,
     entrypoint: '/usr/bin/bash',
     args: ['-s'],

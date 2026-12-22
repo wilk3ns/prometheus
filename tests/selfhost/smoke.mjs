@@ -1,9 +1,9 @@
 // T8 P5b-4b: the throwaway start of the whole production stack, with the REAL entries (migrate, core, ops-api, web-ssr, edge over Postgres, Valkey and MinIO on TLS, rehearsal overlay, Mailpit), and the
-// proofs that need a running stack. Project `prometheus-selfhost-smoke` ONLY; every other Docker object it creates is named `prometheus-probe-p63*` and removed by exact name at the end. It never touches the
+// proofs that need a running stack. Project `prometheus-selfhost-smoke` ONLY; every other Docker object it creates is named `prometheus-probe-p8b*` and removed by exact name at the end. It never touches the
 // dev stack (`prometheus`), never starts the project `prometheus-selfhost`, and holds no real credential: every secret and certificate is generated for the run and dies with `down -v`.
 //
 //   node --conditions=@prometheus/source --import tsx tests/selfhost/smoke.mjs [phase ...]     (no phase = all, in order)
-//   phases: up minio origins signin leaks network mailnet datapw stop modes down
+//   phases: up minio opsscope origins signin tickets leaks network mailnet datapw stop modes down
 // The deployment's volumes, secrets and certificates are made by the REAL `selfhost:init` (T8 P6-1, R1 S-3), run on this project; the smoke has no copy of init. A failed check prints `FAIL <name>` and the run exits 1 after the cleanup.
 import { spawnSync } from 'node:child_process';
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
@@ -21,13 +21,25 @@ import {
   snapshot,
   sweepProbes,
 } from '../../deploy/selfhost/proof/minio-matrix.mjs';
+import {
+  SEED_SCRIPT,
+  UNSEED_SCRIPT,
+  judgeAccess,
+  judgeInventory,
+  judgeMounts,
+  probeContainer,
+  secretHashes,
+} from '../../deploy/selfhost/proof/ops-api-scope.mjs';
+import { pathsFor } from '../../deploy/selfhost/cli/layout.ts';
+import { SERVICE_TABLE, volumesOfKind } from '../../deploy/selfhost/service-table.mjs';
+import { OPS_API_SECRETS } from '../../apps/core/src/composition/prod-secrets.ts';
 import { judgeHealth, parsePs } from '../../deploy/selfhost/cli/up.ts';
 import { SWEEP_JOB_NAMES } from '../../apps/core/src/serve/sweep-jobs.ts';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const PROJECT = 'prometheus-selfhost-smoke';
 /** The name every other Docker object of this smoke carries (removed by exact name at the end). */
-const PROBE = 'prometheus-probe-p63';
+const PROBE = 'prometheus-probe-p8b';
 const GENERATED = join(root, 'deploy', 'selfhost', 'generated', PROJECT);
 const WORK = process.env.SMOKE_WORK ?? join(tmpdir(), `${PROBE}-work`);
 const DEPLOY = join(root, 'deploy');
@@ -972,7 +984,7 @@ function migrateArgs(name, vendorMode, extra = []) {
     '-v',
     `${NET('pki_public')}:/run/prometheus/pki:ro`,
     ...extra,
-    process.env.PROMETHEUS_MIGRATE_IMAGE ?? 'prometheus-probe-p63/migrate:p63',
+    process.env.PROMETHEUS_MIGRATE_IMAGE ?? 'prometheus-probe-p8b/migrate:p8b',
   ];
 }
 
@@ -1521,7 +1533,196 @@ function minio() {
   );
 }
 
-const PHASES = { up, minio, origins, signin, leaks, network, mailnet, datapw, stop, modes, down };
+// ------------------------------------------------------------------------------------------ the ops-api's scope (T8 P8b)
+/** What the RUNNING ops-api container holds and can do with the object store, and the same judges over the core's container (which holds the application key) as the control that turns them red. */
+async function opsscope() {
+  const minioImage = readFileSync(join(DEPLOY, 'selfhost', 'compose.yaml'), 'utf8').match(
+    /image: &minio-image (cgr\.dev\/chainguard\/minio@sha256:[0-9a-f]{64})/,
+  )?.[1];
+  const toolbox = (script, tag) => minioRoot({ project: PROJECT, minioImage, script, tag });
+  check('scope: the probed object is in every bucket', toolbox(SEED_SCRIPT, 'smoke-seed').code === 0);
+  const forbidden = secretHashes({
+    project: PROJECT,
+    volumes: volumesOfKind('secret'),
+    image: PG_IMAGE,
+    name: `${PROBE}-scope-read`,
+  }).filter((file) => !OPS_API_SECRETS.includes(file.name));
+  const names = forbidden.map((file) => file.name);
+  check(
+    'scope: the stack holds the root, application, curator and app_core secrets that the ops-api must not have (the check is not vacuous)',
+    [
+      'root_password',
+      's3_secret_access_key',
+      's3_app_secret_access_key',
+      's3_curator_secret_access_key',
+      'app_core_db_password',
+    ].every((name) => names.includes(name)),
+  );
+  const row = SERVICE_TABLE.find((entry) => entry.service === 'ops-api');
+  const judged = (service, userEnv, keyFile) => {
+    const probe = probeContainer({ container: container(service), userEnv, keyFile });
+    return {
+      probe,
+      inventory: judgeInventory({
+        inventory: probe.inventory,
+        allowedFiles: OPS_API_SECRETS,
+        requiredFiles: ['s3_ops_read_secret_access_key', 'ops_api_server_db_password'],
+        forbidden,
+      }),
+      mounts: judgeMounts({ mounts: probe.mounts, row, project: PROJECT }),
+      access: judgeAccess(probe.access),
+    };
+  };
+  const ops = judged('ops-api', 'S3_OPS_READ_USER', 's3_ops_read_secret_access_key');
+  // the output holds a presigned link: show it only when the run failed
+  check(
+    'scope: the runner ran in the ops-api container',
+    ops.probe.code === 0,
+    ops.probe.code === 0 ? '' : ops.probe.output.slice(-300),
+  );
+  check(
+    'scope: ops-api secret files and environment are within its row',
+    ops.inventory.length === 0,
+    ops.inventory.join(' / '),
+  );
+  check(
+    'scope: ops-api mounts are exactly its row of the service table, read-only',
+    ops.mounts.length === 0,
+    ops.mounts.join(' / '),
+  );
+  check(
+    `scope: with its real key the ops-api GETs a clean-vault object by presigned link and is refused list, put, delete and every other bucket (${String(ops.probe.access.length)} rows)`,
+    ops.probe.access.length === 16 && ops.access.length === 0,
+    ops.access.join(' / '),
+  );
+  const core = judged('core', 'S3_ACCESS_KEY_ID', 's3_secret_access_key');
+  check(
+    "control: the core's container fails the secret judge (application key and app_core password)",
+    core.inventory.some((p) => p.includes('s3_secret_access_key')) &&
+      core.inventory.some((p) => p.includes('app_core_db_password')),
+    String(core.inventory.length),
+  );
+  check(
+    "control: the core's mounts are not the ops-api row",
+    core.mounts.length > 0,
+    core.mounts.join(' / '),
+  );
+  check(
+    'control: the application key can list, put and delete (the access judge turns red)',
+    ['list', 'put', 'delete'].every((op) =>
+      core.access.some((p) => p.startsWith(`clean-vault ${op}: expected refused, got allowed`)),
+    ),
+    core.access.join(' / '),
+  );
+  // the link the back office would hand to a person: signed for the PUBLIC host and served by the edge
+  const ca = edgeCa();
+  const link = new URL(ops.probe.publicLink ?? 'https://invalid.invalid/');
+  const download = await https(link.hostname, `${link.pathname}${link.search}`, { ca });
+  check(
+    "scope: the ops-api's public link downloads through the edge as an attachment",
+    download.status === 200 &&
+      download.body === 'p8b-scope' &&
+      String(download.headers['content-disposition']).startsWith('attachment'),
+    JSON.stringify({ status: download.status, error: download.error, host: link.host }),
+  );
+  const tampered = await https(link.hostname, `${link.pathname.replace('object', 'other')}${link.search}`, {
+    ca,
+  });
+  check(
+    'control: the same signature on another key is refused by the store',
+    tampered.status === 403,
+    String(tampered.status),
+  );
+  check('scope: the probed objects are removed', toolbox(UNSEED_SCRIPT, 'smoke-unseed').code === 0);
+}
+
+// ------------------------------------------------------------------------------------------ ticket counts in status (T8 P8b)
+/** The real `selfhost:status` over the running stack: the counts follow the table, and a database that does not answer or a stopped core reads `unknown`, never zero. */
+async function tickets() {
+  // the smoke's images are named in smoke.env; `status` reads them from the deployment's own settings file, as after `up`
+  const settings = pathsFor(PROJECT).settings;
+  const images = readFileSync(join(DEPLOY, 'selfhost', 'smoke.env'), 'utf8').match(
+    /^PROMETHEUS_[A-Z_]+_IMAGE=.+$/gm,
+  );
+  const written = readFileSync(settings, 'utf8');
+  if (!written.includes('PROMETHEUS_CORE_IMAGE='))
+    writeFileSync(settings, `${written.trimEnd()}\n${images.join('\n')}\n`);
+  const status = () => {
+    const r = spawnSync(
+      process.execPath,
+      ['--conditions=@prometheus/source', '--import', 'tsx', 'deploy/selfhost/cli/run.ts', 'status'],
+      { cwd: root, encoding: 'utf8', env: { ...env, SELFHOST_PROJECT: PROJECT } },
+    );
+    return `${r.stdout}\n${r.stderr}`;
+  };
+  const line = (text, word) => text.split('\n').find((l) => l.startsWith(word)) ?? '';
+  const counted = (text) => {
+    const open = line(text, 'Tickets').match(/unresolved P0: (\d+), P1: (\d+)/);
+    const unsent = line(text, 'Pages').match(/(\d+) not sent/);
+    return open === null || unsent === null
+      ? undefined
+      : [Number(open[1]), Number(open[2]), Number(unsent[1])];
+  };
+  const sql = (statement) =>
+    docker(['exec', container('postgres'), 'psql', '-U', 'postgres', '-d', 'prometheus', '-tAc', statement]);
+  const before = counted(status());
+  check(
+    'status: shows the unresolved P0 and P1 tickets and the unsent pages',
+    before !== undefined,
+    JSON.stringify(before),
+  );
+  const inserted = sql(
+    "insert into ops.discrepancy_ticket (id, priority, category, dedupe_key, summary_struct) values (gen_random_uuid(), 'P0', 'SMOKE_COUNTS', 'smoke:p0', '{}'), (gen_random_uuid(), 'P1', 'SMOKE_COUNTS', 'smoke:p1', '{}')",
+  );
+  const after = counted(status());
+  check(
+    'control: one new P0 and one new P1 move exactly those counts and the unsent pages',
+    inserted.code === 0 &&
+      after !== undefined &&
+      before !== undefined &&
+      after[0] === before[0] + 1 &&
+      after[1] === before[1] + 1 &&
+      after[2] === before[2] + 2,
+    JSON.stringify({ before, after }),
+  );
+  docker(['pause', container('postgres')]);
+  const unreachable = status();
+  docker(['unpause', container('postgres')]);
+  check(
+    'status: a database that does not answer reads "unknown", and the rest of status is still printed',
+    line(unreachable, 'Tickets').includes('unknown: the database did not answer') &&
+      unreachable.includes('Secret files'),
+    line(unreachable, 'Tickets'),
+  );
+  compose(['stop', 'core']);
+  const stopped = status();
+  check(
+    'status: a stopped core reads "unknown: core is not running"',
+    line(stopped, 'Tickets').includes('unknown: core is not running'),
+    line(stopped, 'Tickets'),
+  );
+  check(
+    'status: core starts again',
+    compose(['up', '-d', '--wait', '--wait-timeout', '120', '--no-deps', 'core']).code === 0,
+  );
+  sql("delete from ops.discrepancy_ticket where category = 'SMOKE_COUNTS'");
+}
+
+const PHASES = {
+  up,
+  minio,
+  opsscope,
+  origins,
+  signin,
+  tickets,
+  leaks,
+  network,
+  mailnet,
+  datapw,
+  stop,
+  modes,
+  down,
+};
 const wanted = process.argv.slice(2);
 const order = wanted.length > 0 ? wanted : Object.keys(PHASES);
 let failure;

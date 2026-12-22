@@ -1,6 +1,6 @@
-// T8 P6-3: the object store's setup step and its users on a REAL MinIO over TLS. A probe project `prometheus-probe-p63-mi` gets the real `selfhost:init`, then ONLY `minio` and `minio-init` run (the images of the
-// other services are never needed). Every Docker object is named `prometheus-probe-p63-*` and removed by exact name; the founder's project is never named.
-//   pnpm test:selfhost            (needs Docker Desktop running and the probe `core` image `prometheus-probe-p63/core:p63`, see the README "T8 P6-3")
+// T8 P6-3: the object store's setup step and its users on a REAL MinIO over TLS. A probe project `prometheus-probe-p8b-mi` gets the real `selfhost:init`, then ONLY `minio` and `minio-init` run (the images of the
+// other services are never needed). Every Docker object is named `prometheus-probe-p8b-*` and removed by exact name; the founder's project is never named.
+//   pnpm test:selfhost            (needs Docker Desktop running and the probe `core` image `prometheus-probe-p8b/core:p8b`, see the README "T8 P6-3")
 // Proofs, each with its failing control in the same test: the allow/deny matrix of the three users (control: the dev `s3:*` policy turns the deny rows red); a second run changes nothing (the whole server state, with
 // its timestamps, is equal before and after); the one-day expiry is read back from the server; a hand-altered policy, a hand-attached policy, a public bucket and a stray lifecycle are corrected; the adapters'
 // contract as the application user; a failing minio-init (wrong root password, unreachable MinIO, unknown policy, missing policy file) exits non-zero with a message that names the step and no secret.
@@ -27,8 +27,8 @@ import {
   sweepProbes,
 } from '../proof/minio-matrix.mjs';
 
-const PROJECT = 'prometheus-probe-p63-mi';
-const CORE_IMAGE = process.env['SELFHOST_TEST_CORE_IMAGE'] ?? 'prometheus-probe-p63/core:p63';
+const PROJECT = 'prometheus-probe-p8b-mi';
+const CORE_IMAGE = process.env['SELFHOST_TEST_CORE_IMAGE'] ?? 'prometheus-probe-p8b/core:p8b';
 const MINIO_IMAGE = pinnedImage(/cgr\.dev\/chainguard\/minio@sha256:[0-9a-f]{64}/);
 const CONFIG = new URL('../config/', import.meta.url);
 const NETWORK_ENV = {
@@ -80,7 +80,7 @@ const secretFile = (name: string): string =>
     'run',
     '--rm',
     '--name',
-    'prometheus-probe-p63-mi-read',
+    'prometheus-probe-p8b-mi-read',
     '--network',
     'none',
     '--cap-drop',
@@ -143,7 +143,7 @@ const configCopy = (name: string): string => {
 };
 
 // a killed earlier run leaves its volumes: sweep them (exact prefix) before this run makes its own
-beforeAll(() => sweepStaleProbes('prometheus-probe-p63-mi-'));
+beforeAll(() => sweepStaleProbes('prometheus-probe-p8b-mi-'));
 
 beforeAll(async () => {
   if (!imagePresent) return;
@@ -158,7 +158,7 @@ beforeAll(async () => {
 afterAll(() => {
   compose(['down', '--remove-orphans']);
   for (const name of sh(['ps', '-a', '--format', '{{.Names}}']).out.split('\n'))
-    if (name.startsWith(`${PROJECT}-`) || name.startsWith('prometheus-probe-p63-mi-')) sh(['rm', '-f', name]);
+    if (name.startsWith(`${PROJECT}-`) || name.startsWith('prometheus-probe-p8b-mi-')) sh(['rm', '-f', name]);
   // by exact name: every volume of THIS probe project (the table's, plus anything a failed run left)
   for (const name of sh(['volume', 'ls', '--format', '{{.Name}}']).out.split('\n'))
     if (name.startsWith(`${PROJECT}_`)) sh(['volume', 'rm', name]);
@@ -177,7 +177,7 @@ describeIf('[T8-P6-3][ADR-S-T8-06] minio-init and the three users on a real MinI
   let afterFirst = '';
 
   it('the first run makes the buckets, the users and the policies, exits 0 and prints no secret', () => {
-    first = runInitStep('prometheus-probe-p63-mi-init1');
+    first = runInitStep('prometheus-probe-p8b-mi-init1');
     expect(first.code, first.log).toBe(0);
     for (const bucket of BUCKETS) expect(first.log).toContain(`bucket ${bucket} created`);
     expect(first.log).toContain('policy prometheus-app written');
@@ -194,10 +194,10 @@ describeIf('[T8-P6-3][ADR-S-T8-06] minio-init and the three users on a real MinI
       expect(first.log).not.toContain(value);
     }
     // `docker inspect` of the finished container: no secret in its environment, entrypoint, command or labels
-    const inspected = sh(['inspect', 'prometheus-probe-p63-mi-init1']).out;
+    const inspected = sh(['inspect', 'prometheus-probe-p8b-mi-init1']).out;
     expect(inspected).toContain('/etc/minio-init/minio-init.sh');
     for (const value of secrets) expect(inspected).not.toContain(value);
-    sh(['rm', '-f', 'prometheus-probe-p63-mi-init1']);
+    sh(['rm', '-f', 'prometheus-probe-p8b-mi-init1']);
     afterFirst = snapshot({ ...base, tag: 's1' });
   }, 300_000);
 
@@ -256,11 +256,11 @@ describeIf('[T8-P6-3][ADR-S-T8-06] minio-init and the three users on a real MinI
   });
 
   it('a second run changes nothing: it says so, and the server state, timestamps included, is equal before and after', () => {
-    const second = runInitStep('prometheus-probe-p63-mi-init2');
+    const second = runInitStep('prometheus-probe-p8b-mi-init2');
     expect(second.code, second.log).toBe(0);
     expect(second.log).toContain('done: nothing changed');
     expect(second.log).not.toContain('changed:');
-    sh(['rm', '-f', 'prometheus-probe-p63-mi-init2']);
+    sh(['rm', '-f', 'prometheus-probe-p8b-mi-init2']);
     expect(snapshot({ ...base, tag: 's3' })).toBe(afterFirst);
   }, 300_000);
 
@@ -282,10 +282,10 @@ describeIf('[T8-P6-3][ADR-S-T8-06] minio-init and the three users on a real MinI
       ]),
     );
     expect(redRows.every((row) => row.startsWith('app'))).toBe(true);
-    const fixed = runInitStep('prometheus-probe-p63-mi-init3');
+    const fixed = runInitStep('prometheus-probe-p8b-mi-init3');
     expect(fixed.code, fixed.log).toBe(0);
     expect(fixed.log).toContain('changed: policy prometheus-app written');
-    sh(['rm', '-f', 'prometheus-probe-p63-mi-init3']);
+    sh(['rm', '-f', 'prometheus-probe-p8b-mi-init3']);
     const again = runMatrix({ ...base, tag: 'e' });
     sweepProbes({ ...base });
     expect(red(again.rows), formatRows(again.failed)).toEqual([]);
@@ -305,25 +305,25 @@ mc --quiet ilm rule add --expire-days 30 root/clean-vault
     const bad = runMatrix({ ...base, tag: 'f' });
     sweepProbes({ ...base });
     expect(red(bad.rows).length).toBeGreaterThan(5);
-    const fixed = runInitStep('prometheus-probe-p63-mi-init4');
+    const fixed = runInitStep('prometheus-probe-p8b-mi-init4');
     expect(fixed.code, fixed.log).toBe(0);
     expect(fixed.log).toMatch(/user prometheus-ops-read had the policy readwrite: detached/);
     expect(fixed.log).toContain('bucket exports was open to anonymous callers: now private');
     expect(fixed.log).toContain('bucket clean-vault had an expiry rule: removed');
-    sh(['rm', '-f', 'prometheus-probe-p63-mi-init4']);
+    sh(['rm', '-f', 'prometheus-probe-p8b-mi-init4']);
     expect(expiryRules(snapshot({ ...base, tag: 's4' }))['clean-vault']).toBeNull();
     const good = runMatrix({ ...base, tag: 'g' });
     sweepProbes({ ...base });
     expect(red(good.rows), formatRows(good.failed)).toEqual([]);
-    const settled = runInitStep('prometheus-probe-p63-mi-init5');
+    const settled = runInitStep('prometheus-probe-p8b-mi-init5');
     expect(settled.log).toContain('done: nothing changed');
-    sh(['rm', '-f', 'prometheus-probe-p63-mi-init5']);
+    sh(['rm', '-f', 'prometheus-probe-p8b-mi-init5']);
   }, 900_000);
 
   it('failures end non-zero with the step named and no secret in the message: unreachable MinIO, unknown policy, missing policy file, wrong root password', () => {
     const secrets = ['root_password', 's3_app_secret_access_key'].map(secretFile);
     const good = configCopy('good');
-    const unreachable = scriptRun({ network: 'none', directory: good, name: 'prometheus-probe-p63-mi-f1' });
+    const unreachable = scriptRun({ network: 'none', directory: good, name: 'prometheus-probe-p8b-mi-f1' });
     expect(unreachable.code).not.toBe(0);
     expect(unreachable.log).toContain('FAILED at "connect as the administrator"');
 
@@ -336,7 +336,7 @@ mc --quiet ilm rule add --expire-days 30 root/clean-vault
     const noPolicy = scriptRun({
       network: `${PROJECT}_data`,
       directory: unknown,
-      name: 'prometheus-probe-p63-mi-f2',
+      name: 'prometheus-probe-p8b-mi-f2',
     });
     expect(noPolicy.code).not.toBe(0);
     expect(noPolicy.log).toContain('FAILED at "user prometheus-app"');
@@ -344,7 +344,7 @@ mc --quiet ilm rule add --expire-days 30 root/clean-vault
     const real = scriptRun({
       network: `${PROJECT}_data`,
       directory: good,
-      name: 'prometheus-probe-p63-mi-f3',
+      name: 'prometheus-probe-p8b-mi-f3',
     });
     expect(real.code, real.log).toBe(0);
 
@@ -353,7 +353,7 @@ mc --quiet ilm rule add --expire-days 30 root/clean-vault
     const noFile = scriptRun({
       network: `${PROJECT}_data`,
       directory: missing,
-      name: 'prometheus-probe-p63-mi-f4',
+      name: 'prometheus-probe-p8b-mi-f4',
     });
     expect(noFile.code).not.toBe(0);
     expect(noFile.log).toContain('the policy file minio-policy-curator.json is missing');
@@ -367,7 +367,7 @@ mc --quiet ilm rule add --expire-days 30 root/clean-vault
           '--rm',
           '-i',
           '--name',
-          'prometheus-probe-p63-mi-w',
+          'prometheus-probe-p8b-mi-w',
           '--network',
           'none',
           '--user',
@@ -383,17 +383,17 @@ mc --quiet ilm rule add --expire-days 30 root/clean-vault
         value,
       );
     write('definitely-not-the-password');
-    const wrong = runInitStep('prometheus-probe-p63-mi-f5');
+    const wrong = runInitStep('prometheus-probe-p8b-mi-f5');
     write(original);
-    sh(['rm', '-f', 'prometheus-probe-p63-mi-f5']);
+    sh(['rm', '-f', 'prometheus-probe-p8b-mi-f5']);
     expect(wrong.code).not.toBe(0);
     expect(wrong.log).toContain('the administrator could not sign in');
     expect(wrong.log).toContain('FAILED at "connect as the administrator"');
     for (const log of [unreachable.log, noPolicy.log, noFile.log, wrong.log])
       for (const value of [...secrets, 'definitely-not-the-password']) expect(log).not.toContain(value);
     // and it is the same stack again afterwards
-    const healed = runInitStep('prometheus-probe-p63-mi-f6');
+    const healed = runInitStep('prometheus-probe-p8b-mi-f6');
     expect(healed.code, healed.log).toBe(0);
-    sh(['rm', '-f', 'prometheus-probe-p63-mi-f6']);
+    sh(['rm', '-f', 'prometheus-probe-p8b-mi-f6']);
   }, 600_000);
 });
