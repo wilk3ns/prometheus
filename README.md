@@ -1034,3 +1034,35 @@ node deploy/selfhost/proof/memory-sample.mjs prometheus-selfhost-smoke out.json 
 - **A published port is reachable across open networks** (seen on Docker Desktop): containers on `core_out` and `clamav_out` can connect to the edge's two ports and, in a rehearsal, to Mailpit's viewer, which holds the sign-in codes. Internal networks and the curator's namespace cannot. The matrix lists these pairs by name.
 - **`up --build` recreates the first-party containers** even when no source changed: a rebuilt image has a new id. A plain `up` changes nothing.
 - A rehearsal judges documents with recorded answers: a document it has no recording for ends `REJECTED PROCESSING_FAILED`.
+
+## T8 P7: backup, restore, secrets, the first administrator, the launch catalogue
+
+All commands run from `src/` on the machine that runs the stack. A passphrase is read from a file or from standard input, never from the command line. Relative paths are taken from the folder you run the command in.
+
+```powershell
+# one encrypted copy (the site does not answer while it is taken); the folder must be outside this repository
+pnpm selfhost:backup --out D:\prometheus-backups --passphrase-file D:\keys\backup-passphrase.txt
+# the daily export of who was erased (needed to restore an older backup; no job is installed for you)
+pnpm selfhost:backup --erasures-only --out D:\prometheus-backups --passphrase-file D:\keys\backup-passphrase.txt
+# into an EMPTY deployment only; newer erasures files are taken from the folder that holds the backup (or --erasures <folder>)
+pnpm selfhost:restore --from D:\prometheus-backups\<time> --passphrase-file D:\keys\backup-passphrase.txt --confirm prometheus-selfhost
+# removing a deployment that has been backed up saves the erasures first
+pnpm selfhost:down --purge-data --confirm prometheus-selfhost --erasures-out D:\prometheus-backups --passphrase-file D:\keys\backup-passphrase.txt
+
+pnpm selfhost:secret rotate valkey_password        # a secret the program drew; the services that read it are recreated
+Get-Content -Raw D:\keys\resend.txt | pnpm selfhost:secret set resend_api_key   # a value from a vendor
+pnpm selfhost:secret resume                        # after an interrupted change
+
+pnpm selfhost:admin enroll --email you@example.com --name "Your Name" --role SUPER_ADMIN --reason "first administrator" --out state.json
+pnpm selfhost:admin finish --state state.json --response response.json --reason "first administrator"
+
+pnpm selfhost:trust --show                         # what trust would do; `trust` and `trust --remove` change the Windows certificate store
+pnpm seed:az-launch                                # the reviewed catalogue: 58 official domains, 68 crawl targets; safe to run again
+```
+
+Task Scheduler, once a day (run it yourself if you want it): `schtasks /Create /SC DAILY /ST 03:00 /TN prometheus-erasures /TR "cmd /c cd /d <path to src> && pnpm selfhost:backup --erasures-only --out <folder> --passphrase-file <file>"`.
+
+- A backup is one folder: `HEADER.json` (format, key parameters, salt), `manifest.json.enc`, `pg.dump.enc`, `roles.sql.enc` (no passwords), `secrets.tar.enc` (secret volumes, certificates, authorities, init record, Caddy state), `buckets/*.tar.enc`, `SHA256SUMS`. Key: scrypt (N=2^17, r=8, p=1) then HKDF per file; AES-256-GCM in 1 MiB chunks. The virus database and Valkey are not copied. Keep backups at most 30 days: an older one is refused.
+- Restore checks the hashes and decrypts every file before it touches Docker, then applies the erasures made after the backup with their original instants.
+- Secrets that can be rotated: the database logins, `pg_admin_password`, `valkey_password`, the three S3 keys, `minio_root_password`, `certificates` (leaf certificates). Keys that protect stored data are not rotated here.
+- The launch catalogue is `fixtures/wiki/az-launch-targets.json`, a byte copy of the vault file `engineering/fixtures/seed-az-launch-catalog-2027.json` with its hash pinned in `apps/wiki-curator/src/seed/az-launch.ts`.
