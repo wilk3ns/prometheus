@@ -49,19 +49,37 @@ export function allowed(source, target, network, port, table = SERVICE_TABLE) {
 }
 
 /**
- * The one thing the table does not decide: a PUBLISHED port, on the open network it is published through, seen from a container that is on ANOTHER open network. Publishing is reachability: Docker Desktop lets such
- * a container connect to the published container's address directly; a Linux engine with its bridge isolation may not. Either outcome is accepted, and the pairs that did connect are reported by name. A source
- * without any open network has no route at all, and the curator's rules refuse every private address: both stay strict.
+ * The one thing the table does not decide, NAMED pair by pair (R2 ruling 8): a PUBLISHED port seen from a container that is on ANOTHER open network. Publishing is reachability, and Docker Desktop lets such a
+ * container connect to the published container's address directly; a Linux engine with its bridge isolation does not. So on Docker Desktop these pairs are tolerated (and reported), and on every other
+ * engine they are asserted BLOCKED like the rest of the matrix. A pair not listed here is never tolerated: a new open network or published port changes nothing until somebody writes it down.
  */
-export function publishedCrossing(source, target, network, port, table = SERVICE_TABLE) {
+export const DESKTOP_CROSSINGS = Object.freeze(
+  [
+    ['core', 'edge', 8080],
+    ['core', 'edge', 8443],
+    ['core', 'mailpit', 8025],
+    ['ops-api', 'edge', 8080],
+    ['ops-api', 'edge', 8443],
+    ['ops-api', 'mailpit', 8025],
+    ['edge', 'mailpit', 8025],
+    ['clamav-updater', 'edge', 8080],
+    ['clamav-updater', 'edge', 8443],
+    ['clamav-updater', 'mailpit', 8025],
+    ['mailpit', 'edge', 8080],
+    ['mailpit', 'edge', 8443],
+  ].map((pair) => Object.freeze(pair)),
+);
+const PUBLISHED_THROUGH = Object.freeze({ edge: 'edge_pub', mailpit: 'mail_pub' });
+
+export function publishedCrossing(source, target, network, port) {
   return (
-    (PUBLISHED[target] ?? []).includes(port) &&
-    OPEN_NETWORKS.includes(network) &&
-    !BEHIND_RULES.includes(source) &&
-    !networksOf(source, table).includes(network) &&
-    networksOf(source, table).some((n) => OPEN_NETWORKS.includes(n))
+    PUBLISHED_THROUGH[target] === network &&
+    DESKTOP_CROSSINGS.some(([from, to, at]) => from === source && to === target && at === port)
   );
 }
+
+/** Whether the engine is the one whose behaviour the crossings above are (`docker info --format {{.OperatingSystem}}`). */
+export const toleratesCrossings = (operatingSystem) => /docker desktop/i.test(operatingSystem);
 
 const PROBE = `
 const net = require('node:net');
@@ -155,6 +173,9 @@ export function runMatrix({ project, mode = 'rehearsal', image = 'node:24-alpine
         .map(([network, ip]) => ({ target, network, ip, port })),
     ),
   );
+  const info = docker(['info', '--format', '{{.OperatingSystem}}']);
+  if (info.status !== 0) throw new Error(`cannot ask which engine this is: ${info.stderr}`);
+  const tolerant = toleratesCrossings(info.stdout.trim());
   const rows = [];
   for (const source of running) {
     const list = targets.filter((t) => t.target !== source);
@@ -175,7 +196,7 @@ export function runMatrix({ project, mode = 'rehearsal', image = 'node:24-alpine
     const outcomes = JSON.parse(r.stdout.trim().split('\n').pop());
     for (const [i, t] of list.entries()) {
       const expected = allowed(source, t.target, t.network, t.port);
-      const published = !expected && publishedCrossing(source, t.target, t.network, t.port);
+      const published = tolerant && !expected && publishedCrossing(source, t.target, t.network, t.port);
       rows.push({
         source,
         ...t,

@@ -37,11 +37,7 @@ export function runMatrix(input: {
 }): Matrix;
 export const PUBLISHED: Readonly<Record<string, readonly number[]>>;
 export const OPEN_NETWORKS: readonly string[];
-export function publishedCrossing(
-  source: string,
-  target: string,
-  network: string,
-  port: number,
-  table?: typeof SERVICE_TABLE,
-): boolean;
+export const DESKTOP_CROSSINGS: readonly (readonly (string | number)[])[];
+export function toleratesCrossings(operatingSystem: string): boolean;
+export function publishedCrossing(source: string, target: string, network: string, port: number): boolean;
 export function describeRow(row: MatrixRow): string;
