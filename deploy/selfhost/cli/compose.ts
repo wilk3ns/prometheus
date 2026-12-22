@@ -7,6 +7,7 @@ import {
   type PartyFacts,
 } from '@prometheus/config';
 import { checkRenderedCompose, type Violation } from '../compose-rules.mjs';
+import { configHashEnvironment } from './config-hash.js';
 import type { Docker, RunOptions } from './docker.js';
 import { SelfhostError } from './errors.js';
 import { IMAGE_ROLES, settingKey } from './images.js';
@@ -39,6 +40,8 @@ export function composeVariableNames(mode: Mode, settingsKeys: readonly string[]
  */
 export function composeRunOptions(mode: Mode, settings: Settings): RunOptions {
   return {
+    // the content of the mounted config files is part of the definition (see config-hash.ts)
+    env: configHashEnvironment(mode),
     hideEnv: composeVariableNames(mode, [
       ...settings.entries().map(([key]) => key),
       ...IMAGE_ROLES.map(settingKey),

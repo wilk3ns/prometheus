@@ -3,8 +3,9 @@ import { EXIT, type ExitStatus } from './errors.js';
 import { IMAGE_ROLES, settingKey } from './images.js';
 import { MANIFEST_VOLUMES, composeHead, type Paths } from './layout.js';
 import { EXPIRY_WARNING_DAYS, judgeManifest, reportExpiry } from './manifest.js';
-import { parsePs, judgeHealth, loadDeployment, originsFor } from './up.js';
-import { PLACEHOLDER_IMAGES, composeRunOptions, renderCompose } from './compose.js';
+import { parsePs, judgeHealth, loadDeployment, originsFor, type ComposeRow } from './up.js';
+import { composeRunOptions } from './compose.js';
+import { composeServices } from '../service-table.mjs';
 import { readTicketCounts, ticketLines } from './ticket-counts.js';
 import { readSignatureDatabase, signatureLines } from './signature-status.js';
 
@@ -14,6 +15,31 @@ export interface StatusContext {
   readonly paths: Paths;
   readonly say: (line: string) => void;
   readonly now?: () => Date;
+}
+
+/**
+ * One line for every service the table knows in this mode, in table order (a removed container is a line too, never an absence), then any container Compose reports that the table does not know. Health is shown only
+ * for a running container: what a stopped one reported last says nothing about now.
+ */
+export function serviceLines(rows: readonly ComposeRow[], services: readonly string[]): string[] {
+  const line = (service: string, row: ComposeRow | undefined): string => {
+    if (row === undefined) return `  ${service.padEnd(14)} not running (no container)`;
+    const health =
+      row.State !== 'running' || row.Health === undefined || row.Health === '' ? '' : `, ${row.Health}`;
+    const exit = row.State === 'exited' ? `, exit code ${String(row.ExitCode)}` : '';
+    return `  ${service.padEnd(14)} ${row.State ?? 'unknown'}${health}${exit}`;
+  };
+  return [
+    ...services.map((service) =>
+      line(
+        service,
+        rows.find((row) => row.Service === service),
+      ),
+    ),
+    ...rows
+      .filter((row) => !services.includes(row.Service ?? ''))
+      .map((row) => line(row.Service ?? '?', row)),
+  ];
 }
 
 /** Prints the state of the deployment and returns the exit status: 0 when it is stopped or entirely healthy, 4 when something that should be running is not healthy. Changes nothing. */
@@ -41,23 +67,12 @@ export async function runStatus(ctx: StatusContext): Promise<ExitStatus> {
   const rows = parsePs(ps.stdout);
   let status: ExitStatus = EXIT.ok;
   say('');
-  if (rows.length === 0) say('Services     none are running (pnpm selfhost:up starts them)');
-  else {
-    const rendered = await renderCompose({
-      docker: ctx.docker,
-      project: ctx.project,
-      mode: state.mode,
-      settingsFile: ctx.paths.settings,
-      variables: PLACEHOLDER_IMAGES,
-      settingsKeys: [],
-    }).catch(() => undefined);
-    const expected = Object.keys(rendered?.['services'] ?? {});
-    const verdict = judgeHealth(rows, expected.length > 0 ? expected : rows.map((r) => r.Service ?? ''));
-    for (const row of rows) {
-      const health = row.Health === undefined || row.Health === '' ? '' : `, ${row.Health}`;
-      const exit = row.State === 'exited' ? `, exit code ${String(row.ExitCode)}` : '';
-      say(`  ${(row.Service ?? '?').padEnd(14)} ${row.State ?? '?'}${health}${exit}`);
-    }
+  const expected = composeServices(state.mode);
+  say(rows.length === 0 ? 'Services     none are running (pnpm selfhost:up starts them)' : 'Services');
+  for (const line of serviceLines(rows, expected)) say(line);
+  // a stopped deployment is not a problem; one that runs must run completely
+  if (rows.length > 0) {
+    const verdict = judgeHealth(rows, expected);
     if (verdict.problems.length > 0) {
       status = EXIT.unhealthy;
       say('');

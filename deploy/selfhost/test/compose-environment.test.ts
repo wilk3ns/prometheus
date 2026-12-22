@@ -60,7 +60,8 @@ describe('[R1 MEDIUM] one variable-hiding list for every compose call', () => {
         options,
       );
       const seen = JSON.parse(result.stdout) as Record<string, string>;
-      for (const name of Object.keys(hostile)) expect(seen[name], name).toBeUndefined();
+      // none of the hostile values arrives: a name the CLI sets itself (the config file hashes) holds the CLI's value, every other one is absent
+      for (const name of Object.keys(hostile)) expect(seen[name], name).toBe(options.env?.[name]);
       expect(seen['R1_UNRELATED_VARIABLE']).toBe('kept');
     } finally {
       for (const name of Object.keys(hostile)) delete process.env[name];

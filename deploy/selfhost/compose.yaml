@@ -84,6 +84,9 @@ services:
       POSTGRES_USER: postgres
       POSTGRES_DB: prometheus
       POSTGRES_PASSWORD_FILE: /run/prometheus/secrets/pg_admin_password
+    # the hash of each mounted file: Compose recreates the container when the file changes (cli/config-hash.ts)
+    labels:
+      com.prometheus.config.pg_hba: ${SELFHOST_CONFIG_PG_HBA_HASH:-}
     configs:
       - source: pg_hba
         target: /etc/postgresql/pg_hba.conf
@@ -113,6 +116,9 @@ services:
     image: valkey/valkey@sha256:c3b7a10e8080c9de0c61791a78c791b293fa440e791d7b67bcd2be968f3446a7 # 8.1.12-alpine, pinned
     user: '999:1000'
     command: [valkey-server, /etc/valkey/valkey.conf]
+    # the hash of each mounted file: Compose recreates the container when the file changes (cli/config-hash.ts)
+    labels:
+      com.prometheus.config.valkey_conf: ${SELFHOST_CONFIG_VALKEY_CONF_HASH:-}
     configs:
       - source: valkey_conf
         target: /etc/valkey/valkey.conf
@@ -175,6 +181,12 @@ services:
       S3_APP_USER: ${S3_APP_USER:-prometheus-app}
       S3_CURATOR_USER: ${S3_CURATOR_USER:-prometheus-curator}
       S3_OPS_READ_USER: ${S3_OPS_READ_USER:-prometheus-ops-read}
+    # the hash of each mounted file: Compose recreates the container when the file changes (cli/config-hash.ts)
+    labels:
+      com.prometheus.config.minio_init_script: ${SELFHOST_CONFIG_MINIO_INIT_SCRIPT_HASH:-}
+      com.prometheus.config.minio_policy_app: ${SELFHOST_CONFIG_MINIO_POLICY_APP_HASH:-}
+      com.prometheus.config.minio_policy_curator: ${SELFHOST_CONFIG_MINIO_POLICY_CURATOR_HASH:-}
+      com.prometheus.config.minio_policy_ops_read: ${SELFHOST_CONFIG_MINIO_POLICY_OPS_READ_HASH:-}
     configs:
       - source: minio_init_script
         target: /etc/minio-init/minio-init.sh
@@ -228,6 +240,9 @@ services:
     user: '100:101'
     # not the image's /init entrypoint (it needs root to chown): the scanner alone, as the image's own clamav user, with every capability dropped
     entrypoint: [clamd, --foreground, --config-file=/etc/clamd/clamd.conf]
+    # the hash of each mounted file: Compose recreates the container when the file changes (cli/config-hash.ts)
+    labels:
+      com.prometheus.config.clamd_conf: ${SELFHOST_CONFIG_CLAMD_CONF_HASH:-}
     configs:
       - source: clamd_conf
         target: /etc/clamd/clamd.conf
@@ -251,6 +266,9 @@ services:
     image: node:24-alpine@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5 # the pinned base of the first-party images; the guard is one file, mounted
     user: '65534:65534'
     command: [node, /etc/clamd-guard/guard.mjs]
+    # the hash of each mounted file: Compose recreates the container when the file changes (cli/config-hash.ts)
+    labels:
+      com.prometheus.config.clamd_guard_script: ${SELFHOST_CONFIG_CLAMD_GUARD_SCRIPT_HASH:-}
     configs:
       - source: clamd_guard_script
         target: /etc/clamd-guard/guard.mjs
@@ -281,6 +299,9 @@ services:
     entrypoint: [sh, /etc/clamav-updater/clamav-updater.sh]
     environment:
       CLAMAV_DATABASE_MIRROR: ${CLAMAV_DATABASE_MIRROR:-database.clamav.net}
+    # the hash of each mounted file: Compose recreates the container when the file changes (cli/config-hash.ts)
+    labels:
+      com.prometheus.config.clamav_updater_script: ${SELFHOST_CONFIG_CLAMAV_UPDATER_SCRIPT_HASH:-}
     configs:
       - source: clamav_updater_script
         target: /etc/clamav-updater/clamav-updater.sh
