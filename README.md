@@ -1032,7 +1032,7 @@ node deploy/selfhost/proof/memory-sample.mjs prometheus-selfhost-smoke out.json 
 ### Known, not changed here
 
 - **A published port is reachable across open networks** (seen on Docker Desktop): containers on `core_out` and `clamav_out` can connect to the edge's two ports and, in a rehearsal, to Mailpit's viewer, which holds the sign-in codes. Internal networks and the curator's namespace cannot. The matrix lists these pairs by name.
-- **`up --build` recreates the first-party containers** even when no source changed: a rebuilt image has a new id. A plain `up` changes nothing.
+- **`up --build` builds only what is outdated** (the source-hash label of the image against the sources on this computer), so with unchanged sources nothing is recreated.
 - A rehearsal judges documents with recorded answers: a document it has no recording for ends `REJECTED PROCESSING_FAILED`.
 
 ## T8 P7: backup, restore, secrets, the first administrator, the launch catalogue
@@ -1051,7 +1051,7 @@ pnpm selfhost:down --purge-data --confirm prometheus-selfhost --erasures-out D:\
 
 pnpm selfhost:secret rotate valkey_password        # a secret the program drew; the services that read it are recreated
 Get-Content -Raw D:\keys\resend.txt | pnpm selfhost:secret set resend_api_key   # a value from a vendor
-pnpm selfhost:secret resume                        # after an interrupted change
+pnpm selfhost:secret resume                        # after an interrupted change (--build after an update of the program)
 
 pnpm selfhost:admin enroll --email you@example.com --name "Your Name" --role SUPER_ADMIN --reason "first administrator" --out state.json
 pnpm selfhost:admin finish --state state.json --response response.json --reason "first administrator"
@@ -1063,6 +1063,10 @@ pnpm seed:az-launch                                # the reviewed catalogue: 58 
 Task Scheduler, once a day (run it yourself if you want it): `schtasks /Create /SC DAILY /ST 03:00 /TN prometheus-erasures /TR "cmd /c cd /d <path to src> && pnpm selfhost:backup --erasures-only --out <folder> --passphrase-file <file>"`.
 
 - A backup is one folder: `HEADER.json` (format, key parameters, salt), `manifest.json.enc`, `pg.dump.enc`, `roles.sql.enc` (no passwords), `secrets.tar.enc` (secret volumes, certificates, authorities, init record, Caddy state), `buckets/*.tar.enc`, `SHA256SUMS`. Key: scrypt (N=2^17, r=8, p=1) then HKDF per file; AES-256-GCM in 1 MiB chunks. The virus database and Valkey are not copied. Keep backups at most 30 days: an older one is refused.
-- Restore checks the hashes and decrypts every file before it touches Docker, then applies the erasures made after the backup with their original instants.
+- Restore checks the hashes and decrypts every file before it touches Docker, then applies the erasures made after the backup with their original instants. The application half of that runs inside the `core` image (`dist-prod/prod-restore-replay.js`), so checklists reopen and tickets are raised as they were the first time.
+- A restore records that it is under way before it restores anything. If it is killed, `up`, `backup`, `secret`, `admin` and `seed` answer `RESTORE_INTERRUPTED` (exit 6) and `status` says so: purge (`selfhost:down --purge-data --no-erasures-export --confirm <project>`) and restore again.
+- The newest erasures file must be at most 48 hours old (`--accept-stale-erasures` restores anyway); `status` shows the age of the last export and warns above 36 hours. A restore writes `deploy/selfhost/generated/<project>/restore-report-<time>.json` (ids and codes only) and prints what it could not bring forward (consent withdrawals, revocations, rotations, later orders). In a live deployment it does not start the application: `selfhost:up` is the confirmation.
+- `selfhost:secret` checks everything `selfhost:up` would check before it removes a service, and prints the way back if it stops halfway.
+- A backup restarts only the services it stopped.
 - Secrets that can be rotated: the database logins, `pg_admin_password`, `valkey_password`, the three S3 keys, `minio_root_password`, `certificates` (leaf certificates). Keys that protect stored data are not rotated here.
 - The launch catalogue is `fixtures/wiki/az-launch-targets.json`, a byte copy of the vault file `engineering/fixtures/seed-az-launch-catalog-2027.json` with its hash pinned in `apps/wiki-curator/src/seed/az-launch.ts`.
