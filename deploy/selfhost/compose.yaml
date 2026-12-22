@@ -279,7 +279,8 @@ services:
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=256m,mode=1777
     networks: [clamav_out]
-    mem_limit: 512m
+    # freshclam LOADS each new database to test it before installing it (about 820 MiB, measured); at 512 MiB that test is killed and the signatures never update
+    mem_limit: 1536m
     # the image's own check asks a clamd that is not in this container: this one only says that the updater runs
     healthcheck:
       test: [CMD, pidof, freshclam]

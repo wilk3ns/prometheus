@@ -74,6 +74,11 @@ const codes = (config: Rendered): string[] =>
   [...new Set(checkRenderedCompose(config).map((v) => v.code))].sort();
 
 describe('the real files satisfy every rule (RT-02 network, RT-05 secrets, ADR-S-T8-05/06/07)', () => {
+  it('T8 P6-4: the signature updater has the memory freshclam needs to test a new database (about 820 MiB measured; 512 MiB is killed and nothing ever updates)', () => {
+    const services = render([BASE])['services'] as Record<string, { mem_limit?: string }>;
+    expect(Number(services['clamav-updater']?.mem_limit)).toBeGreaterThanOrEqual(1536 * 1024 * 1024);
+  });
+
   it('base alone: no violation, and only the edge publishes, on loopback', () => {
     const config = render([BASE]);
     expect(checkRenderedCompose(config)).toEqual([]);
