@@ -937,3 +937,34 @@ Tests: `pnpm exec vitest run --project unit deploy/selfhost` (rules, no daemon);
 - **Job key.** `init` keeps the core's private ES256 key (`secrets_core`) and writes only its public half to `secrets_sandbox`.
 - **Upgrading.** `pnpm selfhost:up --build` adds the two volumes and, once, turns a rehearsal's `DOCUMENT_CHECKING=disabled` into `enabled` with `SANDBOX_URL=http://doc-sandbox:8080`, and prints it. To switch it off again set `DOCUMENT_CHECKING=disabled` and leave `SANDBOX_URL` empty; the choice is kept.
 - **Proofs.** `pnpm exec vitest run --project selfhost deploy/selfhost/test/sbx-dns.docker.test.ts deploy/selfhost/test/clamd-guard.docker.test.ts`; the smoke phase `documents`; `deploy/selfhost/proof/upgrade-from-816e24e.mjs`; `deploy/selfhost/proof/preview-hashes.mjs <dev image> <stack image>` (a preview hash keys a VLM cassette).
+
+## T8 P6-5: the wiki-curator's production composition and image (not yet a service)
+
+The curator now has a production entry (`apps/wiki-curator/src/curator-server-prod.ts`, the `serve-requests` loops and nothing else) and an image target, `wiki-curator`. It is **not** in the Compose file, the image list of the CLI, CI or the digest record: those are keyed to the service table, so P6-6 adds it there.
+
+At boot it proves, in this order: its configuration (`loadProdCuratorConfig`, all violations together), Postgres as `wiki_writer` with `verify-full`, the two-way deployment marker, the sealed `ops_admin`, the `wiki-snapshots` store as the `curator` user (one object, `_health/curator-boot`, put and read back), and Valkey with its password over TLS. A failure ends the process (exit 2 for a named refusal, 1 otherwise). The boot steps it shares with core and ops-api are in `packages/boot`. `INFRA_PROFILE=azure` is refused until P16.
+
+It has no listener. Health is the file `/tmp/curator.heartbeat`, rewritten only after both loops have completed a successful pass; `node /app/heartbeat-check.mjs` fails when it is older than 120 s. SIGTERM waits up to 25 s for a run in flight and exits 0.
+
+| What                          | Value                                                                                                                                                                                                                                                                                                              |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| User                          | `10012:10012`                                                                                                                                                                                                                                                                                                      |
+| Writable                      | a tmpfs `/tmp` only (`HOME=/tmp`); the root filesystem can be read-only                                                                                                                                                                                                                                            |
+| Secret files in `SECRETS_DIR` | `wiki_writer_db_password`, `valkey_password`, `s3_curator_secret_access_key`; in `AI_MODE=live` also `openai_api_key`, `gemini_api_key`                                                                                                                                                                            |
+| Environment                   | `INFRA_PROFILE`, `VENDOR_MODE`, `EDGE_MODE`, `PUBLIC_BASE_DOMAIN`, `PG_HOST`/`PG_PORT`/`PG_DATABASE`/`PG_SSLMODE=verify-full`/`PG_SSLROOTCERT`, `SECRETS_DIR`, `VALKEY_URL` (`rediss://`, no password), `VALKEY_CA_PATH`, `S3_ENDPOINT` (https), `S3_ACCESS_KEY_ID`, `S3_CA_PATH`, the `AI_*` settings of the core |
+| Run it with                   | an init process (the browser's children), all capabilities dropped, `no-new-privileges`                                                                                                                                                                                                                            |
+
+Build and check it by hand (from `src/`):
+
+```sh
+docker build -f deploy/images/Dockerfile --target wiki-curator \
+  --label com.prometheus.source-hash=$(node --import tsx -e "import('./deploy/selfhost/cli/source-hash.ts').then(m=>console.log(m.sourceHash('.')))") \
+  -t prometheus/wiki-curator:local .
+pnpm prod-image-check prometheus/wiki-curator:local --role wiki-curator
+```
+
+The proofs (scratch project `prometheus-probe-p65-cur`, made by the real `init`, everything removed afterwards; they need Docker and take about five minutes): wrong marker, wrong CA and wrong login for each store, a member of `ops_admin`, a page rendered inside the image with no network, a planted local fake that `prod-image-check` refuses, the heartbeat and SIGTERM.
+
+```sh
+node --conditions=@prometheus/source --import tsx deploy/selfhost/proof/curator-image.mjs
+```
