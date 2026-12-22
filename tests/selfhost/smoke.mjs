@@ -3,7 +3,7 @@
 // dev stack (`prometheus`), never starts the project `prometheus-selfhost`, and holds no real credential: every secret and certificate is generated for the run and dies with `down -v`.
 //
 //   node --conditions=@prometheus/source --import tsx tests/selfhost/smoke.mjs [phase ...]     (no phase = all, in order)
-//   phases: up minio opsscope origins signin tickets leaks network mailnet datapw stop modes down
+//   phases: up minio opsscope origins signin documents tickets leaks network mailnet datapw stop modes down
 // The deployment's volumes, secrets and certificates are made by the REAL `selfhost:init` (T8 P6-1, R1 S-3), run on this project; the smoke has no copy of init. A failed check prints `FAIL <name>` and the run exits 1 after the cleanup.
 import { spawnSync } from 'node:child_process';
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
@@ -35,6 +35,7 @@ import { SERVICE_TABLE, volumesOfKind } from '../../deploy/selfhost/service-tabl
 import { OPS_API_SECRETS } from '../../apps/core/src/composition/prod-secrets.ts';
 import { judgeHealth, parsePs } from '../../deploy/selfhost/cli/up.ts';
 import { SWEEP_JOB_NAMES } from '../../apps/core/src/serve/sweep-jobs.ts';
+import { documentsPhase } from './documents.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const PROJECT = 'prometheus-selfhost-smoke';
@@ -93,6 +94,10 @@ const SERVICES = [
   'mailpit',
   'minio-init',
   'migrate',
+  'clamd',
+  'clamd-guard',
+  'clamav-updater',
+  'doc-sandbox',
   'core',
   'ops-api',
   'web-ssr',
@@ -244,7 +249,7 @@ async function up() {
   );
   for (const s of SERVICES)
     console.log(
-      `  ${s.padEnd(8)} started +${((started[s].at - t0) / 1000).toFixed(1)}s after the first | ${
+      `  ${s.padEnd(14)} started +${((started[s].at - t0) / 1000).toFixed(1)}s after the first | ${
         stats
           .find((l) => l.includes(`-${s}-1`))
           ?.split(' ')
@@ -355,6 +360,20 @@ async function mailpit(path) {
   return https('mailpit', path, { ca, port: 8826, servername: 'mailpit' });
 }
 
+/** The six-digit code mailed to `email` (Mailpit), or `undefined` after 20 s. */
+async function mailedCode(email) {
+  let code;
+  for (let i = 0; i < 20 && code === undefined; i += 1) {
+    await sleep(1000);
+    const list = await mailpit('/api/v1/messages');
+    const found = JSON.parse(list.body ?? '{"messages":[]}').messages.find((m) =>
+      m.To.some((t) => t.Address === email),
+    );
+    code = found?.Subject.match(/(\d{6})/)?.[1];
+  }
+  return code;
+}
+
 async function signin() {
   const ca = edgeCa();
   const app = 'app.prometheusedu.localhost';
@@ -404,15 +423,7 @@ async function signin() {
     pay.status !== undefined && pay.status !== 503 && pay.status >= 400 && pay.status < 500,
     String(pay.status ?? pay.error),
   );
-  let code;
-  for (let i = 0; i < 20 && code === undefined; i += 1) {
-    await sleep(1000);
-    const list = await mailpit('/api/v1/messages');
-    const found = JSON.parse(list.body ?? '{"messages":[]}').messages.find((m) =>
-      m.To.some((t) => t.Address === email),
-    );
-    code = found?.Subject.match(/(\d{6})/)?.[1];
-  }
+  const code = await mailedCode(email);
   check(
     'sign-in: the code arrives in Mailpit (STARTTLS verified against the stack CA)',
     code !== undefined,
@@ -429,30 +440,67 @@ async function signin() {
       verify.status === 200,
       String(verify.status ?? verify.error),
     );
-    // without P6 (no sandbox, no scanner) the document pipeline is not composed: every upload route answers 503 and nothing is ever stored as clean or scanned
-    const token = JSON.parse(verify.body ?? '{}').access_token;
-    const bearer = { authorization: `Bearer ${String(token)}` };
-    const upload = await https(app, '/api/v1/documents/upload-url', {
-      ca,
-      method: 'POST',
-      body: '{}',
-      headers: bearer,
-    });
-    // the profile gate answers before the handler (a fresh student has no completed profile, and completing one needs the verbatim consent copy: not this part's concern), so the proof of "not composed" is the core's own log
-    check(
-      'without P6 an upload is not possible for a fresh student (the profile gate answers before the handler)',
-      upload.status === 403,
-      `${String(upload.status ?? upload.error)} ${String(upload.body ?? '').slice(0, 120)}`,
-    );
     const coreLog = docker(['logs', container('core')]);
     const composed = `${coreLog.out}\n${coreLog.err}`;
     check(
-      'without P6 the core says so at boot (the named state DOCUMENT_CHECKING_DISABLED, then VAULT_PIPELINE_NOT_COMPOSED) and never logs a scanner or sandbox as composed',
-      composed.includes('DOCUMENT_CHECKING_DISABLED') &&
-        composed.includes('VAULT_PIPELINE_NOT_COMPOSED') &&
-        !/SANDBOX_COMPOSED|CLAMD_READY|SCAN_COMPLETED/.test(composed),
+      'document checking is composed: the core logs neither DOCUMENT_CHECKING_DISABLED nor VAULT_PIPELINE_NOT_COMPOSED',
+      !/DOCUMENT_CHECKING_DISABLED|VAULT_PIPELINE_NOT_COMPOSED/.test(composed),
     );
   }
+}
+
+// ------------------------------------------------------------------------------------------ documents (T8 P6-4)
+async function documents() {
+  const ca = edgeCa();
+  const app = 'app.prometheusedu.localhost';
+  const email = `smoke-docs-${now()}@example.com`;
+  await https(app, '/api/v1/auth/email/start', {
+    ca,
+    method: 'POST',
+    body: JSON.stringify({ email, preferred_language: 'en', turnstile_token: 'rehearsal' }),
+  });
+  const code = await mailedCode(email);
+  const verify = await https(app, '/api/v1/auth/email/verify', {
+    ca,
+    method: 'POST',
+    body: JSON.stringify({ email, otp: code }),
+  });
+  const token = JSON.parse(verify.body ?? '{}').access_token;
+  if (!check('documents: a student signs in', typeof token === 'string', String(verify.status))) return;
+  const minioImage = minioImageName();
+  await documentsPhase({
+    https,
+    ca,
+    token,
+    check,
+    compose: (args) => compose(args),
+    exec: (service, script) => docker(['exec', container(service), 'sh', '-c', script]).out,
+    sql: (statement) =>
+      docker([
+        'exec',
+        container('postgres'),
+        'psql',
+        '-U',
+        'postgres',
+        '-d',
+        'prometheus',
+        '-tAqc',
+        statement,
+      ]),
+    cleanObjects: () => {
+      const listing = minioRoot({
+        project: PROJECT,
+        minioImage,
+        script: 'mc --quiet ls --recursive root/clean-vault',
+        tag: 'smoke-clean',
+      });
+      if (listing.code !== 0) throw new Error(`cannot list clean-vault: ${listing.err}`);
+      return listing.out
+        .split('\n')
+        .map((line) => line.trim().split(' ').pop())
+        .filter(Boolean);
+    },
+  });
 }
 
 // ------------------------------------------------------------------------------------------ secrets in logs and inspect
@@ -1533,12 +1581,15 @@ function minio() {
   );
 }
 
+const minioImageName = () =>
+  readFileSync(join(DEPLOY, 'selfhost', 'compose.yaml'), 'utf8').match(
+    /image: &minio-image (cgr\.dev\/chainguard\/minio@sha256:[0-9a-f]{64})/,
+  )?.[1];
+
 // ------------------------------------------------------------------------------------------ the ops-api's scope (T8 P8b)
 /** What the RUNNING ops-api container holds and can do with the object store, and the same judges over the core's container (which holds the application key) as the control that turns them red. */
 async function opsscope() {
-  const minioImage = readFileSync(join(DEPLOY, 'selfhost', 'compose.yaml'), 'utf8').match(
-    /image: &minio-image (cgr\.dev\/chainguard\/minio@sha256:[0-9a-f]{64})/,
-  )?.[1];
+  const minioImage = minioImageName();
   const toolbox = (script, tag) => minioRoot({ project: PROJECT, minioImage, script, tag });
   check('scope: the probed object is in every bucket', toolbox(SEED_SCRIPT, 'smoke-seed').code === 0);
   const forbidden = secretHashes({
@@ -1665,6 +1716,11 @@ async function tickets() {
   };
   const sql = (statement) =>
     docker(['exec', container('postgres'), 'psql', '-U', 'postgres', '-d', 'prometheus', '-tAc', statement]);
+  check(
+    'status: shows the age of the scanner signatures',
+    /database \d+, built \d{4}-\d\d-\d\d \(\d+ days? old\)/.test(line(status(), 'Signatures')),
+    line(status(), 'Signatures'),
+  );
   const before = counted(status());
   check(
     'status: shows the unresolved P0 and P1 tickets and the unsent pages',
@@ -1714,6 +1770,7 @@ const PHASES = {
   opsscope,
   origins,
   signin,
+  documents,
   tickets,
   leaks,
   network,
