@@ -1,4 +1,3 @@
-import { randomBytes } from 'node:crypto';
 import type { Docker } from './docker.js';
 import { SelfhostError } from './errors.js';
 import { DOCKERFILE, REPO_ROOT } from './layout.js';
@@ -90,23 +89,29 @@ async function build(ctx: ImageContext, role: ImageRole, webBuild: string, sourc
 
 /**
  * Builds or finds the eight images and returns their references pinned by DIGEST. Without `--build` it never builds over an existing deployment: an image the settings pinned must still exist
- * (`IMAGE_MISSING_LOCALLY`) and the tag must still point at it (`IMAGE_DIGEST_CHANGED`: someone rebuilt it; adopting that is a decision, `--build`).
+ * (`IMAGE_MISSING_LOCALLY`) and the tag must still point at it (`IMAGE_DIGEST_CHANGED`: someone rebuilt it; adopting that is a decision, `--build`). With `--build` only what is OUTDATED is built: an
+ * image whose source label is the hash of the sources on this computer now is what a build would produce, so it is taken as it is and nothing that runs it is recreated (R2 ruling 10).
  */
 export async function resolveImages(
   ctx: ImageContext,
   settings: Settings,
   rebuild: boolean,
+  root: string = REPO_ROOT,
 ): Promise<ResolvedImages> {
   const ids = new Map<ImageRole, string>();
   const changed: string[] = [];
   const toBuild = new Set<ImageRole>();
+  let hashed: string | undefined;
+  const source = (): string => (hashed ??= sourceHash(root));
   for (const role of IMAGE_ROLES) {
+    const local = await imageId(ctx.docker, localTag(ctx.project, role));
     if (rebuild) {
-      toBuild.add(role);
+      if (local !== undefined && (await builtFrom(ctx.docker, localTag(ctx.project, role))) === source())
+        ids.set(role, local);
+      else toBuild.add(role);
       continue;
     }
     const pinned = settings.get(settingKey(role));
-    const local = await imageId(ctx.docker, localTag(ctx.project, role));
     if (pinned !== undefined && pinned !== '') {
       const pinnedId = await imageId(ctx.docker, pinned);
       if (pinnedId === undefined)
@@ -127,15 +132,15 @@ export async function resolveImages(
     else toBuild.add(role);
   }
   if (WEB_ROLES.some((role) => toBuild.has(role))) for (const role of WEB_ROLES) toBuild.add(role);
-  const webBuild = randomBytes(6).toString('hex');
-  const source = toBuild.size === 0 ? '' : sourceHash(REPO_ROOT);
   for (const role of IMAGE_ROLES) {
-    if (!toBuild.has(role)) continue;
-    const id = await build(ctx, role, webBuild, source);
+    if (toBuild.has(role)) {
+      // the web build identity is the sources' own: the same sources give the same two images
+      ids.set(role, await build(ctx, role, source().slice(0, 12), source()));
+    }
+    const id = ids.get(role) ?? '';
     const previous = settings.get(settingKey(role));
     if (previous !== undefined && previous !== '' && !previous.endsWith(`@${id}`))
       changed.push(`${role}: ${previous.split('@')[1]?.slice(0, 19) ?? '?'} -> ${id.slice(0, 19)}`);
-    ids.set(role, id);
   }
   const pins = Object.fromEntries(
     IMAGE_ROLES.map((role) => [role, `${repository(ctx.project, role)}@${ids.get(role) ?? ''}`]),
