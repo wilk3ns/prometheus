@@ -13,7 +13,7 @@ const IMAGE = `${PREFIX}:it`;
 const INTERNAL = `${PREFIX}-internal`;
 const NORMAL = `${PREFIX}-normal`;
 
-const service = /\n  doc-sandbox:\n([\s\S]*?)\n  [a-z][a-z-]*:\n/.exec(
+const service = /\n {2}doc-sandbox:\n([\s\S]*?)\n {2}[a-z][a-z-]*:\n/.exec(
   readFileSync(`${ROOT}deploy/selfhost/compose.yaml`, 'utf8'),
 )?.[1];
 const resolver = /dns: \['([0-9.]+)'\]/.exec(service ?? '')?.[1];
