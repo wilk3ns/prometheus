@@ -22,7 +22,7 @@ import {
   ValkeyStream,
 } from '@prometheus/infra-adapters/valkey';
 import { openCoreRuntime, type CoreRuntime, type CoreRuntimeOptions } from '../bootstrap.js';
-import type { BootChecks } from '../serve/boot-checks.js';
+import type { BootChecks } from '@prometheus/boot';
 import { noBootChecks } from './dev-boot-checks.js';
 import type { CoreAdapters } from './adapters.js';
 

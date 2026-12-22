@@ -26,6 +26,7 @@
   "dependencies": {
     "@dbos-inc/dbos-sdk": "^5.7.0",
     "@prometheus/ai": "workspace:*",
+    "@prometheus/boot": "workspace:*",
     "@prometheus/config": "workspace:*",
     "@prometheus/contracts": "workspace:*",
     "@prometheus/db": "workspace:*",

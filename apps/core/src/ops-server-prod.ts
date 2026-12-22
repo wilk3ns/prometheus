@@ -3,10 +3,10 @@ import { ConfigError, loadOpsApiConfig } from '@prometheus/config';
 import { openSecrets } from '@prometheus/infra-adapters/file-secrets';
 import { openOpsApi } from './composition/ops-api.js';
 import { opsApiSecretNames } from './composition/prod-secrets.js';
-import { deploymentMarkerCheck } from './serve/boot-checks.js';
-import { runEntry } from './serve/entry.js';
+import { deploymentMarkerCheck } from '@prometheus/boot';
+import { runEntry } from '@prometheus/boot';
 import { databaseCheck, valkeyCheck } from './serve/readiness.js';
-import { withValkeyPassword } from './serve/valkey-credentials.js';
+import { withValkeyPassword } from '@prometheus/boot';
 import { endProcessOnSignals, fetchApp, productionListener, startManagedServer } from '@prometheus/serve';
 
 /**

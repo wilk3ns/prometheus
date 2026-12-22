@@ -6,11 +6,11 @@ import { buildProdAdapters } from './composition/prod.js';
 import { coreSecretNames } from './composition/prod-secrets.js';
 import { buildApp } from './http/app.js';
 import { coreJobs, logSweepJobsRegistered } from './serve/core-jobs.js';
-import { deploymentMarkerCheck } from './serve/boot-checks.js';
-import { runEntry } from './serve/entry.js';
+import { deploymentMarkerCheck } from '@prometheus/boot';
+import { runEntry } from '@prometheus/boot';
 import { capabilityNotices } from './serve/notices.js';
 import { databaseCheck, valkeyCheck } from './serve/readiness.js';
-import { withValkeyPassword } from './serve/valkey-credentials.js';
+import { withValkeyPassword } from '@prometheus/boot';
 import { endProcessOnSignals, fetchApp, productionListener, startManagedServer } from '@prometheus/serve';
 
 /**

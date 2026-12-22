@@ -241,6 +241,9 @@ importers:
       '@prometheus/ai':
         specifier: workspace:*
         version: link:../../packages/ai
+      '@prometheus/boot':
+        specifier: workspace:*
+        version: link:../../packages/boot
       '@prometheus/claim-validator':
         specifier: workspace:*
         version: link:../../packages/claim-validator
@@ -551,6 +554,9 @@ importers:
       '@prometheus/ai':
         specifier: workspace:*
         version: link:../../packages/ai
+      '@prometheus/boot':
+        specifier: workspace:*
+        version: link:../../packages/boot
       '@prometheus/config':
         specifier: workspace:*
         version: link:../../packages/config
@@ -644,6 +650,24 @@ importers:
       zod:
         specifier: 4.6.7
         version: 4.6.7
+
+  packages/boot:
+    dependencies:
+      '@prometheus/config':
+        specifier: workspace:*
+        version: link:../config
+      '@prometheus/db':
+        specifier: workspace:*
+        version: link:../db
+      '@prometheus/infra-ports':
+        specifier: workspace:*
+        version: link:../infra-ports
+      '@prometheus/secrets-file':
+        specifier: workspace:*
+        version: link:../secrets-file
+      '@prometheus/serve':
+        specifier: workspace:*
+        version: link:../serve
 
   packages/claim-validator: {}
 

@@ -7,6 +7,7 @@ const src = (path) => fileURLToPath(new URL(path, import.meta.url));
 export const workspaceSources = {
   resolve: {
     alias: {
+      '@prometheus/boot': src('./packages/boot/src/index.ts'),
       '@prometheus/kernel': src('./packages/kernel/src/index.ts'),
       '@prometheus/claim-validator': src('./packages/claim-validator/src/index.ts'),
       '@prometheus/config/dev': src('./packages/config/src/dev-core.ts'),

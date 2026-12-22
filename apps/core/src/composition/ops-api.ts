@@ -72,7 +72,7 @@ import { TicketIncidentSink, type IncidentSinkPort } from '../modules/ops/index.
 import { HmacRecipientHasher, KyselyHumanMessages, KyselyThreadTakeover } from '../modules/msg/index.js';
 import { readRecipientHmacKey } from './msg-secrets.js';
 import type { BackgroundJob } from '@prometheus/serve';
-import type { BootChecks } from '../serve/boot-checks.js';
+import type { BootChecks } from '@prometheus/boot';
 
 export interface OpsApiRuntime extends BuiltOpsApp {
   readonly db: Database;

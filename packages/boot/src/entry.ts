@@ -1,5 +1,5 @@
 import { ConfigError } from '@prometheus/config';
-import { secretsRefusal } from '@prometheus/infra-adapters/file-secrets';
+import { secretsRefusal } from '@prometheus/secrets-file';
 import {
   describeCrash,
   describeRefusal,
@@ -11,8 +11,8 @@ import {
 
 export { EXIT_CRASHED, EXIT_REFUSED };
 
-/** What the core's own refusals become (configuration, secrets); `undefined` for any other error. The listener rules (`HTTP_TLS_INVALID`, `HTTP_BIND_*`) are `@prometheus/serve`'s. */
-function describeCoreRefusal(service: string, error: unknown): BootFailure | undefined {
+/** What a service's own refusals become (configuration, secrets); `undefined` for any other error. The listener rules (`HTTP_TLS_INVALID`, `HTTP_BIND_*`) are `@prometheus/serve`'s. */
+function describeServiceRefusal(service: string, error: unknown): BootFailure | undefined {
   if (error instanceof ConfigError)
     return {
       line: { service, event: 'BOOT_REFUSED', codes: error.codes, issues: error.issues },
@@ -27,7 +27,7 @@ function describeCoreRefusal(service: string, error: unknown): BootFailure | und
 /** What a boot failure becomes: the one JSON line (codes and messages, never a value) and the exit code. */
 export function describeBootFailure(service: string, error: unknown): BootFailure {
   return (
-    describeRefusal(service, error) ?? describeCoreRefusal(service, error) ?? describeCrash(service, error)
+    describeRefusal(service, error) ?? describeServiceRefusal(service, error) ?? describeCrash(service, error)
   );
 }
 
@@ -36,5 +36,5 @@ export function describeBootFailure(service: string, error: unknown): BootFailur
  * supervisor and the image probe tell "refused to start" (2) from "crashed" (1). The process ENDS (`process.exit`), it never lingers on a handle a half-opened runtime left behind. Nothing falls back.
  */
 export function runEntry(service: string, main: () => Promise<void>): void {
-  runServeEntry(service, main, describeCoreRefusal);
+  runServeEntry(service, main, describeServiceRefusal);
 }

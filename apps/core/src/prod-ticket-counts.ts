@@ -4,7 +4,7 @@ import { connectAs } from '@prometheus/db';
 import { openSecrets } from '@prometheus/infra-adapters/file-secrets';
 import { coreSecretNames } from './composition/prod-secrets.js';
 import { KyselyTicketAlertStore } from './modules/ops/index.js';
-import { runEntry } from './serve/entry.js';
+import { runEntry } from '@prometheus/boot';
 
 /**
  * One read and exit (ENG-T8 P8b): `pnpm selfhost:status` runs this INSIDE the running `core` container and prints its one JSON line. It uses the core's own configuration and login (`app_core`, which

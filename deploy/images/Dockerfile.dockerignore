@@ -25,6 +25,8 @@
 # the managed HTTP server (TLS listener, drain) and the file secrets reader: core, ops-api and web-ssr
 !/packages/serve
 !/packages/secrets-file
+# the boot steps shared by core, ops-api and the wiki-curator
+!/packages/boot
 # the migrate one-shot: its own app and the frozen migrations (the only image with SQL)
 !/apps/migrate
 !/db/migrations

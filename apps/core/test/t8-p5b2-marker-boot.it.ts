@@ -6,7 +6,7 @@ import { adminSqlOn, itConnection } from '@prometheus/db/testing';
 import { FileSecretsAdapter } from '@prometheus/infra-adapters/local';
 import { openDevRuntime } from '../src/composition/dev.js';
 import { openOpsApi } from '../src/composition/ops-api.js';
-import { deploymentMarkerCheck } from '../src/serve/boot-checks.js';
+import { deploymentMarkerCheck } from '@prometheus/boot';
 import { opsApiLoginOptions } from './support/ops-api-it.js';
 import { createScratchDatabase } from './support/scratch-db.js';
 

@@ -13,7 +13,7 @@ export type MarkerReader = (db: Database) => Promise<boolean>;
 export const readDeploymentMarker: MarkerReader = (db) => new KyselyDeploymentMarker(db).rehearsalEver();
 
 /**
- * The ONE database boot check of every production process that reads the deployment marker (core, ops-api, the curator in P6): the two-way rule of `assertDeploymentMarker`. `live` over a
+ * The ONE database boot check of every production process that reads the deployment marker (core, ops-api, the curator): the two-way rule of `assertDeploymentMarker`. `live` over a
  * marker that says rehearsal data ever existed is `REHEARSAL_DATA_PRESENT`; `rehearsal` over a marker that was never set is `REHEARSAL_MARKER_MISSING`. A missing marker row throws (the
  * migrations are not applied), never reads as "false".
  */

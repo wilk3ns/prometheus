@@ -3,7 +3,7 @@ import { SecretAccessError, SecretsLocationUnavailableError } from '@prometheus/
 import { SecretNotFoundError } from '@prometheus/infra-ports';
 import { HttpBindError, HttpTlsInvalidError } from '@prometheus/serve';
 import { describe, expect, it } from 'vitest';
-import { describeBootFailure } from '../src/serve/entry.js';
+import { describeBootFailure } from '@prometheus/boot';
 
 /**
  * [ADR-S-T8-03] the boot failures of the core's entries: what each refusal becomes (one JSON line with codes, exit 2) and that anything else is a crash (1). The lifecycle itself (`/readyz`, the drain)

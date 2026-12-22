@@ -2,9 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { ConfigError, loadOpsApiConfig, loadProdCoreConfig, type VendorMode } from '@prometheus/config';
 import type { Database } from '@prometheus/db';
 import { SecretNotFoundError, type SecretsPort } from '@prometheus/infra-ports';
-import { deploymentMarkerCheck } from '../src/serve/boot-checks.js';
+import { deploymentMarkerCheck } from '@prometheus/boot';
 import { capabilityNotices } from '../src/serve/notices.js';
-import { withValkeyPassword } from '../src/serve/valkey-credentials.js';
+import { withValkeyPassword } from '@prometheus/boot';
 import { CA, liveSelfHostedEnv, rehearsalSelfHostedEnv } from './support/prod-env.js';
 
 /**

@@ -226,6 +226,17 @@ module.exports = {
       to: { path: '^(packages|apps)/', pathNot: '^packages/(serve|infra-ports)/' },
     },
     {
+      name: 'boot-is-a-leaf',
+      comment:
+        'the boot steps shared by core, ops-api and the wiki-curator (database marker check, Valkey password join, the one-line refusal): config, db, the secrets reader and the managed server only, so no service or vendor SDK can leak into it (P6-5).',
+      severity: 'error',
+      from: { path: '^packages/boot/src/' },
+      to: {
+        path: '^(packages|apps)/',
+        pathNot: '^packages/(boot|config|db|infra-ports|secrets-file|serve)/',
+      },
+    },
+    {
       name: 'azure-and-local-adapters-isolated',
       comment: 'prod images exclude infra-adapters/local/**: azure must never import local',
       severity: 'error',
@@ -549,10 +560,10 @@ module.exports = {
     {
       name: 'backend-never-imports-web',
       comment:
-        "server code never depends on a browser surface or frontend package. R1 S-5: the edge, migrate, serve and secrets-file are server code too. The one exception is the edge TEST that runs the web build's own CSP hash functions (apps/web-public/csp/inline-hashes.mjs), so that the edge and the build cannot disagree.",
+        "server code never depends on a browser surface or frontend package. R1 S-5: the edge, migrate, serve, secrets-file and boot are server code too. The one exception is the edge TEST that runs the web build's own CSP hash functions (apps/web-public/csp/inline-hashes.mjs), so that the edge and the build cannot disagree.",
       severity: 'error',
       from: {
-        path: '^(apps/(core|wiki-curator|doc-sandbox|edge|migrate)|packages/(kernel|contracts|copy|db|ai|config|infra-ports|infra-adapters|claim-validator|serve|secrets-file))/',
+        path: '^(apps/(core|wiki-curator|doc-sandbox|edge|migrate)|packages/(kernel|contracts|copy|db|ai|config|infra-ports|infra-adapters|claim-validator|serve|secrets-file|boot))/',
       },
       to: {
         path: '^(apps/web-|packages/(ui-tokens|telemetry-core|feedback-whisper|api-client)/)',

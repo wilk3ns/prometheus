@@ -3,7 +3,7 @@ import { HttpSandboxClient } from '@prometheus/infra-adapters/sandbox';
 import { SecretFormatError } from '@prometheus/infra-ports';
 import { Es256OpsSessionTokens } from '../src/modules/admin/infra/jwt-ops-session.js';
 import { Es256AccessTokens } from '../src/modules/identity/infra/jwt-es256.js';
-import { describeBootFailure } from '../src/serve/entry.js';
+import { describeBootFailure } from '@prometheus/boot';
 
 /**
  * [R1 early read M-2][ADR-S-T8-02] a malformed key file must not put any character of its value into a log or an error. `JSON.parse` quotes the first characters of its input ("Unexpected token 'M',

@@ -81,7 +81,7 @@ import { BlobErasureDrainer, type DocumentWorkflowOptions } from './modules/vaul
 import { TicketIncidentSink, readInstanceEpoch, type IncidentSinkPort } from './modules/ops/index.js';
 import { CachedCatalogueReader, KyselyPublicWikiReader, PublicWikiService } from './modules/wikipub/index.js';
 import { publicReadThrottle, type PublicReadThrottle } from './http/public-read-throttle.js';
-import type { BootChecks } from './serve/boot-checks.js';
+import type { BootChecks } from '@prometheus/boot';
 
 /**
  * Wiring of apps/core (the only place services are assembled; adapters come from composition/dev.ts or
