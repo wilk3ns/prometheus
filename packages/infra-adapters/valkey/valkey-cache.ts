@@ -1,5 +1,5 @@
 import { Valkey } from 'iovalkey';
-import { valkeyOptions } from './connection.js';
+import { reportConnectionErrors, valkeyOptions } from './connection.js';
 import type { CachePort } from '@prometheus/infra-ports';
 
 /** Valkey-backed CachePort. Ephemeral by contract: callers must treat every read as a possible miss. */
@@ -8,6 +8,7 @@ export class ValkeyCacheAdapter implements CachePort {
 
   constructor(url: string, caPath?: string) {
     this.client = new Valkey(url, valkeyOptions(caPath));
+    reportConnectionErrors(this.client, 'cache');
   }
 
   async get(key: string): Promise<string | undefined> {

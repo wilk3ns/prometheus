@@ -1,5 +1,5 @@
 import { Valkey } from 'iovalkey';
-import { valkeyOptions } from './connection.js';
+import { reportConnectionErrors, valkeyOptions } from './connection.js';
 import type { CounterPort } from '@prometheus/infra-ports';
 
 /** `INCRBY`, with the TTL set on the first increment only (one atomic call). */
@@ -18,6 +18,7 @@ export class ValkeyCounter implements CounterPort {
     caPath?: string,
   ) {
     this.client = new Valkey(url, valkeyOptions(caPath));
+    reportConnectionErrors(this.client, 'counter');
   }
 
   async incrBy(key: string, delta: number, ttlSeconds: number): Promise<number> {

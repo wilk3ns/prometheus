@@ -1,5 +1,5 @@
 import { Valkey } from 'iovalkey';
-import { valkeyOptions } from './connection.js';
+import { reportConnectionErrors, valkeyOptions } from './connection.js';
 import type { StreamEntry, StreamPort } from '@prometheus/infra-ports';
 
 /** The Valkey Stream adapter (`XADD` / `XRANGE` / `XDEL` / `XLEN`). */
@@ -12,6 +12,7 @@ export class ValkeyStream implements StreamPort {
     caPath?: string,
   ) {
     this.client = new Valkey(url, valkeyOptions(caPath));
+    reportConnectionErrors(this.client, 'stream');
   }
 
   async append(stream: string, fields: Readonly<Record<string, string>>, maxLength: number): Promise<string> {

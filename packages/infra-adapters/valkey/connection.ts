@@ -15,3 +15,20 @@ export function valkeyOptions(caPath?: string): {
     ...(caPath === undefined ? {} : { tls: { ca: readFileSync(caPath) } }),
   };
 }
+
+/**
+ * A client without an `error` listener makes the vendor SDK print "Unhandled error event" for every reconnect attempt. The failure still reaches the caller: every command rejects. What is logged is
+ * the error's code only (a message can carry the URL, and the URL the password).
+ */
+export function reportConnectionErrors(
+  client: { on(event: 'error', listener: (error: Error & { code?: string }) => void): unknown },
+  adapter: string,
+  write: (line: string) => void = (line) => console.error(line),
+): void {
+  let last: string | undefined;
+  client.on('error', (error) => {
+    const code = error.code ?? error.name;
+    if (code !== last) write(JSON.stringify({ event: 'VALKEY_CONNECTION_ERROR', adapter, code }));
+    last = code;
+  });
+}
