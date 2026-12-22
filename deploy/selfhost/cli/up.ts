@@ -1,44 +1,21 @@
-import {
-  PLACEHOLDER_IMAGES,
-  assertComposeRules,
-  assertFactsAgree,
-  composeRunOptions,
-  coreEnvironment,
-  renderCompose,
-  type Rendered,
-} from './compose.js';
-import { assertCassettesIntact } from './cassettes.js';
+import { rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { BACKUP_MARKER } from './backup/marker.js';
+import { assertComposeRules, assertFactsAgree, composeRunOptions } from './compose.js';
 import { runInit, type InitContext } from './init.js';
 import { assertRecordedVolumesPresent, upgradeNeeded } from './init-plan.js';
 import { SETTINGS_MIGRATIONS, latestSettingsVersion } from './settings-migrations.js';
 import { assertDockerUsable, type Docker } from './docker.js';
 import { SelfhostError } from './errors.js';
 import { oneShotServices } from '../service-table.mjs';
-import { IMAGE_ROLES, assertImagesCurrent, resolveImages, settingKey } from './images.js';
-import { rotationInterrupted, type InitState } from './init-state.js';
-import {
-  CASSETTES_DIR,
-  CASSETTES_LIST,
-  LAYOUT,
-  composeHead,
-  nodeBaseImage,
-  postgresImage,
-  type Mode,
-  type Paths,
-} from './layout.js';
-import { liveSettingsMissing } from './live-settings.js';
+import { assertImagesCurrent } from './images.js';
+import { restoreInterrupted, rotationInterrupted, type InitState } from './init-state.js';
+import { LAYOUT, composeHead, postgresImage, type Paths } from './layout.js';
 import { EXPIRY_WARNING_DAYS, judgeManifest, reportExpiry, type Inspected } from './manifest.js';
-import { assertPortsFree, type PortCheck, type PortOwner, type PortProbe } from './ports.js';
-import {
-  assertMemory,
-  assertSubnetsFree,
-  foreignSubnets,
-  measureAvailableMiB,
-  measureHeldMiB,
-  requestedSubnets,
-} from './preflight.js';
+import type { PortOwner, PortProbe } from './ports.js';
 import { lastLines } from './redact.js';
-import { missingExplicitSettings, readSettings, writeSettings, type Settings } from './settings.js';
+import { readSettings, type Settings } from './settings.js';
+import { assertDefinition, assertMachine, assertSettingsComplete, pinImages } from './start-checks.js';
 import { StackVolumes } from './volumes.js';
 
 export interface UpOptions {
@@ -80,12 +57,14 @@ const notInitialised = (): SelfhostError =>
  */
 export async function loadDeployment(
   ctx: Pick<UpContext, 'docker' | 'project' | 'paths'>,
-  options: { readonly finishUpgrade?: boolean } = {},
+  options: { readonly finishUpgrade?: boolean; readonly reportRestore?: boolean } = {},
 ): Promise<Loaded> {
   const volumes = new StackVolumes(ctx.docker, ctx.project, postgresImage());
   const settings = readSettings(ctx.paths.settings);
   const state = await volumes.readState();
   if (settings === undefined || state === undefined) throw notInitialised();
+  // only `status` asks to see such a deployment; everything else refuses it
+  if (state.restore !== undefined && options.reportRestore !== true) throw restoreInterrupted(ctx.project);
   if (state.status === 'upgrading' && options.finishUpgrade !== true)
     throw new SelfhostError(
       'SELFHOST_NOT_INITIALISED',
@@ -120,6 +99,19 @@ export async function loadDeployment(
   return { settings, state, volumes };
 }
 
+/** Refuses a deployment with an expired certificate (its services could not start); answers what expires when. */
+export function assertNotExpired(seen: Inspected, nowMs: number): ReturnType<typeof reportExpiry> {
+  const expiry = reportExpiry(seen, nowMs);
+  if (expiry.expired.length > 0)
+    throw new SelfhostError(
+      'CERT_EXPIRED',
+      'A certificate of this deployment has expired, so its services could not start.',
+      'Run pnpm selfhost:init to issue new ones, then run this command again.',
+      expiry.expired.map((p) => `expired: ${p}`),
+    );
+  return expiry;
+}
+
 /** Secret files that are missing, changed, or have the wrong owner or mode; certificates that are expired. Warnings for certificates under 30 days. */
 export function assertFilesIntact(
   state: InitState,
@@ -145,14 +137,7 @@ export function assertFilesIntact(
       'Run pnpm selfhost:init: it puts owners and modes right without touching the contents.',
       findings.permissionsWrong.map((p) => `wrong owner or mode: ${p}`),
     );
-  const expiry = reportExpiry(seen, nowMs);
-  if (expiry.expired.length > 0)
-    throw new SelfhostError(
-      'CERT_EXPIRED',
-      'A certificate of this deployment has expired, so its services could not start.',
-      'Run pnpm selfhost:init to issue new ones, then run this command again.',
-      expiry.expired.map((p) => `expired: ${p}`),
-    );
+  const expiry = assertNotExpired(seen, nowMs);
   for (const entry of expiry.expiring)
     say(
       `Warning: ${entry.path} expires in ${String(entry.days)} days (limit ${String(EXPIRY_WARNING_DAYS)}). pnpm selfhost:init renews it.`,
@@ -227,57 +212,6 @@ export const originsFor = (
   };
 };
 
-function portChecks(settings: Settings): PortCheck[] {
-  const checks: PortCheck[] = [
-    {
-      port: Number(settings.require('EDGE_HTTPS_PORT')),
-      purpose: 'the secure website port',
-      flag: '--https-port',
-    },
-    {
-      port: Number(settings.require('EDGE_HTTP_PORT')),
-      purpose: 'the redirect to the secure website',
-      flag: '--http-port',
-    },
-  ];
-  if (settings.get('SELFHOST_MODE') === 'rehearsal')
-    checks.push({
-      port: Number(settings.require('MAILPIT_PORT')),
-      purpose: 'the mail viewer (Mailpit)',
-      flag: '--mailpit-port',
-    });
-  return checks;
-}
-
-/** Host ports the stack's own containers already publish (a second `up` must not call them taken). */
-async function ownPorts(docker: Docker, project: string): Promise<Set<number>> {
-  const result = await docker.run([
-    'ps',
-    '--filter',
-    `label=com.docker.compose.project=${project}`,
-    '--format',
-    '{{.Ports}}',
-  ]);
-  const ports = new Set<number>();
-  for (const match of result.stdout.matchAll(/:(\d+)->/g)) ports.add(Number(match[1]));
-  return ports;
-}
-
-/**
- * R1 early read M-13 / M-14: a settings file written before the explicit settings existed lacks their names. That is not a dead end: `init` adds exactly those lines (a rehearsal with the choices it has
- * always used, a live deployment empty) and nothing else, so `up` says so instead of letting Compose fail on a missing variable.
- */
-export function assertSettingsComplete(settings: Settings, mode: Mode): void {
-  const outdated = missingExplicitSettings(settings);
-  if (outdated.length > 0)
-    throw new SelfhostError(
-      'SETTINGS_OUTDATED',
-      `The settings file was written by an earlier version and lacks ${String(outdated.length)} setting${outdated.length === 1 ? '' : 's'}: ${outdated.join(', ')}.`,
-      `Run pnpm selfhost:init: it adds only the missing lines (${mode === 'rehearsal' ? 'with the choices a rehearsal has always used' : 'empty, for you to fill in'}) and changes nothing else. Nothing was started.`,
-      outdated,
-    );
-}
-
 export async function runUp(ctx: UpContext, options: UpOptions): Promise<void> {
   const now = ctx.now ?? ((): Date => new Date());
   await assertDockerUsable(ctx.docker);
@@ -287,16 +221,6 @@ export async function runUp(ctx: UpContext, options: UpOptions): Promise<void> {
   if (state.rotation !== undefined && ctx.finishingRotation !== true)
     throw rotationInterrupted(state.rotation.name);
   const mode = state.mode;
-  const keys = (): string[] => settings.entries().map(([key]) => key);
-  const render = (variables: Record<string, string> = {}): Promise<Rendered> =>
-    renderCompose({
-      docker: ctx.docker,
-      project: ctx.project,
-      mode,
-      settingsFile: ctx.paths.settings,
-      variables,
-      settingsKeys: keys(),
-    });
 
   // ---- 1. what is on disk: files, owners, modes, certificates (every recorded file, before anything changes)
   const layout = ctx.additive?.layout ?? LAYOUT;
@@ -332,46 +256,16 @@ export async function runUp(ctx: UpContext, options: UpOptions): Promise<void> {
     );
     ({ settings, state } = await loadDeployment(ctx));
   }
-  // a rehearsal plays the recorded answers of src/cassettes: they must be exactly the reviewed ones (A1 H-1); a live deployment mounts none
-  if (mode === 'rehearsal') assertCassettesIntact(CASSETTES_DIR, CASSETTES_LIST);
-  const placeholder = await render(PLACEHOLDER_IMAGES);
-  if (mode === 'live') {
-    const missing = liveSettingsMissing(settings, coreEnvironment(placeholder));
-    if (missing.length > 0)
-      throw new SelfhostError(
-        'LIVE_SETTINGS_MISSING',
-        `A live deployment cannot start: ${String(missing.length)} value${missing.length === 1 ? ' is' : 's are'} missing or refused.`,
-        `Put them in ${ctx.paths.settings} (and the secrets in their files), then run pnpm selfhost:up again. Nothing was started.`,
-        missing,
-      );
-  }
-  assertComposeRules(placeholder, mode);
-  assertFactsAgree(placeholder, state);
+  const definition = await assertDefinition(ctx, settings, state);
 
   // ---- 3. the machine: memory, ports, networks
-  const available = await measureAvailableMiB(ctx.docker, nodeBaseImage());
-  const held = available === undefined ? 0 : await measureHeldMiB(ctx.docker, ctx.project);
-  assertMemory(available === undefined ? undefined : available + held, options.acceptLowMemory, ctx.say);
-  await assertPortsFree(
-    portChecks(settings),
-    ctx.probePort,
-    ctx.portOwner,
-    await ownPorts(ctx.docker, ctx.project),
-  );
-  assertSubnetsFree(requestedSubnets(placeholder), await foreignSubnets(ctx.docker, ctx.project));
+  await assertMachine(ctx, settings, definition, options.acceptLowMemory);
 
   // ---- 4. the images, pinned by digest into the settings file
-  const images = await resolveImages(
-    { docker: ctx.docker, project: ctx.project, say: ctx.say },
-    settings,
-    options.build,
-  );
-  for (const role of IMAGE_ROLES) settings.set(settingKey(role), images.pins[role]);
-  writeSettings(ctx.paths.settings, settings);
-  for (const line of images.changed) ctx.say(`Image changed: ${line}`);
+  await pinImages(ctx, settings, options.build);
 
   // ---- 5. the same checks on the real definition (real digests), then start
-  const real = await render();
+  const real = await definition.render();
   assertComposeRules(real, mode);
   assertFactsAgree(real, state);
   const expected = Object.keys(real['services'] ?? {});
@@ -425,6 +319,8 @@ export async function runUp(ctx: UpContext, options: UpOptions): Promise<void> {
     );
   }
 
+  // everything runs again, whatever a killed backup had left stopped
+  rmSync(join(ctx.paths.generated, BACKUP_MARKER), { force: true });
   const seconds = ((Date.now() - started) / 1000).toFixed(1);
   const origins = originsFor(settings);
   ctx.say(

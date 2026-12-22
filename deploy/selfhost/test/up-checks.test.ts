@@ -7,14 +7,8 @@ import { serialiseInitState, type InitState } from '../cli/init-state.js';
 import { pathsFor, volumesFor } from '../cli/layout.js';
 import { buildManifest, parseInspect } from '../cli/manifest.js';
 import { Settings, writeSettings } from '../cli/settings.js';
-import {
-  assertFilesIntact,
-  assertSettingsComplete,
-  judgeHealth,
-  loadDeployment,
-  originsFor,
-  parsePs,
-} from '../cli/up.js';
+import { assertFilesIntact, judgeHealth, loadDeployment, originsFor, parsePs } from '../cli/up.js';
+import { assertSettingsComplete } from '../cli/start-checks.js';
 import { dockerRunning, FakeDocker, when } from './support/fake-docker.js';
 
 const work = mkdtempSync(join(tmpdir(), 'selfhost-up-'));

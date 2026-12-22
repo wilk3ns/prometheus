@@ -1,6 +1,8 @@
 import { assertDockerUsable } from './docker.js';
 import { SelfhostError } from './errors.js';
 import { runHelper } from './helper.js';
+import { assertImagesCurrent } from './images.js';
+import { upgradeNeeded } from './init-plan.js';
 import { issueCertificates } from './init.js';
 import { rotationInterrupted, type InitState, type PendingRotation } from './init-state.js';
 import { LAYOUT, STATE_VOLUME, postgresImage } from './layout.js';
@@ -13,8 +15,10 @@ import {
   servicesToRecreate,
   type Carrier,
 } from './secret-plan.js';
+import { SETTINGS_MIGRATIONS, latestSettingsVersion } from './settings-migrations.js';
+import { assertDefinition, assertMachine, assertSettingsComplete, pinImages } from './start-checks.js';
 import { openStack, type OpenStack, type OpsContext } from './stack.js';
-import { runUp, type UpContext } from './up.js';
+import { assertNotExpired, runUp, type UpContext } from './up.js';
 
 export type SecretContext = OpsContext &
   Pick<UpContext, 'probePort' | 'portOwner'> & {
@@ -22,10 +26,67 @@ export type SecretContext = OpsContext &
     readonly afterStep?: (step: 'staged' | 'carriers' | 'written' | 'recreated') => Promise<void> | void;
   };
 
-export type SecretCommand =
+export type SecretCommand = (
   | { readonly action: 'rotate'; readonly name: string }
   | { readonly action: 'set'; readonly name: string; readonly value: string }
-  | { readonly action: 'resume' };
+  /** `build`: the images are built again first (an update of the program arrived while the change was unfinished). */
+  | { readonly action: 'resume'; readonly build?: boolean }
+) & { readonly acceptLowMemory?: boolean };
+
+interface RestartOptions {
+  readonly build: boolean;
+  readonly acceptLowMemory: boolean;
+}
+
+/**
+ * Every precondition of `up`, checked BEFORE anything is staged or removed: the services a change removes must be able to come back. With `build` the images are built here, while the application still
+ * runs. Nothing is running: nothing is removed, so there is nothing to check.
+ */
+async function assertCanRestart(
+  ctx: SecretContext,
+  stack: OpenStack,
+  name: string,
+  options: RestartOptions,
+): Promise<void> {
+  if ((await stack.running()).length === 0) return;
+  const { settings, state, volumes } = stack;
+  // `up` would have to upgrade the deployment first, and no upgrade runs while a secret is half changed
+  if (
+    upgradeNeeded(state, {
+      volumesFor: LAYOUT.volumesFor,
+      settingsVersion: latestSettingsVersion(SETTINGS_MIGRATIONS),
+    })
+  )
+    throw new SelfhostError(
+      'SELFHOST_NOT_INITIALISED',
+      'This version of the program adds something to the deployment, which has to happen before a secret changes.',
+      'Run pnpm selfhost:up --build first. Nothing was changed.',
+    );
+  // a change of the certificates is the cure for expired ones
+  if (name !== CERTIFICATES)
+    assertNotExpired(
+      await volumes.inspect(LAYOUT.manifest),
+      (ctx.now ?? ((): Date => new Date()))().getTime(),
+    );
+  assertSettingsComplete(settings, state.mode);
+  if (!options.build)
+    await assertImagesCurrent({ docker: ctx.docker, project: ctx.project, say: ctx.say }, settings);
+  const definition = await assertDefinition(ctx, settings, state);
+  await assertMachine(ctx, settings, definition, options.acceptLowMemory);
+  await pinImages(ctx, settings, options.build);
+}
+
+/** What the founder does when a change stops halfway: said every time, because the site may be down at that moment. */
+function sayRecovery(say: (line: string) => void, name: string): void {
+  say(`The change of ${name} is NOT finished. Nothing is lost: the new value is kept. To finish it:`);
+  say('  1. fix what the message below names');
+  say(
+    '  2. pnpm selfhost:secret resume   (add --build if it says the images are older, --accept-low-memory if it says memory)',
+  );
+  say(
+    '  If it still cannot start: pnpm selfhost:down, then pnpm selfhost:secret resume, then pnpm selfhost:up --build',
+  );
+}
 
 const STAGED = `/vol/${STATE_VOLUME}/rotation/value`;
 
@@ -121,24 +182,32 @@ ALTER ROLE postgres PASSWORD :'pw';
 SQL
 `;
 
+/** The cluster keeps its own copy of the administrator's password, so the change is made IN the cluster, whether or not the application is running, before anything is recorded as done. */
+async function alterAdministrator(stack: OpenStack, running: readonly string[]): Promise<void> {
+  if (!running.includes('postgres')) await stack.compose(['up', '-d', '--wait', '--no-deps', 'postgres']);
+  await stack.compose(['exec', '-T', 'postgres', 'sh', '-s'], ALTER_ADMIN);
+  if (running.length === 0) await stack.compose(['rm', '-s', '-f', 'postgres']);
+}
+
 async function finish(
   ctx: SecretContext,
   stack: OpenStack,
   name: string,
   carriers: readonly Carrier[],
+  options: RestartOptions,
 ): Promise<void> {
   const services = servicesToRecreate(name, carriers).filter(
     (service) => stack.state.mode === 'live' || service !== 'mailpit',
   );
   const running = await stack.running();
+  if (name === 'pg_admin_password') await alterAdministrator(stack, running);
   if (running.length > 0) {
-    if (name === 'pg_admin_password')
-      await stack.compose(['exec', '-T', 'postgres', 'sh', '-s'], ALTER_ADMIN);
     ctx.say(`Recreating the services that read it: ${services.join(', ')}...`);
     await stack.compose(['rm', '-s', '-f', ...services]);
+    // `assertCanRestart` has built whatever `--build` asked for, before anything was removed
     await runUp(
       { ...ctx, finishingRotation: true },
-      { build: false, acceptLowMemory: false, waitTimeoutSeconds: 600 },
+      { build: false, acceptLowMemory: options.acceptLowMemory, waitTimeoutSeconds: 600 },
     );
     await ctx.afterStep?.('recreated');
   }
@@ -177,6 +246,10 @@ export async function runSecret(ctx: SecretContext, command: SecretCommand): Pro
   await assertDockerUsable(ctx.docker);
   let stack = await openStack(ctx);
   const { mode, rotation } = stack.state;
+  const options: RestartOptions = {
+    build: command.action === 'resume' && command.build === true,
+    acceptLowMemory: command.acceptLowMemory === true,
+  };
 
   if (command.action === 'resume') {
     if (rotation === undefined) {
@@ -184,8 +257,14 @@ export async function runSecret(ctx: SecretContext, command: SecretCommand): Pro
       return;
     }
     const carriers = rotation.name === CERTIFICATES ? [] : carriersOf(rotation.name, mode);
-    if (rotation.phase === 'staged') stack = await apply(ctx, stack, rotation.name, carriers);
-    await finish(ctx, stack, rotation.name, carriers);
+    try {
+      await assertCanRestart(ctx, stack, rotation.name, options);
+      if (rotation.phase === 'staged') stack = await apply(ctx, stack, rotation.name, carriers);
+      await finish(ctx, stack, rotation.name, carriers, options);
+    } catch (error) {
+      sayRecovery(ctx.say, rotation.name);
+      throw error;
+    }
     return;
   }
 
@@ -202,6 +281,7 @@ export async function runSecret(ctx: SecretContext, command: SecretCommand): Pro
     );
   // nothing is written over a deployment that differs from its own record
   assertOnlyChanged(stack.state.files, await stack.volumes.inspect(LAYOUT.manifest), () => false);
+  await assertCanRestart(ctx, stack, name, options);
 
   if (name !== CERTIFICATES) await stage(ctx, command.action === 'set' ? command.value : undefined);
   const started: InitState = {
@@ -209,7 +289,12 @@ export async function runSecret(ctx: SecretContext, command: SecretCommand): Pro
     rotation: { name, phase: 'staged', startedAt: (ctx.now ?? ((): Date => new Date()))().toISOString() },
   };
   await stack.volumes.writeState(started);
-  await ctx.afterStep?.('staged');
-  stack = await apply(ctx, { ...stack, state: started }, name, carriers);
-  await finish(ctx, stack, name, carriers);
+  try {
+    await ctx.afterStep?.('staged');
+    stack = await apply(ctx, { ...stack, state: started }, name, carriers);
+    await finish(ctx, stack, name, carriers, options);
+  } catch (error) {
+    sayRecovery(ctx.say, name);
+    throw error;
+  }
 }
