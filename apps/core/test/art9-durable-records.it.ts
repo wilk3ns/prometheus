@@ -256,6 +256,8 @@ describe('[ENG-T8 P8a][N-1] the durable records of an erased document', () => {
   it('an ordinary document whose queue row is drained keeps its durable records (CONTROL: forcing erased = true would delete them)', async () => {
     const r = await healthRun('n1-keep');
     await v.settled(r.s, r.doc);
+    // `settled` is the document's status; the engine writes its own last records after that, so the count is taken once no run of this document is under way
+    await waitFor('the runs ended', () => (engineIdle(r.doc) ? true : undefined), 60_000);
     const before = total(r.doc);
     expect(before).toBeGreaterThan(0);
     q(

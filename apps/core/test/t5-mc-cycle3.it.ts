@@ -326,12 +326,19 @@ describe('[T5-M-C][TC-16] verdict reuse and post-verdict effects', () => {
         .where('id', '=', app.id)
         .executeTakeFirstOrThrow();
       expect(after.status).toBe('READY_TO_SUBMIT');
-      const done = await db()
-        .selectFrom('vault.document')
-        .select('effects_done_at')
-        .where('id', '=', d.id)
-        .executeTakeFirstOrThrow();
-      expect(done.effects_done_at).not.toBeNull();
+      // the stamp is the workflow step AFTER the one that links the item (`validate-document.ts`), so it is waited for, not read at once
+      await waitFor(
+        'the effects stamped as done',
+        async () => {
+          const done = await db()
+            .selectFrom('vault.document')
+            .select('effects_done_at')
+            .where('id', '=', d.id)
+            .executeTakeFirstOrThrow();
+          return done.effects_done_at === null ? undefined : true;
+        },
+        60_000,
+      );
     }, 240_000);
   });
 
