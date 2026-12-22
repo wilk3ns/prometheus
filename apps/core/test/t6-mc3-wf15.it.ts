@@ -353,6 +353,7 @@ describe('[T6-M-C3][WF-15] breakers over the real database', () => {
         aiSpend: QUIET_AI_SPEND,
         rateLimit: allowAllLimiter,
         uahPerEur: null,
+        now: () => new Date(),
         log: () => undefined,
       });
 
@@ -526,6 +527,7 @@ describe('[T6-M-C3][WF-15] breakers over the real database', () => {
         aiSpend: QUIET_AI_SPEND,
         rateLimit: allowAllLimiter,
         uahPerEur: null,
+        now: () => new Date(),
         log: () => undefined,
       });
     };

@@ -53,6 +53,7 @@ export function wireScheduledJobs(deps: {
       aiSpend: new KyselyAiSpendInputs(deps.db),
       rateLimit: deps.adapters.rateLimit,
       uahPerEur: deps.config.commerce.uahPerEur ?? null,
+      now: () => new Date(),
       log: deps.log,
     }),
     assertionAudit: new AssertionAuditor({

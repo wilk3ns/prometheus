@@ -1,7 +1,12 @@
 import type { RateLimitPort } from '@prometheus/infra-ports';
 import type { IncidentOncePort, IncidentSinkPort } from '../../ops/index.js';
 import { incidentKey } from '../../ops/index.js';
-import { overspentCalls, voiceCallBreaches, type SpendSignal } from '../domain/ai-spend-signals.js';
+import {
+  overspentCalls,
+  spendPaging,
+  voiceCallBreaches,
+  type SpendSignal,
+} from '../domain/ai-spend-signals.js';
 import {
   BREAKER_IDS,
   evaluateCb01,
@@ -45,6 +50,8 @@ export interface Wf15Deps {
   readonly rateLimit: RateLimitPort;
   /** UAH per EUR for the CB-05 UA line; `null` when none is configured (the line then reports itself unmeasurable). */
   readonly uahPerEur: number | null;
+  /** Names the UTC day of a flood summary's key (M-7). */
+  readonly now: () => Date;
   readonly log: (event: Record<string, unknown>) => void;
 }
 
@@ -52,7 +59,7 @@ export interface Wf15Report {
   readonly ran: boolean;
   readonly states: Readonly<Partial<Record<BreakerId, BreakerState>>>;
   readonly failed: readonly BreakerId[];
-  /** Calls paged this pass by the two per-call spend signals (a page already open for the key is a no-op in the ticket table). */
+  /** How many calls breached each per-call spend signal in this pass's window (not how many pages: M-7 caps those). */
   readonly aiSpend: { readonly overspend: number; readonly voiceBreach: number } | 'FAILED';
 }
 
@@ -91,15 +98,20 @@ export class Wf15 {
   }
 
   /**
-   * The two per-call spend signals (T8 P8a): `AI_BUDGET_OVERSPEND` and `VOICE_CALL_BUDGET_BREACH`, a P1 per call key. They are facts over the ledger, not breaker states: no flag trips and no state is
-   * recorded, a human reads the page. One failing read gives the claim back, exactly like a failing breaker.
+   * The two per-call spend signals (T8 P8a): `AI_BUDGET_OVERSPEND` and `VOICE_CALL_BUDGET_BREACH`. They are facts over the ledger, not breaker states: no flag trips and no state is recorded, a human
+   * reads the page. The pages are capped (M-7, `spendPaging`) and the counts are logged every pass. One failing read gives the claim back, exactly like a failing breaker.
    */
   private async watchAiSpend(): Promise<Wf15Report['aiSpend']> {
     try {
       const overspent = overspentCalls(await this.d.aiSpend.budgetedCalls());
       const breached = voiceCallBreaches(await this.d.aiSpend.voiceCalls());
-      for (const s of overspent) await this.raiseSpend('AI_BUDGET_OVERSPEND', 'ai-overspend', s);
-      for (const s of breached) await this.raiseSpend('VOICE_CALL_BUDGET_BREACH', 'voice-call-breach', s);
+      this.d.log({
+        event: 'WF15_AI_SPEND_BREACHES',
+        overspend: overspent.length,
+        voiceBreach: breached.length,
+      });
+      await this.pageSpend('AI_BUDGET_OVERSPEND', 'ai-overspend', overspent);
+      await this.pageSpend('VOICE_CALL_BUDGET_BREACH', 'voice-call-breach', breached);
       return { overspend: overspent.length, voiceBreach: breached.length };
     } catch (error) {
       this.d.log({
@@ -111,16 +123,28 @@ export class Wf15 {
     }
   }
 
-  private raiseSpend(
+  private async pageSpend(
     category: 'AI_BUDGET_OVERSPEND' | 'VOICE_CALL_BUDGET_BREACH',
     kind: 'ai-overspend' | 'voice-call-breach',
-    s: SpendSignal,
+    signals: readonly SpendSignal[],
   ): Promise<void> {
-    return this.d.onceIncidents.raiseOnce({
+    const paging = spendPaging(signals);
+    if (paging.kind === 'per-call') {
+      for (const s of paging.signals)
+        await this.d.onceIncidents.raiseOnce({
+          priority: 'P1',
+          category,
+          dedupeKey: incidentKey(kind, s.callKey),
+          summary: { callKey: s.callKey, bookedUsd: s.bookedUsd, limitUsd: s.limitUsd },
+        });
+      return;
+    }
+    const { calls, excessUsd, worstCallKeys, step } = paging.flood;
+    await this.d.onceIncidents.raiseOnce({
       priority: 'P1',
       category,
-      dedupeKey: incidentKey(kind, s.callKey),
-      summary: { callKey: s.callKey, bookedUsd: s.bookedUsd, limitUsd: s.limitUsd },
+      dedupeKey: incidentKey(`${kind}-flood`, this.d.now().toISOString().slice(0, 10), `over-${step}`),
+      summary: { calls, excessUsd, worstCallKeys },
     });
   }
 

@@ -7,7 +7,11 @@ export {
   VOICE_CALL_CEILING_USD,
   overspentCalls,
   voiceCallBreaches,
+  spendPaging,
+  SPEND_PAGE_CAP,
   type CallSpend,
+  type SpendFlood,
+  type SpendPaging,
   type SpendSignal,
 } from './domain/ai-spend-signals.js';
 export { KyselyBreakerState } from './infra/kysely-breaker-state.js';

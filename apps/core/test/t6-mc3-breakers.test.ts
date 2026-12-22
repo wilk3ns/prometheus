@@ -297,6 +297,7 @@ function harness(
     claim?: boolean;
     recordFails?: BreakerId;
     aiSpend?: AiSpendInputsPort;
+    now?: Date;
   } = {},
 ) {
   const raised: Incident[] = [];
@@ -332,6 +333,7 @@ function harness(
       endCooldown: () => ((released += 1), Promise.resolve()),
     } as never,
     uahPerEur: 40,
+    now: () => over.now ?? new Date('2027-01-10T23:59:00.000Z'),
     log: (e) => logs.push(e),
   });
   return { wf, raised, once: once.raised, recorded, filed, reaudited, released: () => released, logs };
@@ -393,6 +395,7 @@ describe('[WF-15] one pass', () => {
         endCooldown: () => Promise.resolve(),
       } as never,
       uahPerEur: null,
+      now: () => new Date(),
       log: () => undefined,
     });
     await wf.run();
@@ -452,6 +455,77 @@ describe('[ENG-T8 P8a][WF-15] AI_BUDGET_OVERSPEND and VOICE_CALL_BUDGET_BREACH',
     expect(h.recorded.map((e) => e.id)).toEqual([...BREAKER_IDS]);
     expect(h.released()).toBe(1);
     expect(h.logs).toContainEqual({ event: 'WF15_AI_SPEND_WATCH_FAILED', severity: 'P1', error: 'Error' });
+  });
+});
+
+describe('[ENG-T8 P8b][M-7] the AI-spend paging cap', () => {
+  const overspent = (n: number) =>
+    aiSpendInputs({
+      // call i is i USD above its cap of 1, so the worst are the highest numbers
+      budgeted: Array.from({ length: n }, (_, i) => ({
+        callKey: `baseline:c${String(i + 1).padStart(4, '0')}`,
+        bookedUsd: 2 + i,
+        capUsd: 1,
+      })),
+      voice: [],
+    });
+  const summaries = (raised: readonly Incident[]) =>
+    raised.filter((i) => i.category === 'AI_BUDGET_OVERSPEND' && 'calls' in (i.summary as object));
+
+  it('10 calls: one P1 per call, as before, and no summary', async () => {
+    const h = harness({ aiSpend: overspent(10) });
+    expect((await h.wf.run()).aiSpend).toEqual({ overspend: 10, voiceBreach: 0 });
+    expect(h.once).toHaveLength(10);
+    expect(summaries(h.once)).toEqual([]);
+  });
+
+  it('11 calls: exactly one P1 summary and no individual page, with n, the total excess and the ten worst keys, worst first', async () => {
+    const h = harness({ aiSpend: overspent(11) });
+    expect((await h.wf.run()).aiSpend).toEqual({ overspend: 11, voiceBreach: 0 });
+    expect(h.once).toEqual([
+      {
+        priority: 'P1',
+        category: 'AI_BUDGET_OVERSPEND',
+        dedupeKey: 'ai-overspend-flood:2027-01-10:over-10',
+        summary: {
+          calls: 11,
+          excessUsd: 66,
+          worstCallKeys: [11, 10, 9, 8, 7, 6, 5, 4, 3, 2].map(
+            (i) => `baseline:c${String(i).padStart(4, '0')}`,
+          ),
+        },
+      },
+    ]);
+  });
+
+  it('the summary key is category + UTC day + size step: 11, 101 and 1001 calls, another day, and the voice category each give their own', async () => {
+    const key = async (n: number, now?: Date) => {
+      const h = harness({ aiSpend: overspent(n), ...(now === undefined ? {} : { now }) });
+      await h.wf.run();
+      expect(h.once).toHaveLength(1);
+      return h.once[0]?.dedupeKey;
+    };
+    expect(await key(11)).toBe('ai-overspend-flood:2027-01-10:over-10');
+    expect(await key(100)).toBe('ai-overspend-flood:2027-01-10:over-10');
+    expect(await key(101)).toBe('ai-overspend-flood:2027-01-10:over-100');
+    expect(await key(1001)).toBe('ai-overspend-flood:2027-01-10:over-1000');
+    expect(await key(11, new Date('2027-01-11T00:00:00.000Z'))).toBe('ai-overspend-flood:2027-01-11:over-10');
+    const voice = harness({
+      aiSpend: aiSpendInputs({
+        budgeted: [],
+        voice: Array.from({ length: 11 }, (_, i) => ({ callKey: `voice:v${i}`, bookedUsd: 1, capUsd: null })),
+      }),
+    });
+    await voice.wf.run();
+    expect(voice.once.map((i) => i.dedupeKey)).toEqual(['voice-call-breach-flood:2027-01-10:over-10']);
+  });
+
+  it('n is logged every pass, also when nothing breached and when the pages are capped', async () => {
+    for (const n of [0, 101]) {
+      const h = harness({ aiSpend: overspent(n) });
+      await h.wf.run();
+      expect(h.logs).toContainEqual({ event: 'WF15_AI_SPEND_BREACHES', overspend: n, voiceBreach: 0 });
+    }
   });
 });
 

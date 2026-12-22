@@ -117,6 +117,28 @@ describe('[ENG-T8 P8a] the spend inputs and the once-ever page', () => {
       expect(count(incident.dedupeKey)).toBe(2);
     });
 
+    it('[M-7] a flood summary with its ten call keys is stored as sent, and a repeated pass adds no ticket', async () => {
+      const flood = {
+        priority: 'P1' as const,
+        category: 'AI_BUDGET_OVERSPEND' as const,
+        dedupeKey: incidentKey('ai-overspend-flood', `it-${randomUUID().slice(0, 8)}`, 'over-10'),
+        summary: {
+          calls: 11,
+          excessUsd: 66,
+          worstCallKeys: Array.from({ length: 10 }, () => `baseline:${randomUUID()}`),
+        },
+      };
+      for (let pass = 0; pass < 3; pass += 1) await sink().raiseOnce(flood);
+      expect(count(flood.dedupeKey)).toBe(1);
+      expect(
+        JSON.parse(
+          adminSql(
+            `SELECT summary_struct::text FROM ops.discrepancy_ticket WHERE dedupe_key = '${flood.dedupeKey}'`,
+          ),
+        ),
+      ).toEqual(flood.summary);
+    });
+
     it('concurrent passes raise one ticket (the advisory lock serialises the check and the insert)', async () => {
       const incident = spend(`baseline:it-once-par-${randomUUID().slice(0, 8)}`);
       await Promise.all(Array.from({ length: 8 }, () => sink().raiseOnce(incident)));

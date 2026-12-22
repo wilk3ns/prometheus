@@ -174,6 +174,7 @@ describe('[T7-M-0.1][CB-04 paid-flag] fb WRONG_WIKI_RULE -> program_season_spec 
       aiSpend: QUIET_AI_SPEND,
       rateLimit: allowAllLimiter,
       uahPerEur: null,
+      now: () => new Date(),
       log: () => undefined,
     });
     return wf.run();

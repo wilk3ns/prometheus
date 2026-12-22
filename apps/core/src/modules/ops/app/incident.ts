@@ -51,6 +51,11 @@ export function incidentKey(kind: 'role-permission-changed', changeId: string): 
 export function incidentKey(kind: 'doc-erased', documentId: string): IncidentKey;
 export function incidentKey(kind: 'breaker', breakerId: string, state: string): IncidentKey;
 export function incidentKey(kind: 'ai-overspend' | 'voice-call-breach', callKey: string): IncidentKey;
+export function incidentKey(
+  kind: 'ai-overspend-flood' | 'voice-call-breach-flood',
+  utcDay: string,
+  step: string,
+): IncidentKey;
 export function incidentKey(kind: 'wiki-discrepancy-lock', cb04DedupeKey: string): IncidentKey;
 export function incidentKey(kind: 'cb04-paid-flag', specNodeKey: string): IncidentKey;
 export function incidentKey(kind: 'stepup-assertion-fail', challengeSha256Prefix: string): IncidentKey;
@@ -371,18 +376,18 @@ export type Incident =
       readonly summary: { readonly documentId: string; readonly applicationIds: readonly string[] };
     }
   | {
-      /** WF-15 (T8 P8a): a call was booked above the cap of its budget row. One page per call key (ids and amounts only). */
+      /** WF-15 (T8 P8a): a call was booked above the cap of its budget row. One page per call key, or one summary above ten calls (M-7). Ids and amounts only. */
       readonly priority: 'P1';
       readonly category: 'AI_BUDGET_OVERSPEND';
       readonly dedupeKey: IncidentKey;
-      readonly summary: AiSpendSummary;
+      readonly summary: AiSpendSummary | AiSpendFloodSummary;
     }
   | {
-      /** WF-15 (T8 P8a): a voice call was booked above the per-call ceiling of GR-CB-008. One page per call key. */
+      /** WF-15 (T8 P8a): a voice call was booked above the per-call ceiling of GR-CB-008. One page per call key, or one summary above ten calls (M-7). */
       readonly priority: 'P1';
       readonly category: 'VOICE_CALL_BUDGET_BREACH';
       readonly dedupeKey: IncidentKey;
-      readonly summary: AiSpendSummary;
+      readonly summary: AiSpendSummary | AiSpendFloodSummary;
     }
   | {
       /** CB-04 RED filed an urgent quarantine request for a Wiki spec node: public node ids only. */
@@ -440,6 +445,13 @@ export interface AiSpendSummary {
   readonly callKey: string;
   readonly bookedUsd: number;
   readonly limitUsd: number;
+}
+
+/** More than ten calls of one signal in the window (M-7): the count, the total above the limits and the ten worst call keys. */
+export interface AiSpendFloodSummary {
+  readonly calls: number;
+  readonly excessUsd: number;
+  readonly worstCallKeys: readonly string[];
 }
 
 export interface BreakerTrippedSummary {
