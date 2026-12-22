@@ -44,7 +44,29 @@ describe('[M-10] the base pins: the Dockerfile and base-digests.json are the sam
     // every runtime stage's LABEL is the digest of ITS OWN `FROM`
     const stages = dockerfile.split(/^(?=FROM )/m);
     const labelled = stages.filter((stage) => stage.includes('org.opencontainers.image.base.digest='));
-    expect(labelled.length).toBeGreaterThanOrEqual(5);
+    // the eight images of the deployment: seven stages carry the label themselves, `core` and `ops-api` are `FROM runtime`
+    expect(labelled.length).toBe(7);
+    const byName = new Map(
+      stages.map((stage) => [/^FROM \S+ AS (\S+)/.exec(stage)?.[1] ?? '', stage] as const),
+    );
+    const isLabelled = (name: string): boolean => {
+      const stage = byName.get(name);
+      if (stage === undefined) return false;
+      if (labelled.includes(stage)) return true;
+      return isLabelled(/^FROM (\S+)/.exec(stage)?.[1] ?? '');
+    };
+    const images = [
+      'core',
+      'ops-api',
+      'migrate',
+      'edge',
+      'web-ssr',
+      'curator-net',
+      'doc-sandbox',
+      'wiki-curator',
+    ];
+    expect(images.filter(isLabelled)).toEqual(images);
+    expect(isLabelled('build')).toBe(false);
     for (const stage of labelled) {
       const from = /^FROM \S+@(sha256:[0-9a-f]{64})/.exec(stage)?.[1];
       const label = /org\.opencontainers\.image\.base\.digest="(sha256:[0-9a-f]{64})"/.exec(stage)?.[1];

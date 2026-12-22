@@ -10,7 +10,7 @@
     "build": "turbo run build",
     "typecheck": "turbo run typecheck",
     "lint": "turbo run lint && pnpm run lint:deps && pnpm run lint:fitness && pnpm run lint:css && pnpm run lint:web-fitness && pnpm run tokens:check && pnpm run psl:verify && pnpm run format:check",
-    "lint:deps": "depcruise --config .dependency-cruiser.cjs packages apps",
+    "lint:deps": "depcruise --config .dependency-cruiser.cjs packages apps deploy",
     "prod-image-check": "node scripts/prod-image-check.mjs",
     "prod-image-check:control": "node scripts/prod-image-control.mjs",
     "trace:check": "node scripts/sql-trace.mjs check",

@@ -633,6 +633,24 @@ describe('[R1 S-5] the boundaries of web-ssr, edge, migrate, serve and secrets-f
     ],
     ['serve-config', 'packages/serve/src', "export * from '../../config/src/index.js';\n", 'serve-is-a-leaf'],
     [
+      'boot-contracts',
+      'packages/boot/src',
+      "export * from '../../contracts/src/index.js';\n",
+      'boot-is-a-leaf',
+    ],
+    [
+      'boot-importer',
+      'apps/core/src/modules/ops/app',
+      "export * from '../../../../../../packages/boot/src/index.js';\n",
+      'boot-only-from-entries-and-compositions',
+    ],
+    [
+      'deploy-module',
+      'deploy/selfhost/cli',
+      "export * from '../../../apps/core/src/modules/commerce/index.js';\n",
+      'deploy-never-imports-app-modules',
+    ],
+    [
       'secrets-file-db',
       'packages/secrets-file/src',
       "export * from '../../db/src/index.js';\n",
@@ -655,6 +673,10 @@ describe('[R1 S-5] the boundaries of web-ssr, edge, migrate, serve and secrets-f
       'apps/migrate/src/main.ts',
       'packages/serve/src/index.ts',
       'packages/secrets-file/src/index.ts',
+      'packages/boot/src/index.ts',
+      'apps/core/src/prod-restore-replay.ts',
+      'apps/wiki-curator/src/composition/prod.ts',
+      'deploy/selfhost/cli/backup/replay.ts',
     ]) {
       const result = cruise(join(root(), real));
       expect(result.status, `${real}: ${result.out}`).toBe(0);

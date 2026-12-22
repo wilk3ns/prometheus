@@ -237,6 +237,23 @@ module.exports = {
       },
     },
     {
+      name: 'boot-only-from-entries-and-compositions',
+      comment:
+        'R2 ruling 11: the boot steps (marker check, Valkey password join, the refusal line) belong to a process start: only an app entry (a file directly under src/) or a composition imports packages/boot',
+      severity: 'error',
+      from: { pathNot: '^apps/[^/]+/src/([^/]+[.]ts$|composition/)|^packages/boot/|(^|/)test/|^tests/' },
+      to: { path: '^packages/boot/' },
+    },
+    {
+      name: 'deploy-never-imports-app-modules',
+      comment:
+        'R2 M-1: the deployment tooling runs application logic as an entry INSIDE an image, never by importing a module of an app: what runs is what the image holds, checked by prod-image-check',
+      severity: 'error',
+      // the ONE named exception (R2 M-1, ADR-S-T8-07): `selfhost:admin` runs as the cluster administrator in the `migrate` image, which holds no application entry of its own
+      from: { path: '^deploy/', pathNot: '^deploy/selfhost/cli/container/admin-job[.]ts$' },
+      to: { path: '^apps/[^/]+/src/modules/' },
+    },
+    {
       name: 'azure-and-local-adapters-isolated',
       comment: 'prod images exclude infra-adapters/local/**: azure must never import local',
       severity: 'error',
