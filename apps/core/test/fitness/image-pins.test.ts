@@ -37,11 +37,19 @@ describe('[M-10] the base pins: the Dockerfile and base-digests.json are the sam
     );
     expect(nodeFrom.length).toBeGreaterThanOrEqual(7);
     for (const digest of nodeFrom) expect(digest).toBe(pins['node-alpine']);
-    const labels = [
-      ...dockerfile.matchAll(/org\.opencontainers\.image\.base\.digest="(sha256:[0-9a-f]{64})"/g),
-    ].map((m) => m[1]);
-    expect(labels.length).toBeGreaterThanOrEqual(4);
-    for (const digest of labels) expect(digest).toBe(pins['node-alpine']);
+    const slimFrom = [...dockerfile.matchAll(/^FROM node:24-bookworm-slim@(sha256:[0-9a-f]{64})/gm)].map(
+      (m) => m[1],
+    );
+    expect(slimFrom).toEqual([pins['node-bookworm-slim'], pins['node-bookworm-slim']]);
+    // every runtime stage's LABEL is the digest of ITS OWN `FROM`
+    const stages = dockerfile.split(/^(?=FROM )/m);
+    const labelled = stages.filter((stage) => stage.includes('org.opencontainers.image.base.digest='));
+    expect(labelled.length).toBeGreaterThanOrEqual(5);
+    for (const stage of labelled) {
+      const from = /^FROM \S+@(sha256:[0-9a-f]{64})/.exec(stage)?.[1];
+      const label = /org\.opencontainers\.image\.base\.digest="(sha256:[0-9a-f]{64})"/.exec(stage)?.[1];
+      expect(label).toBe(from);
+    }
     const caddyFrom = [...dockerfile.matchAll(/^FROM caddy@(sha256:[0-9a-f]{64})/gm)].map((m) => m[1]);
     expect(caddyFrom).toEqual([pins['caddy']]);
     expect(dockerfile).toContain(`com.prometheus.edge.caddy.digest="${pins['caddy']}"`);
@@ -82,7 +90,7 @@ describe('[M-11] the prune step: the exclusion of local code is structural and u
     const deploys = [...dockerfile.matchAll(/pnpm --filter "[^"]+" deploy --prod (\/out(?:-ssr)?)/g)].map(
       (m) => m[1],
     );
-    expect(deploys.sort()).toEqual(['/out', '/out', '/out', '/out-ssr']);
+    expect(deploys.sort()).toEqual(['/out', '/out', '/out', '/out', '/out-ssr']);
     for (const tree of new Set(deploys))
       expect(dockerfile, `${tree} is never pruned`).toMatch(
         new RegExp(`prune-package-tree\\.mjs ${tree}(?!-)`),

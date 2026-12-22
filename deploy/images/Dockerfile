@@ -3,6 +3,7 @@
 #   docker build -f deploy/images/Dockerfile --target core    -t prometheus/core:<tag>    .
 #   docker build -f deploy/images/Dockerfile --target ops-api -t prometheus/ops-api:<tag> .
 #   docker build -f deploy/images/Dockerfile --target web-ssr --build-arg WEB_BUILD=<id> -t prometheus/web-ssr:<tag> .   (and the edge target with the SAME WEB_BUILD)
+# (The wiki-curator target at the end of the file is Debian, with its own build stage and a headless browser.)
 # One build stage, one pruned production tree (`pnpm deploy --prod`), two runtime targets that differ only by their user and their command (the doc-sandbox target is built from its own sources alone). The SAME image digests serve the self-hosted stack and Azure:
 # nothing in an image knows which. No secret is ever an ARG, an ENV or a label; secrets are files mounted at run time (`/run/prometheus/secrets`).
 #
@@ -194,3 +195,52 @@ COPY --from=build-sandbox --chown=0:0 /repo/apps/doc-sandbox/dist ./dist
 USER 10001:10001
 ENV NODE_ENV=production
 CMD ["node", "dist/main.js"]
+
+# ---- wiki-curator (ADR-S-T8-02, -03; T8 P6-5): the crawler and its headless browser. NOT alpine: Playwright supports Chromium only on glibc, and the native optional packages the tree installs must be the
+# glibc ones, so the whole chain (build, browser, runtime) is the pinned Debian slim image. It is not yet a service of the compose file (P6-6).
+FROM node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS build-curator
+ENV CI=true
+RUN corepack enable && corepack prepare pnpm@12.21.0+sha512.66fd8278ee28935ce951792d34367ff3af5c432a2756445823029533835b8da529bbe0be5130afd56ed0713fb8789e47bad82d93bd5ae2fe54b15562d6276ef0 --activate
+WORKDIR /repo
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
+COPY apps/ apps/
+COPY packages/ packages/
+COPY tests/ tests/
+COPY scripts/copy-assets.mjs scripts/copy-assets.mjs
+COPY deploy/images/image-allowlist.json deploy/images/prune-package-tree.mjs /prune/
+RUN pnpm install --frozen-lockfile --filter "@prometheus/wiki-curator..."
+RUN pnpm --filter "@prometheus/wiki-curator^..." build && pnpm --filter "@prometheus/wiki-curator" build:prod
+RUN pnpm --filter "@prometheus/wiki-curator" deploy --prod /out
+RUN node /prune/prune-package-tree.mjs /out \
+ && find /out -name '*.map' -delete \
+ && find /out/node_modules/.pnpm -path '*/node_modules/@prometheus/*' -name '*.js' -exec sed -i '/^\/\/# sourceMappingURL=/d' {} +
+
+# the browser is downloaded by the installer of the SAME playwright-core the tree runs, so its revision can never drift from the library; only the headless shell (no full Chromium, Firefox or WebKit; the
+# installer's ffmpeg is for video recording, which nothing does, and is deleted), and its bytes are pinned: a playwright upgrade changes this hash on purpose
+FROM build-curator AS curator-browser
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+RUN node /out/node_modules/.pnpm/playwright-core@*/node_modules/playwright-core/cli.js install --only-shell chromium \
+ && rm -rf /ms-playwright/.links /ms-playwright/ffmpeg-* \
+ && echo "24eb0a14de64ab0c9c2e283a5512ca817db64af8fd853cdb4d818f19a8e23b9b  $(echo /ms-playwright/chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell)" | sha256sum -c -
+
+FROM node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS wiki-curator
+LABEL org.opencontainers.image.base.digest="sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202" \
+      org.opencontainers.image.source="prometheus/deploy/images/Dockerfile"
+# the libraries the headless shell links against, from the Debian snapshot of the base image's own date (the comment in its debian.sources), so a rebuild installs the same versions
+RUN sed -i -e 's#^URIs: http://deb.debian.org/debian-security$#URIs: http://snapshot.debian.org/archive/debian-security/20261218T000000Z#' \
+           -e 's#^URIs: http://deb.debian.org/debian$#URIs: http://snapshot.debian.org/archive/debian/20261218T000000Z#' /etc/apt/sources.list.d/debian.sources \
+ && apt-get -o Acquire::Check-Valid-Until=false update \
+ && apt-get install -y --no-install-recommends fonts-liberation libasound2 libatk-bridge2.0-0 libatk1.0-0 libatspi2.0-0 libcairo2 libcups2 libdbus-1-3 libdrm2 libgbm1 libglib2.0-0 libnspr4 libnss3 \
+      libpango-1.0-0 libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3 libxkbcommon0 libxrandr2 \
+ && apt-get clean && rm -rf /var/lib/apt/lists/* /var/log/apt /var/log/dpkg.log /var/cache/ldconfig/aux-cache
+WORKDIR /app
+COPY --from=build-curator --chown=0:0 /out/ /app/
+COPY --from=curator-browser --chown=0:0 /ms-playwright/ /ms-playwright/
+COPY --chown=0:0 deploy/images/heartbeat-check.mjs /app/heartbeat-check.mjs
+# HOME is a tmpfs at run time: Chromium writes its crash and profile files there, and nowhere else is writable
+ENV NODE_ENV=production PROMETHEUS_SERVICE=wiki-curator PLAYWRIGHT_BROWSERS_PATH=/ms-playwright HOME=/tmp
+USER 10012:10012
+# no listener: the process rewrites a heartbeat file after its loops pass
+HEALTHCHECK --interval=30s --timeout=10s --start-period=90s --retries=3 \
+  CMD ["node", "/app/heartbeat-check.mjs"]
+CMD ["node", "dist-prod/curator-server-prod.js"]

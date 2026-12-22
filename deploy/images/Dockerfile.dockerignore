@@ -27,6 +27,9 @@
 !/packages/secrets-file
 # the boot steps shared by core, ops-api and the wiki-curator
 !/packages/boot
+# the wiki-curator image: its own app and the health script of a process without a listener
+!/apps/wiki-curator
+!/deploy/images/heartbeat-check.mjs
 # the migrate one-shot: its own app and the frozen migrations (the only image with SQL)
 !/apps/migrate
 !/db/migrations

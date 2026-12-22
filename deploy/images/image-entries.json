@@ -41,6 +41,17 @@
       "WEB_SSR_HTTP_PORT": "7111"
     }
   },
+  "wiki-curator": {
+    "cmd": "dist-prod/curator-server-prod.js",
+    "source": "apps/wiki-curator/src/curator-server-prod.ts",
+    "from": "^apps/wiki-curator/src/curator-server-prod[.]ts$",
+    "base": "node-bookworm-slim",
+    "env": {
+      "PROMETHEUS_SERVICE": "wiki-curator",
+      "PLAYWRIGHT_BROWSERS_PATH": "/ms-playwright",
+      "HOME": "/tmp"
+    }
+  },
   "doc-sandbox": {
     "cmd": "dist/main.js",
     "source": "apps/doc-sandbox/src/main.ts",
