@@ -146,6 +146,11 @@ export function probeContainer({ container, userEnv, keyFile }) {
     [
       'exec',
       '-i',
+      // how a process inside the network reaches the store, and the CA it trusts: the probe's own, not settings of the service (the ops-api signs links for the public host and connects nowhere)
+      '-e',
+      'S3_INTERNAL_ENDPOINT=https://minio:9000',
+      '-e',
+      'S3_CA_PATH=/run/prometheus/pki/stack-ca.pem',
       '-e',
       `PROBE_USER_ENV=${userEnv}`,
       '-e',

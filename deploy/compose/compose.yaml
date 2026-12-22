@@ -181,7 +181,7 @@ services:
     cap_drop: [ALL]
     security_opt: ['no-new-privileges:true']
     init: true
-    mem_limit: 1536m
+    mem_limit: 1024m
     pids_limit: 64
     tmpfs:
       - /jobs:rw,noexec,nosuid,nodev,size=256m,mode=0700,uid=10001,gid=10001

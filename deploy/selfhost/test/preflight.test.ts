@@ -77,12 +77,12 @@ describe('[T8-P6-7] the memory the stack needs comes from the measured peaks of 
 
   it('the figure is the sum of the peaks plus the margin, rounded up to 256 MiB, and below the sum of the limits', () => {
     const sum = services.reduce((total, service) => total + (MEASURED_PEAK_MIB[service] ?? 0), 0);
-    expect(sum).toBe(3509);
+    expect(sum).toBe(3573);
     expect(MEMORY_MARGIN_MIB).toBe(1024);
     expect(REQUIRED_AVAILABLE_MIB).toBe(4608);
     expect(REQUIRED_AVAILABLE_MIB).toBeGreaterThanOrEqual(sum + MEMORY_MARGIN_MIB);
     const total = services.reduce((n, service) => n + (limits().get(service) ?? 0), 0);
-    expect(total).toBe(11_072);
+    expect(total).toBe(11_136);
     expect(REQUIRED_AVAILABLE_MIB).toBeLessThan(total);
   });
 

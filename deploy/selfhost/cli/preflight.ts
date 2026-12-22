@@ -5,13 +5,13 @@ import type { Rendered } from './compose.js';
 /**
  * The largest memory each service of the self-hosted stack was MEASURED to use, in MiB (T8 P6-7, `proof/memory-sample.mjs`: the larger of the working set and the cgroup's own high-water mark, over the start,
  * the smoke's document phase with its scan and sandbox, a signature update with freshclam's database test, and the older P6-4/P6-5 measurements where they were larger: updater 820, curator rendering 227).
- * `migrate` ends before it can be read, so it counts with its limit. Every service of the table has an entry; a test holds each one to its `mem_limit`.
+ * `migrate` ends before it can be read, so it counts with its limit, and so does `minio-init`, whose measurement sat at the limit it had (R2 N-5). Every service of the table has an entry; a test holds each one to its `mem_limit`.
  */
 export const MEASURED_PEAK_MIB: Readonly<Record<string, number>> = Object.freeze({
   postgres: 170,
   valkey: 16,
   minio: 318,
-  'minio-init': 128,
+  'minio-init': 192,
   migrate: 256,
   core: 150,
   'ops-api': 93,

@@ -264,13 +264,14 @@ describe('[T8-P6-3] the rendered stack: minio-init is a one-shot of its own, and
     expect(services['core']?.environment?.['S3_ACCESS_KEY_ID']).toBe('prometheus-app');
   });
 
-  it('the names the back office reads `clean-vault` with (P8b builds the port on them): the user, the endpoint and the CA are settings of the ops-api, the key is its own secret file', async () => {
+  it('the names the back office reads `clean-vault` with: the reader and the public endpoint are settings of the ops-api, the key is its own secret file; it has no internal way to the store (R2 ruling 3)', async () => {
     const services = servicesOf(await render('rehearsal'));
     expect(services['ops-api']?.environment).toMatchObject({
       S3_OPS_READ_USER: 'prometheus-ops-read',
-      S3_INTERNAL_ENDPOINT: 'https://minio:9000',
-      S3_CA_PATH: '/run/prometheus/pki/stack-ca.pem',
     });
+    expect(services['ops-api']?.environment?.['S3_ENDPOINT']).toMatch(/^https:\/\/blob[.]/);
+    expect(services['ops-api']?.environment).not.toHaveProperty('S3_INTERNAL_ENDPOINT');
+    expect(services['ops-api']?.environment).not.toHaveProperty('S3_CA_PATH');
     expect(read('minio-init.sh')).toContain('s3_ops_read_secret_access_key');
   });
 });
