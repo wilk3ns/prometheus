@@ -4,6 +4,7 @@ import { deploymentMarkerCheck, runEntry } from '@prometheus/boot';
 import { loadProdCuratorConfig } from '@prometheus/config';
 import { createUuidV7Generator, systemClock } from '@prometheus/kernel';
 import { openSecrets } from '@prometheus/secrets-file';
+import { proveEgressIsolation } from './composition/egress.js';
 import { curatorSecretNames, openProdRuntime } from './composition/prod.js';
 import { countSeedRows } from './persistence/kysely-wiki-repository.js';
 import { parseAzLaunch } from './seed/az-launch.js';
@@ -19,11 +20,18 @@ async function main(): Promise<void> {
   const config = loadProdCuratorConfig(process.env);
   // the file is judged before the database is touched
   const seed = parseAzLaunch(await readFile(FIXTURE), seedPolicyFor(config));
+  // the same process rights as the curator, so the same proof before anything is opened
+  const stop = new AbortController();
+  const egress = await proveEgressIsolation(config.profile, {
+    signal: stop.signal,
+    onBreach: () => process.exit(1),
+  });
   const secrets = openSecrets(config.secrets, curatorSecretNames(config));
   const { runtime } = await openProdRuntime(
     config,
     secrets,
     deploymentMarkerCheck(config.deployment.vendorMode),
+    egress,
   );
   try {
     const before = await countSeedRows(runtime.db);
@@ -31,6 +39,7 @@ async function main(): Promise<void> {
     const after = await countSeedRows(runtime.db);
     console.log(JSON.stringify({ command: 'seed-az-launch', before, after }));
   } finally {
+    stop.abort();
     await runtime.close();
   }
 }

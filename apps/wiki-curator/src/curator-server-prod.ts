@@ -3,9 +3,9 @@ import { deploymentMarkerCheck, runEntry } from '@prometheus/boot';
 import { loadProdCuratorConfig } from '@prometheus/config';
 import { openSecrets } from '@prometheus/secrets-file';
 import { openModelRouter, openRequestServer, openWikiServices } from './bootstrap.js';
+import { proveEgressIsolation } from './composition/egress.js';
 import { curatorSecretNames, openProdRuntime } from './composition/prod.js';
 import { logEvent } from './curator/log.js';
-import { assertEgressIsolated, watchIsolation } from './ops/egress-isolation.js';
 import { Heartbeat, HEARTBEAT_PATH } from './ops/heartbeat.js';
 import { SERVE_LOOPS, SERVE_INTERVAL_MS, SHUTDOWN_GRACE_MS, serveRequestLoops } from './ops/serve-loops.js';
 
@@ -32,24 +32,22 @@ async function main(): Promise<void> {
   heartbeat.clear();
 
   const config = loadProdCuratorConfig(process.env);
-  // T8 P6-6: before any secret is read or any connection made. Azure has its own egress control (P16) and is refused by the composition below until then
-  if (config.profile === 'self-hosted') {
-    await assertEgressIsolated();
-    logEvent({ service: 'wiki-curator', event: 'EGRESS_ISOLATION_PROVEN' });
-    void watchIsolation({
-      signal: stop.signal,
-      // no grace: a run in flight must not continue without the rules, and without a network it cannot
-      onBreach: (reason) => {
-        logEvent({ service: 'wiki-curator', event: 'EGRESS_ISOLATION_LOST', severity: 'P1', reason });
-        process.exit(1);
-      },
-    });
-  }
+  // T8 P6-6: before any secret is read or any connection made
+  const egress = await proveEgressIsolation(config.profile, {
+    signal: stop.signal,
+    // no grace: a run in flight must not continue without the rules, and without a network it cannot
+    onBreach: (reason) => {
+      logEvent({ service: 'wiki-curator', event: 'EGRESS_ISOLATION_LOST', severity: 'P1', reason });
+      process.exit(1);
+    },
+  });
+  logEvent({ service: 'wiki-curator', event: 'EGRESS_ISOLATION_PROVEN' });
   const secrets = openSecrets(config.secrets, curatorSecretNames(config));
   const { runtime, cache } = await openProdRuntime(
     config,
     secrets,
     deploymentMarkerCheck(config.deployment.vendorMode),
+    egress,
   );
   const services = openWikiServices(runtime, cache);
   const router = await openModelRouter(runtime, config.ai);

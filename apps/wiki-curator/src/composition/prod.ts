@@ -10,6 +10,7 @@ import { S3BlobStoreAdapter } from '@prometheus/infra-adapters/s3-vault';
 import { ValkeyCacheAdapter } from '@prometheus/infra-adapters/valkey';
 import type { BlobStorePort, SecretsPort } from '@prometheus/infra-ports';
 import { assembleRuntime, type CuratorRuntime } from '../bootstrap.js';
+import type { ProvenEgress } from './egress.js';
 
 /**
  * PRODUCTION composition of the wiki-curator (ADR-S-T8-02, -06): Postgres as `wiki_writer` with `verify-full`, the `wiki-snapshots` store as the object store's `curator` user, a `rediss://` Valkey
@@ -45,6 +46,7 @@ export async function openProdRuntime(
   config: ProdCuratorConfig,
   secrets: SecretsPort,
   bootChecks: BootChecks,
+  _egress: ProvenEgress,
 ): Promise<ProdCuratorRuntime> {
   if (config.profile === 'azure')
     throw new ConfigError([

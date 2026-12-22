@@ -11,6 +11,7 @@ import {
   openProdRuntime,
   proveSnapshotStore,
 } from '../src/composition/prod.js';
+import { proveEgressIsolation, type ProvenEgress } from '../src/composition/egress.js';
 import { Heartbeat, HEARTBEAT_PATH } from '../src/ops/heartbeat.js';
 import { SERVE_LOOPS, serveRequestLoops, type ServeLoopName } from '../src/ops/serve-loops.js';
 
@@ -66,8 +67,28 @@ describe('the azure profile', () => {
   it('is refused by name before anything is opened', async () => {
     const reached: SecretsPort = { getSecret: () => Promise.reject(new Error('a secret was read')) };
     await expect(
-      openProdRuntime({ profile: 'azure' } as unknown as ProdCuratorConfig, reached, () => Promise.resolve()),
+      openProdRuntime(
+        { profile: 'azure' } as unknown as ProdCuratorConfig,
+        reached,
+        () => Promise.resolve(),
+        {} as ProvenEgress,
+      ),
     ).rejects.toThrow(/T8 P16/);
+  });
+});
+
+describe('[R2 M-3] no process of the curator opens anything without a proof of its egress isolation', () => {
+  it('azure has no proof yet and is refused by name', async () => {
+    await expect(
+      proveEgressIsolation('azure', { signal: new AbortController().signal, onBreach: () => undefined }),
+    ).rejects.toMatchObject({ codes: ['EGRESS_PROOF_NOT_IMPLEMENTED'] });
+  });
+
+  it('CONTROL at compile time: an entry that brings no proof does not compile', () => {
+    const forgetful = (secrets: SecretsPort): unknown =>
+      // @ts-expect-error the proof is a required argument: remove this line and `pnpm typecheck` names it
+      openProdRuntime(config('replay'), secrets, () => Promise.resolve());
+    expect(forgetful).toBeTypeOf('function');
   });
 });
 
