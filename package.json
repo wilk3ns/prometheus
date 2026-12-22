@@ -60,6 +60,11 @@
     "selfhost:status": "node --conditions=@prometheus/source --import tsx deploy/selfhost/cli/run.ts status",
     "selfhost:cassettes": "node --conditions=@prometheus/source --import tsx deploy/selfhost/cli/cassettes-record.ts",
     "selfhost:trust": "node --conditions=@prometheus/source --import tsx deploy/selfhost/cli/run.ts trust",
+    "selfhost:backup": "node --conditions=@prometheus/source --import tsx deploy/selfhost/cli/run.ts backup",
+    "selfhost:restore": "node --conditions=@prometheus/source --import tsx deploy/selfhost/cli/run.ts restore",
+    "selfhost:secret": "node --conditions=@prometheus/source --import tsx deploy/selfhost/cli/run.ts secret",
+    "selfhost:admin": "node --conditions=@prometheus/source --import tsx deploy/selfhost/cli/run.ts admin",
+    "seed:az-launch": "node --conditions=@prometheus/source --import tsx deploy/selfhost/cli/run.ts seed-az-launch",
     "test:selfhost": "vitest run --project selfhost"
   },
   "devDependencies": {

@@ -1,4 +1,6 @@
 import { spawn } from 'node:child_process';
+import type { Readable, Writable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { SelfhostError } from './errors.js';
 
 export interface CommandResult {
@@ -27,10 +29,71 @@ export interface Docker {
 
 const DEFAULT_TIMEOUT_MS = 10 * 60_000;
 
-export class DockerCli implements Docker {
+/** Binary streams in and out of one Docker call: a backup and a restore never hold a whole archive, and never write a plain one to the Windows disk. */
+export interface PipeOptions {
+  readonly input?: Readable;
+  readonly output?: Writable;
+  readonly env?: Readonly<Record<string, string>>;
+  readonly hideEnv?: readonly string[];
+}
+
+export interface DockerStreams extends Docker {
+  /** Resolves when the program has ended AND both streams are drained; a failing stream is an error, a failing program is its exit code. */
+  pipe(args: readonly string[], options: PipeOptions): Promise<{ code: number; stderr: string }>;
+}
+
+export class DockerCli implements DockerStreams {
   run(args: readonly string[], options: RunOptions = {}): Promise<CommandResult> {
     return runCommand('docker', args, options);
   }
+
+  pipe(args: readonly string[], options: PipeOptions): Promise<{ code: number; stderr: string }> {
+    return pipeCommand('docker', args, options);
+  }
+}
+
+export async function pipeCommand(
+  program: string,
+  args: readonly string[],
+  options: PipeOptions,
+): Promise<{ code: number; stderr: string }> {
+  const child = spawn(program, [...args], {
+    env: childEnvironment(process.env, options),
+    windowsHide: true,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  let stderr = '';
+  child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+    stderr = (stderr + chunk).slice(-4000);
+  });
+  const ended = new Promise<number>((resolve) => {
+    child.on('error', (error) => {
+      stderr += error.message;
+      resolve(127);
+    });
+    child.on('close', (code) => {
+      resolve(code ?? 1);
+    });
+  });
+  if (options.input === undefined) child.stdin.end();
+  if (options.output === undefined) child.stdout.resume();
+  const streams: Promise<void>[] = [];
+  // a program that stops reading early (it failed) breaks the pipe: its exit code is the answer
+  if (options.input !== undefined)
+    streams.push(
+      pipeline(options.input, child.stdin).catch((error: unknown) => {
+        if ((error as NodeJS.ErrnoException).code !== 'EPIPE') throw error;
+      }),
+    );
+  if (options.output !== undefined) streams.push(pipeline(child.stdout, options.output));
+  try {
+    await Promise.all(streams);
+  } catch (error) {
+    child.kill();
+    await ended;
+    throw error;
+  }
+  return { code: await ended, stderr };
 }
 
 /**

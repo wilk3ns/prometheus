@@ -49,6 +49,7 @@ san_extension() { # <comma separated names> -> subjectAltName value; "IP:x" toke
 }
 
 leaf_valid() { # <ca> <cert> <key> <names>
+  [ "${FORCE_LEAVES:-0}" != 1 ] || return 1
   [ -f "$2" ] && [ -f "$3" ] || return 1
   openssl x509 -in "$2" -noout -checkend $((RENEW_DAYS * 86400)) >/dev/null 2>&1 || return 1
   openssl verify -CAfile "$STATE/$1.pem" "$2" >/dev/null 2>&1 || return 1

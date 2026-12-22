@@ -1,0 +1,446 @@
+import { readFileSync, readdirSync, rmSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { assertDockerUsable } from '../docker.js';
+import { SelfhostError } from '../errors.js';
+import { helperArguments, runHelper } from '../helper.js';
+import { IMAGE_ROLES, resolveImages, settingKey } from '../images.js';
+import { parseInitState, serialiseInitState, type InitState } from '../init-state.js';
+import {
+  EVERY_VOLUME,
+  LAYOUT,
+  REPO_ROOT,
+  STATE_VOLUME,
+  postgresImage,
+  volumeName,
+  type Mode,
+} from '../layout.js';
+import { lastLines } from '../redact.js';
+import { parseSettings, writeSettings } from '../settings.js';
+import { JOB_USERS, JobFailed, stackOf, type OpenStack, type OpsContext } from '../stack.js';
+import { runUp, type UpContext } from '../up.js';
+import { StackVolumes } from '../volumes.js';
+import {
+  BUCKET_PREFIX,
+  DATABASE_FILE,
+  OBJECT_VOLUME,
+  ROLES_FILE,
+  SECRETS_FILE,
+  secretArchiveVolumes,
+  tableCounts,
+} from './backup.js';
+import { DecryptFailed, deriveKey, parseHeader, type BackupKey } from './crypto.js';
+import { erasuresSince, selectLedger, type LedgerRow } from './erasures.js';
+import {
+  BACKUP_RETENTION_DAYS,
+  HEADER_FILE,
+  MANIFEST_FILE,
+  assertPassphrase,
+  readEncrypted,
+  readEncryptedText,
+  verifyEncrypted,
+  verifySums,
+  type Manifest,
+} from './format.js';
+
+export interface RestoreOptions {
+  readonly from: string;
+  readonly passphrase: string;
+  /** The project name typed again: a restore creates a deployment, and on the founder's own name that must be meant. */
+  readonly confirm: string | undefined;
+  /** Where the daily erasures files are (default: the folder that holds the backup). */
+  readonly erasures?: string;
+  readonly acceptMissingErasures: boolean;
+}
+
+export type RestoreContext = OpsContext & Pick<UpContext, 'probePort' | 'portOwner'>;
+
+const decryptFailed = (): SelfhostError =>
+  new SelfhostError(
+    'BACKUP_DECRYPT_FAILED',
+    'The backup could not be decrypted: the passphrase is wrong, or a file was changed.',
+    'Use the passphrase the backup was written with. Nothing was changed.',
+  );
+
+/** Everything that can be checked from the folder alone, before Docker is asked anything: hashes, then decryption and authentication of EVERY file. */
+export async function openBackup(
+  from: string,
+  passphrase: string,
+): Promise<{ manifest: Manifest; key: BackupKey }> {
+  const present = await verifySums(from);
+  let manifest: Manifest;
+  let key: BackupKey;
+  try {
+    const header = parseHeader(readFileSync(join(from, HEADER_FILE), 'utf8'));
+    key = await deriveKey(passphrase, header);
+    manifest = JSON.parse(await readEncryptedText(from, MANIFEST_FILE, key)) as Manifest;
+    if (manifest.createdAt !== header.createdAt)
+      throw new DecryptFailed('the header and the manifest differ');
+    for (const [name, fact] of Object.entries(manifest.files)) {
+      const seen = await verifyEncrypted(from, name, key);
+      if (seen.sha256 !== fact.sha256 || seen.bytes !== fact.bytes) throw new DecryptFailed(name);
+    }
+  } catch {
+    throw decryptFailed();
+  }
+  const expected = [HEADER_FILE, MANIFEST_FILE, ...Object.keys(manifest.files)].sort();
+  if (JSON.stringify(expected) !== JSON.stringify([...present].sort()))
+    throw new SelfhostError(
+      'BACKUP_HASH_MISMATCH',
+      'The backup folder does not hold the files its manifest names.',
+      'Use another backup. Nothing was changed.',
+    );
+  return { manifest, key };
+}
+
+const newestMigration = (): string =>
+  readdirSync(join(REPO_ROOT, 'db', 'migrations'))
+    .map((name) => name.split('_')[0] ?? '')
+    .sort()
+    .at(-1) ?? '';
+
+export function assertUsable(manifest: Manifest, now: Date, newest: string = newestMigration()): void {
+  if (manifest.format !== 1 || manifest.migration > newest)
+    throw new SelfhostError(
+      'BACKUP_VERSION_MISMATCH',
+      'This backup was written by a newer version of the program.',
+      'Update the program (git pull), then run the restore again. Nothing was changed.',
+    );
+  const days = (now.getTime() - Date.parse(manifest.createdAt)) / 86_400_000;
+  if (!(days <= BACKUP_RETENTION_DAYS))
+    throw new SelfhostError(
+      'BACKUP_EXPIRED',
+      `This backup is older than ${String(BACKUP_RETENTION_DAYS)} days: the record of erasures made since then may already be gone, so restoring it could bring erased people back.`,
+      'Use a newer backup, and delete backups older than 30 days. Nothing was changed.',
+    );
+}
+
+/** M-7: no container, and every volume of the project that exists is empty. */
+async function assertTargetEmpty(ctx: OpsContext): Promise<ReadonlySet<string>> {
+  const containers = await ctx.docker.run([
+    'ps',
+    '-a',
+    '--filter',
+    `label=com.docker.compose.project=${ctx.project}`,
+    '-q',
+  ]);
+  const all = await ctx.docker.run(['volume', 'ls', '--format', '{{.Name}}']);
+  if (containers.code !== 0 || all.code !== 0) throw new Error('docker could not list the project');
+  const names = new Set(all.stdout.split(/\r?\n/));
+  const existing = EVERY_VOLUME.filter((volume) => names.has(volumeName(ctx.project, volume)));
+  const full: string[] = [];
+  if (existing.length > 0) {
+    const listed = await runHelper(ctx.docker, {
+      project: ctx.project,
+      image: postgresImage(),
+      entrypoint: 'sh',
+      args: ['-c', 'for v in /vol/*; do [ -z "$(ls -A "$v")" ] || basename "$v"; done'],
+      mounts: existing.map((volume) => ({ volume, readOnly: true })),
+      writes: false,
+    });
+    if (listed.code !== 0) throw new Error(`looking into the volumes failed: ${listed.stderr.trim()}`);
+    full.push(...listed.stdout.split(/\r?\n/).filter(Boolean));
+  }
+  if (full.length > 0 || containers.stdout.trim() !== '')
+    throw new SelfhostError(
+      'RESTORE_TARGET_NOT_EMPTY',
+      `${ctx.project} already holds a deployment, and a restore never writes over one.`,
+      `Nothing was changed. To replace it, first erase it: pnpm selfhost:down --purge-data --confirm ${ctx.project}`,
+      full.map((volume) => `volume ${volume} is not empty`),
+    );
+  return new Set(existing);
+}
+
+async function extract(
+  ctx: OpsContext,
+  from: string,
+  name: string,
+  key: BackupKey,
+  volume: readonly string[],
+  into: string,
+): Promise<void> {
+  const result = await ctx.docker.pipe(
+    helperArguments({
+      project: ctx.project,
+      image: postgresImage(),
+      entrypoint: 'sh',
+      args: ['-c', `exec tar -C ${into} --numeric-owner -xpf -`],
+      mounts: volume.map((v) => ({ volume: v, readOnly: false })),
+      writes: true,
+    }),
+    { input: readEncrypted(from, name, key) },
+  );
+  if (result.code !== 0)
+    throw new SelfhostError(
+      'RESTORE_FAILED',
+      `Unpacking ${name} failed.`,
+      'Read the lines below.',
+      lastLines(result.stderr, 6),
+    );
+}
+
+/** The object store's volume root belongs to the store's user; an empty new volume belongs to root. */
+async function ownObjectVolume(ctx: OpsContext): Promise<void> {
+  const owner = LAYOUT.table.find((row) => row.service === 'minio');
+  if (owner === undefined) throw new Error('the service table has no object store');
+  const result = await runHelper(ctx.docker, {
+    project: ctx.project,
+    image: postgresImage(),
+    entrypoint: 'sh',
+    args: ['-c', `chown ${String(owner.uid)}:${String(owner.gid)} /vol/${OBJECT_VOLUME}`],
+    mounts: [{ volume: OBJECT_VOLUME, readOnly: false }],
+    writes: true,
+  });
+  if (result.code !== 0) throw new Error(`preparing ${OBJECT_VOLUME} failed: ${result.stderr.trim()}`);
+}
+
+/** The record of the source, as the record of this deployment: its project name, and no unfinished change. */
+async function adoptState(ctx: OpsContext, volumes: StackVolumes): Promise<InitState> {
+  const result = await runHelper(ctx.docker, {
+    project: ctx.project,
+    image: postgresImage(),
+    entrypoint: 'sh',
+    args: ['-c', 'cat /vol/init_state/init.json'],
+    mounts: [{ volume: STATE_VOLUME, readOnly: true }],
+    writes: false,
+  });
+  const state = parseInitState(result.stdout);
+  if (state === undefined || state.status !== 'complete')
+    throw new SelfhostError(
+      'RESTORE_FAILED',
+      'The backup holds no complete deployment record.',
+      'Use another backup.',
+    );
+  const { rotation: _unfinished, ...rest } = state;
+  const adopted: InitState = { ...rest, project: ctx.project };
+  await volumes.writeState(adopted);
+  return parseInitState(serialiseInitState(adopted)) ?? adopted;
+}
+
+/** Roles (no passwords: `migrate` sets them from the restored files), then the database, replaced whole so its own grants and settings come back. */
+async function restoreDatabase(
+  ctx: OpsContext,
+  stack: OpenStack,
+  from: string,
+  key: BackupKey,
+): Promise<void> {
+  // the new cluster already has its administrator (and whatever its image creates): those are not created again, and the administrator is left as the new cluster made it
+  const existing = new Set(await stack.psql('SELECT rolname FROM pg_roles;'));
+  const roles = (await readEncryptedText(from, ROLES_FILE, key))
+    .split('\n')
+    .filter((line) => {
+      const [, verb, role] = /^(CREATE|ALTER) ROLE "?([^\s";]+)/.exec(line) ?? [];
+      return role === undefined || (role !== 'postgres' && !(verb === 'CREATE' && existing.has(role)));
+    })
+    .join('\n');
+  await stack.compose(
+    [
+      'exec',
+      '-T',
+      'postgres',
+      'psql',
+      '-U',
+      'postgres',
+      '-d',
+      'postgres',
+      '-X',
+      '-q',
+      '-v',
+      'ON_ERROR_STOP=1',
+    ],
+    roles,
+  );
+  const id = (await stack.compose(['ps', '-q', 'postgres'])).stdout.trim();
+  const result = await ctx.docker.pipe(
+    [
+      'exec',
+      '-i',
+      id,
+      'pg_restore',
+      '-U',
+      'postgres',
+      '-d',
+      'postgres',
+      '--clean',
+      '--if-exists',
+      '--create',
+      '--exit-on-error',
+    ],
+    { input: readEncrypted(from, DATABASE_FILE, key) },
+  );
+  if (result.code !== 0)
+    throw new SelfhostError(
+      'RESTORE_FAILED',
+      'The database could not be restored.',
+      'Read the lines below.',
+      lastLines(result.stderr, 8),
+    );
+}
+
+export function countDifferences(
+  expected: Readonly<Record<string, number>>,
+  seen: Readonly<Record<string, number>>,
+): string[] {
+  return [...new Set([...Object.keys(expected), ...Object.keys(seen)])]
+    .filter((table) => expected[table] !== seen[table])
+    .map((table) => `${table}: ${String(expected[table])} in the backup, ${String(seen[table])} restored`);
+}
+
+const list = (ids: readonly string[]): string => ids.map((id) => `'${id}'`).join(',');
+
+/**
+ * Applies the erasures the restored database does not know. Rows of accounts go into the ledger FIRST with their original instant (the erasing function then finds them and keeps them). A withdrawn
+ * document is applied first and its row re-dated after: the withdrawal function answers "already erased" for a health document without a consent record whose row exists, and would leave the files.
+ * The erased files and the durable records of every subject are queued again, whatever the backup's queue held.
+ */
+export async function replayErasures(
+  ctx: OpsContext,
+  stack: OpenStack,
+  rows: readonly LedgerRow[],
+): Promise<{ accounts: number; documents: number }> {
+  const known = new Set((await selectLedger(stack)).map((row) => `${row.kind}|${row.subjectId}`));
+  const fresh = rows.filter((row) => !known.has(`${row.kind}|${row.subjectId}`));
+  const accounts = fresh.filter((row) => row.kind === 'ACCOUNT');
+  const withdrawn = fresh.filter((row) => row.kind === 'ART9_DOCUMENT');
+  const insert = (row: LedgerRow): string =>
+    `INSERT INTO compliance.erasure_ledger (kind, subject_id, erased_at) VALUES ('${row.kind}', '${row.subjectId}', '${row.erasedAt}') ON CONFLICT DO NOTHING;`;
+
+  // the documents that are about to disappear, read while their rows exist
+  const affected =
+    fresh.length === 0
+      ? []
+      : (
+          await stack.psql(
+            `SELECT id, applicant_id FROM vault.document WHERE applicant_id IN (${list(accounts.map((r) => r.subjectId)) || 'NULL'}) OR id IN (${list(withdrawn.map((r) => r.subjectId)) || 'NULL'});`,
+          )
+        ).map((line) => {
+          const [documentId = '', applicantId = ''] = line.split('|');
+          return { documentId, applicantId };
+        });
+  if (accounts.length > 0) await stack.psql(accounts.map(insert).join('\n'));
+  const erasedAccounts = new Set(accounts.map((row) => row.subjectId));
+  const documents = affected.filter(
+    (d) => !erasedAccounts.has(d.applicantId) && withdrawn.some((row) => row.subjectId === d.documentId),
+  );
+  let lines: Record<string, unknown>[];
+  try {
+    lines = await stack.job(
+      'restore-job',
+      { accounts: [...erasedAccounts], documents, verifyChains: true },
+      JOB_USERS.core,
+    );
+  } catch (error) {
+    if (!(error instanceof JobFailed)) throw error;
+    throw new SelfhostError(
+      'RESTORE_FAILED',
+      error.code === 3
+        ? 'The compliance records of the backup do not verify.'
+        : 'The erasures could not be applied to the restored data.',
+      'The restore was undone. Keep the backup and report the line below.',
+      [error.stderr],
+    );
+  }
+  for (const line of lines)
+    if (Array.isArray(line['warnings']) && line['warnings'].length > 0)
+      ctx.say(
+        `Check in the back office: erased account ${String(line['account'])} had ${(line['warnings'] as string[]).join(', ')} in the restored data.`,
+      );
+
+  const statements: string[] = [];
+  if (withdrawn.length > 0)
+    statements.push(
+      'BEGIN;',
+      "SET LOCAL prometheus.erasure_ledger_purge = 'on';",
+      `DELETE FROM compliance.erasure_ledger WHERE kind = 'ART9_DOCUMENT' AND subject_id IN (${list(withdrawn.map((r) => r.subjectId))});`,
+      ...withdrawn.map(insert),
+      'COMMIT;',
+    );
+  const queued = new Set([
+    ...affected.map((d) => d.documentId),
+    ...rows.filter((r) => r.kind === 'ART9_DOCUMENT').map((r) => r.subjectId),
+  ]);
+  for (const id of queued)
+    statements.push(
+      `INSERT INTO vault.blob_erasure_queue (bucket, object_key, not_before) VALUES ('quarantine', 'doc/${id}/q', now()), ('clean-vault', 'doc/${id}/c', now()), ('clean-vault', 'doc/${id}/p', now()) ON CONFLICT (bucket, object_key) DO UPDATE SET not_before = EXCLUDED.not_before, attempts = 0;`,
+    );
+  if (statements.length > 0) await stack.psql(statements.join('\n'));
+  return { accounts: accounts.length, documents: documents.length };
+}
+
+export async function runRestore(ctx: RestoreContext, options: RestoreOptions): Promise<void> {
+  // before anything is read or asked: the name of the deployment that is about to be created, typed again
+  if (options.confirm !== ctx.project)
+    throw new SelfhostError(
+      'RESTORE_NOT_CONFIRMED',
+      `A restore needs the project name typed exactly: ${ctx.project}.`,
+      `Nothing was changed. Run pnpm selfhost:restore --from <folder> --passphrase-file <file> --confirm ${ctx.project}`,
+    );
+  assertPassphrase(options.passphrase);
+  const { manifest, key } = await openBackup(options.from, options.passphrase);
+  assertUsable(manifest, (ctx.now ?? ((): Date => new Date()))());
+  const newer = await erasuresSince(
+    options.erasures ?? dirname(options.from),
+    options.passphrase,
+    manifest.createdAt,
+  );
+  if (newer.files === 0 && !options.acceptMissingErasures)
+    throw new SelfhostError(
+      'RESTORE_ERASURES_UNKNOWN',
+      'No erasures file newer than this backup was found, so people erased since then would come back.',
+      'Point --erasures at the folder with the daily erasures files. Only if you know nothing was erased since the backup, add --accept-missing-erasures. Nothing was changed.',
+    );
+  await assertDockerUsable(ctx.docker);
+  const existed = await assertTargetEmpty(ctx);
+
+  const mode = manifest.mode as Mode;
+  const settings = parseSettings(manifest.settings);
+  // the images are built or found under THIS project's name; the source's pins mean nothing here
+  const kept = parseSettings('');
+  for (const [name, value] of settings.entries())
+    if (!IMAGE_ROLES.some((role) => settingKey(role) === name)) kept.set(name, value);
+  writeSettings(ctx.paths.settings, kept);
+  const volumes = new StackVolumes(ctx.docker, ctx.project, postgresImage());
+  let stack: OpenStack | undefined;
+  try {
+    const images = await resolveImages(
+      { docker: ctx.docker, project: ctx.project, say: ctx.say },
+      kept,
+      false,
+    );
+    for (const role of IMAGE_ROLES) kept.set(settingKey(role), images.pins[role]);
+    writeSettings(ctx.paths.settings, kept);
+
+    ctx.say('Restoring secrets, certificates and stored files...');
+    for (const volume of LAYOUT.volumesFor(mode)) if (!existed.has(volume)) await volumes.create(volume);
+    await extract(ctx, options.from, SECRETS_FILE, key, secretArchiveVolumes(mode), '/vol');
+    const state = await adoptState(ctx, volumes);
+    for (const name of Object.keys(manifest.files).filter((n) => n.startsWith(BUCKET_PREFIX)))
+      await extract(ctx, options.from, name, key, [OBJECT_VOLUME], `/vol/${OBJECT_VOLUME}`);
+    await ownObjectVolume(ctx);
+
+    ctx.say('Restoring the database...');
+    stack = stackOf(ctx, kept, state, volumes);
+    await stack.compose(['up', '-d', '--wait', '--no-deps', 'postgres']);
+    await restoreDatabase(ctx, stack, options.from, key);
+    const differences = countDifferences(manifest.counts, await tableCounts(stack));
+    if (differences.length > 0)
+      throw new SelfhostError(
+        'RESTORE_FAILED',
+        'The restored database does not have the rows the backup counted.',
+        'Use another backup.',
+        differences,
+      );
+    await stack.compose(['run', '--rm', '--no-deps', 'migrate']);
+    const replayed = await replayErasures(ctx, stack, newer.rows);
+    ctx.say(
+      `Erasures applied from ${String(newer.files)} newer file(s): ${String(replayed.accounts)} account(s), ${String(replayed.documents)} document(s). Compliance records verified.`,
+    );
+  } catch (error) {
+    // the target was empty when this run began: what it made is removed, so the restore can simply be run again
+    if (stack !== undefined) await stack.compose(['down', '--timeout', '30']).catch(() => undefined);
+    const present = await volumes.existing();
+    await volumes.remove(LAYOUT.volumesFor(mode).filter((v) => present.has(v) && !existed.has(v)));
+    rmSync(ctx.paths.settings, { force: true });
+    throw error;
+  }
+  await runUp(ctx, { build: false, acceptLowMemory: false, waitTimeoutSeconds: 600 });
+}

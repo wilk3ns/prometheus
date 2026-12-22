@@ -40,6 +40,18 @@ export interface InitState {
   readonly settingsVersion: number;
   /** path to hash prefix (`null`: judged by its certificate), set when `status` is `complete` (kept unchanged while `upgrading`). */
   readonly files: Readonly<Record<string, string | null>>;
+  /** A secret change that has not finished (`selfhost:secret`): the intent record a killed run is resumed from. Absent otherwise. */
+  readonly rotation?: PendingRotation;
+}
+
+/**
+ * `staged`: the new value is kept in `init_state` and the volumes may hold a mix of old and new (roll forward). `written`: every volume and the manifest hold the new value (written together, in one
+ * atomic replacement of this record); the services that read it are still to be recreated.
+ */
+export interface PendingRotation {
+  readonly name: string;
+  readonly phase: 'staged' | 'written';
+  readonly startedAt: string;
 }
 
 /** The volume set a format-1 record stands for: the fourteen volumes of f26a3ae (thirteen live: no Mailpit). Frozen for ever; it is NOT derived from the table, which grows. */
@@ -90,6 +102,7 @@ interface RawState {
   volumes?: unknown;
   settingsVersion?: unknown;
   files?: unknown;
+  rotation?: unknown;
 }
 
 const isStringArray = (value: unknown): value is string[] =>
@@ -141,8 +154,29 @@ export function parseInitState(text: string): InitState | undefined {
           : [],
     settingsVersion: format === 2 ? (raw.settingsVersion as number) : 0,
     files: raw.files as Readonly<Record<string, string | null>>,
+    ...(raw.rotation === undefined ? {} : { rotation: parseRotation(raw.rotation) }),
   };
 }
+
+function parseRotation(value: unknown): PendingRotation {
+  const r = value as Partial<PendingRotation> | null;
+  if (
+    r === null ||
+    typeof r.name !== 'string' ||
+    (r.phase !== 'staged' && r.phase !== 'written') ||
+    typeof r.startedAt !== 'string'
+  )
+    throw new Error('init.json holds an unreadable secret change');
+  return { name: r.name, phase: r.phase, startedAt: r.startedAt };
+}
+
+/** Nothing else changes a deployment while one of its secrets is half changed. */
+export const rotationInterrupted = (name: string): SelfhostError =>
+  new SelfhostError(
+    'ROTATION_INTERRUPTED',
+    `A change of the secret ${name} was interrupted and is not finished.`,
+    'Run pnpm selfhost:secret resume; it finishes the change and starts the services again.',
+  );
 
 /** Always format 2: whatever is written is a record the table-aware program owns. */
 export const serialiseInitState = (state: InitState): string =>

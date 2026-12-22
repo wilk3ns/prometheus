@@ -617,9 +617,24 @@ importers:
       '@prometheus/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
+      '@prometheus/db':
+        specifier: workspace:*
+        version: link:../../packages/db
+      '@prometheus/infra-adapters':
+        specifier: workspace:*
+        version: link:../../packages/infra-adapters
+      '@prometheus/kernel':
+        specifier: workspace:*
+        version: link:../../packages/kernel
+      '@prometheus/secrets-file':
+        specifier: workspace:*
+        version: link:../../packages/secrets-file
       esbuild:
         specifier: 0.28.2
         version: 0.28.2
+      kysely:
+        specifier: ^0.29.9
+        version: 0.29.9
 
   packages/ai:
     dependencies:

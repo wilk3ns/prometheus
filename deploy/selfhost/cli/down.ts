@@ -1,4 +1,5 @@
-import { rmSync } from 'node:fs';
+import { existsSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
 import { composeRunOptions } from './compose.js';
 import { assertDockerUsable, type Docker } from './docker.js';
 import { SelfhostError } from './errors.js';
@@ -18,6 +19,9 @@ export interface DownOptions {
   readonly purgeData: boolean;
   /** What the founder typed (flag value or prompt answer). */
   readonly confirm: string | undefined;
+  /** Writes the erasures of this deployment before it is purged (`--erasures-out`): the older backups need them. */
+  readonly exportErasures?: () => Promise<unknown>;
+  readonly withoutErasuresExport?: boolean;
 }
 
 /** The project's containers (running or not), by Compose's own label: nothing is addressed by name. */
@@ -44,7 +48,20 @@ export async function runDown(ctx: DownContext, options: DownOptions): Promise<v
       `Removing the data needs the project name typed exactly: ${ctx.project}.`,
       `Nothing was stopped or removed. To really erase everything, run pnpm selfhost:down --purge-data --confirm ${ctx.project}`,
     );
+  // a deployment that was backed up: purging it must not lose the only record of who was erased since
+  if (
+    options.purgeData &&
+    options.exportErasures === undefined &&
+    options.withoutErasuresExport !== true &&
+    existsSync(join(ctx.paths.generated, 'last-backup.json'))
+  )
+    throw new SelfhostError(
+      'PURGE_NEEDS_ERASURES',
+      'This deployment has been backed up, so its record of erasures has to be saved before the data is removed.',
+      'Add --erasures-out <folder of your backups> --passphrase-file <file>, or --no-erasures-export if you will never restore those backups. Nothing was stopped or removed.',
+    );
   await assertDockerUsable(ctx.docker);
+  if (options.purgeData) await options.exportErasures?.();
   const containers = await projectContainers(ctx.docker, ctx.project);
   if (containers.length === 0) ctx.say(`Nothing of ${ctx.project} is running.`);
   else {
@@ -77,6 +94,7 @@ export async function runDown(ctx: DownContext, options: DownOptions): Promise<v
   await volumes.remove(doomed);
   rmSync(ctx.paths.settings, { force: true });
   rmSync(ctx.paths.edgeCaCopy, { force: true });
+  rmSync(join(ctx.paths.generated, 'last-backup.json'), { force: true });
   ctx.say(
     `Erased: ${String(doomed.length)} volumes (database, files, secrets, certificates) and the settings file. Run pnpm selfhost:init to start a new deployment.`,
   );

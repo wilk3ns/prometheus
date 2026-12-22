@@ -6,7 +6,7 @@ import { SelfhostError } from './errors.js';
 import { edgeServedNames } from './edge-names.js';
 import { containerScript, runHelper } from './helper.js';
 import { planInit, validatePort, type InitFlags, type InitPlan } from './init-plan.js';
-import { INIT_STATE_FORMAT, type InitState } from './init-state.js';
+import { INIT_STATE_FORMAT, rotationInterrupted, type InitState } from './init-state.js';
 import {
   CADDY_VOLUME,
   LAYOUT,
@@ -146,6 +146,8 @@ export async function runInit(
   const mode: Mode = facts.mode;
   let changed = false;
 
+  if (state?.rotation !== undefined) throw rotationInterrupted(state.rotation.name);
+
   // ---- 2. the intent record, before anything else
   let current: InitState;
   if (plan.kind === 'fresh') {
@@ -268,28 +270,12 @@ export async function runInit(
   const secretActions = parseActions(secretRun.stdout, 'secret');
   await after('secrets');
 
-  const pkiRun = await runHelper(ctx.docker, {
-    project: ctx.project,
-    image: helperImage,
-    entrypoint: 'sh',
-    args: ['-s'],
-    mounts: [STATE_VOLUME, PKI_VOLUME, ...secretVolumes].map((volume) => ({ volume, readOnly: false })),
-    env: {
-      DOMAIN: current.domain,
-      EDGE_NAMES: edgeServedNames(current.domain).join(','),
-      REHEARSAL: mode === 'rehearsal' ? '1' : '0',
-      OWNERS: ownersText(layout),
-      LEAF_DAYS: String(ctx.leafDays ?? 397),
-    },
-    input: containerScript('issue-pki.sh'),
-    writes: true,
+  const pki = await issueCertificates(ctx, layout, current.domain, mode, {
+    leafDays: ctx.leafDays ?? 397,
+    force: false,
   });
-  if (pkiRun.code !== 0)
-    throw new Error(
-      `the certificate step failed (exit ${String(pkiRun.code)}): ${lastLines(pkiRun.stderr, 6).join(' / ')}`,
-    );
-  const leafActions = parseActions(pkiRun.stdout, 'leaf');
-  const authorities = pkiRun.stdout.split(/\r?\n/).filter((line) => line.startsWith('ca ')).length;
+  const leafActions = parseActions(pki, 'leaf');
+  const authorities = pki.split(/\r?\n/).filter((line) => line.startsWith('ca ')).length;
   await after('pki');
 
   // ---- 7. caddy's own volume belongs to the edge's user
@@ -348,6 +334,39 @@ export async function runInit(
   return { changed, state: current };
 }
 
+/** The two authorities and every leaf (`container/issue-pki.sh`): a valid leaf is kept unless `force` (a rotation of the certificates). Returns the script's report. */
+export async function issueCertificates(
+  ctx: Pick<InitContext, 'docker' | 'project'>,
+  layout: VolumeLayout,
+  domain: string,
+  mode: Mode,
+  options: { readonly leafDays: number; readonly force: boolean },
+): Promise<string> {
+  const secretVolumes = layout.volumesFor(mode).filter((volume) => volume in layout.owners);
+  const run = await runHelper(ctx.docker, {
+    project: ctx.project,
+    image: postgresImage(),
+    entrypoint: 'sh',
+    args: ['-s'],
+    mounts: [STATE_VOLUME, PKI_VOLUME, ...secretVolumes].map((volume) => ({ volume, readOnly: false })),
+    env: {
+      DOMAIN: domain,
+      EDGE_NAMES: edgeServedNames(domain).join(','),
+      REHEARSAL: mode === 'rehearsal' ? '1' : '0',
+      OWNERS: ownersText(layout),
+      LEAF_DAYS: String(options.leafDays),
+      FORCE_LEAVES: options.force ? '1' : '0',
+    },
+    input: containerScript('issue-pki.sh'),
+    writes: true,
+  });
+  if (run.code !== 0)
+    throw new Error(
+      `the certificate step failed (exit ${String(run.code)}): ${lastLines(run.stderr, 6).join(' / ')}`,
+    );
+  return run.stdout;
+}
+
 /** Caddy writes its own state into `caddy_data`: the edge's user owns it, nobody else may enter (compose-time mode 0700). */
 async function ensureCaddyVolume(ctx: InitContext, helperImage: string): Promise<void> {
   const result = await runHelper(ctx.docker, {
@@ -365,7 +384,7 @@ async function ensureCaddyVolume(ctx: InitContext, helperImage: string): Promise
 }
 
 /** The core's environment as Compose resolves it for these settings (the input of the secret set; no secret is in it). */
-async function coreEnvironmentFor(
+export async function coreEnvironmentFor(
   ctx: InitContext,
   mode: Mode,
   settings: Settings,

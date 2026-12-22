@@ -22,6 +22,11 @@
   "dependencies": {
     "@prometheus/config": "workspace:*",
     "@prometheus/contracts": "workspace:*",
-    "esbuild": "0.28.2"
+    "@prometheus/db": "workspace:*",
+    "@prometheus/infra-adapters": "workspace:*",
+    "@prometheus/kernel": "workspace:*",
+    "@prometheus/secrets-file": "workspace:*",
+    "esbuild": "0.28.2",
+    "kysely": "^0.29.9"
   }
 }

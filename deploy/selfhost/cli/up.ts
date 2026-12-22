@@ -15,7 +15,7 @@ import { assertDockerUsable, type Docker } from './docker.js';
 import { SelfhostError } from './errors.js';
 import { oneShotServices } from '../service-table.mjs';
 import { IMAGE_ROLES, assertImagesCurrent, resolveImages, settingKey } from './images.js';
-import type { InitState } from './init-state.js';
+import { rotationInterrupted, type InitState } from './init-state.js';
 import {
   CASSETTES_DIR,
   CASSETTES_LIST,
@@ -55,6 +55,8 @@ export interface UpContext {
   readonly probePort: PortProbe;
   readonly portOwner: PortOwner;
   readonly now?: () => Date;
+  /** Only `selfhost:secret` sets it: it starts the services while its own change is still recorded as under way. */
+  readonly finishingRotation?: boolean;
   /** Tests only: the seams of the additive routine `up` runs (a crash after a step, another table, other settings migrations). */
   readonly additive?: Pick<InitContext, 'afterStep' | 'layout' | 'migrations' | 'leafDays'>;
 }
@@ -282,6 +284,8 @@ export async function runUp(ctx: UpContext, options: UpOptions): Promise<void> {
   const first = await loadDeployment(ctx, { finishUpgrade: true });
   const volumes = first.volumes;
   let { settings, state } = first;
+  if (state.rotation !== undefined && ctx.finishingRotation !== true)
+    throw rotationInterrupted(state.rotation.name);
   const mode = state.mode;
   const keys = (): string[] => settings.entries().map(([key]) => key);
   const render = (variables: Record<string, string> = {}): Promise<Rendered> =>

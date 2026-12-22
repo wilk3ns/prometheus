@@ -9,7 +9,7 @@ for v in /vol/*; do
   name="$(basename "$v")"
   find "$v" -mindepth 0 \( -type f -o -type d \) | while read -r p; do
     rel="${p#/vol/}"
-    case "$rel" in */init.json | init_state/init.json | */.tmp-*) continue ;; esac
+    case "$rel" in */init.json | init_state/init.json | */.tmp-* | init_state/rotation | init_state/rotation/*) continue ;; esac
     if [ -d "$p" ]; then
       printf 'D|%s|%s|%s\n' "$rel" "$(stat -c '%a' "$p")" "$(stat -c '%u:%g' "$p")"
     else
