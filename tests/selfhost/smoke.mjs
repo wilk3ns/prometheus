@@ -39,7 +39,7 @@ import { SWEEP_JOB_NAMES } from '../../apps/core/src/serve/sweep-jobs.ts';
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const PROJECT = 'prometheus-selfhost-smoke';
 /** The name every other Docker object of this smoke carries (removed by exact name at the end). */
-const PROBE = 'prometheus-probe-p8b';
+const PROBE = 'prometheus-probe-p8b-smoke';
 const GENERATED = join(root, 'deploy', 'selfhost', 'generated', PROJECT);
 const WORK = process.env.SMOKE_WORK ?? join(tmpdir(), `${PROBE}-work`);
 const DEPLOY = join(root, 'deploy');
