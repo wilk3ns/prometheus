@@ -21,3 +21,5 @@ dist-probe
 .astro
 test-results
 playwright-report
+# byte copy of a vault file, its hash pinned (apps/wiki-curator/src/seed/az-launch.ts)
+fixtures/wiki/az-launch-targets.json

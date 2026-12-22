@@ -29,6 +29,7 @@
 !/packages/boot
 # the wiki-curator image: its own app and the health script of a process without a listener
 !/apps/wiki-curator
+!/fixtures/wiki/az-launch-targets.json
 !/deploy/images/heartbeat-check.mjs
 # the egress sidecar of the wiki-curator: its two files
 !/deploy/images/curator-net

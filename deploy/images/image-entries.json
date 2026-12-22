@@ -44,7 +44,7 @@
   "wiki-curator": {
     "cmd": "dist-prod/curator-server-prod.js",
     "source": "apps/wiki-curator/src/curator-server-prod.ts",
-    "from": "^apps/wiki-curator/src/curator-server-prod[.]ts$",
+    "from": "^apps/wiki-curator/src/(curator-server-prod|seed-prod)[.]ts$",
     "base": "node-bookworm-slim",
     "env": {
       "PROMETHEUS_SERVICE": "wiki-curator",

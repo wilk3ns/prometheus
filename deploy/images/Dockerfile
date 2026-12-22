@@ -249,6 +249,8 @@ WORKDIR /app
 COPY --from=build-curator --chown=0:0 /out/ /app/
 COPY --from=curator-browser --chown=0:0 /ms-playwright/ /ms-playwright/
 COPY --chown=0:0 deploy/images/heartbeat-check.mjs /app/heartbeat-check.mjs
+# the reviewed launch catalogue (`dist-prod/seed-prod.js` refuses any other bytes)
+COPY --chown=0:0 fixtures/wiki/az-launch-targets.json /app/fixtures/az-launch-targets.json
 # HOME is a tmpfs at run time: Chromium writes its crash and profile files there, and nowhere else is writable
 ENV NODE_ENV=production PROMETHEUS_SERVICE=wiki-curator PLAYWRIGHT_BROWSERS_PATH=/ms-playwright HOME=/tmp
 USER 10012:10012
