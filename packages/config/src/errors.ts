@@ -32,7 +32,8 @@ export type RefusalCode =
   | 'CLIENT_IP_HEADER_INVALID'
   | 'SETTING_REQUIRED'
   | 'DOCUMENT_CHECKING_DISABLED_FORBIDDEN'
-  | 'DOCUMENT_CHECKING_UNCOMPOSED';
+  | 'DOCUMENT_CHECKING_UNCOMPOSED'
+  | 'EGRESS_RULES_MISSING';
 
 export class ConfigError extends Error {
   override readonly name = 'ConfigError';
