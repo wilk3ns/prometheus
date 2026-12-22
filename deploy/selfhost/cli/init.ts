@@ -64,7 +64,7 @@ export interface InitContext {
   readonly leafDays?: number;
   /** Tests only: another table (as a layout) than the real one, to prove what an addition does. */
   readonly layout?: VolumeLayout;
-  /** Tests only: other settings migrations than the real (still empty) list. */
+  /** Tests only: other settings migrations than the real list. */
   readonly migrations?: readonly SettingsMigration[];
   /** True when `up` runs this routine: it does not say "Next: pnpm selfhost:up". */
   readonly calledByUp?: boolean;

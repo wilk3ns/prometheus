@@ -120,6 +120,9 @@ export interface InitRequest {
   readonly mailpitPort: number;
 }
 
+/** Where the core reaches the doc-sandbox of this stack: plain HTTP on the air-gapped `sbx_internal` (every job is signed). */
+export const SANDBOX_ADDRESS = 'http://doc-sandbox:8080';
+
 export const REHEARSAL_DOMAIN = 'prometheusedu.localhost';
 export const DEFAULT_HTTPS_PORT = 443;
 export const DEFAULT_HTTP_PORT = 80;
@@ -137,8 +140,8 @@ export const REHEARSAL_EXPLICIT_SETTINGS: Readonly<Record<string, string>> = Obj
   AZ_VAT_REGIME: 'PRE_STS_BETA',
   ACTIVE_SEASON: '2027-FALL',
   CAMPAIGNS_ENABLED: 'true',
-  // no sandbox exists before P6: the rehearsal says so instead of starting with a silently absent pipeline
-  DOCUMENT_CHECKING: 'disabled',
+  // the document sandbox is part of the stack (T8 P6-4); its address is written with it (`initSettings`)
+  DOCUMENT_CHECKING: 'enabled',
 });
 
 /** The explicit settings the file does not mention at all (an empty value is a decision still to be made, not a missing line). */
@@ -161,6 +164,9 @@ export function initSettings(existing: Settings | undefined, request: InitReques
     if (!settings.has('BREAKER_UAH_PER_EUR'))
       settings.set('BREAKER_UAH_PER_EUR', REHEARSAL_BREAKER_UAH_PER_EUR);
   }
+  // a rehearsal that is only now told about document checking also gets the sandbox's address; a file that already decided is left to the settings migration
+  if (request.mode === 'rehearsal' && !settings.has('DOCUMENT_CHECKING'))
+    settings.set('SANDBOX_URL', SANDBOX_ADDRESS);
   for (const [name, rehearsalValue] of Object.entries(REHEARSAL_EXPLICIT_SETTINGS))
     if (!settings.has(name)) settings.set(name, request.mode === 'rehearsal' ? rehearsalValue : '');
   return settings;

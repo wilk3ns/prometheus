@@ -90,15 +90,16 @@ describe('[R1 early read M-13, M-14] the explicit settings: init writes them, an
     'DOCUMENT_CHECKING',
   ];
 
-  it('a rehearsal states the choices the first versions applied silently (so the founder sees no change), and says documents are off', () => {
+  it('a rehearsal states the choices the first versions applied silently (so the founder sees no change), and says documents are checked (by the sandbox of this stack)', () => {
     const settings = initSettings(undefined, request);
     expect(NAMES.map((name) => settings.get(name))).toEqual([
       'BETA_PRE_VAT',
       'PRE_STS_BETA',
       '2027-FALL',
       'true',
-      'disabled',
+      'enabled',
     ]);
+    expect(settings.get('SANDBOX_URL')).toBe('http://doc-sandbox:8080');
     expect(Object.keys(REHEARSAL_EXPLICIT_SETTINGS)).toEqual(NAMES);
     expect(missingExplicitSettings(settings)).toEqual([]);
   });

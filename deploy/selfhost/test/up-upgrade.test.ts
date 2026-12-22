@@ -50,7 +50,7 @@ const PROBE_ROW: TableService = {
 const GROWN = layoutOf([...SERVICE_TABLE, PROBE_ROW]);
 const OLD_LABEL = 'f'.repeat(64);
 
-function scenario(recorded: InitState, absent: readonly string[] = []) {
+function scenario(recorded: InitState, absent: readonly string[] = [], extra: readonly string[] = []) {
   const paths = pathsFor(PROJECT, join(work, String(Math.random()).slice(2)));
   writeSettings(
     paths.settings,
@@ -71,6 +71,7 @@ function scenario(recorded: InitState, absent: readonly string[] = []) {
   // the volumes that EXIST are the old deployment's (the frozen 14); the table of today (and GROWN) has more, and those are what the upgrade adds
   const names = `${LEGACY_V1_VOLUMES.rehearsal
     .filter((v) => !absent.includes(v))
+    .concat(extra)
     .map((v) => `${PROJECT}_${v}`)
     .join('\n')}\n`;
   const runs: Responder = (args, options: RunOptions | undefined) => {
@@ -223,5 +224,27 @@ describe('[T8-P6-1 item 3] up with an upgrade due and images older than the sour
     const reported = await refusal(loadDeployment(ctx));
     expect(reported.code).toBe('SELFHOST_NOT_INITIALISED');
     expect(reported.nextStep).toContain('pnpm selfhost:up');
+  });
+
+  it('T8 P6-4: a crash that left an added volume empty and owned by root is not a tampered deployment: only the RECORDED volumes are verified before the upgrade resumes', async () => {
+    const { docker, ctx } = scenario({ ...OLD, format: 2, status: 'upgrading' }, [], ['secrets_probe']);
+    const stop = new Error('stopped by the test after the intent');
+    await expect(
+      runUp(
+        {
+          ...ctx,
+          additive: {
+            layout: GROWN,
+            afterStep: () => {
+              throw stop;
+            },
+          },
+        },
+        { build: true, acceptLowMemory: false, waitTimeoutSeconds: 5 },
+      ),
+    ).rejects.toBe(stop);
+    const first = docker.calls.find((call) => call.options?.input?.includes('Prints what is on the volumes'));
+    expect(first?.args.join(' ')).toContain(`${PROJECT}_secrets_core:`);
+    expect(first?.args.join(' ')).not.toContain('secrets_probe');
   });
 });

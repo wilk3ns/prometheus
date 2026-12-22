@@ -296,7 +296,9 @@ export async function runUp(ctx: UpContext, options: UpOptions): Promise<void> {
   // ---- 1. what is on disk: files, owners, modes, certificates (every recorded file, before anything changes)
   const layout = ctx.additive?.layout ?? LAYOUT;
   assertRecordedVolumesPresent(state, await volumes.existing());
-  assertFilesIntact(state, await volumes.inspect(layout.manifest), now().getTime(), ctx.say);
+  // only the volumes the record knows: a volume an interrupted upgrade has just created is empty and still belongs to root, and the routine below puts it right
+  const recorded = layout.manifest.filter((volume) => state.volumes.includes(volume));
+  assertFilesIntact(state, await volumes.inspect(recorded), now().getTime(), ctx.say);
 
   // ---- 2. the definition, before anything is built: the settings written by an earlier version, the live values, the safety rules, the four facts
   assertSettingsComplete(settings, mode);
