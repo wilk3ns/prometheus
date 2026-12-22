@@ -40,10 +40,13 @@ const PROBE_ROW: TableService = {
   rehearsalOnly: false,
 };
 /** The table of f26a3ae and 98e5510 (14 volumes): today's table without the row P6-3 added. Used only to show that a table which adds nothing changes nothing; P6-3's own upgrade is proved from the real 98e5510 code. */
-const LEGACY = layoutOf(SERVICE_TABLE.filter((row) => row.service !== 'minio-init'));
+const SINCE_LEGACY = ['minio-init', 'clamd', 'clamd-guard', 'clamav-updater', 'doc-sandbox'];
+const LEGACY = layoutOf(SERVICE_TABLE.filter((row) => !SINCE_LEGACY.includes(row.service)));
+/** The volumes the later parts added (P6-3: minio-init's; P6-4: the signature cache and the sandbox's key), in the table's order. */
+const LATER = ['secrets_minio_init', 'clamav_db', 'secrets_sandbox'];
 const GROWN = layoutOf([...SERVICE_TABLE, PROBE_ROW]);
-/** What the upgrade adds: P6-3's own volume (the table grew by minio-init) and the two of the test's extra service. */
-const ADDED = ['secrets_minio_init', 'probe_data', 'secrets_probe'];
+/** What the upgrade adds: the volumes of the later parts and the two of the test's extra service. */
+const ADDED = [...LATER, 'probe_data', 'secrets_probe'];
 
 function context(project: string, extra: Partial<InitContext> = {}) {
   created.add(project);
@@ -92,9 +95,9 @@ async function asWrittenByF26a3ae(project: string): Promise<void> {
   const state = await new StackVolumes(docker, project, postgresImage()).readState();
   if (state === undefined) throw new Error('no state to rewrite');
   const { volumes: _volumes, settingsVersion: _version, ...rest } = state;
-  // 14 volumes, as f26a3ae made them: today's init also made P6-3's volume, which that deployment did not have
-  await new StackVolumes(docker, project, postgresImage()).remove(['secrets_minio_init']);
-  const old = `${JSON.stringify({ ...rest, files: Object.fromEntries(Object.entries(rest.files).filter(([path]) => !path.startsWith('secrets_minio_init/'))), format: 1 }, null, 2)}\n`;
+  // 14 volumes, as f26a3ae made them: today's init also made those of the later parts, which that deployment did not have
+  await new StackVolumes(docker, project, postgresImage()).remove(LATER);
+  const old = `${JSON.stringify({ ...rest, files: Object.fromEntries(Object.entries(rest.files).filter(([path]) => !LATER.some((volume) => path.startsWith(`${volume}/`)))), format: 1 }, null, 2)}\n`;
   const result = await runHelper(docker, {
     project,
     image: postgresImage(),
@@ -148,7 +151,7 @@ describe('[T8-P6-1 items 2, 3, 4] a deployment made at f26a3ae gains volumes and
     await asWrittenByF26a3ae(project);
     const record = await recordText(project);
     expect(JSON.parse(record)).toMatchObject({ format: 1 });
-    // what init WOULD do (the planner, nothing is written): with the table of f26a3ae nothing is to add; with today's table, one volume is (P6-3's secrets_minio_init), which is the upgrade proved below
+    // what init WOULD do (the planner, nothing is written): with the table of f26a3ae nothing is to add; with today's table, the volumes of the later parts are, which is the upgrade proved below
     const state = await volumes.readState();
     const observe = async (layout: typeof LAYOUT) => ({
       volumes: await volumes.existing(),
@@ -160,11 +163,11 @@ describe('[T8-P6-1 items 2, 3, 4] a deployment made at f26a3ae gains volumes and
     const legacy = planInit(await observe(LEGACY), {}, target(LEGACY));
     expect(legacy).toMatchObject({ kind: 'verify', additions: [], upgrade: false });
     const today = planInit(await observe(LAYOUT), {}, target(LAYOUT));
-    expect(today).toMatchObject({ kind: 'verify', additions: ['secrets_minio_init'], upgrade: true });
+    expect(today).toMatchObject({ kind: 'verify', additions: LATER, upgrade: true });
     expect(await recordText(project)).toBe(record);
   });
 
-  it('the upgrade: three volumes created and labelled, the secret one owned and sealed, every old file unchanged, the record is format 2 with 17 volumes, the setting migrated once', async () => {
+  it('the upgrade: five volumes created and labelled, the secret one owned and sealed, every old file unchanged, the record is format 2 with 19 volumes, the setting migrated once', async () => {
     const before = await snapshot(volumes);
     const settingsBefore = readSettings(paths.settings);
     expect(settingsBefore?.get('CAMPAIGNS_ENABLED')).toBe('true');
@@ -172,7 +175,7 @@ describe('[T8-P6-1 items 2, 3, 4] a deployment made at f26a3ae gains volumes and
     const outcome = await runInit(upgraded.ctx, {});
     expect(outcome.changed).toBe(true);
     expect(outcome.state).toMatchObject({ format: 2, status: 'complete', settingsVersion: 1 });
-    expect(outcome.state.volumes).toHaveLength(17);
+    expect(outcome.state.volumes).toHaveLength(19);
     expect(outcome.state.volumes).toEqual(expect.arrayContaining([...LEGACY_V1_VOLUMES.rehearsal, ...ADDED]));
     const present = await volumes.existing();
     for (const volume of ADDED) expect(present.has(volume), volume).toBe(true);
@@ -191,7 +194,7 @@ describe('[T8-P6-1 items 2, 3, 4] a deployment made at f26a3ae gains volumes and
 
     const after = await snapshot(volumes);
     for (const [path, fingerprint] of before) expect(after.get(path), path).toBe(fingerprint);
-    // the only new files are the five of P6-3's volume (the administrator's name and password, the three keys)
+    // the only new files are the five of P6-3's volume (the administrator's name and password, the three keys) and the sandbox's public job key
     expect([...after.keys()].filter((path) => !before.has(path)).sort()).toEqual(
       [
         'root_password',
@@ -199,7 +202,9 @@ describe('[T8-P6-1 items 2, 3, 4] a deployment made at f26a3ae gains volumes and
         's3_app_secret_access_key',
         's3_curator_secret_access_key',
         's3_ops_read_secret_access_key',
-      ].map((name) => `secrets_minio_init/${name}`),
+      ]
+        .map((name) => `secrets_minio_init/${name}`)
+        .concat('secrets_sandbox/job_public_jwk'),
     );
     // the settings: migrated once, everything else as it was
     const settingsAfter = readSettings(paths.settings);
@@ -210,7 +215,7 @@ describe('[T8-P6-1 items 2, 3, 4] a deployment made at f26a3ae gains volumes and
       'Settings migration 1 (test: campaigns off)',
     );
     expect(upgraded.said.join('\n')).toContain(
-      'adding 3 volumes (secrets_minio_init, probe_data, secrets_probe)',
+      'adding 5 volumes (secrets_minio_init, clamav_db, secrets_sandbox, probe_data, secrets_probe)',
     );
   });
 
@@ -334,7 +339,7 @@ describe('[T8-P6-1 item 3] an upgrade interrupted after each step is resumed: sa
       const resumed = context(project, { layout: GROWN, migrations: [FLIP] });
       const outcome = await runInit(resumed.ctx, {});
       expect(outcome.state).toMatchObject({ status: 'complete', generation, settingsVersion: 1 });
-      expect(outcome.state.volumes).toHaveLength(17);
+      expect(outcome.state.volumes).toHaveLength(19);
       const after = await snapshot(volumes);
       for (const [path, fingerprint] of before) expect(after.get(path), path).toBe(fingerprint);
       expect(buildManifest(await volumes.inspect(GROWN.manifest))).toEqual(outcome.state.files);
