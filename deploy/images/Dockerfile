@@ -3,7 +3,7 @@
 #   docker build -f deploy/images/Dockerfile --target core    -t prometheus/core:<tag>    .
 #   docker build -f deploy/images/Dockerfile --target ops-api -t prometheus/ops-api:<tag> .
 #   docker build -f deploy/images/Dockerfile --target web-ssr --build-arg WEB_BUILD=<id> -t prometheus/web-ssr:<tag> .   (and the edge target with the SAME WEB_BUILD)
-# (The wiki-curator target at the end of the file is Debian, with its own build stage and a headless browser.)
+# (The wiki-curator target at the end of the file is Debian, with its own build stage and a headless browser; curator-net, its egress sidecar, is alpine with `nft`.)
 # One build stage, one pruned production tree (`pnpm deploy --prod`), two runtime targets that differ only by their user and their command (the doc-sandbox target is built from its own sources alone). The SAME image digests serve the self-hosted stack and Azure:
 # nothing in an image knows which. No secret is ever an ARG, an ENV or a label; secrets are files mounted at run time (`/run/prometheus/secrets`).
 #
@@ -159,6 +159,18 @@ HEALTHCHECK --interval=10s --timeout=3s --start-period=20s --retries=3 \
   CMD ["node", "/app/healthcheck.mjs"]
 CMD ["node", "dist/main.js"]
 
+# ---- curator-net (ADR-S-T8-06, T8 P6-6): the sidecar that owns the wiki-curator's network namespace and loads its egress rules. Two files of ours on the pinned base plus `nft`, pinned by version; no
+# node_modules. The compose file runs it as root with NET_ADMIN only (loading rules needs both); the image itself names an unprivileged user.
+FROM node:24-alpine@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5 AS curator-net
+LABEL org.opencontainers.image.base.digest="sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5" \
+      org.opencontainers.image.source="prometheus/deploy/images/Dockerfile"
+RUN apk add --no-cache nftables=1.1.6-r1
+WORKDIR /app
+COPY --chown=0:0 deploy/images/curator-net/curator-net.mjs deploy/images/curator-net/egress-rules.mjs /app/
+ENV NODE_ENV=production
+USER 65534:65534
+CMD ["node", "curator-net.mjs"]
+
 # ---- doc-sandbox (ENG-T5 5.1, ADR-019; T8 P6-4): the only process that parses an untrusted document, built here so `up --build` produces it with no prior host build. The runtime stages are the SAME
 # commands on the same pinned base as `apps/doc-sandbox/Dockerfile` (the dev stack's; `test/doc-sandbox-image.test.ts` holds the two together): the apk packages are pinned by version and jpeg-js by
 # lockfile, so a preview hash (the key of a VLM cassette) changes only when one of these is bumped on purpose (`pnpm smoke:t5:rekey`). The app imports nothing from the monorepo.
@@ -197,7 +209,7 @@ ENV NODE_ENV=production
 CMD ["node", "dist/main.js"]
 
 # ---- wiki-curator (ADR-S-T8-02, -03; T8 P6-5): the crawler and its headless browser. NOT alpine: Playwright supports Chromium only on glibc, and the native optional packages the tree installs must be the
-# glibc ones, so the whole chain (build, browser, runtime) is the pinned Debian slim image. It is not yet a service of the compose file (P6-6).
+# glibc ones, so the whole chain (build, browser, runtime) is the pinned Debian slim image.
 FROM node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS build-curator
 ENV CI=true
 RUN corepack enable && corepack prepare pnpm@12.21.0+sha512.66fd8278ee28935ce951792d34367ff3af5c432a2756445823029533835b8da529bbe0be5130afd56ed0713fb8789e47bad82d93bd5ae2fe54b15562d6276ef0 --activate

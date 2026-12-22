@@ -99,7 +99,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       # the edge and web-ssr images carry the SAME web build (one stage, one id): both get the same WEB_BUILD, and prod-image-check proves the pair
-      - name: Build core, ops-api, migrate, edge, web-ssr and doc-sandbox
+      - name: Build core, ops-api, migrate, edge, web-ssr, doc-sandbox, wiki-curator and curator-net
         run: |
           docker build -f deploy/images/Dockerfile --target core -t prometheus/core:ci .
           docker build -f deploy/images/Dockerfile --target ops-api -t prometheus/ops-api:ci .
@@ -107,6 +107,8 @@ jobs:
           docker build -f deploy/images/Dockerfile --target edge --build-arg WEB_BUILD=${{ github.sha }} -t prometheus/edge:ci .
           docker build -f deploy/images/Dockerfile --target web-ssr --build-arg WEB_BUILD=${{ github.sha }} -t prometheus/web-ssr:ci .
           docker build -f deploy/images/Dockerfile --target doc-sandbox -t prometheus/doc-sandbox:ci .
+          docker build -f deploy/images/Dockerfile --target wiki-curator -t prometheus/wiki-curator:ci .
+          docker build -f deploy/images/Dockerfile --target curator-net -t prometheus/curator-net:ci .
       - name: prod-image-check
         run: |
           pnpm prod-image-check prometheus/core:ci --role core
@@ -115,16 +117,18 @@ jobs:
           pnpm prod-image-check prometheus/edge:ci --role edge
           pnpm prod-image-check prometheus/web-ssr:ci --role web-ssr --edge-image prometheus/edge:ci
           pnpm prod-image-check prometheus/doc-sandbox:ci --role doc-sandbox
+          pnpm prod-image-check prometheus/wiki-curator:ci --role wiki-curator
+          pnpm prod-image-check prometheus/curator-net:ci --role curator-net
       - name: The migration 0001 exemption belongs to the migrate role only (the same image under another role fails with IMAGE_DEV_PASSWORD)
         run: pnpm prod-image-check prometheus/migrate:ci --role core --codes IMAGE_DEV_PASSWORD --expect-violations 1
       - name: The edge role also pins the Caddy digest (another image under the edge role fails on the missing label)
         run: pnpm prod-image-check prometheus/core:ci --role edge --codes IMAGE_UNPINNED --expect-path com.prometheus.edge.caddy.digest
       - name: prod-image-check fails on the bad image (EVERY rule reported by its id, the web roots under srv/dist scanned)
         run: pnpm prod-image-check:control
-      # R1 early read M-12: WHICH six images this build produced (content ids, the pnpm pin, the two base pins) is a record, not a claim. The self-hosted stack starts the same six images by digest; Azure receives
+      # R1 early read M-12: WHICH eight images this build produced (content ids, the pnpm pin, the base pins) is a record, not a claim. The self-hosted stack starts the same eight images by digest; Azure receives
       # them by pushing exactly these (the registry manifest digest is added next to the id after the push, P16).
-      - name: Digest record of the six images
-        run: node scripts/image-digests.mjs core=prometheus/core:ci ops-api=prometheus/ops-api:ci migrate=prometheus/migrate:ci edge=prometheus/edge:ci web-ssr=prometheus/web-ssr:ci doc-sandbox=prometheus/doc-sandbox:ci --out image-digests.json
+      - name: Digest record of the eight images
+        run: node scripts/image-digests.mjs core=prometheus/core:ci ops-api=prometheus/ops-api:ci migrate=prometheus/migrate:ci edge=prometheus/edge:ci web-ssr=prometheus/web-ssr:ci doc-sandbox=prometheus/doc-sandbox:ci wiki-curator=prometheus/wiki-curator:ci curator-net=prometheus/curator-net:ci --out image-digests.json
       - name: Upload the digest record
         uses: actions/upload-artifact@v4
         with:
@@ -134,7 +138,7 @@ jobs:
           retention-days: 30
       - name: Each image refuses an empty configuration (exit 2, BOOT_REFUSED)
         run: |
-          for image in core ops-api migrate edge web-ssr; do
+          for image in core ops-api migrate edge web-ssr wiki-curator; do
             set +e
             docker run --rm "prometheus/$image:ci" > /dev/null 2> refusal.json
             code=$?
@@ -159,8 +163,8 @@ jobs:
           WEB_SSR_IMAGE: prometheus/web-ssr:ci
         run: pnpm test:web-ssr-image
       # R1 early read M-16(f): the images started with a VALID configuration, not only refused with an empty one. The throwaway smoke stack (project prometheus-selfhost-smoke, generated secrets and PKI,
-      # rehearsal overlay) runs the real entries of all six images over Postgres, Valkey and MinIO on TLS and proves origins, sign-in, leaks, network isolation, the migrate password rotation, stop and modes.
-      - name: Throwaway stack of the six images (smoke:selfhost)
+      # rehearsal overlay) runs the real entries of all eight images over Postgres, Valkey and MinIO on TLS and proves origins, sign-in, leaks, network isolation, the migrate password rotation, stop and modes.
+      - name: Throwaway stack of the eight images (smoke:selfhost)
         run: |
           docker tag prometheus/core:ci prometheus-probe-p8b/core:p8b
           docker tag prometheus/ops-api:ci prometheus-probe-p8b/ops-api:p8b
@@ -168,6 +172,8 @@ jobs:
           docker tag prometheus/edge:ci prometheus-probe-p8b/edge:p8b
           docker tag prometheus/web-ssr:ci prometheus-probe-p8b/web-ssr:p8b
           docker tag prometheus/doc-sandbox:ci prometheus-probe-p8b/doc-sandbox:p8b
+          docker tag prometheus/wiki-curator:ci prometheus-probe-p8b/wiki-curator:p8b
+          docker tag prometheus/curator-net:ci prometheus-probe-p8b/curator-net:p8b
           pnpm smoke:selfhost
 
   # Reviewer R3 M-1: the commerce transaction guard (lock order, no vendor call under L0, statement budget, hand-reviewed baselines in apps/core/test/sql-trace) runs on every push and pull request.

@@ -52,6 +52,12 @@
       "HOME": "/tmp"
     }
   },
+  "curator-net": {
+    "cmd": "curator-net.mjs",
+    "source": "deploy/images/curator-net/curator-net.mjs",
+    "from": "^deploy/images/curator-net/",
+    "env": {}
+  },
   "doc-sandbox": {
     "cmd": "dist/main.js",
     "source": "apps/doc-sandbox/src/main.ts",

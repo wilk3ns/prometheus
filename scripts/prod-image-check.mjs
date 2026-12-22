@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * `pnpm prod-image-check <image> [--role core|ops-api|migrate|edge|web-ssr|doc-sandbox|wiki-curator] [--edge-image <image>] [--expect-violations <n>] [--codes <A,B,...>] [--rules <a,b,...>|--all-rules] [--expect-path <substring,...>]`
+ * `pnpm prod-image-check <image> [--role core|ops-api|migrate|edge|web-ssr|doc-sandbox|wiki-curator|curator-net] [--edge-image <image>] [--expect-violations <n>] [--codes <A,B,...>] [--rules <a,b,...>|--all-rules] [--expect-path <substring,...>]`
  * (ADR-S-T8-03). For the image: `docker inspect` for its config, `docker create` + `docker export` for its files, then the rules of `prod-image-rules.mjs`.
  * Exit 0: no violation. Exit 1: violations (each printed as one JSON line with its code). Exit 3: the check itself failed (docker error, unreadable tar).
  * `--expect-violations <n>` / `--codes A,B` / `--rules a,b` / `--all-rules` (EVERY rule of the role-independent scope) / `--expect-path a,b` invert the check for the FAILING CONTROL: exit 0 only if at least n violations were found / EVERY listed code was reported / EVERY listed RULE was reported (a rule that shares its code with another is not covered by it) / EVERY listed substring is in the path of some violation.

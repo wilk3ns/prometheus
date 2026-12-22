@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 /**
- * What the six images were BUILT FROM: a sha256 over the build context exactly as Docker would send it (the allow-list `deploy/images/Dockerfile.dockerignore`, last matching line wins, a
+ * What the first-party images were BUILT FROM: a sha256 over the build context exactly as Docker would send it (the allow-list `deploy/images/Dockerfile.dockerignore`, last matching line wins, a
  * pattern matches a path or any parent of it) plus the Dockerfile and the allow-list themselves. `up --build` writes it into every image as the label {@link SOURCE_HASH_LABEL}; `up` without
  * `--build` compares it with the sources on this computer NOW (R1 S-4: an update of the program left the old images in place and the new settings started them into a restart loop).
  */

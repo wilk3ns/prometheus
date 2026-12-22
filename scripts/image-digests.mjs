@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * `node scripts/image-digests.mjs core=<image> ops-api=<image> migrate=<image> edge=<image> web-ssr=<image> doc-sandbox=<image> [--out <file>]` (R1 early read M-12): the record of WHICH six images a build produced, so that "rehearsal
+ * `node scripts/image-digests.mjs core=<image> ops-api=<image> migrate=<image> edge=<image> web-ssr=<image> doc-sandbox=<image> wiki-curator=<image> curator-net=<image> [--out <file>]` (R1 early read M-12): the record of WHICH eight images a build produced, so that "rehearsal
  * runs the exact production images" and "the same digests serve self-hosted and Azure" have a producer. It prints (or writes) one JSON document: the commit, the pnpm pin, the two base pins and, per role,
  * the image reference and its content id (`docker image inspect .Id`, the digest of the image configuration). The CI job `prod-images` uploads it as an artifact; the machine that starts a stack (the founder's
  * `selfhost:up`, or Azure after `docker push`, whose registry manifest digest is then added next to the id) names the same six images. Exit 3 on a missing role or an image Docker does not know.
@@ -10,7 +10,16 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const ROLES = Object.freeze(['core', 'ops-api', 'migrate', 'edge', 'web-ssr', 'doc-sandbox']);
+export const ROLES = Object.freeze([
+  'core',
+  'ops-api',
+  'migrate',
+  'edge',
+  'web-ssr',
+  'doc-sandbox',
+  'wiki-curator',
+  'curator-net',
+]);
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 /** Pure: the record from what was read. `images` maps each role to `{ reference, id }`. */

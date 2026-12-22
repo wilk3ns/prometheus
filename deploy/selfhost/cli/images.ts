@@ -6,7 +6,16 @@ import { lastLines } from './redact.js';
 import type { Settings } from './settings.js';
 import { SOURCE_HASH_LABEL, sourceHash } from './source-hash.js';
 
-export const IMAGE_ROLES = ['core', 'ops-api', 'migrate', 'edge', 'web-ssr', 'doc-sandbox'] as const;
+export const IMAGE_ROLES = [
+  'core',
+  'ops-api',
+  'migrate',
+  'edge',
+  'web-ssr',
+  'doc-sandbox',
+  'wiki-curator',
+  'curator-net',
+] as const;
 export type ImageRole = (typeof IMAGE_ROLES)[number];
 
 /** `edge` and `web-ssr` carry the same web build (`IMAGE_WEB_BUILD_MISMATCH` is a prod-image-check code), so they are always built together. */
@@ -80,7 +89,7 @@ async function build(ctx: ImageContext, role: ImageRole, webBuild: string, sourc
 }
 
 /**
- * Builds or finds the six images and returns their references pinned by DIGEST. Without `--build` it never builds over an existing deployment: an image the settings pinned must still exist
+ * Builds or finds the eight images and returns their references pinned by DIGEST. Without `--build` it never builds over an existing deployment: an image the settings pinned must still exist
  * (`IMAGE_MISSING_LOCALLY`) and the tag must still point at it (`IMAGE_DIGEST_CHANGED`: someone rebuilt it; adopting that is a decision, `--build`).
  */
 export async function resolveImages(
