@@ -175,7 +175,7 @@ describe('[T8-P6-1 items 2, 3, 4] a deployment made at f26a3ae gains volumes and
     expect(await recordText(project)).toBe(record);
   });
 
-  it('the upgrade: five volumes created and labelled, the secret one owned and sealed, every old file unchanged, the record is format 2 with 19 volumes, the setting migrated once', async () => {
+  it('the upgrade: six volumes created and labelled, the secret one owned and sealed, every old file unchanged, the record is format 2 with 20 volumes, the setting migrated once', async () => {
     const before = await snapshot(volumes);
     const settingsBefore = readSettings(paths.settings);
     expect(settingsBefore?.get('CAMPAIGNS_ENABLED')).toBe('true');
@@ -183,7 +183,7 @@ describe('[T8-P6-1 items 2, 3, 4] a deployment made at f26a3ae gains volumes and
     const outcome = await runInit(upgraded.ctx, {});
     expect(outcome.changed).toBe(true);
     expect(outcome.state).toMatchObject({ format: 2, status: 'complete', settingsVersion: 1 });
-    expect(outcome.state.volumes).toHaveLength(19);
+    expect(outcome.state.volumes).toHaveLength(20);
     expect(outcome.state.volumes).toEqual(expect.arrayContaining([...LEGACY_V1_VOLUMES.rehearsal, ...ADDED]));
     const present = await volumes.existing();
     for (const volume of ADDED) expect(present.has(volume), volume).toBe(true);
@@ -202,7 +202,7 @@ describe('[T8-P6-1 items 2, 3, 4] a deployment made at f26a3ae gains volumes and
 
     const after = await snapshot(volumes);
     for (const [path, fingerprint] of before) expect(after.get(path), path).toBe(fingerprint);
-    // the only new files are the five of P6-3's volume (the administrator's name and password, the three keys) and the sandbox's public job key
+    // the only new files are the five of P6-3's volume (the administrator's name and password, the three keys), the sandbox's public job key and the curator's copies
     expect([...after.keys()].filter((path) => !before.has(path)).sort()).toEqual(
       [
         'root_password',
@@ -212,7 +212,14 @@ describe('[T8-P6-1 items 2, 3, 4] a deployment made at f26a3ae gains volumes and
         's3_ops_read_secret_access_key',
       ]
         .map((name) => `secrets_minio_init/${name}`)
-        .concat('secrets_sandbox/job_public_jwk'),
+        // the curator's volume (P6-6): copies of three values that exist
+        .concat(
+          ['s3_curator_secret_access_key', 'valkey_password', 'wiki_writer_db_password'].map(
+            (name) => `secrets_curator/${name}`,
+          ),
+          'secrets_sandbox/job_public_jwk',
+        )
+        .sort(),
     );
     // the settings: migrated once, everything else as it was
     const settingsAfter = readSettings(paths.settings);
@@ -223,7 +230,7 @@ describe('[T8-P6-1 items 2, 3, 4] a deployment made at f26a3ae gains volumes and
       'Settings migration 1 (test: campaigns off)',
     );
     expect(upgraded.said.join('\n')).toContain(
-      'adding 5 volumes (secrets_minio_init, clamav_db, secrets_sandbox, probe_data, secrets_probe)',
+      'adding 6 volumes (secrets_minio_init, clamav_db, secrets_sandbox, secrets_curator, probe_data, secrets_probe)',
     );
   });
 
@@ -347,7 +354,7 @@ describe('[T8-P6-1 item 3] an upgrade interrupted after each step is resumed: sa
       const resumed = context(project, { layout: GROWN, migrations: [FLIP] });
       const outcome = await runInit(resumed.ctx, {});
       expect(outcome.state).toMatchObject({ status: 'complete', generation, settingsVersion: 1 });
-      expect(outcome.state.volumes).toHaveLength(19);
+      expect(outcome.state.volumes).toHaveLength(20);
       const after = await snapshot(volumes);
       for (const [path, fingerprint] of before) expect(after.get(path), path).toBe(fingerprint);
       expect(buildManifest(await volumes.inspect(GROWN.manifest))).toEqual(outcome.state.files);
