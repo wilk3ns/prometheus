@@ -1,4 +1,4 @@
-# Prometheus CI. The default (push / pull request) gate needs no infrastructure, no secrets and no vendor: typecheck, build, lint, dependency boundaries, unit tests, the copy
+# Prometheus CI. The default (push / pull request) gate needs no external infrastructure, no secrets and no vendor: typecheck, build, lint, dependency boundaries, unit tests, the copy
 # import check and the Public Suffix List check. The integration suite needs the whole compose stack and takes hours: it is a MANUAL job (workflow_dispatch), never part of the
 # default gate. Models are replayed from committed cassettes (AI_MODE=replay): no live vendor is reachable from either job.
 name: ci
@@ -175,6 +175,40 @@ jobs:
           docker tag prometheus/wiki-curator:ci prometheus-probe-p8b/wiki-curator:p8b
           docker tag prometheus/curator-net:ci prometheus-probe-p8b/curator-net:p8b
           pnpm smoke:selfhost
+
+  # R2 M-5: the Docker-level tests of the self-hosted deployment on a Linux engine, as ONE command (files run one after another). The founder stack `prometheus-selfhost` is started first because the two
+  # running-deployment files (secret leaks, real browser) look at it; with SELFHOST_LEAK_CHECK and SELFHOST_BROWSER_CHECK set they run instead of being skipped.
+  selfhost:
+    name: self-hosted deployment on Linux (test:selfhost)
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      SELFHOST_LEAK_CHECK: '1'
+      SELFHOST_BROWSER_CHECK: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Install Chromium (and its system dependencies)
+        working-directory: tests/e2e-web
+        run: pnpm exec playwright install --with-deps chromium
+      - name: The rehearsal deployment the leak scan and the browser check look at (its terminal output is scanned too)
+        run: |
+          pnpm selfhost:init 2>&1 | tee "$RUNNER_TEMP/selfhost-init.log"
+          pnpm selfhost:up 2>&1 | tee "$RUNNER_TEMP/selfhost-up.log"
+          echo "SELFHOST_TERMINAL_FILES=$RUNNER_TEMP/selfhost-init.log;$RUNNER_TEMP/selfhost-up.log" >> "$GITHUB_ENV"
+      - name: Docker-level tests, one command
+        run: pnpm test:selfhost
+      - name: Stack logs on failure
+        if: failure()
+        run: |
+          pnpm selfhost:status || true
+          docker ps -a
+          free -m
 
   # Reviewer R3 M-1: the commerce transaction guard (lock order, no vendor call under L0, statement budget, hand-reviewed baselines in apps/core/test/sql-trace) runs on every push and pull request.
   # It needs Postgres, Valkey and MinIO only (the same pinned images as the compose file); nothing else of the stack is started. A baseline is never rewritten here:
