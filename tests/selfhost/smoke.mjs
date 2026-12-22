@@ -98,6 +98,8 @@ const SERVICES = [
   'clamd-guard',
   'clamav-updater',
   'doc-sandbox',
+  'curator-net',
+  'curator',
   'core',
   'ops-api',
   'web-ssr',
@@ -544,6 +546,7 @@ const SECRET_VOLUMES = [
   'secrets_valkey',
   'secrets_minio',
   'secrets_mailpit',
+  'secrets_curator',
 ];
 const readSecret = (volume, name) => {
   const found = volumeFiles([volume]).find((f) => f.path === `${volume}/${name}`);
@@ -919,6 +922,118 @@ async function mailnet() {
       `INFO from core_out (where core and ops-api sit), host.docker.internal:${String(port)} (${what}): ${probeFrom({ id: 'host-reach', networks: [NET('core_out')] }, 'host.docker.internal', port)}`,
     );
   hostService.close();
+}
+
+// ------------------------------------------------------------------------------------------ the curator behind its egress rules (T8 P6-6)
+const logOf = (service) => {
+  const r = docker(['logs', container(service)]);
+  return `${r.out}\n${r.err}`;
+};
+const startedAt = (service) =>
+  docker(['inspect', container(service), '--format', '{{.State.StartedAt}}']).out;
+const namespaceOf = (service) => docker(['exec', container(service), 'readlink', '/proc/self/ns/net']).out;
+const healthOf = (service) =>
+  docker([
+    'inspect',
+    container(service),
+    '--format',
+    '{{.State.Status}}/{{if .State.Health}}{{.State.Health.Status}}{{end}}',
+  ]).out;
+
+/** True when the IPv4 address `address` lies in `subnet` (a.b.c.d/n). */
+function inSubnet(address, subnet) {
+  const [base, bits] = subnet.split('/');
+  const value = (ip) => ip.split('.').reduce((n, part) => n * 256 + Number(part), 0);
+  const block = 2 ** (32 - Number(bits));
+  return Math.floor(value(address) / block) === Math.floor(value(base) / block);
+}
+
+async function curator() {
+  check(
+    'curator-net loaded the rules and passed its self-test; the curator proved the isolation, then serves',
+    logOf('curator-net').includes('EGRESS_SELF_TEST_PASSED') &&
+      /EGRESS_ISOLATION_PROVEN[\s\S]*CURATOR_SERVING/.test(logOf('curator')),
+  );
+  check(
+    'the curator shares the sidecar’s network namespace and holds no capability',
+    namespaceOf('curator') === namespaceOf('curator-net') &&
+      /CapEff:\s+0+\s*$/m.test(docker(['exec', container('curator'), 'cat', '/proc/self/status']).out),
+  );
+
+  // risk 4: with an internal and an external network attached, the default route is the external one's
+  const gateway = docker(['exec', container('curator-net'), 'cat', '/proc/net/route'])
+    .out.split('\n')
+    .map((line) => line.trim().split(/\s+/))
+    .filter((cells) => cells[1] === '00000000')
+    .map((cells) =>
+      cells[2]
+        .match(/../g)
+        .reverse()
+        .map((b) => parseInt(b, 16))
+        .join('.'),
+    );
+  const outSubnet = inspectNetwork(NET('curator_out')).IPAM.Config[0].Subnet;
+  check(
+    'one default route, through curator_out (data is internal and gives none)',
+    gateway.length === 1 && inSubnet(gateway[0], outSubnet) && inspectNetwork(NET('data')).Internal === true,
+    `${gateway.join()} in ${outSubnet}`,
+  );
+
+  // the same calls from the curator's namespace and from the same two networks WITHOUT rules (the control)
+  const inside = (host, port) => probeInNamespaceOf(container('curator-net'), host, port);
+  const without = (host, port) =>
+    probeFrom({ id: 'curator-norules', networks: [NET('curator_out'), NET('data')] }, host, port);
+  for (const [store, port] of [
+    ['postgres', 5432],
+    ['valkey', 6379],
+    ['minio', 9000],
+  ]) {
+    const got = inside(store, port);
+    check(`curator -> ${store}:${String(port)} works`, got === 'connected', got);
+  }
+  for (const [what, host, port] of [
+    ['the published edge on the host (private address)', 'host.docker.internal', PORT],
+    ['a public address on port 80', OUTSIDE.host, 80],
+    ['the cloud metadata address', '169.254.169.254', 80],
+    ['the core on the front network', addresses(container('core')).front, 8787],
+    ['the ops-api on its own network', addresses(container('ops-api')).ops_front, 8788],
+  ]) {
+    const got = inside(host, port);
+    const control = without(host, port);
+    check(
+      `curator -> ${what} is blocked`,
+      got === 'timeout',
+      `inside ${got}; without rules ${control}${control === 'connected' ? '' : ' (nothing to block on this host: proved only by curator-egress.docker.test)'}`,
+    );
+  }
+  const publicTls = without(OUTSIDE.host, OUTSIDE.port);
+  if (publicTls === 'connected') {
+    const got = inside(OUTSIDE.host, OUTSIDE.port);
+    check('curator -> a public address on 443 works (the real internet)', got === 'connected', got);
+  } else console.log(`SKIP curator -> public 443: this machine has no way out (${publicTls})`);
+  const resolved = (name) => docker(['exec', container('curator'), 'node', '-e', lookupJs, name]).out.trim();
+  check(
+    'curator DNS: a service name and an outside name resolve',
+    /^\d+\./.test(resolved('minio')) && /^\d+\./.test(resolved('example.com')),
+    `${resolved('minio')} ${resolved('example.com')}`,
+  );
+
+  // a restart of the sidecar through Compose takes the curator with it
+  const before = startedAt('curator');
+  const restarted = compose(['restart', 'curator-net']);
+  const followed = await waitFor(
+    () => startedAt('curator') !== before && healthOf('curator') === 'running/healthy',
+    90,
+    'the curator after a sidecar restart',
+  );
+  check(
+    'compose restart curator-net restarts the curator into the new namespace, guarded and healthy',
+    restarted.code === 0 && followed && namespaceOf('curator') === namespaceOf('curator-net'),
+    `${healthOf('curator-net')} ${healthOf('curator')}`,
+  );
+  console.log(
+    `memory: ${docker(['stats', '--no-stream', '--format', '{{.Name}} {{.MemUsage}} pids {{.PIDs}}', container('curator'), container('curator-net')]).out.replace(/\n/g, ' | ')}`,
+  );
 }
 
 // ------------------------------------------------------------------------------------------ dev passwords on the real migrate image over TLS Postgres
@@ -1767,6 +1882,7 @@ async function tickets() {
 const PHASES = {
   up,
   minio,
+  curator,
   opsscope,
   origins,
   signin,

@@ -234,19 +234,24 @@ await check(
   },
 );
 
-{
-  // not a pass/fail: the ADR gives the curator Get and Put and no ListBucket, so MinIO answers a read of a missing key with 403, not 404; the adapter's `undefined` for a missing key cannot happen for the curator
-  let outcome = 'returned a value';
-  try {
-    const value = await blob('wiki-snapshots', curator).get(`contract/${run}/missing`);
-    outcome = value === undefined ? 'returned undefined (a clean "absent")' : outcome;
-  } catch (error) {
-    outcome = `threw ${String(error?.name ?? 'an error')} (HTTP ${String(error?.$metadata?.httpStatusCode ?? error?.cause?.$metadata?.httpStatusCode ?? 'unknown')})`;
-  }
-  console.log(
-    `FINDING curator get of a missing key: the adapter ${outcome}; the adapter reports "absent" only for a 404`,
-  );
-}
+// T8 P6-6: the curator may not list its bucket (ADR-S-T8-06). MinIO still answers 404 for a missing key of a bucket it may GetObject (AWS S3 would answer 403), so the adapter's "absent" works for it
+await check(
+  'curator get of a missing key is "absent" without any listing right; a bucket it may not read stays 403 (control)',
+  async () => {
+    equal(
+      await blob('wiki-snapshots', curator).get(`contract/${run}/missing`),
+      undefined,
+      'missing key on wiki-snapshots',
+    );
+    let status;
+    try {
+      await blob('quarantine', curator).get(`contract/${run}/missing`);
+    } catch (error) {
+      status = error?.$metadata?.httpStatusCode;
+    }
+    equal(status, 403, 'missing key on quarantine');
+  },
+);
 
 store.destroy();
 console.log(`SUMMARY ${JSON.stringify({ failed })}`);

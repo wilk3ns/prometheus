@@ -1,6 +1,7 @@
 // T8 P6-5: the proofs of the wiki-curator image and its production boot, against real Postgres, Valkey and MinIO of a SCRATCH project (made by the real `selfhost init`, never `prometheus-selfhost`):
 //   node --conditions=@prometheus/source --import tsx deploy/selfhost/proof/curator-image.mjs
-// The curator is not a compose service yet (P6-6), so it runs with `docker run` on the scratch project's data network, with its own probe secrets volume filled from the init volumes. Every object it
+// The image is proved on its own here (the compose service and its wiring are proved by the smoke): it runs with `docker run` inside the namespace of a `curator-net` sidecar on the scratch project's data
+// network (the production entry refuses any other namespace, T8 P6-6), with its own probe secrets volume filled from the init volumes. Every object it
 // creates is named `prometheus-probe-p65-*` and removed by exact name at the end (also after a failure).
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -18,6 +19,8 @@ const IMAGE = `${PREFIX}-curator:proof`;
 const MIGRATE_IMAGE = `${PREFIX}-migrate:proof`;
 const PLANTED_IMAGE = `${PREFIX}-curator:planted`;
 const CURATOR = `${PREFIX}-curator`;
+const SIDECAR = `${PREFIX}-curator-net`;
+const SIDECAR_IMAGE = `${PREFIX}-curator-net:proof`;
 const WORK = join(tmpdir(), `${PREFIX}-work`);
 const GOOD = `${PREFIX}-secrets`;
 const NETWORK = `${PROJECT}_data`;
@@ -169,7 +172,7 @@ function curatorArguments({ secrets = GOOD, overrides = {}, extraMounts = [] } =
   return [
     ...HARDENING,
     '--network',
-    NETWORK,
+    `container:${SIDECAR}`,
     ...Object.entries({ ...CURATOR_ENV, ...overrides }).flatMap(([k, v]) => ['-e', `${k}=${v}`]),
     '-v',
     `${secrets}:/run/prometheus/secrets:ro`,
@@ -371,6 +374,40 @@ async function proofs() {
     if (r.code !== 0) throw new Error(`${job}: ${oneLine(r.out + r.err)}`);
   }
   secretsVolume(GOOD);
+  build('curator-net', SIDECAR_IMAGE, []);
+  must([
+    'run',
+    '-d',
+    '--name',
+    SIDECAR,
+    '--network',
+    NETWORK,
+    '--user',
+    '0:0',
+    '--read-only',
+    '--cap-drop',
+    'ALL',
+    '--cap-add',
+    'NET_ADMIN',
+    '--security-opt',
+    'no-new-privileges',
+    '--init',
+    '--tmpfs',
+    '/tmp',
+    '-e',
+    `EGRESS_POSTGRES_ADDRESS=${env.SELFHOST_POSTGRES_ADDRESS}`,
+    '-e',
+    `EGRESS_VALKEY_ADDRESS=${env.SELFHOST_VALKEY_ADDRESS}`,
+    '-e',
+    `EGRESS_MINIO_ADDRESS=${env.SELFHOST_MINIO_ADDRESS}`,
+    SIDECAR_IMAGE,
+  ]);
+  const guarded = await waitFor(
+    'sidecar',
+    () => docker(['logs', SIDECAR]).out.includes('EGRESS_SELF_TEST_PASSED'),
+    60,
+  );
+  if (!guarded) throw new Error(`sidecar: ${oneLine(docker(['logs', SIDECAR]).out)}`);
 
   // ------------------------------------------------------------------ the good boot (the control of every refusal below)
   docker(['rm', '-f', CURATOR]);
@@ -492,13 +529,22 @@ async function proofs() {
 }
 
 function cleanUp() {
-  docker(['rm', '-f', CURATOR, `${PREFIX}-refusal`, `${PREFIX}-render`, `${PREFIX}-helper`, `${PREFIX}-ca`]);
+  docker([
+    'rm',
+    '-f',
+    CURATOR,
+    SIDECAR,
+    `${PREFIX}-refusal`,
+    `${PREFIX}-render`,
+    `${PREFIX}-helper`,
+    `${PREFIX}-ca`,
+  ]);
   compose(['down', '--volumes', '--remove-orphans', '--timeout', '30']);
   const volumes = docker(['volume', 'ls', '--format', '{{.Name}}']).out.split(/\r?\n/);
   for (const name of volumes)
     if (name.startsWith(`${PROJECT}_`) || name === GOOD || name.startsWith(`${PREFIX}-bad-`))
       docker(['volume', 'rm', name]);
-  for (const image of [PLANTED_IMAGE, IMAGE, MIGRATE_IMAGE]) docker(['image', 'rm', image]);
+  for (const image of [PLANTED_IMAGE, IMAGE, MIGRATE_IMAGE, SIDECAR_IMAGE]) docker(['image', 'rm', image]);
   rmSync(join(DEPLOY, 'selfhost', 'generated', PROJECT), { recursive: true, force: true });
   rmSync(WORK, { recursive: true, force: true });
 }
