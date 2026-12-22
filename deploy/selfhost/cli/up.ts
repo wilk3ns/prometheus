@@ -34,6 +34,7 @@ import {
   assertSubnetsFree,
   foreignSubnets,
   measureAvailableMiB,
+  measureHeldMiB,
   requestedSubnets,
 } from './preflight.js';
 import { lastLines } from './redact.js';
@@ -344,7 +345,9 @@ export async function runUp(ctx: UpContext, options: UpOptions): Promise<void> {
   assertFactsAgree(placeholder, state);
 
   // ---- 3. the machine: memory, ports, networks
-  assertMemory(await measureAvailableMiB(ctx.docker, nodeBaseImage()), options.acceptLowMemory, ctx.say);
+  const available = await measureAvailableMiB(ctx.docker, nodeBaseImage());
+  const held = available === undefined ? 0 : await measureHeldMiB(ctx.docker, ctx.project);
+  assertMemory(available === undefined ? undefined : available + held, options.acceptLowMemory, ctx.say);
   await assertPortsFree(
     portChecks(settings),
     ctx.probePort,

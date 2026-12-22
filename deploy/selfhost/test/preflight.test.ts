@@ -1,9 +1,15 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { composeFiles } from '../cli/layout.js';
+import { composeServices } from '../service-table.mjs';
 import { type SelfhostError } from '../cli/errors.js';
 import {
   assertMemory,
   assertSubnetsFree,
   measureAvailableMiB,
+  measureHeldMiB,
+  MEASURED_PEAK_MIB,
+  MEMORY_MARGIN_MIB,
   REQUIRED_AVAILABLE_MIB,
   requestedSubnets,
   subnetsOverlap,
@@ -40,6 +46,53 @@ describe('[T8-P5c] low memory is refused unless the founder accepts it (SELFHOST
     expect(
       await measureAvailableMiB(new FakeDocker([when(['run'], { code: 1 })]), 'node:test'),
     ).toBeUndefined();
+  });
+});
+
+/** `mem_limit` of every service of the compose files, in MiB, by service. */
+function limits(): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const file of composeFiles('rehearsal')) {
+    let service = '';
+    for (const line of readFileSync(file, 'utf8').split(/\r?\n/)) {
+      service = /^ {2}([a-z][a-z0-9-]*):$/.exec(line)?.[1] ?? service;
+      const limit = /^ {4}mem_limit: (\d+)m$/.exec(line)?.[1];
+      if (limit !== undefined) out.set(service, Number(limit));
+    }
+  }
+  return out;
+}
+
+describe('[T8-P6-7] the memory the stack needs comes from the measured peaks of the whole table', () => {
+  const services = composeServices('rehearsal');
+
+  it('has a measured peak for every service of the table and for no other', () => {
+    expect(Object.keys(MEASURED_PEAK_MIB).sort()).toEqual([...services].sort());
+  });
+
+  it('no measured peak is above the limit of its service', () => {
+    for (const service of services)
+      expect(MEASURED_PEAK_MIB[service], service).toBeLessThanOrEqual(limits().get(service) ?? 0);
+  });
+
+  it('the figure is the sum of the peaks plus the margin, rounded up to 256 MiB, and below the sum of the limits', () => {
+    const sum = services.reduce((total, service) => total + (MEASURED_PEAK_MIB[service] ?? 0), 0);
+    expect(sum).toBe(3509);
+    expect(MEMORY_MARGIN_MIB).toBe(1024);
+    expect(REQUIRED_AVAILABLE_MIB).toBe(4608);
+    expect(REQUIRED_AVAILABLE_MIB).toBeGreaterThanOrEqual(sum + MEMORY_MARGIN_MIB);
+    const total = services.reduce((n, service) => n + (limits().get(service) ?? 0), 0);
+    expect(total).toBe(11_072);
+    expect(REQUIRED_AVAILABLE_MIB).toBeLessThan(total);
+  });
+
+  it('counts what the deployment’s own containers already hold (a second up of a running stack)', async () => {
+    const docker = new FakeDocker([
+      when(['ps'], { stdout: 'a\nb\n' }),
+      when(['stats'], { stdout: '1.5GiB / 15GiB\n512MiB / 1GiB\n' }),
+    ]);
+    expect(await measureHeldMiB(docker, 'p')).toBe(2048);
+    expect(await measureHeldMiB(new FakeDocker(), 'p')).toBe(0);
   });
 });
 
