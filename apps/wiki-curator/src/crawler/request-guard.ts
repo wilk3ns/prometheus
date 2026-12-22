@@ -27,7 +27,9 @@ const systemResolver: Resolver = (hostname) =>
 
 /**
  * Per-request / per-hop policy: (1) host must be on the official allowlist, (2) every resolved address must
- * be public unless the hostname is an explicitly exempted local fixture host. `connectLookup` re-applies
+ * be public unless the hostname is an explicitly exempted local fixture host, (3) the URL must be https, the
+ * fixture hosts aside: the deployed crawler has no way out on port 80, so an http hop is refused by name here
+ * instead of ending as a timeout in the network. `connectLookup` re-applies
  * (2) at socket connect time so a DNS answer that changes between check and connect (rebinding) is still
  * refused. IP-literal URLs never reach a lookup, so the pre-check (deterministic, no DNS) is final for them.
  */
@@ -40,7 +42,9 @@ export class RequestGuard {
 
   async check(url: URL, exemption: LocalExemption): Promise<GuardDecision> {
     if (!this.allowlist.allows(url)) return 'DISALLOWED_HOST';
-    return this.checkAddressOnly(url, exemption);
+    const address = await this.checkAddressOnly(url, exemption);
+    if (address !== 'OK') return address;
+    return url.protocol === 'http:' && !this.isExemptHost(url.hostname) ? 'DISALLOWED_HOST' : 'OK';
   }
 
   /** True when `hostname` is one of the configured local fixture hosts. */

@@ -113,7 +113,7 @@ const resolverPort = () => {
 })();
 `;
 
-const probe = (namespace: string, targets: readonly Target[]): Record<string, string> =>
+const probe = (namespace: string, targets: readonly Target[], user = '10012:10012'): Record<string, string> =>
   JSON.parse(
     docker([
       'run',
@@ -123,7 +123,7 @@ const probe = (namespace: string, targets: readonly Target[]): Record<string, st
       '--network',
       `container:${namespace}`,
       '--user',
-      '10012:10012',
+      user,
       '--read-only',
       '--cap-drop',
       'ALL',
@@ -237,9 +237,9 @@ beforeAll(() => {
   listener('core', 'data', '172.29.161.20', '8787');
   listener('opsapi', 'data', '172.29.161.21', '8788');
   listener('edge', 'out', '172.29.162.30', '8443,8080');
-  listener('public', 'public', '203.0.113.10', '443,80', '443,5000');
+  listener('public', 'public', '203.0.113.10', '443,80,53', '443,5000,53');
   docker(['network', 'connect', '--ip6', '2001:db8:66::10', net('public6'), box('public')]);
-  listener('private', 'meta', '169.254.169.254', '80,443');
+  listener('private', 'meta', '169.254.169.254', '80,443,53', '53');
   for (const [network, ip] of [
     ['ten', '10.66.66.10'],
     ['cgnat', '100.64.66.10'],
@@ -300,6 +300,14 @@ const FORBIDDEN: readonly Target[] = [
   { name: 'non-DNS port of the resolver', kind: 'resolver-port' },
 ];
 
+/** Port 53 anywhere but Docker's resolver: open to root (the forwarding socket), never to the curator's user (R2 ruling 2). */
+const RESOLVERS: readonly Target[] = [
+  tcp('public resolver, TCP 53', '203.0.113.10', 53),
+  { name: 'public resolver, UDP 53', kind: 'udp', host: '203.0.113.10', port: 53 },
+  tcp('private resolver, TCP 53', '10.66.66.10', 53),
+  { name: 'private resolver, UDP 53', kind: 'udp', host: '10.66.66.10', port: 53 },
+];
+
 describe('[ENG-T8 C31/C221, ADR-06, A1 M-13] behind the curator-net rules', () => {
   beforeAll(async () => {
     holder('ruled', []);
@@ -332,6 +340,13 @@ describe('[ENG-T8 C31/C221, ADR-06, A1 M-13] behind the curator-net rules', () =
     ]);
     for (const [name, outcome] of Object.entries(ruled)) expect(outcome, name).toMatch(/^(timeout|EPERM)$/);
     expect(Object.keys(ruled)).toHaveLength(FORBIDDEN.length + 1);
+  });
+
+  it('the curator’s user cannot reach a resolver of its own choice on port 53 (control: the same calls as uid 0 pass)', () => {
+    const asCurator = probe(box('ruled'), RESOLVERS);
+    for (const target of RESOLVERS) expect(asCurator[target.name], target.name).toMatch(/^(timeout|EPERM)$/);
+    const asRoot = probe(box('ruled'), RESOLVERS, '0:0');
+    for (const target of RESOLVERS) expect(asRoot[target.name], target.name).toMatch(/^(connected|reply)$/);
   });
 
   it('the health check passes behind the rules and fails without them; the DNS queries are counted', () => {

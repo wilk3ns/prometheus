@@ -21,7 +21,7 @@ export const BLOCKED_RANGES = Object.freeze([
   '224.0.0.0/3',
 ]);
 
-/** The one public destination port: the crawl policy takes https seeds only. */
+/** The one public destination port. The crawl policy refuses an http URL or redirect by name (`RequestGuard`, a development fixture host aside), so nothing it follows needs port 80. */
 export const PUBLIC_TCP_PORT = 443;
 
 export const STORE_PORTS = Object.freeze({ postgres: 5432, valkey: 6379, minio: 9000 });

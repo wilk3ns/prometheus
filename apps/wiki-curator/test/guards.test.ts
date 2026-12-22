@@ -106,6 +106,8 @@ describe('[T1-G4] SSRF address policy (rule 1)', () => {
     );
     expect(await publicOnly.check(new URL('https://www.pw.edu.pl/'), 'ALLOWED')).toBe('OK');
     expect(await publicOnly.check(new URL('https://evil.example.com/'), 'ALLOWED')).toBe('DISALLOWED_HOST');
+    // R2 ruling 1: no way out on port 80, so plain http to an official public host is refused by name (control: the same host over https is OK above)
+    expect(await publicOnly.check(new URL('http://www.pw.edu.pl/'), 'ALLOWED')).toBe('DISALLOWED_HOST');
   });
 
   it('[LOW-1] local fixture exemption is host-scoped: other hosts and IP literals stay strict', async () => {
