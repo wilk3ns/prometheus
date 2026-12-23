@@ -5,7 +5,7 @@ import { isCopyKey } from '@prometheus/copy';
 import { adminSql } from '@prometheus/db/testing';
 import { payloadSha256 } from '@prometheus/kernel';
 import { auditCountOf, openRouteHarness, type Caller, type RouteHarness } from './support/admin-route-it.js';
-import { FOUNDING_BETA_ID } from './support/campaign-seats-it.js';
+import { FOUNDING_BETA_ID, openSeatHeadroom } from './support/campaign-seats-it.js';
 import {
   campaignStatus,
   plantCampaign,
@@ -522,7 +522,14 @@ describe('[T8-P10][ADR-S-T8-10] price campaigns: propose, decide, cancel, end', 
 
   it('[db:verify] the 0037 assertions hold on this database, and the 0037 down is refused while a back-office campaign exists (the preflight, counts only)', async () => {
     const query = (statement: string): string => adminSql(statement);
-    expect(() => assertT8Campaigns(query)).not.toThrow();
+    // the assertion is about the whole shared database, and earlier files leave more seed seats taken than its cap (they raise it for
+    // their own orders and put it back): give the seed room for what is already there
+    const restoreCap = openSeatHeadroom(0);
+    try {
+      expect(() => assertT8Campaigns(query)).not.toThrow();
+    } finally {
+      restoreCap();
+    }
     const b = await propose();
     const psql = (_database: string, statement: string): string => adminSql(statement);
     const hit = runPreflight(psql, 'it', '2026121900037');
