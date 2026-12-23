@@ -131,8 +131,9 @@ describe('M6 model', () => {
     expect(PROMO_BOUNTY_MAX_CENTS).toBe(CONTRACT_BOUNTY);
     expect(PROMO_CODE_SHAPE.source).toBe(PromoCodeShape.source);
     const settle = STEP_UP_ACTIONS.SETTLEMENT_RESOLVE.payload.shape;
-    expect([...SETTLEMENT_ACTIONS]).toEqual(settle.action.options);
-    expect([...SETTLEMENT_NOTE_CODES]).toEqual(settle.note_code.options);
+    // ENG-T8 P13: the retry signs the same action on its own route; the resolve form must not offer it (400 there)
+    expect([...SETTLEMENT_ACTIONS, 'RETRY_NOW']).toEqual(settle.action.options);
+    expect([...SETTLEMENT_NOTE_CODES, 'RETRY_AFTER_CAUSE_FIXED']).toEqual(settle.note_code.options);
     expect([...SETTLEMENT_RESOLUTIONS]).toEqual(settle.resolution.unwrap().options);
     expect([...MAIL_TEMPLATES]).toEqual(STEP_UP_ACTIONS.OPS_MAIL_RESEND.payload.shape.template.options);
     for (const [channel, utm, ok] of [
