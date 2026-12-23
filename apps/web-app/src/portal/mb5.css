@@ -281,3 +281,14 @@
   font-family: var(--font-mono);
   font-weight: 700;
 }
+
+/* Checkout: where the bot check of a campaign price draws its challenge, when it shows one */
+.checkout-vendor-host {
+  display: flex;
+  justify-content: center;
+  margin-bottom: 14px;
+}
+
+.checkout-vendor-host:empty {
+  display: none;
+}

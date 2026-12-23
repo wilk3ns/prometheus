@@ -555,20 +555,20 @@ describe('M-R: an unknown PaymentIntent create outcome keeps the SAME order open
     expect(keyOf(2)).not.toBe(keyOf(1));
   });
 
-  it('N-AJ: an order create with no definite answer (503 + Retry-After) is retried with the SAME key; a definite 4xx ends it (control)', async () => {
-    const { ApiProblemError } = await import('@prometheus/api-client');
+  it('N-AJ: an order create with no definite answer (the connection dropped) is retried with the SAME key; a definite 4xx ends it (control)', async () => {
+    const { ApiProblemError, ApiTransportError } = await import('@prometheus/api-client');
     let creates = 0;
-    let answer: 'unknown' | 'refused' = 'unknown';
     respond = (method, path) => {
       if (method === 'POST' && path === '/api/v1/orders') {
         creates += 1;
-        if (creates <= 2)
-          throw answer === 'unknown'
-            ? new ApiProblemError(
-                { status: 503, code: 'DEPENDENCY_DEGRADED', type: 'x', title: 'x' } as never,
-                5,
-              )
-            : new ApiProblemError({ status: 422, code: 'VALIDATION_FAILED', type: 'x', title: 'x' } as never);
+        if (creates === 1) throw new ApiTransportError('network');
+        if (creates === 2)
+          throw new ApiProblemError({
+            status: 422,
+            code: 'VALIDATION_FAILED',
+            type: 'x',
+            title: 'x',
+          } as never);
       }
       return server(method, path);
     };
@@ -581,20 +581,13 @@ describe('M-R: an unknown PaymentIntent create outcome keeps the SAME order open
       fireEvent.click(box);
     const pay = q(view.container, '#paySecurelyBtn') as HTMLElement;
     await waitFor(() => expect(pay.getAttribute('aria-disabled')).toBeNull());
-    await act(async () => {
-      fireEvent.click(pay);
-    });
-    await waitFor(() => expect(posts('/api/v1/orders')).toHaveLength(1));
-    answer = 'refused';
-    await act(async () => {
-      fireEvent.click(pay);
-    });
-    await waitFor(() => expect(posts('/api/v1/orders')).toHaveLength(2));
+    for (const sent of [1, 2, 3]) {
+      await act(async () => {
+        fireEvent.click(pay);
+      });
+      await waitFor(() => expect(posts('/api/v1/orders')).toHaveLength(sent));
+    }
     expect(keyOf(1)).toBe(keyOf(0)); // the unknown create is asked again, never a second order
-    await act(async () => {
-      fireEvent.click(pay);
-    });
-    await waitFor(() => expect(posts('/api/v1/orders')).toHaveLength(3));
     expect(keyOf(2)).not.toBe(keyOf(1)); // control: after a definite refusal the next create is a new request
   });
 

@@ -138,6 +138,9 @@ describe('parent link (R4c H-2, M-18, M-19, N-O)', () => {
       selfHeld: false,
       closed: false,
       onChanged: vi.fn(),
+      paymentInProgress: false,
+      onPaymentInProgress: vi.fn(),
+      recoverOrder: async () => false,
     };
     const first = render(wrap(<ParentPath {...props} />));
     expect(calls.filter((c) => c.method === 'POST')).toHaveLength(0);
@@ -178,6 +181,9 @@ describe('parent link (R4c H-2, M-18, M-19, N-O)', () => {
           selfHeld={false}
           closed={false}
           onChanged={vi.fn()}
+          paymentInProgress={false}
+          onPaymentInProgress={vi.fn()}
+          recoverOrder={async () => false}
         />,
       ),
     );

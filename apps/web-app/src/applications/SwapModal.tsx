@@ -1,7 +1,7 @@
 import { failureView } from '@prometheus/api-client';
 import { useQuery, useQueryClient } from '@tanstack/preact-query';
 import { useState } from 'preact/hooks';
-import { Ledger, SelfPay, useSelfPayOrder, VatBlock } from '../checkout/CheckoutView';
+import { Ledger, SelfPay, useSelfPayOrder, VatBlock, type Notice } from '../checkout/CheckoutView';
 import { CHECKOUT_COPY } from '../checkout/copy';
 import { ageOn } from '../age';
 import { profileQuery } from '../data';
@@ -260,15 +260,11 @@ function SwapPay(props: {
   readonly quote: CartQuote;
   readonly delta: number;
   readonly onPaid: () => void;
-  readonly onRestart: (
-    why: 'changed' | 'expired' | 'failed' | 'refused' | 'unconfirmed' | 'confirming',
-  ) => void;
+  readonly onRestart: (why: Notice) => void;
 }) {
   const copy = STUDIO_COPY[locale.value];
   const profile = useQuery(profileQuery());
-  const [notice, setNotice] = useState<
-    'changed' | 'expired' | 'failed' | 'refused' | 'unconfirmed' | 'confirming' | null
-  >(null);
+  const [notice, setNotice] = useState<Notice | null>(null);
   const order = useSelfPayOrder(props.quote.quote_id, () => props.onPaid());
   const dob = profile.data?.dob ?? null;
   const age = dob === null ? null : ageOn(dob);

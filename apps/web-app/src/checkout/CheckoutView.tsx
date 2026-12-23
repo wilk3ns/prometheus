@@ -1,4 +1,4 @@
-import { ApiProblemError, failureView, priceChangeOf } from '@prometheus/api-client';
+import { ApiProblemError, failureView } from '@prometheus/api-client';
 import { renderCopyString, type CopyKey } from '@prometheus/copy/strings';
 import type { Guardian } from '@prometheus/contracts';
 import type { UiLocale } from '@prometheus/ui-tokens/locale';
@@ -39,13 +39,16 @@ import {
   readReferrals,
   regenerateLink,
   type CartQuote,
+  type OrderListResponse,
   type OrderRead,
   type ParentLink,
 } from './api';
 import { attestationsFor, ConsentRow } from './ConsentRow';
 import { CHECKOUT_COPY } from './copy';
+import { createWithRetry, CreateStopped, HumanCheckUnavailable } from './create-attempt';
 import { DeclineModal } from './DeclineModal';
 import { campaignWords, quoteOffer } from './offer';
+import '../portal/mb5.css';
 
 /**
  * Stage 3 Shortlist & Pay (`/checkout`), a PORT of vault mockup/dashboard.html `#viewCheckout` + its dashboard.js `renderCheckout`,
@@ -60,7 +63,8 @@ import { campaignWords, quoteOffer } from './offer';
  *    server's answer, never the card form's;
  *  - Parent pays: `POST /orders/parent-link` mints the 24 h link (once per quote), copy / Web Share / Telegram share, the TTL from the
  *    server's `expires_at`, a replacement link (`POST /orders/:id/share-link/regenerate`), and the order is read until the parent pays;
- *  - 409 PRICE_CHANGED / QUOTE_EXPIRED: a fresh quote, its figures shown, every confirmation asked again (rows keyed by language + quote).
+ *  - 409 PRICE_CHANGED / QUOTE_EXPIRED, 403 TURNSTILE_FAILED: a fresh quote, its figures shown, every confirmation asked again (rows keyed
+ *    by language + quote); a create the server asks to repeat is repeated by itself, with a fresh bot check each time (create-attempt.ts);
  * PORT changes (each named where it happens): real data; the mockup's sample Apple/Google Pay buttons, divider and "Simulate AZ bank
  * decline (QA)" link are not built (wallets live inside the Payment Element; the drawer opens on a real decline); the VAT block shows the
  * COPY-U1 string of the server's state (no QA switch); WhatsApp lines are Telegram-only studio text; no-mockup states in its language.
@@ -68,7 +72,10 @@ import { campaignWords, quoteOffer } from './offer';
 
 type Payer = 'self' | 'parent';
 type Phase = 'idle' | 'working' | 'confirming';
-type Notice = 'changed' | 'expired' | 'failed' | 'refused' | 'unconfirmed' | 'confirming';
+export type Notice =
+  'changed' | 'expired' | 'unverified' | 'failed' | 'refused' | 'unconfirmed' | 'confirming';
+/** The bot check that did not pass, as the shared presenter says it (whether the server refused the token or none could be made here). */
+const UNVERIFIED: FailureLike = { status: 403, code: 'TURNSTILE_FAILED' };
 
 const WAIVERS = ['checkout.waiver.service_scope', 'checkout.waiver.immediate_delivery'] as const;
 const GUARDIAN: CopyKey = 'checkout.guardian.checkbox';
@@ -216,11 +223,28 @@ export function linkStateOf(reply: Partial<Record<keyof ParentLink, unknown>>): 
   };
 }
 
-/** Which notice a 409 on a quote earns: an expired quote is not a price change (R4c M-19). */
+/**
+ * Which refusals are answered by a fresh quote, and the notice each earns: an expired quote is not a price change (R4c M-19). 403
+ * TURNSTILE_FAILED is one of them: a campaign may have started since the quote, and the new quote says whether the next create needs a bot
+ * check. Each refusal stands alone: nothing here relies on which one the server checks first.
+ */
 export function requoteNotice(error: unknown): Notice | null {
-  if (error instanceof ApiProblemError && error.code === 'QUOTE_EXPIRED') return 'expired';
-  return priceChangeOf(error) !== null ? 'changed' : null;
+  if (!(error instanceof ApiProblemError)) return null;
+  if (error.code === 'QUOTE_EXPIRED') return 'expired';
+  if (error.code === 'TURNSTILE_FAILED') return 'unverified';
+  return error.code === 'PRICE_CHANGED' ? 'changed' : null;
 }
+
+/** The open CART order of the server's list, when it is an order of exactly these programmes (sorted ids). */
+function openOrderOfCart(list: OrderListResponse, cartKey: readonly string[]) {
+  const open = list.orders.find((o) => o.order_id === list.current_open_order_id);
+  if (open === undefined || open.kind !== 'CART') return undefined;
+  const items = open.items.map((i) => i.program_id).sort();
+  return items.join('|') === cartKey.join('|') ? open : undefined;
+}
+
+const isCode = (error: unknown, code: string): boolean =>
+  error instanceof ApiProblemError && error.code === code;
 
 /**
  * ENG-T7 M-Q refusals the checkout states in its own words (STUDIO, data-copy-pending): a programme already paid or held by another open
@@ -351,10 +375,15 @@ export function CheckoutView() {
   const dob = profile.data?.dob ?? null;
   const age = dob === null ? null : ageOn(dob);
   const minor = age !== null && age < 18;
+  const [requotedFrom, setRequotedFrom] = useState<number | null>(null);
   const requote = (why: Notice): void => {
+    setRequotedFrom(q?.gross_eur_cents ?? null);
     setNotice(why);
     setVersion((v) => v + 1);
   };
+  // a refused bot check whose fresh quote has another total is, for the payer, a price change to review
+  const shownNotice: Notice | null =
+    notice === 'unverified' && q !== undefined && q.gross_eur_cents !== requotedFrom ? 'changed' : notice;
 
   // R4c R-1 / M-22: both orders of the quote (the self-pay order this tab opened, the parent link's order) are watched HERE, whichever
   // payer card is on screen: a PAID on either path shows the paid panel, and a path the server closed is shown closed.
@@ -402,6 +431,9 @@ export function CheckoutView() {
   }, [parentStatus, parentOrderId]);
   // ENG-T7 M-Q restore (R4c H-1): after a reload, a 3DS full-page return or a way back from Matches, the server's open order of this cart is
   // resumed (the same order and PaymentIntent, or the same parent link), and a payment that has just settled shows its paid panel again
+  // ENG-T8 R4: 409 PAYMENT_IN_PROGRESS on a create names a payment of ANOTHER order (since: when it was said). The list is read until that
+  // order is settled; the effect below then resumes it, shows it paid, or frees the form
+  const [inProgressSince, setInProgressSince] = useState<number | null>(null);
   const orders = useQuery({
     queryKey: [owner(), 'orders'],
     queryFn: ({ signal }) => listOrders(signal),
@@ -410,12 +442,30 @@ export function CheckoutView() {
     staleTime: Infinity,
     gcTime: 0,
     refetchOnWindowFocus: false,
+    refetchInterval: (query) =>
+      inProgressSince === null ? false : watchDelay(query.state.dataUpdateCount - 1),
+    refetchIntervalInBackground: false,
   });
+  const onPaymentInProgress = (): void => {
+    setInProgressSince(Date.now());
+    void orders.refetch();
+  };
+  useEffect(() => {
+    if (inProgressSince === null || orders.data === undefined || orders.dataUpdatedAt <= inProgressSince)
+      return;
+    if (orders.data.current_open_order_id !== null) return;
+    setInProgressSince(null);
+    void queryClient.invalidateQueries({ queryKey: MATCHES_KEY });
+  }, [inProgressSince, orders.data, orders.dataUpdatedAt, queryClient]);
+  /** Reads the order list again after a create whose answer was lost; true when it left an open order of this cart (resumed below). */
+  const recoverOrder = async (): Promise<boolean> => {
+    const { data } = await orders.refetch();
+    return data !== undefined && openOrderOfCart(data, cartKey) !== undefined;
+  };
   useEffect(() => {
     const list = orders.data;
     if (list === undefined || paid !== null) return;
-    const open = list.orders.find((o) => o.order_id === list.current_open_order_id);
-    if (open === undefined) {
+    if (list.orders.every((o) => o.order_id !== list.current_open_order_id)) {
       const recent = list.orders.find((o) => o.kind === 'CART' && o.payment_state === 'PAID');
       if (
         matches.isSuccess &&
@@ -426,9 +476,8 @@ export function CheckoutView() {
         paidBy(recent.order_id, recent.paid_by_role === 'PARENT' ? 'parent' : 'self');
       return;
     }
-    if (memo === null || open.kind !== 'CART') return;
-    const items = open.items.map((i) => i.program_id).sort();
-    if (items.join('|') !== cartKey.join('|')) return;
+    const open = openOrderOfCart(list, cartKey);
+    if (memo === null || open === undefined) return;
     if (open.payment_state === 'AWAITING_PARENT') {
       if (!parentLinks.has(memo)) {
         parentLinks.set(memo, { kind: 'hidden', orderId: open.order_id });
@@ -636,13 +685,16 @@ export function CheckoutView() {
                       quote={q}
                       minor={minor}
                       fullName={profile.data?.full_name_latin ?? ''}
-                      notice={notice}
+                      notice={shownNotice}
                       onNotice={setNotice}
                       onRequote={requote}
                       onStarted={onStarted}
                       selfStatus={selfStatus}
                       parentOpen={parentOpen}
                       onOrderChanged={memoChanged}
+                      paymentInProgress={inProgressSince !== null}
+                      onPaymentInProgress={onPaymentInProgress}
+                      recoverOrder={recoverOrder}
                     />
                   )}
                 </div>
@@ -651,9 +703,12 @@ export function CheckoutView() {
                   <ParentPath
                     key={q.quote_id}
                     quote={q}
-                    notice={notice}
+                    notice={shownNotice}
                     onRequote={requote}
                     selfHeld={selfOpen?.confirmed === true}
+                    paymentInProgress={inProgressSince !== null}
+                    onPaymentInProgress={onPaymentInProgress}
+                    recoverOrder={recoverOrder}
                     closed={linkClosed}
                     onChanged={() => {
                       setLinkClosed(false);
@@ -789,6 +844,46 @@ function pulseAmber(node: HTMLElement | null): void {
   setTimeout(() => node.classList.remove('is-amber-pulse'), 650);
 }
 
+/** Why the figures above are fresh ones: the first line of either path after a re-quote. */
+function RequoteNote(props: { readonly notice: Notice | null }) {
+  const copy = CHECKOUT_COPY[locale.value];
+  if (props.notice === 'unverified') {
+    const text = failureText(UNVERIFIED);
+    return (
+      <div class="forgiving-helper" role="status" data-copy-pending="checkout-state">
+        <strong>{text?.title}</strong> {text?.body}
+      </div>
+    );
+  }
+  if (props.notice !== 'changed' && props.notice !== 'expired') return null;
+  return (
+    <div class="forgiving-helper" role="status" data-copy-pending="checkout-state">
+      {props.notice === 'expired' ? copy.quoteExpired : copy.priceChanged}
+    </div>
+  );
+}
+
+/** The payment-in-progress state: a payment is with the bank, or an earlier order of the student is settling. */
+function SettlingNote() {
+  const copy = CHECKOUT_COPY[locale.value];
+  return (
+    <div class="forgiving-helper" role="status" id="checkoutSettling" data-copy-pending="checkout-state">
+      <strong>{copy.settlingTitle}</strong> {copy.settlingBody}
+    </div>
+  );
+}
+
+/** The signal of the create a card is running: it ends when the card leaves the page or its language changes. */
+function useCreateRun(shown: UiLocale): () => AbortSignal {
+  const run = useRef<AbortController | null>(null);
+  useEffect(() => () => run.current?.abort(), [shown]);
+  return () => {
+    run.current?.abort();
+    run.current = new AbortController();
+    return run.current.signal;
+  };
+}
+
 /** A payment that did not go through: card-data errors are "card not accepted", an abandoned authentication or form "not completed". */
 export function noticeOf(
   outcome: Exclude<PaymentOutcome, { kind: 'succeeded' | 'processing' | 'declined' }>,
@@ -828,6 +923,11 @@ export function SelfPay(props: {
   readonly parentOpen: boolean;
   /** The quote's order memory changed (an order opened or was confirmed): the view re-reads it and watches. */
   readonly onOrderChanged: () => void;
+  /** The three below belong to the checkout view; a program change (SWAP_DELTA) has none of these cases. */
+  readonly paymentInProgress?: boolean;
+  /** The server refused the create because a payment of an earlier order is still settling (409 PAYMENT_IN_PROGRESS). */
+  readonly onPaymentInProgress?: () => void;
+  readonly recoverOrder?: () => Promise<boolean>;
 }) {
   const mock = m.value;
   const shown = locale.value;
@@ -850,10 +950,13 @@ export function SelfPay(props: {
   const [failure, setFailure] = useState<FailureLike | null>(null);
   const [decline, setDecline] = useState(false);
   const [paymentUiState, setPaymentUiState] = useState<'mounting' | 'ready' | 'unavailable'>('mounting');
-  const [settling, setSettling] = useState(false);
+  const [ownSettling, setSettling] = useState(false);
+  const settling = ownSettling || props.paymentInProgress === true;
   const [purchase, setPurchase] = useState<string | null>(null);
   const resumed = openOrders.get(memo)?.restored === true;
   const slot = useRef<HTMLDivElement>(null);
+  const checkHost = useRef<HTMLDivElement>(null);
+  const startRun = useCreateRun(shown);
   const payButton = useRef<HTMLButtonElement>(null);
   const payment = useRef<PaymentUiSession | null>(null);
   const confirmSent = useRef(false);
@@ -972,17 +1075,26 @@ export function SelfPay(props: {
           : undefined;
         // M-B5 N-AJ: one Idempotency-Key per quote and language until the server answers definitely: a retry after an unknown outcome
         // (no answer, 5xx, 503 with Retry-After) is the SAME create, never a second order
-        orderKeyHeld = `order:${q.quote_id}:${shown}`;
-        const order = await createOrder(
-          {
-            quote_id: q.quote_id,
-            locale: shown,
-            attestations: attestationsFor(shown, keys),
-            ...(guardianBody === undefined ? {} : { guardian: guardianBody }),
-          },
-          keyFor(orderKeyHeld),
-        );
-        settleOrderKey(orderKeyHeld);
+        const orderKey = `order:${q.quote_id}:${shown}`;
+        orderKeyHeld = orderKey;
+        const order = await createWithRetry({
+          humanCheck: q.campaign !== null,
+          host: checkHost.current ?? document.body,
+          locale: shown,
+          signal: startRun(),
+          send: (token) =>
+            createOrder(
+              {
+                quote_id: q.quote_id,
+                locale: shown,
+                attestations: attestationsFor(shown, keys),
+                ...(guardianBody === undefined ? {} : { guardian: guardianBody }),
+                ...(token === undefined ? {} : { turnstile_token: token }),
+              },
+              keyFor(orderKey),
+            ),
+        });
+        settleOrderKey(orderKey);
         open = {
           orderId: order.order_id,
           secret: order.payment_intent_client_secret,
@@ -1038,6 +1150,12 @@ export function SelfPay(props: {
       else props.onNotice(noticeOf(outcome));
     } catch (error) {
       setPhase('idle');
+      if (error instanceof CreateStopped) return;
+      if (error instanceof HumanCheckUnavailable) {
+        setPurchase(null);
+        setFailure(UNVERIFIED);
+        return;
+      }
       // a definite answer (a 4xx refusal, or a 503 that closed the order) ends the key; an unknown outcome keeps it for the retry
       if (orderKeyHeld !== null && !isUnknownCreate(error)) settleOrderKey(orderKeyHeld);
       const why = requoteNotice(error);
@@ -1046,8 +1164,7 @@ export function SelfPay(props: {
         props.onRequote(why);
         return;
       }
-      const degraded = degradedKind(error);
-      if (degraded === 'closed') {
+      if (degradedKind(error) === 'closed') {
         // the provider refused the PaymentIntent: the server closed this order; it is shown as not completed, and nothing retries it
         if (memo !== null && openOrders.has(memo)) {
           openOrders.delete(memo);
@@ -1056,16 +1173,15 @@ export function SelfPay(props: {
         props.onNotice('failed');
         return;
       }
-      if (degraded === 'retry') {
-        // an attached intent the vendor could not read: the order is open and unchanged; the next Pay asks again (same order)
-        props.onNotice('confirming');
-        return;
-      }
       if (error instanceof ApiProblemError && error.code === 'GUARDIAN_REQUIRED') setNeedGuardian(true);
-      if (error instanceof ApiProblemError && error.code === 'PAYMENT_IN_PROGRESS') {
-        setSettling(true);
+      if (isCode(error, 'PAYMENT_IN_PROGRESS')) {
+        // on the create it is a payment of an earlier order (the view reads on until it settles), else of this very order
+        if (orderKeyHeld !== null && props.onPaymentInProgress !== undefined) props.onPaymentInProgress();
+        else setSettling(true);
         return;
       }
+      // the retry of a create whose answer was lost carries a fresh token, so the server cannot replay it: the order it made is resumed
+      if (isCode(error, 'IDEMPOTENCY_KEY_REUSED') && (await props.recoverOrder?.()) === true) return;
       setPurchase(purchaseRefusal(error, shown));
       setFailure(failureView(error));
     }
@@ -1106,11 +1222,7 @@ export function SelfPay(props: {
     <>
       {/* Mandatory un-prechecked legal checkboxes (COPY-U1 verbatim, bound by hash) */}
       <div class="legal-consent-stack" id="checkoutLegalStack">
-        {(props.notice === 'changed' || props.notice === 'expired') && (
-          <div class="forgiving-helper" role="status" data-copy-pending="checkout-state">
-            {props.notice === 'expired' ? copy.quoteExpired : copy.priceChanged}
-          </div>
-        )}
+        <RequoteNote notice={props.notice} />
         <ConsentRow
           key={rowKey(WAIVERS[0])}
           rowId="consentRow1"
@@ -1193,11 +1305,7 @@ export function SelfPay(props: {
         {helper}
       </div>
 
-      {settling && props.selfStatus !== 'PAID' && (
-        <div class="forgiving-helper" role="status" id="checkoutSettling" data-copy-pending="checkout-state">
-          <strong>{copy.settlingTitle}</strong> {copy.settlingBody}
-        </div>
-      )}
+      {settling && props.selfStatus !== 'PAID' && <SettlingNote />}
 
       {/* Payment execution. PORT: the Payment Element (Stripe, or the local stand-in drawing the mockup's card fields) takes the place
           of the mockup's sample card fields; its sample Apple/Google Pay buttons and divider are not built (wallets are in the Element) */}
@@ -1230,6 +1338,9 @@ export function SelfPay(props: {
             <strong>{title}</strong> {body}
           </div>
         ))}
+
+        {/* where a visible bot check draws (campaign price only); empty, it takes no space */}
+        <div class="checkout-vendor-host" ref={checkHost} />
 
         {/* SOLE ACCESSIBLE EMBER CTA */}
         <button
@@ -1295,6 +1406,10 @@ export function ParentPath(props: {
   readonly closed: boolean;
   /** The quote's link memory changed: the view re-reads it and watches the order (the PAID / closed outcome is the view's). */
   readonly onChanged: () => void;
+  /** A payment of an earlier order is still settling (409 PAYMENT_IN_PROGRESS): no link until it is. */
+  readonly paymentInProgress: boolean;
+  readonly onPaymentInProgress: () => void;
+  readonly recoverOrder: () => Promise<boolean>;
 }) {
   const mock = m.value;
   const shown = locale.value;
@@ -1317,6 +1432,8 @@ export function ParentPath(props: {
     props.onChanged();
   };
 
+  const checkHost = useRef<HTMLDivElement>(null);
+  const startRun = useCreateRun(shown);
   const failureRaw = useRef<unknown>(null);
   const fail = (error: unknown): void => {
     const why = requoteNotice(error);
@@ -1325,7 +1442,7 @@ export function ParentPath(props: {
       return;
     }
     failureRaw.current = error;
-    setFailure(failureView(error));
+    setFailure(error instanceof HumanCheckUnavailable ? UNVERIFIED : failureView(error));
   };
 
   const settle = (reply: ParentLink): void => {
@@ -1335,15 +1452,39 @@ export function ParentPath(props: {
   };
 
   const mint = (): void => {
-    if (minting || state !== null || props.selfHeld) return;
+    if (minting || state !== null || props.selfHeld || props.paymentInProgress) return;
     setMinting(true);
     setFailure(null);
     // one Idempotency-Key per quote and language: a double tap or a retry of the same request can never mint a second order
-    createParentLink(
-      { quote_id: props.quote.quote_id, locale: shown },
-      keyFor(`${props.quote.quote_id}:${shown}`),
-    )
-      .then(settle, fail)
+    const linkKey = `${props.quote.quote_id}:${shown}`;
+    createWithRetry({
+      humanCheck: props.quote.campaign !== null,
+      host: checkHost.current ?? document.body,
+      locale: shown,
+      signal: startRun(),
+      send: (token) =>
+        createParentLink(
+          {
+            quote_id: props.quote.quote_id,
+            locale: shown,
+            ...(token === undefined ? {} : { turnstile_token: token }),
+          },
+          keyFor(linkKey),
+        ),
+    })
+      .then(settle, async (error: unknown) => {
+        if (error instanceof CreateStopped) return;
+        if (isCode(error, 'PAYMENT_IN_PROGRESS')) {
+          props.onPaymentInProgress();
+          return;
+        }
+        if (isCode(error, 'IDEMPOTENCY_KEY_REUSED')) {
+          // as on the self path: the link a lost answer minted exists; the view shows it as "exists, can be replaced"
+          settleOrderKey(linkKey);
+          if (await props.recoverOrder()) return;
+        }
+        fail(error);
+      })
       .finally(() => setMinting(false));
   };
 
@@ -1404,11 +1545,8 @@ export function ParentPath(props: {
       </div>
       <p class="parent-link-desc">{mock['checkout.parentLinkDesc']}</p>
 
-      {(props.notice === 'changed' || props.notice === 'expired') && state === null && (
-        <div class="forgiving-helper" role="status" data-copy-pending="checkout-state">
-          {props.notice === 'expired' ? copy.quoteExpired : copy.priceChanged}
-        </div>
-      )}
+      {state === null && <RequoteNote notice={props.notice} />}
+      {props.paymentInProgress && <SettlingNote />}
 
       {state === null && props.closed && (
         <div class="forgiving-helper" role="status" id="parentLinkClosed" data-copy-pending="checkout-state">
@@ -1425,6 +1563,7 @@ export function ParentPath(props: {
           <p class="parent-link-desc" data-copy-pending="checkout-state">
             {copy.linkCreateNote}
           </p>
+          <div class="checkout-vendor-host" ref={checkHost} />
           <div class="parent-share-row">
             <button
               type="button"
@@ -1432,7 +1571,7 @@ export function ParentPath(props: {
               id="createParentLinkBtn"
               data-copy-pending="checkout-state"
               aria-busy={minting ? true : undefined}
-              disabled={minting || props.selfHeld}
+              disabled={minting || props.selfHeld || props.paymentInProgress}
               onClick={mint}
             >
               {minting ? copy.linkMinting : copy.linkCreate}
