@@ -35,3 +35,7 @@ export function stepUpHandler<A extends StepUpActionName>(
     work: (tx, input, ctx) => work(tx, input as StepUpPayload<A>, ctx),
   };
 }
+
+/** A path parameter of the matched route. */
+export const param = (ctx: { readonly pathParams: Readonly<Record<string, string>> }, name: string): string =>
+  ctx.pathParams[name] ?? '';

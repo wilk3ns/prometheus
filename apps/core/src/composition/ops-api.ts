@@ -22,6 +22,7 @@ import { KyselyProfileCorrection, canonicalEmail, emailCanonicalHmac } from '../
 import { KyselyDocumentAdmin, guardBlobReaderAgainstL0 } from '../modules/vault/index.js';
 import {
   KyselyDisputeUnlock,
+  KyselyApplicantOrders,
   KyselyManualRefund,
   KyselyOrderOps,
   KyselyPricingAdmin,
@@ -354,6 +355,7 @@ export async function openOpsApi(
     curatorInbox: new KyselyCuratorInbox(),
     crawler: new KyselyCrawlerAdminReader(db),
     directory: new KyselyDirectoryReader(),
+    applicantOrders: new KyselyApplicantOrders(),
     economics: new KyselyEconomicsReader(),
     growth: { experiments: new KyselyExperimentAdmin(), channelSpend: new KyselyChannelSpend() },
     pricing: new KyselyPricingAdmin(() => clock.now()),

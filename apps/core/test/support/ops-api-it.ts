@@ -42,7 +42,11 @@ import {
   KyselyRolePermissionStore,
   type SecurityEvent,
 } from '../../src/modules/admin/index.js';
-import { KyselyRefundApprover, ObligationWriter } from '../../src/modules/commerce/index.js';
+import {
+  KyselyApplicantOrders,
+  KyselyRefundApprover,
+  ObligationWriter,
+} from '../../src/modules/commerce/index.js';
 import type { PaymentPort, VaultBlobReaderPort } from '@prometheus/infra-ports';
 import { HmacRecipientHasher, KyselyThreadTakeover } from '../../src/modules/msg/index.js';
 import { KyselyBreakerClear, KyselyChannelSpend } from '../../src/modules/econ/index.js';
@@ -206,6 +210,7 @@ export async function openOpsApiIt(
     curatorInbox: new KyselyCuratorInbox(),
     crawler: new KyselyCrawlerAdminReader(db),
     directory: new KyselyDirectoryReader(),
+    applicantOrders: new KyselyApplicantOrders(),
     economics: new KyselyEconomicsReader(),
     growth: { experiments: new KyselyExperimentAdmin(), channelSpend: new KyselyChannelSpend() },
     pricing: new KyselyPricingAdmin(undefined, overrides.margin),

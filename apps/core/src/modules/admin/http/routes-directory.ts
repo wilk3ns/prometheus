@@ -1,4 +1,5 @@
 import {
+  AdminApplicantOrdersResponse,
   AdminApplicantsListQuery,
   AdminApplicantsSearchBody,
   AdminOrdersQuery,
@@ -7,17 +8,29 @@ import {
 } from '@prometheus/contracts';
 import { z } from 'zod';
 import { type ApplicantDirectoryService } from '../app/directory-service.js';
-import type { DirectoryReadPort, OrderSearch, OrderRow } from '../app/directory-ports.js';
+import type {
+  ApplicantOrderRow,
+  ApplicantOrdersReadPort,
+  DirectoryReadPort,
+  OrderSearch,
+  OrderRow,
+} from '../app/directory-ports.js';
 import { auditState } from '../domain/audit.js';
-import type { AdminHandlerPart } from './handler-kit.js';
+import { param, type AdminHandlerPart } from './handler-kit.js';
 
 export interface DirectoryHandlerDeps {
   readonly applicantDirectory: ApplicantDirectoryService;
   readonly directory: DirectoryReadPort;
+  readonly applicantOrders: ApplicantOrdersReadPort;
 }
 
 type DirectoryId =
-  'ORDERS_LIST' | 'APPLICANTS_LIST' | 'APPLICANTS_SEARCH' | 'PROMOS_LIST' | 'SETTLEMENT_OBLIGATIONS_LIST';
+  | 'ORDERS_LIST'
+  | 'APPLICANT_ORDERS'
+  | 'APPLICANTS_LIST'
+  | 'APPLICANTS_SEARCH'
+  | 'PROMOS_LIST'
+  | 'SETTLEMENT_OBLIGATIONS_LIST';
 
 export const DIRECTORY_MAX_PAGE = 200;
 
@@ -56,6 +69,23 @@ export function directoryHandlers(d: DirectoryHandlerDeps): AdminHandlerPart<Dir
             targetId: 'VIEW:orders.search',
             after: auditState({ query_kind: search.kind, result_count: rows.length }),
             reason: 'order read (money and state, no payer or guardian detail)',
+          },
+        };
+      },
+    },
+    APPLICANT_ORDERS: {
+      kind: 'READ',
+      query: async (tx, ctx) => {
+        const applicantId = param(ctx, 'applicantId');
+        const rows = await d.applicantOrders.ordersOf(tx.scope, applicantId);
+        return {
+          result: AdminApplicantOrdersResponse.parse({ orders: rows.map(applicantOrderView) }),
+          audit: {
+            action: 'APPLICANT_ORDERS_READ',
+            targetType: 'APPLICANT',
+            targetId: applicantId,
+            after: auditState({ result_count: rows.length }),
+            reason: 'orders of one student (money and state, no payer or guardian detail)',
           },
         };
       },
@@ -122,6 +152,32 @@ function orderSearch(q: AdminOrdersQuery): OrderSearch {
 }
 
 const iso = (d: Date | null): string | null => (d === null ? null : d.toISOString());
+
+function applicantOrderView(o: ApplicantOrderRow): AdminApplicantOrdersResponse['orders'][number] {
+  return {
+    id: o.id,
+    ref: o.ref,
+    status: o.status,
+    created_at: o.createdAt.toISOString(),
+    paid_at: iso(o.paidAt),
+    gross_cents: o.grossCents,
+    paid_cents: o.paidCents,
+    refundable_cents: o.refundableCents,
+    items: o.items.map((i) => ({
+      id: i.id,
+      programme_name: i.programmeName,
+      university_name: i.universityName,
+      status: i.status,
+    })),
+    refunds: o.refunds.map((r) => ({
+      kind: r.kind,
+      status: r.status,
+      amount_cents: r.amountCents,
+      created_at: r.createdAt.toISOString(),
+      settled_at: iso(r.settledAt),
+    })),
+  };
+}
 
 function orderView(o: OrderRow) {
   return {

@@ -122,6 +122,7 @@ export { KyselyScenarioAStore } from './infra/scenario-a-store.js';
 export { KyselyMaterialBaselineReader } from './infra/material-baseline-reader.js';
 export { KyselyResolutionEvents } from './infra/resolution-events.js';
 export { RefundApprovalStore, type OpenRefundRequest } from './infra/refund-approval-store.js';
+export { KyselyApplicantOrders } from './infra/admin/applicant-orders.js';
 export { KyselyManualRefund } from './infra/admin/manual-refund.js';
 export { KyselyDisputeUnlock } from './infra/admin/dispute-unlock.js';
 export { KyselySiblingHold } from './infra/admin/sibling-hold.js';

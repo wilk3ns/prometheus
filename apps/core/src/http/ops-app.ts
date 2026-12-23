@@ -44,6 +44,7 @@ import {
   type ExperimentAdminPort,
   type PricingAdminPort,
   type CrawlerAdminReadPort,
+  type ApplicantOrdersReadPort,
   type DirectoryReadPort,
   type EconomicsReadPort,
   type CrawlerPolicyEnv,
@@ -83,6 +84,8 @@ export interface OpsAppDeps {
   readonly crawler: CrawlerAdminReadPort;
   /** The student / promo / settlement directories (ENG-T7 M-0.2b). */
   readonly directory: DirectoryReadPort;
+  /** One student's orders for support (ENG-T8 H-11). */
+  readonly applicantOrders: ApplicantOrdersReadPort;
   readonly economics: EconomicsReadPort;
   /** M1: the inbox's read and work sides over `ops.discrepancy_ticket`. */
   readonly tickets: TicketReadPort & TicketWorkPort;
@@ -172,6 +175,7 @@ export function buildOpsApp(deps: OpsAppDeps): BuiltOpsApp {
       crawler: deps.crawler,
       economics: deps.economics,
       directory: deps.directory,
+      applicantOrders: deps.applicantOrders,
       applicantDirectory: new ApplicantDirectoryService(deps.directory, deps.directorySearch),
       experiments: new ExperimentService(deps.growth.experiments),
       channelSpend: new ChannelSpendService(deps.growth.channelSpend, () => new Date()),

@@ -16,7 +16,7 @@
         "1 | SELECT commerce.api_lock_order($1::uuid) AS status",
         "1 | select \"status\", \"order_id\", \"amount_eur_cents\" from \"commerce\".\"refund_approval_request\" where \"group_key\" = $1",
         "1 | select \"status\", \"gross_eur_cents\", \"provider_payment_intent_id\" from \"commerce\".\"order\" where \"id\" = $1",
-        "2 | SELECT coalesce(sum(CASE WHEN kind = 'FULL_REFUND' THEN $1::bigint ELSE amount_eur_cents END), 0)::text AS committed FROM commerce.settlement_obligation WHERE order_id = $2::uuid AND kind IN ('FULL_REFUND', 'PARTIAL_REFUND')",
+        "3 | select \"kind\", \"amount_eur_cents\" from \"commerce\".\"settlement_obligation\" where \"order_id\" = $1 and \"kind\" in ($2, $3)",
         "1 | SELECT coalesce(sum(amount_eur_cents), 0)::text AS requested FROM commerce.refund_approval_request WHERE order_id = $1::uuid AND category = 'OPS_MANUAL'",
         "7 | insert into \"commerce\".\"refund_approval_request\" (\"id\", \"group_key\", \"category\", \"order_id\", \"order_item_id\", \"amount_eur_cents\", \"created_by_admin_id\") values ($1, $2, $3, $4, $5, $6, $7) on conflict (\"group_key\") do nothing returning \"id\"",
         "10 | insert into \"commerce\".\"settlement_obligation\" (\"id\", \"dedupe_key\", \"kind\", \"order_id\", \"order_item_id\", \"payment_intent_id\", \"amount_eur_cents\", \"reason_code\", \"status\", \"refund_approval_request_id\") values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) on conflict (\"dedupe_key\") do nothing returning \"id\"",

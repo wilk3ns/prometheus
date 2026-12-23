@@ -490,6 +490,16 @@ export const ADMIN_ROUTES = [
     grant: { kind: 'APPLICANT_PII', mode: 'UNMASKS' },
   },
   {
+    // ENG-T8 H-11: one student's orders for support, who may read none of the global order routes (`REFUND_LEDGER_READ`)
+    id: 'APPLICANT_ORDERS',
+    method: 'GET',
+    path: '/api/v1/admin/applicants/:applicantId/orders',
+    access: 'SESSION',
+    capability: 'APPLICANT_360_READ',
+    kind: 'READ',
+    readAudit: 'ALWAYS',
+  },
+  {
     id: 'APPLICANT_PII_REVEAL',
     method: 'POST',
     path: '/api/v1/admin/applicants/:applicantId/pii-reveal',

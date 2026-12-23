@@ -140,6 +140,7 @@ export { ApplicantDirectoryService, type DirectorySearchKeys } from './app/direc
 export type {
   ApplicantListQuery,
   ApplicantListRow,
+  ApplicantOrdersReadPort,
   DirectoryReadPort,
   PromoListRow,
   SettlementListRow,

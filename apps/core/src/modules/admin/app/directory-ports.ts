@@ -109,6 +109,36 @@ export interface OrderRow {
   readonly items: readonly OrderItemRow[];
 }
 
+/** One order of one student as support reads it: names, states and three amounts, and nothing of the card, the price build-up or who paid. */
+export interface ApplicantOrderRow {
+  readonly id: string;
+  readonly ref: string;
+  readonly status: string;
+  readonly createdAt: Date;
+  readonly paidAt: Date | null;
+  readonly grossCents: number;
+  readonly paidCents: number;
+  readonly refundableCents: number;
+  readonly items: ReadonlyArray<{
+    readonly id: string;
+    readonly programmeName: string;
+    readonly universityName: string;
+    readonly status: string;
+  }>;
+  readonly refunds: ReadonlyArray<{
+    readonly kind: string;
+    readonly status: string;
+    readonly amountCents: number;
+    readonly createdAt: Date;
+    readonly settledAt: Date | null;
+  }>;
+}
+
+/** Owned by commerce: what is still refundable is its rule, not a second formula here. */
+export interface ApplicantOrdersReadPort {
+  ordersOf(tx: TxScope, applicantId: string): Promise<readonly ApplicantOrderRow[]>;
+}
+
 export interface DirectoryReadPort {
   orders(tx: TxScope, search: OrderSearch, limit: number): Promise<readonly OrderRow[]>;
   applicants(tx: TxScope, query: ApplicantListQuery): Promise<readonly ApplicantListRow[]>;
