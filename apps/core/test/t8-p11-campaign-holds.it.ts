@@ -65,7 +65,7 @@ describe('[T8-P11][ADR-S-T8-11] a campaign seat cannot be squatted', () => {
     });
     cat = await seedCatalog(randomUUID().slice(0, 6));
   });
-  afterEach(removePlanted);
+  afterEach(() => removePlanted());
   beforeEach(() => {
     restoreCap?.();
     restoreCap = openSeatHeadroom(60);
