@@ -128,8 +128,9 @@ describe('[T8-P11][ADR-S-T8-11] a campaign seat cannot be squatted', () => {
     });
 
   /**
-   * Fires every order at once. The global commerce mutex answers 503 SERVICE_UNAVAILABLE (lock_timeout 200 ms) to some of a burst; a client retries,
-   * so those are fired again together until each has a final answer. `dbFailures` is every database failure the HTTP lane saw, retried ones included.
+   * Fires every order at once. The HTTP lane of the commerce runner admits 8 transactions and queues 32 (`HTTP_SEMAPHORE`); the rest of a burst is
+   * shed at once with 503 SERVICE_UNAVAILABLE "commerce queue full". A client retries, so those are fired again together until each has a final
+   * answer. `shed` is how many 503 answers there were; `dbFailures` is every database failure the HTTP lane saw, retried ones included.
    */
   const fireAll = async (orders: ReadonlyArray<() => Promise<CallResult>>) => {
     const lane = CommerceRunner.prototype as unknown as { mapHttp: (error: unknown) => unknown };
@@ -144,26 +145,28 @@ describe('[T8-P11][ADR-S-T8-11] a campaign seat cannot be squatted', () => {
     });
     const results: CallResult[] = [];
     let waiting = orders.map((_, i) => i);
-    let busy = 0;
+    const details: unknown[] = [];
     try {
       for (let round = 0; round < 50 && waiting.length > 0; round += 1) {
         const answers = await Promise.all(waiting.map((i) => (orders[i] as () => Promise<CallResult>)()));
         waiting = waiting.filter((i, n) => {
           const answer = answers[n] as CallResult;
           results[i] = answer;
+          if (answer.status === 503) details.push(answer.body['detail']);
           return answer.status === 503 && answer.body['code'] === 'SERVICE_UNAVAILABLE';
         });
-        busy += waiting.length;
       }
     } finally {
       spy.mockRestore();
     }
     expect(waiting, 'every order has a final answer').toEqual([]);
     expect(results.map((r) => r.status).filter((st) => st >= 500)).toEqual([]);
-    // the recorder is live: every "busy" answer passed through it (a semaphore timeout is one without a database failure)
-    expect(seen).toBeGreaterThanOrEqual(busy);
+    // the recorder is live: every 503 passed through it (a full queue is one without a database failure)
+    expect(seen).toBeGreaterThanOrEqual(details.length);
+    // the queue bound sheds them, never a lock wait: neither L0 (3 s) nor the 200 ms of the later locks
+    expect(details.filter((d) => d !== 'commerce queue full')).toEqual([]);
     expect(dbFailures).not.toContain('DEADLOCK');
-    return results;
+    return { results, shed: details.length };
   };
 
   const racersFor = async (tag: string, n: number) => {
@@ -272,7 +275,7 @@ describe('[T8-P11][ADR-S-T8-11] a campaign seat cannot be squatted', () => {
     const ip = publicIp();
     const racers = await racersFor('ip-burst', 6);
     probe.trace.length = 0;
-    const results = await fireAll(racers.map((r) => () => orderFrom(r.s, r.quoteId, ip)));
+    const { results } = await fireAll(racers.map((r) => () => orderFrom(r.s, r.quoteId, ip)));
     // order-create asks the address cap under the campaign's leaf lock, in that order, in every transaction that took it
     const locked = new Set(probe.trace.filter((t) => t.what === 'CAMPAIGN').map((t) => t.tx));
     expect(locked.size).toBeGreaterThanOrEqual(6);
@@ -438,7 +441,9 @@ describe('[T8-P11][ADR-S-T8-11] a campaign seat cannot be squatted', () => {
     const racers = await racersFor('race', 51);
     setSeatCap(seatsTakenNow() + 50);
     const before = seatsTakenNow();
-    const results = await fireAll(racers.map((r) => () => orderFrom(r.s, r.quoteId)));
+    const { results, shed } = await fireAll(racers.map((r) => () => orderFrom(r.s, r.quoteId)));
+    // 51 at once is more than the 8 + 32 the lane holds, so this burst does meet the bound
+    expect(shed).toBeGreaterThan(0);
     const refused = results.filter((r) => r.status !== 201);
     expect(refused.map((r) => r.body['code'])).toEqual(['PRICE_CHANGED']);
     expect(seatsTakenNow() - before).toBe(50);
