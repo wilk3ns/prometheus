@@ -315,13 +315,15 @@ function ValidationPanel({ v }: { readonly v: PriceValidation }) {
           &#10003; NO RULE BROKEN &middot; READY TO PROPOSE
         </div>
       ) : (
-        <ul class="form-error mono" role="alert" data-testid="price-violations">
-          {v.violations.map((code) => (
-            <li key={code}>
-              {code}: {VIOLATION_TEXT[code] ?? 'a rule of the price policy'}
-            </li>
-          ))}
-        </ul>
+        <div role="alert" data-testid="price-violations">
+          <ul class="form-error mono">
+            {v.violations.map((code) => (
+              <li key={code}>
+                {code}: {VIOLATION_TEXT[code] ?? 'a rule of the price policy'}
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
     </div>
   );
@@ -410,7 +412,7 @@ function ProposalForm({ basedOn }: { readonly basedOn: PriceSet }) {
           <span class="mono">{tiersOf(basedOn)}</span>
         </div>
       </div>
-      <div aria-live="polite">
+      <div aria-live="polite" class={styles.serverCheck}>
         {candidate === null ? (
           <Note>Type the three tiers and the start (UTC) to see the server&rsquo;s check.</Note>
         ) : !current || validation.isPending || validation.isFetching ? (

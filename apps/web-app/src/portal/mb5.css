@@ -292,3 +292,9 @@
 .checkout-vendor-host:empty {
   display: none;
 }
+
+/* a link that cannot be created now (a payment is settling, or the request is on its way) looks it */
+#createParentLinkBtn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}

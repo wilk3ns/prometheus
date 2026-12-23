@@ -122,6 +122,11 @@
   margin-top: 10px;
 }
 
+/* the server's check, between a proposal's fields and its button */
+.serverCheck {
+  margin: 14px 0;
+}
+
 /* advice under a form: it informs, it does not block */
 .warnings {
   margin: 0 0 8px;

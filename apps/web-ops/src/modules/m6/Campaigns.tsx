@@ -271,7 +271,13 @@ export function Campaigns() {
                     <td class="mono">{measured(c.percent)}%</td>
                     <td class="mono">
                       {utc(c.starts_at)}
-                      <span class="hook-sub">to {endOf(c)}</span>
+                      <span class="hook-sub">
+                        planned end: {c.ends_at === null ? 'none' : utc(c.ends_at)}
+                      </span>
+                      {/* the answer carries no instant for an "End now": the audit log has it */}
+                      {c.status === 'ENDED' ? (
+                        <span class="hook-sub">stopped by a SUPER_ADMIN (time: Audit Log)</span>
+                      ) : null}
                     </td>
                     <td class="mono">{seatsOf(c)}</td>
                     <td class="mono">
@@ -356,13 +362,15 @@ function ValidationPanel({ v }: { readonly v: CampaignValidation }) {
           &#10003; NO RULE BROKEN &middot; READY TO PROPOSE
         </div>
       ) : (
-        <ul class="form-error mono" role="alert" data-testid="campaign-violations">
-          {v.violations.map((code) => (
-            <li key={code}>
-              {code}: {CAMPAIGN_VIOLATION_TEXT[code]}
-            </li>
-          ))}
-        </ul>
+        <div role="alert" data-testid="campaign-violations">
+          <ul class="form-error mono">
+            {v.violations.map((code) => (
+              <li key={code}>
+                {code}: {CAMPAIGN_VIOLATION_TEXT[code]}
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
     </div>
   );
@@ -509,7 +517,7 @@ function ProposalForm() {
           </select>
         </Field>
       </div>
-      <div aria-live="polite">
+      <div aria-live="polite" class={styles.serverCheck}>
         {terms === null ? (
           <Note>Type the discount and the start (UTC) to see the server&rsquo;s check.</Note>
         ) : !current || validation.isPending || validation.isFetching ? (
@@ -533,7 +541,13 @@ function ProposalForm() {
         </button>
       </div>
       {dialog.subject === null ? null : (
-        <ProposeModal key={dialog.key} open={dialog.open} proposal={dialog.subject} onClose={dialog.hide} />
+        <ProposeModal
+          key={dialog.key}
+          open={dialog.open}
+          proposal={dialog.subject}
+          onClose={dialog.hide}
+          onProposed={() => setCode('')}
+        />
       )}
     </section>
   );
@@ -543,10 +557,13 @@ function ProposeModal({
   open,
   proposal: { terms, code, label, reason },
   onClose,
+  onProposed,
 }: {
   readonly open: boolean;
   readonly proposal: Proposal;
   readonly onClose: () => void;
+  /** A campaign code is used once: the form gives it up. */
+  readonly onProposed: () => void;
 }) {
   const { refresh, write } = useCampaignWrite();
   // chosen here: the route's idempotency key and the id the approver later signs
@@ -570,6 +587,7 @@ function ProposeModal({
       }
       onDone={async () => {
         await refresh();
+        onProposed();
         onClose();
         showToast('CAMPAIGN PROPOSED (admin_audit_log)', 'It waits for a SUPER_ADMIN’s approval.');
       }}
