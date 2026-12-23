@@ -492,6 +492,8 @@ const workingSince = (instant: string): boolean =>
   /WORKING/.test(run(['logs', '--since', instant, box('worker')]).out);
 
 const RESTARTS = 20;
+// measured 2026-12-23 on Docker Desktop: 582 s for the 20 curator-first restarts, inside one `pnpm test:selfhost` (the project default of 600 s is 3 % above that and was hit twice before). Three times the measurement
+const CURATOR_FIRST_TIMEOUT_MS = 3 * 600_000;
 
 /** A worker that is past its guard in the sidecar's current namespace (the restart loops leave one; a case run on its own starts it). */
 async function servingWorker(): Promise<void> {
@@ -534,20 +536,24 @@ describe('[ENG-T8 C31, risks 1 and 3] no start or restart order gives an open cu
     expect(forbiddenHits()).toBe(baseline);
   });
 
-  it(`curator first, ${String(RESTARTS)} restarts: its namespace is pulled from under it, it ends and joins the new one; no forbidden connection ever succeeds`, async () => {
-    for (let i = 0; i < RESTARTS; i += 1) {
-      docker(['restart', '-t', '1', box('worker')]);
-      docker(['restart', '-t', '1', box('late')]);
-      const sidecarStarted = startedAt('late');
-      await until(
-        `restart ${String(i + 1)}`,
-        () => inCurrentNamespace('late') && workingSince(sidecarStarted),
-        120,
-      );
-    }
-    expect(count('worker', /BREACH NETWORK_NAMESPACE_LOST/)).toBeGreaterThan(0);
-    expect(forbiddenHits()).toBe(baseline);
-  });
+  it(
+    `curator first, ${String(RESTARTS)} restarts: its namespace is pulled from under it, it ends and joins the new one; no forbidden connection ever succeeds`,
+    async () => {
+      for (let i = 0; i < RESTARTS; i += 1) {
+        docker(['restart', '-t', '1', box('worker')]);
+        docker(['restart', '-t', '1', box('late')]);
+        const sidecarStarted = startedAt('late');
+        await until(
+          `restart ${String(i + 1)}`,
+          () => inCurrentNamespace('late') && workingSince(sidecarStarted),
+          120,
+        );
+      }
+      expect(count('worker', /BREACH NETWORK_NAMESPACE_LOST/)).toBeGreaterThan(0);
+      expect(forbiddenHits()).toBe(baseline);
+    },
+    CURATOR_FIRST_TIMEOUT_MS,
+  );
 
   it('a sidecar whose process dies is restarted by Docker, and the curator follows it into the new namespace by itself', async () => {
     await servingWorker();
