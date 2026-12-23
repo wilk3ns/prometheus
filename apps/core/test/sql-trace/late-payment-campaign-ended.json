@@ -19,7 +19,6 @@
         "4 | select \"order_item_id\", \"kind\", \"status\", \"ops_resolution\" from \"commerce\".\"settlement_obligation\" where \"order_item_id\" in ($1, $2) and \"kind\" in ($3, $4)",
         "1 | select \"id\", \"code\", \"label_key\" from \"commerce\".\"price_campaign\" where \"id\" = $1",
         "3 | select \"id\" from \"commerce\".\"settlement_obligation\" where \"kind\" = $1 and \"payment_intent_id\" = $2 limit $3",
-        "4 | select \"ip_country\" from \"compliance\".\"non_eu_vat_evidence\" where \"order_id\" = $1 and \"outcome\" = $2 and \"evidence_phase\" = $3 order by \"created_at\" desc, \"id\" desc limit $4",
         "1 | SELECT h.order_id, o.status, h.program_id, h.admission_season FROM commerce.order_hold h JOIN commerce.\"order\" o ON o.id = h.order_id WHERE h.applicant_id = $1::uuid ORDER BY h.program_id, h.admission_season",
         "1 | SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1, 0))",
         "1 | SELECT (c.ended_at IS NOT NULL OR (c.ends_at IS NOT NULL AND c.ends_at <= pg_catalog.clock_timestamp())) AS over, c.seat_cap, commerce.campaign_seats_taken(c.id) AS taken FROM commerce.price_campaign c WHERE c.id = $1::uuid",

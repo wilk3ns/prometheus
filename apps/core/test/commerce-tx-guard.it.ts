@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { traceScenario } from '../../../packages/db/test/tx-trace.js';
 import { guardPaymentsAgainstL0 } from '../src/modules/commerce/infra/l0-guard.js';
 import { lockApplicant, lockOrder } from '../src/modules/commerce/infra/locks.js';
-import { call, openHarness, type Harness, type Session } from './support/core-it.js';
+import { PASS, call, openHarness, type Harness, type Session } from './support/core-it.js';
 import { openSeatHeadroom } from './support/campaign-seats-it.js';
 import { attestations, seedCatalog, type Catalog } from './support/commerce-it.js';
 import { growthViolations, structuralViolations } from './support/commerce-tx-guard.js';
@@ -53,7 +53,7 @@ describe('[ADR-S-T8-14][ADR-S-T4 L0->L1->L2->L6][ADR-S-T7-23b] commerceTx struct
     const r = await call(h, 'POST', '/api/v1/orders/parent-link', {
       token: s.accessToken,
       idem: true,
-      body: { quote_id: q['quote_id'] },
+      body: { quote_id: q['quote_id'], turnstile_token: PASS },
     });
     return { r, q, token: String(r.body['share_url']).split('#')[1] ?? '' };
   };
@@ -94,7 +94,7 @@ describe('[ADR-S-T8-14][ADR-S-T4 L0->L1->L2->L6][ADR-S-T7-23b] commerceTx struct
           call(h, 'POST', '/api/v1/orders/parent-link', {
             token: s.accessToken,
             idem: true,
-            body: { quote_id: q['quote_id'] },
+            body: { quote_id: q['quote_id'], turnstile_token: PASS },
           }),
         );
         expect(value.status, JSON.stringify(value.body)).toBe(201);

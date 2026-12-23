@@ -5,7 +5,7 @@
       "cls": "COMMERCE",
       "statements": [
         "<PRELUDE COMMERCE>",
-        "1 | select \"status\" from \"commerce\".\"order\" where \"id\" = $1",
+        "1 | select \"status\" from \"commerce\".\"order\" where \"id\" = $1 for update",
         "8 | insert into \"commerce\".\"settlement_obligation\" (\"id\", \"dedupe_key\", \"kind\", \"order_id\", \"order_item_id\", \"payment_intent_id\", \"amount_eur_cents\", \"reason_code\") values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict (\"dedupe_key\") do nothing returning \"id\"",
         "6 | insert into \"apps\".\"due_timer\" (\"id\", \"kind\", \"dedupe_key\", \"target_id\", \"payload_json\", \"run_at\") values ($1, $2, $3, $4, $5, now() + $6 * interval '1 millisecond') on conflict (\"dedupe_key\") do nothing"
       ]

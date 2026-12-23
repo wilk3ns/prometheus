@@ -107,14 +107,8 @@ export function guardKit(harness: () => Harness, catalog: () => Catalog) {
   return { c, items, buyer, h: harness, cat: catalog };
 }
 
-/** The per-item statements of an order create: the buyer's budget read (a known N+1 read, removed after gate R3), the item row and its programme hold. */
+/** The per-item statements of an order create: the item row and its programme hold. */
 export const ORDER_CREATE_GROWTH: readonly GrowthEntry[] = [
-  {
-    match: 'from intake.academic_profile where applicant_id = $n',
-    perItem: 1,
-    why: 'the annual budget is read once per cart item',
-    toBeRemoved: true,
-  },
   { match: 'insert into commerce.order_item (', perItem: 1, why: 'one order_item row per cart item' },
   { match: 'insert into commerce.order_hold (', perItem: 1, why: 'one programme hold per cart item' },
 ];

@@ -21,7 +21,6 @@
         "1 | select * from \"commerce\".\"order_item\" where \"order_id\" = $1 order by \"created_at\", \"id\"",
         "4 | select \"order_item_id\", \"kind\", \"status\", \"ops_resolution\" from \"commerce\".\"settlement_obligation\" where \"order_item_id\" in ($1, $2) and \"kind\" in ($3, $4)",
         "3 | select \"id\" from \"commerce\".\"settlement_obligation\" where \"kind\" = $1 and \"payment_intent_id\" = $2 limit $3",
-        "4 | select \"ip_country\" from \"compliance\".\"non_eu_vat_evidence\" where \"order_id\" = $1 and \"outcome\" = $2 and \"evidence_phase\" = $3 order by \"created_at\" desc, \"id\" desc limit $4",
         "2 | update \"commerce\".\"order\" set \"card_bin_country\" = $1 where \"id\" = $2",
         "8 | insert into \"commerce\".\"settlement_obligation\" (\"id\", \"dedupe_key\", \"kind\", \"order_id\", \"order_item_id\", \"payment_intent_id\", \"amount_eur_cents\", \"reason_code\") values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict (\"dedupe_key\") do nothing returning \"id\"",
         "6 | insert into \"apps\".\"due_timer\" (\"id\", \"kind\", \"dedupe_key\", \"target_id\", \"payload_json\", \"run_at\") values ($1, $2, $3, $4, $5, now() + $6 * interval '1 millisecond') on conflict (\"dedupe_key\") do nothing",
