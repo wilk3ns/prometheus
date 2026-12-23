@@ -13,6 +13,24 @@ export interface OpsMessage {
   readonly body: string;
 }
 
+/**
+ * The one presentation of a margin breach, however the server names it: 422 MARGIN_FLOOR_BREACH or the MARGIN_FLOOR refusal on the campaign
+ * routes, a MARGIN_FLOOR violation of a VALIDATION_FAILED price list, and the same violation while a form validates.
+ */
+export const MARGIN_FLOOR_MESSAGE: OpsMessage = {
+  title: 'Below the margin floor',
+  body: 'Some basket falls below the margin floor (ENG-T4 Gate 3).',
+};
+export function isMarginBreach(error: unknown): boolean {
+  if (!(error instanceof ApiProblemError)) return false;
+  return (
+    error.problem.code === 'MARGIN_FLOOR_BREACH' ||
+    (error.problem.field_errors ?? []).some(
+      (f) => (f.path === 'refusal' || f.path === 'violations') && f.message === 'MARGIN_FLOOR',
+    )
+  );
+}
+
 const BY_REASON: Readonly<Record<string, OpsMessage>> = {
   // the refund gate (commerce.refund_approve_core, REFUND_APPROVE)
   ROLE: {
@@ -236,6 +254,7 @@ const TOKEN = /^[A-Z][A-Z0-9_]{2,63}$/;
 /** The words for a failure, or `null` when the shared presenter should speak. */
 export function opsMessage(error: unknown): (OpsMessage & { readonly code?: string }) | null {
   if (!(error instanceof ApiProblemError)) return null;
+  if (isMarginBreach(error)) return MARGIN_FLOOR_MESSAGE;
   const priceCode = error.problem.field_errors?.find((f) => f.path === 'refusal')?.message;
   if (priceCode !== undefined) {
     const known = BY_PRICING_CODE[priceCode];
@@ -285,8 +304,19 @@ export function fieldPaths(error: unknown): readonly string[] {
   return (failureView(error).field_errors ?? []).map((f) => f.path);
 }
 
-export function OpsProblem({ error, onRetry }: { readonly error: unknown; readonly onRetry?: () => void }) {
-  const m = opsMessage(error);
+/** A route family's own words for its refusals (its codes may mean something else elsewhere); `null` falls back to the shared table. */
+export type ExplainProblem = (error: unknown) => OpsMessage | null;
+
+export function OpsProblem({
+  error,
+  onRetry,
+  explain,
+}: {
+  readonly error: unknown;
+  readonly onRetry?: () => void;
+  readonly explain?: ExplainProblem;
+}) {
+  const m: ReturnType<typeof opsMessage> = explain?.(error) ?? opsMessage(error);
   if (m === null) return <ProblemNote error={error} {...(onRetry === undefined ? {} : { onRetry })} />;
   const status = failureView(error).status;
   return (

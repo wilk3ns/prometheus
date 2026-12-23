@@ -3,15 +3,16 @@ import type { ComponentChildren } from 'preact';
 import { useMe } from '../../caps';
 import styles from '../../ui/ops.module.css';
 import { Note } from '../../ui/states';
-import { AREA_NOTE, areaOpen, M6_AREAS, type M6AreaId } from './areas';
+import { areaOpen, M6_AREAS, visibleAreas, type M6AreaId } from './areas';
+import { Campaigns } from './Campaigns';
 import { Payouts, Promos, Settlement, Spend } from './Ledger';
 import { AuditLog, Roles } from './Governance';
 import { Orders } from './Orders';
 import { Pricing } from './Pricing';
 import { Refunds } from './Refunds';
 
-/** The built sub-areas' screens. */
-const SCREENS: Readonly<Partial<Record<M6AreaId, () => ComponentChildren>>> = {
+/** The sub-areas' screens. */
+const SCREENS: Readonly<Record<M6AreaId, () => ComponentChildren>> = {
   refunds: () => <Refunds />,
   orders: () => <Orders />,
   promos: () => <Promos />,
@@ -19,6 +20,7 @@ const SCREENS: Readonly<Partial<Record<M6AreaId, () => ComponentChildren>>> = {
   payouts: () => <Payouts />,
   spend: () => <Spend />,
   pricing: () => <Pricing />,
+  campaigns: () => <Campaigns />,
   audit: () => <AuditLog />,
   roles: () => <Roles />,
 };
@@ -26,13 +28,12 @@ const SCREENS: Readonly<Partial<Record<M6AreaId, () => ComponentChildren>>> = {
 /**
  * Module 6 — Commercial Controls & Immutable Audit Log (docs/08 Module 6), designed in the mockup's language: the module head, the mockup's
  * inner tabs as the sub-area row (each a link, so a sub-area has its URL), and the sub-area's slabs. A tab shows only when the caller's role
- * may open it; a designed slot whose back-end does not exist yet (Campaigns) shows disabled with its note.
+ * may open it.
  */
 export function Commercial({ area }: { readonly area: M6AreaId }) {
   const { caps } = useMe();
   const entry = M6_AREAS.find((a) => a.id === area);
-  const tabs = M6_AREAS.filter((a) => areaOpen(a, caps) && (a.built || AREA_NOTE[a.id] !== undefined));
-  const screen = entry !== undefined && entry.built && areaOpen(entry, caps) ? SCREENS[area] : undefined;
+  const screen = entry !== undefined && areaOpen(entry, caps) ? SCREENS[area] : undefined;
   return (
     <section
       class="module-view is-active"
@@ -52,30 +53,20 @@ export function Commercial({ area }: { readonly area: M6AreaId }) {
           </div>
         </div>
         <nav class={`inner-tabs ${styles.tabs}`} aria-label="Commercial controls">
-          {tabs.map((a) =>
-            a.built ? (
-              <Link
-                key={a.id}
-                to="/m6/$area"
-                params={{ area: a.id }}
-                className={`inner-tab${a.id === area ? ' is-active' : ''}`}
-                aria-current={a.id === area ? 'page' : undefined}
-              >
-                {a.label}
-              </Link>
-            ) : (
-              <button key={a.id} type="button" class="inner-tab" disabled title={AREA_NOTE[a.id]}>
-                {a.label}
-              </button>
-            ),
-          )}
+          {visibleAreas(caps).map((a) => (
+            <Link
+              key={a.id}
+              to="/m6/$area"
+              params={{ area: a.id }}
+              className={`inner-tab${a.id === area ? ' is-active' : ''}`}
+              aria-current={a.id === area ? 'page' : undefined}
+            >
+              {a.label}
+            </Link>
+          ))}
         </nav>
         {screen === undefined ? (
-          <Note testId="forbidden">
-            {entry !== undefined && !entry.built
-              ? (AREA_NOTE[entry.id] ?? 'This sub-area ships in a later part.')
-              : 'This sub-area is not part of your role.'}
-          </Note>
+          <Note testId="forbidden">This sub-area is not part of your role.</Note>
         ) : (
           screen()
         )}

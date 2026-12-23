@@ -8,7 +8,7 @@ import { newId } from './format';
 import { sessionGeneration, stillSession } from '../session';
 import { AuditModal } from './overlays';
 import styles from './ops.module.css';
-import { OpsProblem } from './problem';
+import { OpsProblem, type ExplainProblem } from './problem';
 
 /**
  * The two ways a back-office mutation is confirmed, both drawn in the mockup's audit-modal language (head, body, footer; the one Ember
@@ -70,6 +70,7 @@ export interface StepUpModalProps<
   readonly onDone: (result: R, payload: DeepReadonly<P>) => void | Promise<void>;
   /** The commit button's words after "Sign with passkey & " (e.g. `approve →`). */
   readonly verb: string;
+  readonly explain?: ExplainProblem;
   readonly initialFocus?: () => HTMLElement | null;
   /** R7 M-4: told when a send got no server answer (the request may exist): e.g. a Wiki request is listed with its id as outcome unknown. */
   readonly onUnknown?: (payload: DeepReadonly<P>) => void;
@@ -222,7 +223,7 @@ export function StepUpModal<A extends StepUpActionName, R>(props: StepUpModalPro
           The passkey check was cancelled or timed out. Nothing was changed.
         </div>
       ) : error === null ? null : (
-        <OpsProblem error={error} />
+        <OpsProblem error={error} {...(props.explain === undefined ? {} : { explain: props.explain })} />
       )}
     </AuditModal>
   );
@@ -240,6 +241,7 @@ export interface ConfirmModalProps<R> {
   readonly onDone: (result: R) => void | Promise<void>;
   /** `false` keeps the commit disabled (a form inside the modal is not valid yet). */
   readonly ready?: boolean;
+  readonly explain?: ExplainProblem;
   readonly initialFocus?: () => HTMLElement | null;
 }
 
@@ -320,7 +322,9 @@ export function ConfirmModal<R>(props: ConfirmModalProps<R>) {
           request (it carries the same key and id, so it cannot apply twice), or close and check first.
         </div>
       ) : null}
-      {error === null ? null : <OpsProblem error={error} />}
+      {error === null ? null : (
+        <OpsProblem error={error} {...(props.explain === undefined ? {} : { explain: props.explain })} />
+      )}
     </AuditModal>
   );
 }

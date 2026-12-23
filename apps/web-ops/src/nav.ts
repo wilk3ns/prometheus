@@ -67,6 +67,7 @@ export const MODULES: readonly ModuleEntry[] = [
     opensWith: [
       'REFUND_LEDGER_READ',
       'PRICE_CATALOG_READ',
+      'CAMPAIGN_READ',
       'AUDIT_LOG_READ',
       'ROLE_PERMISSIONS_READ',
       'MANUAL_REFUND_REQUEST',

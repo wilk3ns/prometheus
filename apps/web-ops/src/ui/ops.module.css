@@ -105,6 +105,31 @@
   gap: 10px;
 }
 
+/* the running campaign's figures */
+.kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+}
+
+/* a hint with its action at the end of the line */
+.between {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+
+/* advice under a form: it informs, it does not block */
+.warnings {
+  margin: 0 0 8px;
+  padding-left: 18px;
+  font-size: 12px;
+  color: var(--color-ink-secondary);
+}
+
 /* text for assistive technology only (a table caption, an icon column's header) */
 .srOnly {
   position: absolute;

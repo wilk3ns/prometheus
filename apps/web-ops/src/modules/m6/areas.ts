@@ -1,43 +1,36 @@
 /**
  * Module 6 — Commercial Controls & Immutable Audit Log (docs/08 Module 6): its sub-areas in tab order, each with the capabilities that open it
- * (the ops-api re-checks every request; this only decides what is offered). `built: false` is a designed slot whose server side does not exist
- * yet: it shows, disabled, with its note.
+ * (the ops-api re-checks every request; this only decides what is offered).
  */
 export const M6_AREAS = [
-  { id: 'refunds', label: 'Refund Approvals', opensWith: ['REFUND_LEDGER_READ'], built: true },
+  { id: 'refunds', label: 'Refund Approvals', opensWith: ['REFUND_LEDGER_READ'] },
   {
     id: 'orders',
     label: 'Order Actions',
     opensWith: ['MANUAL_REFUND_REQUEST', 'SIBLING_CARD_OVERRIDE', 'ORDER_PII_REDACT'],
-    built: true,
   },
-  { id: 'promos', label: 'Promo Codes', opensWith: ['REFUND_LEDGER_READ'], built: true },
-  { id: 'settlement', label: 'Settlement', opensWith: ['REFUND_LEDGER_READ'], built: true },
-  { id: 'payouts', label: 'Payouts', opensWith: ['REFUND_LEDGER_READ'], built: true },
-  { id: 'spend', label: 'Channel Spend', opensWith: ['REFUND_LEDGER_READ'], built: true },
-  { id: 'pricing', label: 'Pricing', opensWith: ['PRICE_CATALOG_READ'], built: true },
-  { id: 'campaigns', label: 'Campaigns', opensWith: ['PRICE_CATALOG_READ'], built: false },
-  { id: 'audit', label: 'Audit Log', opensWith: ['AUDIT_LOG_READ'], built: true },
-  { id: 'roles', label: 'Roles & Permissions', opensWith: ['ROLE_PERMISSIONS_READ'], built: true },
+  { id: 'promos', label: 'Promo Codes', opensWith: ['REFUND_LEDGER_READ'] },
+  { id: 'settlement', label: 'Settlement', opensWith: ['REFUND_LEDGER_READ'] },
+  { id: 'payouts', label: 'Payouts', opensWith: ['REFUND_LEDGER_READ'] },
+  { id: 'spend', label: 'Channel Spend', opensWith: ['REFUND_LEDGER_READ'] },
+  { id: 'pricing', label: 'Pricing', opensWith: ['PRICE_CATALOG_READ'] },
+  { id: 'campaigns', label: 'Campaigns', opensWith: ['CAMPAIGN_READ'] },
+  { id: 'audit', label: 'Audit Log', opensWith: ['AUDIT_LOG_READ'] },
+  { id: 'roles', label: 'Roles & Permissions', opensWith: ['ROLE_PERMISSIONS_READ'] },
 ] as const;
 
 export type M6Area = (typeof M6_AREAS)[number];
 export type M6AreaId = M6Area['id'];
-
-/** Why a designed slot is disabled, when it is shown before its server side exists. */
-export const AREA_NOTE: Readonly<Partial<Record<M6AreaId, string>>> = {
-  campaigns: 'Not available yet: campaigns ship once the campaign back-end exists.',
-};
 
 export const isAreaId = (s: string): s is M6AreaId => M6_AREAS.some((a) => a.id === s);
 
 export const areaOpen = (a: M6Area, caps: ReadonlySet<string>): boolean =>
   a.opensWith.some((c) => caps.has(c));
 
-/** The areas a role sees in the tab row: the ones it may open, plus the designed Campaigns slot (disabled) when it may read prices. */
+/** The areas a role sees in the tab row: the ones it may open. */
 export const visibleAreas = (caps: ReadonlySet<string>): readonly M6Area[] =>
   M6_AREAS.filter((a) => areaOpen(a, caps));
 
-/** The first built area a role may open (where `/m6` lands). */
+/** The first area a role may open (where `/m6` lands). */
 export const firstArea = (caps: ReadonlySet<string>): M6AreaId | null =>
-  M6_AREAS.find((a) => a.built && areaOpen(a, caps))?.id ?? null;
+  M6_AREAS.find((a) => areaOpen(a, caps))?.id ?? null;

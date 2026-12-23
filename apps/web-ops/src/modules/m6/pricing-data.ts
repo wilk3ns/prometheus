@@ -1,6 +1,7 @@
 import { apiPath } from '@prometheus/api-client';
 import { queryOptions } from '@tanstack/preact-query';
 import { api } from '../../api';
+import { MARGIN_FLOOR_MESSAGE } from '../../ui/problem';
 
 /**
  * The back-office price lists (ADR-S-T7-23) as the ops-api serves them (apps/core/src/modules/admin `http/routes-pricing.ts`,
@@ -78,7 +79,7 @@ export const VIOLATION_TEXT: Readonly<Record<string, string>> = {
   OUT_OF_BOUNDS: 'Every tier stays between €20 and €200.',
   MAX_STEP_25: 'A tier moves at most 25% against the list in force, per edit.',
   MIN_CART_UNREACHABLE: 'Two applications of the dearest tier must reach the €115 initial-order floor.',
-  MARGIN_FLOOR: 'Some basket falls below the margin floor (ENG-T4 Gate 3).',
+  MARGIN_FLOOR: MARGIN_FLOOR_MESSAGE.body,
   EFFECTIVE_TOO_SOON: 'The start must be in the future.',
   CATALOG_FROZEN: 'Only the Option C list is editable; the Beta list is frozen.',
 };
