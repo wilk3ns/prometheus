@@ -540,7 +540,12 @@ describe('[T8-P7][C20][C62] backup, purge, restore', () => {
     const output = await restore(backup, []);
     expect(output).toContain('1 account(s), 1 document(s)');
     expect(output).toContain('Consent withdrawals and unsubscribes made after the backup are undone');
-    const [report = ''] = readdirSync(paths.generated).filter((f) => f.startsWith('restore-report-'));
+    // the newest: the control restore before this one left its own report in the folder (the names carry the instant)
+    const report =
+      readdirSync(paths.generated)
+        .filter((f) => f.startsWith('restore-report-'))
+        .sort()
+        .at(-1) ?? '';
     expect(JSON.parse(readFileSync(join(paths.generated, report), 'utf8'))).toMatchObject({
       accountsErasedAgain: 1,
       documentsWithdrawnAgain: 1,
