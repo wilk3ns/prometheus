@@ -507,6 +507,18 @@ describe('[T6-M-B2] fb + tel over real persistence', () => {
         suppressed_reason: 'PRE_PAID',
       });
 
+      // ENG-T8 P13: the predicate has no exempt subject. The student's own UNPAID order asked about as PARENT_PAY used to be offered
+      const unpaidOrder = await c.placeOrder(unpaid, [cat.t1, cat.t3]);
+      expect(
+        (
+          await eligibility(unpaid, {
+            subject_type: 'PARENT_PAY',
+            target_id: unpaidOrder.orderId,
+            surface_code: 'parent_pay.receipt',
+          })
+        ).body,
+      ).toMatchObject({ eligible: false, suppressed_reason: 'PRE_PAID' });
+
       const { s, applicationId, orderId } = await paidStudent('fb-sp');
       expect(
         (await eligibility(s, { target_id: applicationId, surface_code: 'sp.err', after_error: true })).body,
@@ -554,7 +566,7 @@ describe('[T6-M-B2] fb + tel over real persistence', () => {
       const r = await call(h, 'POST', '/api/v1/orders/parent-link', {
         token: s.accessToken,
         idem: true,
-        body: { quote_id: q['quote_id'] },
+        body: { quote_id: q['quote_id'], turnstile_token: PASS },
       });
       expect(r.status, JSON.stringify(r.body)).toBe(201);
       return {
@@ -1147,7 +1159,7 @@ describe('[T6-M-B2] fb + tel over real persistence', () => {
       const link = await call(h, 'POST', '/api/v1/orders/parent-link', {
         token: s.accessToken,
         idem: true,
-        body: { quote_id: q['quote_id'] },
+        body: { quote_id: q['quote_id'], turnstile_token: PASS },
       });
       expect(link.status).toBe(201);
       const orderId = String(link.body['order_id']);
@@ -1210,7 +1222,7 @@ describe('[T6-M-B2] fb + tel over real persistence', () => {
       const link = await call(h, 'POST', '/api/v1/orders/parent-link', {
         token: s.accessToken,
         idem: true,
-        body: { quote_id: q['quote_id'] },
+        body: { quote_id: q['quote_id'], turnstile_token: PASS },
       });
       expect(link.status).toBe(201);
       const orderId = String(link.body['order_id']);

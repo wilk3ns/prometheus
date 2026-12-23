@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ApiError } from '@prometheus/contracts';
+import { ApiError, FeedbackSubjectType } from '@prometheus/contracts';
 import { fixedClock, type IdGen, type Uuid } from '@prometheus/kernel';
 import {
   FATIGUE,
@@ -502,6 +502,19 @@ describe('[T6-M-B2][FIN-FB-01] FeedbackService (in memory)', () => {
     const sacred = service({ facts: { prePaid: true } });
     expect((await sacred.svc.eligibility(APPLICANT, 'sess-C', req)).suppressed_reason).toBe('PRE_PAID');
     expect(sacred.released).toEqual([]);
+  });
+
+  it('[T8-P13 COMM-ARCH-T8 section 2] nobody is asked before the first paid order: every subject is PRE_PAID, the parent payment included; the same request after it is offered', async () => {
+    for (const subject_type of FeedbackSubjectType.options) {
+      const ask = { ...req, subject_type };
+      const before = await service({ facts: { prePaid: true } }).svc.eligibility(APPLICANT, 's', ask);
+      expect([subject_type, before.eligible, before.suppressed_reason]).toEqual([
+        subject_type,
+        false,
+        'PRE_PAID',
+      ]);
+      expect((await service().svc.eligibility(APPLICANT, 's', ask)).eligible, subject_type).toBe(true);
+    }
   });
 
   it('[architect TQ1] an answer does not touch the dismiss ladder; a replayed dismiss token does not climb it', async () => {
