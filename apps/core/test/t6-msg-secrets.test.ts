@@ -2,11 +2,21 @@ import { randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { SecretNotFoundError, type SecretsPort } from '@prometheus/infra-ports';
 import { readMsgSecrets } from '../src/composition/msg-secrets.js';
+import { drawToken } from '../src/composition/prod-secret-set.js';
 import { WeakSecretError } from '../src/composition/weak-secret.js';
 import { msgSecretsWith, type MsgSecretName } from './support/msg-secrets.js';
 import { PERF_GATE } from './support/perf-gate.js';
 
 const b64u = (bytes: Buffer): string => bytes.toString('base64url');
+/** The msg keys `selfhost:init` draws as 32 bytes of base64url (the seal key is hex, which spells no word). */
+const GENERATED_MSG_KEYS = {
+  msg_recipient_hmac_key: true,
+  unsubscribe_token_key: true,
+  reminder_mute_key: true,
+  compliance_digest_key: true,
+  telegram_webhook_secret: true,
+  telegram_callback_hmac_key: true,
+} as const;
 
 /** [T6-M-A1 cycle 2, reviewer M-3] the msg secrets fail closed: an empty, short, repeated or placeholder key must never sign or seal anything. */
 describe('[T6-M-A1][M-3] readMsgSecrets', () => {
@@ -182,26 +192,46 @@ describe('[T6-M-A1][M-3] readMsgSecrets', () => {
 });
 
 /**
- * [T6-M-C3][P2 item 5][carry: the unexplained `CONTROL` timeout of review MC2B-C2] the two CONTROL tests are synchronous arithmetic over a fake `SecretsPort`; the only intrinsic way
- * they could fail is a freshly generated STRONG secret tripping a strength filter, and the only other way is host load. This probe measures both over 500 reads: every read of fresh
- * CSPRNG material must pass (a refusal prints the secret NAME, never a value), and the slowest read is named in the failure text. The latency bound is asserted only under `PERF_GATE=1`
- * (a default run on a loaded host asserts behaviour only, like every other wall-clock check of the suite).
+ * [T6-M-C3][P2 item 5][R2 1d] the unexplained `CONTROL` timeout of review MC2B-C2 turned out to include a second way to fail: CSPRNG material that spells a placeholder word (`fixme`, `dummy`), about
+ * once in 400,000 keys. The reader keeps refusing such a value; every generator draws again. The first case is that rule with its control, the second reads many generated sets (slowest read named
+ * in the failure text, bound asserted only under `PERF_GATE=1`).
  */
-describe('[T6-M-C3][carry] probe: readMsgSecrets over fresh strong material', () => {
-  it('500 reads accept every CSPRNG secret set; the slowest read is captured', async () => {
+describe('[T6-M-C3][R2 1d] a generated secret is never one the boot refuses', () => {
+  const spelling = (word: string): Buffer =>
+    Buffer.from(`${'A'.repeat(20)}${word}${'Q'.repeat(18)}`, 'base64url');
+
+  it('a random source that spells a placeholder word is asked again; CONTROL: the reader refuses that very value', async () => {
+    const bad = spelling('dummy').toString('base64url');
+    await expect(readMsgSecrets(msgSecretsWith({ unsubscribe_token_key: bad }))).rejects.toThrow(
+      /placeholder/,
+    );
+    let calls = 0;
+    const value = drawToken('unsubscribe_token_key', 32, (size) =>
+      (calls += 1) === 1 ? spelling('dummy').subarray(0, size) : randomBytes(size),
+    );
+    expect(calls).toBe(2);
+    expect(value).not.toBe(bad);
+    expect(() =>
+      drawToken('unsubscribe_token_key', 32, (size) => spelling('fixme').subarray(0, size)),
+    ).toThrow(/placeholder-looking/);
+  });
+
+  it('500 reads accept every generated secret set; the slowest read is captured', async () => {
     const timings: number[] = [];
     const refused: string[] = [];
+    const generated = Object.keys(GENERATED_MSG_KEYS) as (keyof typeof GENERATED_MSG_KEYS)[];
     for (let i = 0; i < 500; i += 1) {
+      const set = Object.fromEntries(generated.map((name) => [name, drawToken(name, 32)]));
       const t0 = performance.now();
       try {
-        await readMsgSecrets(msgSecretsWith());
+        await readMsgSecrets(msgSecretsWith(set));
       } catch (error) {
         refused.push(error instanceof WeakSecretError ? error.message : String(error));
       }
       timings.push(performance.now() - t0);
     }
     const slowest = Math.max(...timings);
-    expect(refused, `a strong secret was refused (slowest read ${slowest.toFixed(1)} ms)`).toEqual([]);
+    expect(refused, `a generated secret was refused (slowest read ${slowest.toFixed(1)} ms)`).toEqual([]);
     if (PERF_GATE) expect(slowest, 'the slowest of 500 reads (PERF_GATE=1)').toBeLessThan(250);
   });
 });

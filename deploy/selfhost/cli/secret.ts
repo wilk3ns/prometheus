@@ -15,6 +15,7 @@ import {
   servicesToRecreate,
   type Carrier,
 } from './secret-plan.js';
+import { PLACEHOLDER_PREFIX_PATTERN } from '@prometheus/secrets-file';
 import { SETTINGS_MIGRATIONS, latestSettingsVersion } from './settings-migrations.js';
 import { assertDefinition, assertMachine, assertSettingsComplete, pinImages } from './start-checks.js';
 import { openStack, type OpenStack, type OpsContext } from './stack.js';
@@ -90,6 +91,12 @@ function sayRecovery(say: (line: string) => void, name: string): void {
 
 const STAGED = `/vol/${STATE_VOLUME}/rotation/value`;
 
+/**
+ * 32 characters of base64url drawn inside the container, again while the reader of the secret files would take them for a development placeholder. `openssl` stands alone on its line so that `set -e`
+ * sees it fail, and the value only ever passes through the shell's built-in `printf`.
+ */
+export const DRAW_SECRET = `{ while :; do r=$(openssl rand -base64 24); v=$(printf '%s' "$r" | tr '+/' '-_' | tr -d '=\\n'); test -n "$v"; printf '%s' "$v" | grep -qiE '${PLACEHOLDER_PREFIX_PATTERN}' || break; done; printf '%s' "$v"; }`;
+
 async function helper(
   ctx: OpsContext,
   script: string,
@@ -113,7 +120,7 @@ async function helper(
  * characters: MinIO refuses a secret key longer than 40.
  */
 async function stage(ctx: OpsContext, value: string | undefined): Promise<void> {
-  const draw = value === undefined ? `openssl rand -base64 24 | tr '+/' '-_' | tr -d '=\\n'` : 'cat';
+  const draw = value === undefined ? DRAW_SECRET : 'cat';
   await helper(
     ctx,
     `set -eu; umask 077; mkdir -p /vol/${STATE_VOLUME}/rotation; ${draw} > ${STAGED}.tmp; test -s ${STAGED}.tmp; chmod 0400 ${STAGED}.tmp; mv -f ${STAGED}.tmp ${STAGED}`,

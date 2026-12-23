@@ -1,5 +1,7 @@
 import { randomBytes, randomInt } from 'node:crypto';
 import { SecretNotFoundError, type SecretsPort } from '@prometheus/infra-ports';
+import { assertBotToken, assertMsgKey, isMsgKeyName } from '../../src/composition/msg-secrets.js';
+import { WeakSecretError } from '../../src/composition/weak-secret.js';
 
 const botToken = (): string =>
   `${randomInt(100_000_000, 999_999_999)}:${randomBytes(26).toString('base64url')}`;
@@ -19,10 +21,24 @@ const strong = {
 } as const;
 export type MsgSecretName = keyof typeof strong;
 
+/** Random material spells a placeholder word about once in 400,000 keys; the fixture draws again, as `selfhost:init` does, so no test depends on that chance. */
+function accepted(name: string, make: () => string): string {
+  for (;;) {
+    const value = make();
+    try {
+      if (isMsgKeyName(name)) assertMsgKey(name, value);
+      else if (name.endsWith('_bot_token')) assertBotToken(name, value);
+      return value;
+    } catch (error) {
+      if (!(error instanceof WeakSecretError)) throw error;
+    }
+  }
+}
+
 /** A SecretsPort holding the msg secrets (and the compliance digest key), with `over` replacing some of them. */
 export const msgSecretsWith = (over: Partial<Record<MsgSecretName, string>> = {}): SecretsPort => {
   const values: Record<string, string> = Object.fromEntries(
-    Object.entries(strong).map(([name, make]) => [name, make()]),
+    Object.entries(strong).map(([name, make]) => [name, accepted(name, make)]),
   );
   Object.assign(values, over);
   return {

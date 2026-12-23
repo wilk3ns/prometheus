@@ -6,7 +6,9 @@ import {
 } from 'node:crypto';
 import type { ProdCoreConfig } from '@prometheus/config';
 import { isPlaceholderSecret, minimumSecretChars } from '@prometheus/infra-adapters/file-secrets';
+import { assertMsgKey, isMsgKeyName } from './msg-secrets.js';
 import { coreSecretNames, LISTENER_TLS_SECRETS, OPS_API_SECRETS } from './prod-secrets.js';
+import { WeakSecretError } from './weak-secret.js';
 
 /**
  * The secret set `selfhost:init` writes (ruling P4/P5 correction 2 and 3): one entry for every name `coreSecretNames(config)` and `OPS_API_SECRETS` return, each in the format its real validator
@@ -118,11 +120,27 @@ function checkedRandom(name: string, random: RandomBytes): RandomBytes {
   };
 }
 
-/** A value that is not a development leftover: `FileSecretsAdapter` refuses `dev_...`, `changeme...` and `placeholder...`, and a random value starts so by chance once in 16 million. */
+/**
+ * Would a process refuse this value at boot? `FileSecretsAdapter` refuses one that starts `dev_`, `changeme` or `placeholder` (a random value does so about once in two million), and the msg keys are
+ * also refused when they spell a placeholder word anywhere (about once in 400,000 keys), so those are read here by the msg module's own check.
+ */
+function isRefusedAtBoot(name: string, value: string): boolean {
+  if (isPlaceholderSecret(value)) return true;
+  if (!isMsgKeyName(name)) return false;
+  try {
+    assertMsgKey(name, value);
+    return false;
+  } catch (error) {
+    if (error instanceof WeakSecretError) return true;
+    throw error;
+  }
+}
+
+/** A generated value that no process refuses: drawn again while one would. */
 function freshValue(name: string, format: Format, random: RandomBytes): string | undefined {
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
     const value = format(checkedRandom(name, random));
-    if (value === undefined || !isPlaceholderSecret(value)) {
+    if (value === undefined || !isRefusedAtBoot(name, value)) {
       const minimum = minimumSecretChars(name);
       if (value !== undefined && minimum !== undefined && value.length < minimum)
         throw new RangeError(`secret ${name}: generated ${value.length} characters, the rule is ${minimum}`);
@@ -166,6 +184,13 @@ export function generateSecretSet(
 export function freshSandboxJobKey(random: RandomBytes = cryptoRandomBytes): string {
   const value = es256Jwk('sandbox')(random);
   if (value === undefined) throw new RangeError('no sandbox job key could be generated');
+  return value;
+}
+
+/** A password or key of `bytes` random bytes in base64url, for a name the init draws itself (not one of {@link generateSecretSet}'s), under the same rule. */
+export function drawToken(name: string, bytes: number, random: RandomBytes = cryptoRandomBytes): string {
+  const value = freshValue(name, base64url(bytes), random);
+  if (value === undefined) throw new RangeError(`secret ${name}: nothing was generated`);
   return value;
 }
 

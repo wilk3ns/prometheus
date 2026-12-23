@@ -33,7 +33,9 @@ export interface FileSecretsOptions {
 }
 
 const SECRET_NAME = /^[a-z0-9_]{1,64}$/;
-const PLACEHOLDER = /^(dev_|changeme|placeholder)/i;
+/** Also the pattern a generator that runs in a shell redraws on (`grep -E`), so it cannot drift from the reader's rule. */
+export const PLACEHOLDER_PREFIX_PATTERN = '^(dev_|changeme|placeholder)';
+const PLACEHOLDER = new RegExp(PLACEHOLDER_PREFIX_PATTERN, 'i');
 
 /** 0400 and 0440 only: an owner-only file, or one the service group may read. Anything wider, or any write bit, is insecure. */
 export function isSecureSecretMode(mode: number): boolean {

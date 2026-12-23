@@ -16,6 +16,7 @@ import {
 import { dirname, join } from 'node:path';
 import { loadProdCoreConfig } from '@prometheus/config';
 import {
+  drawToken,
   freshSandboxJobKey,
   generateSecretSet,
   publicJwkOf,
@@ -97,8 +98,6 @@ function sealDirectories(volume: string): void {
   walk(root(volume));
 }
 
-const token = (bytes: number): string => randomBytes(bytes).toString('base64url');
-
 /** The value one name has in any of its volumes (an interrupted earlier run may have written some of them), else the fresh one. */
 function sharedValue(names: readonly { volume: string; name: string }[], fresh: string): string {
   for (const target of names) {
@@ -163,14 +162,17 @@ const admin = sharedValue(
     { volume: 'secrets_migrate', name: 'pg_admin_password' },
     { volume: 'secrets_pg', name: 'pg_admin_password' },
   ],
-  token(24),
+  drawToken('pg_admin_password', 24),
 );
 install('secrets_migrate', 'pg_admin_password', admin);
 install('secrets_pg', 'pg_admin_password', admin);
 install(
   'secrets_migrate',
   'wiki_writer_db_password',
-  sharedValue([{ volume: 'secrets_migrate', name: 'wiki_writer_db_password' }], token(24)),
+  sharedValue(
+    [{ volume: 'secrets_migrate', name: 'wiki_writer_db_password' }],
+    drawToken('wiki_writer_db_password', 24),
+  ),
 );
 
 // 3. Valkey: the password the clients read and the one-line fragment its configuration includes
@@ -200,7 +202,7 @@ const rootPassword = sharedValue(
     { volume: 'secrets_minio', name: 'root_password' },
     { volume: initVolume, name: 'root_password' },
   ],
-  token(24),
+  drawToken('root_password', 24),
 );
 install('secrets_minio', 'root_user', rootUser);
 install('secrets_minio', 'root_password', rootPassword);
@@ -233,7 +235,7 @@ const curatorKey = sharedValue(
     { volume: initVolume, name: 's3_curator_secret_access_key' },
     { volume: 'secrets_curator', name: 's3_curator_secret_access_key' },
   ],
-  token(24),
+  drawToken('s3_curator_secret_access_key', 24),
 );
 install(initVolume, 's3_curator_secret_access_key', curatorKey);
 
