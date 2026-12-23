@@ -68,6 +68,13 @@ const COVERAGE: Readonly<Record<string, readonly [string, string]>> = {
   PRICE_SET_APPROVE: ['t7-mp-price-sets.it.ts', 'approve'],
   PRICE_SET_CANCEL: ['t7-mp-price-sets.it.ts', 'cancel'],
   APPLICATION_RE_RESOLVE: ['t7-m02-re-resolve.it.ts', 're-resolve'],
+  // ENG-T8 P10: the price campaigns (propose and withdraw; the four step-up decisions, each with a success row in the file)
+  CAMPAIGN_PROPOSE: ['t8-p10-campaign-admin.it.ts', '/proposals'],
+  CAMPAIGN_WITHDRAW: ['t8-p10-campaign-admin.it.ts', '/withdraw'],
+  CAMPAIGN_REJECT: ['t8-p10-campaign-admin.it.ts', "decide('reject'"],
+  CAMPAIGN_APPROVE: ['t8-p10-campaign-admin.it.ts', "decide('approve'"],
+  CAMPAIGN_CANCEL: ['t8-p10-campaign-admin.it.ts', "decide('cancel'"],
+  CAMPAIGN_END: ['t8-p10-campaign-admin.it.ts', "decide('end'"],
   // the five curator-queue routes enqueue one apps.wiki_curator_request row and answer 202: the canonical permission table (PROBES, keyed by route id) drives every route as every role, and the allowed ones reach the handler
   WIKI_NODE_EDIT: ['t6-mc1-ops-api.it.ts', 'WIKI_NODE_EDIT'],
   WIKI_QUARANTINE_RELEASE: ['t6-mc1-ops-api.it.ts', 'WIKI_QUARANTINE_RELEASE'],
