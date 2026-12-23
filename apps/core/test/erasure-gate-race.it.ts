@@ -433,19 +433,26 @@ describe('[T4-G6][U-2][I12][I13][R-9] the erasure is atomic with its payment pre
     const { s, orderId } = await paidAccount('i13-real');
     const writer = await openDisputeWriter(orderId);
     await eraser().prepare(s.applicantId); // D1 + D3a: the uncommitted dispute is not visible yet
-    let settled = false;
-    const d3b = erase(s.applicantId).finally(() => {
-      settled = true;
-    });
-    d3b.catch(() => undefined);
-    await sleep(500);
-    expect(settled, 'D3b must be parked on the order lock').toBe(false);
-    writer.commit();
-    await writer.done;
-    await expect(d3b).rejects.toMatchObject({
-      code: 'ACCOUNT_DELETE_PAYMENT_IN_FLIGHT',
-      detail: 'OPEN_PAYMENT_DISPUTE',
-    });
+    // no clock: D3b waits for an order 200 ms, then retries. The writer commits when the retry begins, so the first attempt can only have given up on the writer's lock
+    let attempts = 0;
+    lockDouble.afterL1 = async () => {
+      attempts += 1;
+      if (attempts === 2) {
+        writer.commit();
+        await writer.done;
+      }
+    };
+    try {
+      await expect(erase(s.applicantId)).rejects.toMatchObject({
+        code: 'ACCOUNT_DELETE_PAYMENT_IN_FLIGHT',
+        detail: 'OPEN_PAYMENT_DISPUTE',
+      });
+    } finally {
+      lockDouble.afterL1 = undefined;
+      writer.commit();
+      await writer.done;
+    }
+    expect(attempts, 'D3b must be parked on the order lock').toBe(2);
     expect(await applicantExists(s.applicantId)).toBe(true);
     expect((await c.orderRow(orderId)).applicant_id).toBe(s.applicantId);
   });
@@ -479,18 +486,32 @@ describe('[T4-G6][U-2][I12][I13][R-9] the erasure is atomic with its payment pre
       await releaseP;
     });
     await heldP;
-    const d3b = erase(s.applicantId);
-    await sleep(500);
-    await expect(
+    const applicantLock = () =>
       runTx(db(), 'DEFAULT', (trx) =>
         sql`SELECT id FROM identity.applicant WHERE id = ${s.applicantId}::uuid FOR UPDATE NOWAIT`.execute(
           trx,
         ),
-      ),
-    ).rejects.toMatchObject({ failure: 'LOCK_TIMEOUT' });
-    release();
-    await holder;
-    expect(await d3b).toBe(true);
+      ).then(
+        () => 'FREE',
+        (error: { failure?: string }) => error.failure,
+      );
+    // no clock: each attempt reports, right before it asks for the order, whether it already owns the applicant. The order is freed when the retry begins, so the first attempt gave up on it
+    const atTheOrder: (string | undefined)[] = [];
+    lockDouble.afterL1 = async () => {
+      atTheOrder.push(await applicantLock());
+      if (atTheOrder.length === 2) {
+        release();
+        await holder;
+      }
+    };
+    try {
+      expect(await erase(s.applicantId)).toBe(true);
+    } finally {
+      lockDouble.afterL1 = undefined;
+      release();
+      await holder;
+    }
+    expect(atTheOrder).toEqual(['LOCK_TIMEOUT', 'LOCK_TIMEOUT']);
   });
 
   it('[R-9][D-CLEAR] D3b refuses (and erases nothing) when the erasure flag was withdrawn since D1', async () => {
