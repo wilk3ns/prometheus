@@ -1,6 +1,7 @@
 // ENG-T8 P12: the back-office Campaigns tab (Module 6) on the real ops-api, and what ending a campaign means for a student who holds its
-// quote. Runs LAST (smoke-t7.ts): it ends the seeded Founding Beta of the scratch database, which every other journey buys under, and only
-// then can another campaign be scheduled (one at a time). Stack: the ops-mc4 one (core + ops-api on the same scratch database, the edge).
+// quote. It ends the seeded Founding Beta of the scratch database (only then can another campaign be scheduled: one at a time), so it runs
+// after the journeys that buy under it and while one of its 50 seats is free (the order in smoke-t7.ts). Stack: the ops-mc4 one (core +
+// ops-api on the same scratch database, the edge).
 import type { Page } from '@playwright/test';
 import {
   app,
@@ -79,7 +80,7 @@ test.describe('the student side', () => {
     const quoted = quoteAnswer(page);
     await page.goto(app('/checkout?lang=en'));
     const held = (await (await quoted).json()) as Quote;
-    expect(held.campaign, 'the Founding Beta is running').not.toBeNull();
+    expect(held.campaign, 'the Founding Beta runs and has a seat left').not.toBeNull();
     await page.locator(SERVICE_SCOPE).check();
     await page.locator(IMMEDIATE).check();
     await fillCard(page, '4242 4242 4242 4242');

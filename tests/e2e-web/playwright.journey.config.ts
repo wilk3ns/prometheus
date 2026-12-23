@@ -61,7 +61,7 @@ export default defineConfig({
     { name: 'ops-mc4-journey', testMatch: /ops-mc4\.spec\.ts$/ },
     // T7 M-C5: Module 4 on the ops-journey stack (the catalogue `pnpm e2e:seed` imported gives the Wiki nodes; no curator runs)
     { name: 'ops-mc5-journey', testMatch: /ops-mc5\.spec\.ts$/ },
-    // T8 P12: the Campaigns tab on the ops-mc4-journey stack. Its own run, after every other project: it ends the Founding Beta they buy under
+    // T8 P12: the Campaigns tab on the ops-mc4-journey stack. Its own run (smoke-t7.ts order): it needs one of the Beta's 50 seats free, then ends the Beta
     { name: 'campaigns-journey', testMatch: /campaigns\.spec\.ts$/ },
   ],
 });
