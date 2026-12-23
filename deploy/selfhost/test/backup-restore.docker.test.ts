@@ -176,7 +176,13 @@ INSERT INTO vault.document (id, applicant_id, slot_group_id, document_type, clea
         .join('\n'),
     );
     await mc(
-      people.map((p) => `echo scratch-${p.tag} | mc pipe r/clean-vault/doc/${p.doc}/c >/dev/null`).join('; '),
+      // a file of known size, never `mc pipe`: for input of unknown size it reserves a buffer of hundreds of MB, which the memory limit of `minio-init` (where this runs) sometimes kills
+      people
+        .map(
+          (p) =>
+            `echo scratch-${p.tag} > /tmp/scratch && mc cp -q /tmp/scratch r/clean-vault/doc/${p.doc}/c >/dev/null`,
+        )
+        .join('; '),
     );
     expect(await objectHashes()).toContain(`clean-vault/doc/${erased.doc}/c`);
   }, 600_000);
