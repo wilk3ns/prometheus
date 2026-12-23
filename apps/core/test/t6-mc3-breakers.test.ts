@@ -31,7 +31,13 @@ import type {
   PaidFlagReauditPort,
 } from '../src/modules/econ/index.js';
 import type { Incident, IncidentSinkPort } from '../src/modules/ops/index.js';
-import { QUIET_AI_SPEND, QUIET_ONCE, aiSpendInputs, onceIncidents } from './support/ai-spend-fakes.js';
+import {
+  QUIET_AI_SPEND,
+  QUIET_EXPERIMENTS,
+  QUIET_ONCE,
+  aiSpendInputs,
+  onceIncidents,
+} from './support/ai-spend-fakes.js';
 
 /**
  * [T6-M-C3][P2 item 1][ENG-T6 section 6 M2/M6: CB-01..CB-06 thresholds, minimum samples, Yellow / Red, actions] the breaker table, one row per edge: the sample one below its
@@ -328,6 +334,7 @@ function harness(
     incidents: { raise: (i: Incident) => (raised.push(i), Promise.resolve()) } as unknown as IncidentSinkPort,
     onceIncidents: once.port,
     aiSpend: over.aiSpend ?? QUIET_AI_SPEND,
+    experiments: QUIET_EXPERIMENTS,
     rateLimit: {
       startCooldown: () => Promise.resolve(over.claim ?? true),
       endCooldown: () => ((released += 1), Promise.resolve()),
@@ -390,6 +397,7 @@ describe('[WF-15] one pass', () => {
       incidents: { raise: () => (order.push('raise'), Promise.resolve()) } as unknown as IncidentSinkPort,
       onceIncidents: QUIET_ONCE,
       aiSpend: QUIET_AI_SPEND,
+      experiments: QUIET_EXPERIMENTS,
       rateLimit: {
         startCooldown: () => Promise.resolve(true),
         endCooldown: () => Promise.resolve(),

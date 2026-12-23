@@ -1282,6 +1282,9 @@ export interface TelProductExperiment {
   created_at: Generated<Timestamp>;
   created_by_admin_id: string;
   experiment_key: string;
+  halt_reason: string | null;
+  halt_stats: Json | null;
+  halted_at: Timestamp | null;
   slot_key: string;
   started_at: Timestamp | null;
   status: Generated<string>;

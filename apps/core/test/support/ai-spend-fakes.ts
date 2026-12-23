@@ -1,5 +1,5 @@
 import type { Incident, IncidentOncePort } from '../../src/modules/ops/index.js';
-import type { AiSpendInputsPort, CallSpend } from '../../src/modules/econ/index.js';
+import type { AiSpendInputsPort, CallSpend, ExperimentGuardPort } from '../../src/modules/econ/index.js';
 
 /** The measured per-call spend of WF-15's two spend signals, as a test hands it over; the default is a quiet ledger (nothing booked). */
 export const aiSpendInputs = (
@@ -18,3 +18,8 @@ export const onceIncidents = (): { raised: Incident[]; port: IncidentOncePort } 
 };
 
 export const QUIET_ONCE: IncidentOncePort = onceIncidents().port;
+
+/** WF-15 with no running experiment. */
+export const QUIET_EXPERIMENTS: ExperimentGuardPort = {
+  run: () => Promise.resolve({ halted: 0, failed: 0 }),
+};

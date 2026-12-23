@@ -427,6 +427,22 @@ function check0037(psql, database) {
   };
 }
 
+/** 0039 (`2026122300039`, T8 P13): its `down` drops the halt columns and the HALTED status. It is refused while a halted experiment exists (the `down` raises the same condition). Counts only. */
+export const CHECK_0039_QUERIES = [
+  ['HALTED_EXPERIMENTS', "SELECT count(*) FROM tel.product_experiment WHERE status = 'HALTED'"],
+];
+
+function check0039(psql, database) {
+  const hits = CHECK_0039_QUERIES.map(([name, sql]) => [name, Number(psql(database, sql))]).filter(
+    ([, n]) => n > 0,
+  );
+  if (hits.length === 0) return undefined;
+  return {
+    code: 'ROLLBACK_PREFLIGHT_0039_HALTED_EXPERIMENTS_EXIST',
+    detail: hits.map(([name, n]) => `${name}=${n}`).join(', '),
+  };
+}
+
 /**
  * 0036 and 0038: a rollback of these has nothing to refuse, and says so by name. 0036 replaces functions and adds two indexes. 0038 adds `uq_order_open_cart` (a constraint, no data) and
  * `commerce.campaign_hold_signal` (a transient abuse signal the settlement audit deletes after 7 days; no order, price or seat is decided from history).
@@ -454,6 +470,7 @@ export const PREFLIGHTS = {
   2026121900036: nothingToRefuse,
   2026121900037: check0037,
   2026121900038: nothingToRefuse,
+  2026122300039: check0039,
 };
 
 /** `undefined` when the rollback of `version` may proceed (no check registered, or the check passed). */

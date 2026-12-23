@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import type { CampaignLabelKey } from '@prometheus/contracts';
 import { adminSql } from '@prometheus/db/testing';
 import { FOUNDING_BETA_ID } from './campaign-seats-it.js';
 
@@ -45,14 +44,12 @@ export function plantCampaign(c: {
   readonly endsAt?: string;
   readonly seatCap?: number | null;
   readonly catalog?: 'BETA_PRE_VAT' | 'OPTION_C_VAT_INCLUSIVE';
-  /** Default: the one label a proposal may carry. */
-  readonly labelKey?: CampaignLabelKey;
 }): string {
   const id = randomUUID();
   const proposer = adminSql(`SELECT id FROM ops.admin_user ORDER BY email LIMIT 1`).trim();
   unguarded(
     `INSERT INTO commerce.price_campaign (id, code, label_key, catalog, pct, starts_at, ends_at, seat_cap, status, source, reason_code, proposed_by_admin_id, payload_sha256)
-     VALUES ('${id}', 'IT_${id.replaceAll('-', '').slice(0, 20).toUpperCase()}', '${c.labelKey ?? 'campaign.sale'}', '${c.catalog ?? 'OPTION_C_VAT_INCLUSIVE'}', ${String(c.percent ?? 20)}, ${c.startsAt}, ${c.endsAt ?? 'NULL'},
+     VALUES ('${id}', 'IT_${id.replaceAll('-', '').slice(0, 20).toUpperCase()}', 'campaign.sale', '${c.catalog ?? 'OPTION_C_VAT_INCLUSIVE'}', ${String(c.percent ?? 20)}, ${c.startsAt}, ${c.endsAt ?? 'NULL'},
              ${c.seatCap === null ? 'NULL' : String(c.seatCap ?? 100)}, '${c.status ?? 'SCHEDULED'}', 'BACKOFFICE', 'SEASONAL_SALE', '${proposer}', repeat('a', 64))`,
   );
   return id;

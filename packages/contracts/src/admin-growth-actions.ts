@@ -42,8 +42,11 @@ export const isSafeExperimentSlot = (slotKey: string): boolean =>
 
 const VariantKey = z.string().regex(/^[a-z0-9_]{1,32}$/);
 
-export const EXPERIMENT_STATUSES = ['DRAFT', 'RUNNING', 'STOPPED'] as const;
+/** `HALTED` is written by WF-15 alone (a patch can neither set nor leave it). */
+export const EXPERIMENT_STATUSES = ['DRAFT', 'RUNNING', 'STOPPED', 'HALTED'] as const;
 export type ExperimentStatus = (typeof EXPERIMENT_STATUSES)[number];
+export const EXPERIMENT_HALT_REASONS = ['SRM', 'ABANDONMENT', 'BREAKER'] as const;
+export type ExperimentHaltReason = (typeof EXPERIMENT_HALT_REASONS)[number];
 
 /**
  * `slot_key` is checked for SHAPE here (a malformed key is a 400) and for SAFETY by the service (`isSafeExperimentSlot`: a protected prefix is a 422, the answer the

@@ -61,6 +61,7 @@ export function incidentKey(kind: 'cb04-paid-flag', specNodeKey: string): Incide
 export function incidentKey(kind: 'stepup-assertion-fail', challengeSha256Prefix: string): IncidentKey;
 export function incidentKey(kind: 'admin-refusal-spike', securityEventKind: string): IncidentKey;
 export function incidentKey(kind: 'scanner-signatures', level: 'P1' | 'P2'): IncidentKey;
+export function incidentKey(kind: 'experiment-halted', experimentKey: string): IncidentKey;
 export function incidentKey(kind: string, subject: string, extra?: string): IncidentKey {
   const key = extra === undefined ? `${kind}:${subject}` : `${kind}:${subject}:${extra}`;
   if (key.length > 200) throw new RangeError('incident key too long');
@@ -433,6 +434,17 @@ export type Incident =
       readonly category: 'SCANNER_SIGNATURES_STALE';
       readonly dedupeKey: IncidentKey;
       readonly summary: { readonly databaseVersion: number; readonly ageDays: number };
+    }
+  | {
+      /** WF-15 stopped a RUNNING experiment without a human (T8 P13): a broken split, abandonment above the control, or a RED economics breaker. Counts and thresholds only. */
+      readonly priority: 'P1';
+      readonly category: 'EXPERIMENT_HALTED';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: {
+        readonly experimentKey: string;
+        readonly reason: 'SRM' | 'ABANDONMENT' | 'BREAKER';
+        readonly stats: Readonly<Record<string, number | string | readonly string[]>>;
+      };
     }
   | {
       /** More than the threshold of one kind of admin-plane refusal inside ten minutes (a login guesser, a raw-export probe, a break-glass probe). */

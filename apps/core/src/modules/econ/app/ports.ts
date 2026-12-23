@@ -54,6 +54,11 @@ export interface PaidFlagReauditPort {
   request(signal: PaidFlagSignal): Promise<void>;
 }
 
+/** The guard of the RUNNING product experiments (ENG-T8 ADR-S-T8-13), owned by the telemetry module: halts the unhealthy ones, told which breakers are RED. */
+export interface ExperimentGuardPort {
+  run(redBreakers: readonly BreakerId[]): Promise<{ readonly halted: number; readonly failed: number }>;
+}
+
 /**
  * The measured per-call spend of the last 24 hours (read-only; the database clock): every ledger key that has a budget row with its cap, and every voice key. The pure signals are
  * `overspentCalls` / `voiceCallBreaches`; this port only reads the facts they judge.

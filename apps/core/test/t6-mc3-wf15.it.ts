@@ -21,7 +21,7 @@ import { TicketIncidentSink, incidentKey } from '../src/modules/ops/index.js';
 import { allowAllLimiter } from './support/ops-api-it.js';
 import { fileClock, retireStateSince } from './support/it-isolation.js';
 import { releaseOneSql } from './support/refund-release.js';
-import { QUIET_AI_SPEND, QUIET_ONCE } from './support/ai-spend-fakes.js';
+import { QUIET_AI_SPEND, QUIET_EXPERIMENTS, QUIET_ONCE } from './support/ai-spend-fakes.js';
 
 /**
  * [T6-M-C3][P2 item 1][ENG-T6 section 6 M2/M6 WF-15, G8 "CB-04 via curator inbox"][guardrails: models never act; a breaker is arithmetic over measured rows; RED is sticky] WF-15 over the REAL
@@ -351,6 +351,7 @@ describe('[T6-M-C3][WF-15] breakers over the real database', () => {
         incidents: sink(),
         onceIncidents: QUIET_ONCE,
         aiSpend: QUIET_AI_SPEND,
+        experiments: QUIET_EXPERIMENTS,
         rateLimit: allowAllLimiter,
         uahPerEur: null,
         now: () => new Date(),
@@ -525,6 +526,7 @@ describe('[T6-M-C3][WF-15] breakers over the real database', () => {
         incidents: sink(),
         onceIncidents: QUIET_ONCE,
         aiSpend: QUIET_AI_SPEND,
+        experiments: QUIET_EXPERIMENTS,
         rateLimit: allowAllLimiter,
         uahPerEur: null,
         now: () => new Date(),

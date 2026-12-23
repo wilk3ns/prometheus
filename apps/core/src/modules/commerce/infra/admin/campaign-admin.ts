@@ -47,7 +47,7 @@ const REFUSALS: ReadonlyArray<readonly [RegExp, CampaignRefusal]> = [
   [/CAMPAIGN_SELF_APPROVAL_TOO_SOON/, 'SELF_APPROVAL_TOO_SOON'],
   [/CAMPAIGN_EFFECTIVE_TOO_SOON/, 'EFFECTIVE_TOO_SOON'],
   [/CAMPAIGN_OVERLAP|ex_pc_one_at_a_time/, 'OVERLAP'],
-  [/CAMPAIGN_BETA_TERMS_FIXED/, 'BETA_TERMS_FIXED'],
+  [/CAMPAIGN_BETA_TERMS_FIXED|chk_pc_beta_label/, 'BETA_TERMS_FIXED'],
   [/CAMPAIGN_NOT_FOUND/, 'NOT_FOUND'],
 ];
 /** The SQLSTATEs the definers, their guard and the constraints refuse with; anything else is a fault. */

@@ -23,6 +23,7 @@ export type {
   BreakerInputsPort,
   BreakerStatePort,
   Cb04QuarantinePort,
+  ExperimentGuardPort,
   PaidFlagReauditPort,
   QuarantineFiling,
 } from './app/ports.js';

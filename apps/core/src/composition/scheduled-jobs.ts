@@ -19,6 +19,7 @@ import {
   TicketIncidentSink,
   type IncidentSinkPort,
 } from '../modules/ops/index.js';
+import { ExperimentGuard, KyselyExperimentHealth } from '../modules/tel/index.js';
 import type { CoreAdapters } from './adapters.js';
 
 export interface ScheduledJobs {
@@ -60,6 +61,7 @@ export function wireScheduledJobs(deps: {
       incidents: deps.incidents,
       onceIncidents: new TicketIncidentSink(deps.db, deps.ids),
       aiSpend: new KyselyAiSpendInputs(deps.db),
+      experiments: new ExperimentGuard(new KyselyExperimentHealth(deps.db, deps.incidents), deps.log),
       rateLimit: deps.adapters.rateLimit,
       uahPerEur: deps.config.commerce.uahPerEur ?? null,
       now: () => new Date(),

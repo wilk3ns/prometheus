@@ -1,4 +1,4 @@
-import { type ExperimentStatus } from '@prometheus/contracts';
+import { type ExperimentHaltReason, type ExperimentStatus } from '@prometheus/contracts';
 import { pgErrorConstraint, pgErrorCode, toKysely, type TxScope } from '@prometheus/db';
 import { sql } from 'kysely';
 
@@ -11,6 +11,9 @@ interface ExperimentRow {
   readonly created_at: Date;
   readonly started_at: Date | null;
   readonly stopped_at: Date | null;
+  readonly halted_at: Date | null;
+  readonly halt_reason: string | null;
+  readonly halt_stats: unknown;
 }
 
 const COLUMNS = [
@@ -22,6 +25,9 @@ const COLUMNS = [
   'created_at',
   'started_at',
   'stopped_at',
+  'halted_at',
+  'halt_reason',
+  'halt_stats',
 ] as const;
 
 const iso = (d: Date | null): string | null => (d === null ? null : d.toISOString());
@@ -36,6 +42,14 @@ function record(r: ExperimentRow) {
     createdAt: r.created_at.toISOString(),
     startedAt: iso(r.started_at),
     stoppedAt: iso(r.stopped_at),
+    halt:
+      r.halted_at === null
+        ? null
+        : {
+            at: r.halted_at.toISOString(),
+            reason: r.halt_reason as ExperimentHaltReason,
+            stats: r.halt_stats as Readonly<Record<string, unknown>>,
+          },
   };
 }
 

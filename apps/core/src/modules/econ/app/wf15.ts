@@ -28,6 +28,7 @@ import type {
   BreakerInputsPort,
   BreakerStatePort,
   Cb04QuarantinePort,
+  ExperimentGuardPort,
   PaidFlagReauditPort,
 } from './ports.js';
 
@@ -46,6 +47,8 @@ export interface Wf15Deps {
   readonly onceIncidents: IncidentOncePort;
   /** The measured per-call spend that `AI_BUDGET_OVERSPEND` and `VOICE_CALL_BUDGET_BREACH` judge. */
   readonly aiSpend: AiSpendInputsPort;
+  /** The halts of the RUNNING experiments, decided after the breakers of the same pass. */
+  readonly experiments: ExperimentGuardPort;
   /** The cluster-wide claim of one pass (`SET NX PX`): N replicas evaluate once per period. */
   readonly rateLimit: RateLimitPort;
   /** UAH per EUR for the CB-05 UA line; `null` when none is configured (the line then reports itself unmeasurable). */
@@ -61,6 +64,8 @@ export interface Wf15Report {
   readonly failed: readonly BreakerId[];
   /** How many calls breached each per-call spend signal in this pass's window (not how many pages: M-7 caps those). */
   readonly aiSpend: { readonly overspend: number; readonly voiceBreach: number } | 'FAILED';
+  /** How many RUNNING experiments this pass halted. */
+  readonly experimentsHalted: number | 'FAILED';
 }
 
 /**
@@ -75,7 +80,13 @@ export class Wf15 {
 
   async run(): Promise<Wf15Report> {
     if (!(await this.d.rateLimit.startCooldown(COOLDOWN_KEY, WF15_PERIOD_MS)))
-      return { ran: false, states: {}, failed: [], aiSpend: { overspend: 0, voiceBreach: 0 } };
+      return {
+        ran: false,
+        states: {},
+        failed: [],
+        aiSpend: { overspend: 0, voiceBreach: 0 },
+        experimentsHalted: 0,
+      };
     const before = await this.d.breakers.current();
     const states: Partial<Record<BreakerId, BreakerState>> = {};
     const failed: BreakerId[] = [];
@@ -93,8 +104,28 @@ export class Wf15 {
       }
     }
     const aiSpend = await this.watchAiSpend();
-    if (failed.length > 0 || aiSpend === 'FAILED') await this.d.rateLimit.endCooldown(COOLDOWN_KEY);
-    return { ran: true, states, failed, aiSpend };
+    // a breaker that failed in this pass counts with its last recorded state: a RED is never forgotten because a read failed
+    const experimentsHalted = await this.guardExperiments(
+      BREAKER_IDS.filter((id) => (states[id] ?? before.get(id)) === 'RED'),
+    );
+    if (failed.length > 0 || aiSpend === 'FAILED' || experimentsHalted === 'FAILED')
+      await this.d.rateLimit.endCooldown(COOLDOWN_KEY);
+    return { ran: true, states, failed, aiSpend, experimentsHalted };
+  }
+
+  /** The experiment guard (T8 P13). A failing experiment is logged by the guard itself; any failure gives the claim back, exactly like a failing breaker. */
+  private async guardExperiments(red: readonly BreakerId[]): Promise<Wf15Report['experimentsHalted']> {
+    try {
+      const { halted, failed } = await this.d.experiments.run(red);
+      return failed > 0 ? 'FAILED' : halted;
+    } catch (error) {
+      this.d.log({
+        event: 'WF15_EXPERIMENT_GUARD_FAILED',
+        severity: 'P1',
+        error: error instanceof Error ? error.name : 'unknown',
+      });
+      return 'FAILED';
+    }
   }
 
   /**

@@ -101,6 +101,7 @@ if (!MAY_ROLL_BACK) {
 describe.skipIf(!MAY_ROLL_BACK)('[T6-G2][F-23] 0016 rollback preflight', () => {
   it('(a) refuses to roll back 0016 over a referenced older compiler version, and 0016 stays applied; (b) the raw dbmate rollback fails 23505', () => {
     expect(db('reset').status).toBe(0);
+    expect(db('rollback').status).toBe(0); // 0039 (an empty database: its preflight counts no halted experiment)
     expect(db('rollback').status).toBe(0); // 0038 (the open-cart index and the transient hold signals: no state to protect)
     expect(db('rollback').status).toBe(0); // 0037 (an empty database: its preflight counts no back-office campaign, no seed decision and no campaign capability history)
     expect(db('rollback').status).toBe(0); // 0036 (the wiki spend gate: a function, no state to protect)
@@ -167,6 +168,7 @@ describe.skipIf(!MAY_ROLL_BACK)('[T6-G2][F-23] 0016 rollback preflight', () => {
   it('[T6-G2][TC-20 1.P] (e) the 0017 rollback is refused over an append-only audit row (counts only) and stays applied; the raw dbmate down destroys it (control); an empty database passes', () => {
     expect(db('reset').status).toBe(0);
     expect(db('rollback-check').status).toBe(0);
+    expect(db('rollback').status).toBe(0); // 0039 (an empty database: its preflight counts no halted experiment)
     expect(db('rollback').status).toBe(0); // 0038 (the open-cart index and the transient hold signals: no state to protect)
     expect(db('rollback').status).toBe(0); // 0037 (an empty database: its preflight counts no back-office campaign, no seed decision and no campaign capability history)
     expect(db('rollback').status).toBe(0); // 0036 (the wiki spend gate: a function, no state to protect)
@@ -205,6 +207,7 @@ describe.skipIf(!MAY_ROLL_BACK)('[T6-G2][F-23] 0016 rollback preflight', () => {
 
   it('[T6-M-A3][TC-20 1.P] (f) the 0018 rollback is refused over an approval request (counts only) and stays applied; the raw dbmate down destroys the approval record (control)', () => {
     expect(db('reset').status).toBe(0);
+    expect(db('rollback').status).toBe(0); // 0039 (an empty database: its preflight counts no halted experiment)
     expect(db('rollback').status).toBe(0); // 0038 (the open-cart index and the transient hold signals: no state to protect)
     expect(db('rollback').status).toBe(0); // 0037 (an empty database: its preflight counts no back-office campaign, no seed decision and no campaign capability history)
     expect(db('rollback').status).toBe(0); // 0036 (the wiki spend gate: a function, no state to protect)

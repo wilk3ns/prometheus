@@ -3,13 +3,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { adminSql } from '@prometheus/db/testing';
 import type * as Policy from '../src/modules/commerce/domain/campaign-policy.js';
 import { auditCountOf, openRouteHarness, type RouteHarness } from './support/admin-route-it.js';
-import {
-  campaignStatus,
-  plantCampaign,
-  restoreSeed,
-  retireBackofficeCampaigns,
-  setSeedAside,
-} from './support/campaign-it.js';
+import { restoreSeed, retireBackofficeCampaigns, setSeedAside } from './support/campaign-it.js';
 import { restoreRolePermissions } from './support/step-up-it.js';
 
 /** Failing control: the policy is not told the label (what it did before the rule). */
@@ -83,41 +77,58 @@ describe('[T8-P12][ADR-S-T7-23b] no second Founding Beta through the back office
     }
   });
 
-  it('FAILING CONTROL: a policy that does not look at the label stores the row', async () => {
+  /** The definer itself, called past the application by a role that may propose. */
+  const proposeInDatabase = (id: string): string =>
+    q(
+      `SELECT created FROM commerce.campaign_propose('${h.admin('FINANCE_ANALYST').id}'::uuid, '${id}'::uuid, 'T8_${id.replaceAll('-', '').slice(0, 24).toUpperCase()}', 'campaign.founding_beta',
+          'OPTION_C_VAT_INCLUSIVE', 30, date_trunc('day', now()) + interval '3 days', date_trunc('day', now()) + interval '10 days', 50, 'SEASONAL_SALE')`,
+    );
+  const CONSTRAINT = `ADD CONSTRAINT chk_pc_beta_label CHECK ((label_key = 'campaign.founding_beta') = (source = 'SEED'))`;
+  /** Runs `work` in the schema before 0039, then removes what it stored and puts the constraint back. */
+  const withoutConstraint = async (id: string, work: () => Promise<void> | void): Promise<void> => {
+    q(`ALTER TABLE commerce.price_campaign DROP CONSTRAINT chk_pc_beta_label`);
+    try {
+      await work();
+    } finally {
+      q(`ALTER TABLE commerce.price_campaign DISABLE TRIGGER USER;
+         DELETE FROM commerce.price_campaign WHERE id = '${id}';
+         ALTER TABLE commerce.price_campaign ENABLE TRIGGER USER;
+         ALTER TABLE commerce.price_campaign ${CONSTRAINT}`);
+    }
+  };
+
+  it('[T8-P13] a policy that does not look at the label is still refused by the database: 409 BETA_TERMS_FIXED, no row', async () => {
     setSeedAside();
     off.label = true;
     try {
       const b = proposal();
       const res = await h.post('FINANCE_ANALYST', `${base}/proposals`, b);
-      expect(res.status, JSON.stringify(res.body)).toBe(201);
-      expect(stored(b.id)).toBe('1');
+      expect([res.status, res.body['code']], JSON.stringify(res.body)).toEqual([409, 'STATE_CONFLICT']);
+      expect(res.body['field_errors']).toEqual([{ path: 'refusal', message: 'BETA_TERMS_FIXED' }]);
+      expect(stored(b.id)).toBe('0');
     } finally {
-      retireBackofficeCampaigns();
       restoreSeed();
     }
   });
 
-  it('approve: a stored proposal with the label (written past the application) is 409 BETA_TERMS_FIXED and stays PROPOSED', async () => {
-    const id = plantCampaign({
-      status: 'PROPOSED',
-      labelKey: 'campaign.founding_beta',
-      startsAt: "date_trunc('day', now()) + interval '3 days'",
-      endsAt: "date_trunc('day', now()) + interval '10 days'",
+  it('[T8-P13] commerce.campaign_propose called directly cannot store the label (chk_pc_beta_label)', () => {
+    const id = randomUUID();
+    expect(() => proposeInDatabase(id)).toThrow(/chk_pc_beta_label/);
+    expect(stored(id)).toBe('0');
+  });
+
+  it('FAILING CONTROL: without the constraint the same direct call stores a second Founding Beta', async () => {
+    const id = randomUUID();
+    await withoutConstraint(id, () => {
+      expect(proposeInDatabase(id)).toBe('t');
+      expect(stored(id)).toBe('1');
     });
-    const instant = (column: string): string =>
-      q(
-        `SELECT to_char(${column} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') FROM commerce.price_campaign WHERE id = '${id}'`,
-      );
-    const res = await h.signed('SUPER_ADMIN', 'POST', `${base}/${id}/approve`, 'CAMPAIGN_APPROVE', {
-      id,
-      code: q(`SELECT code FROM commerce.price_campaign WHERE id = '${id}'`),
-      percent: 20,
-      starts_at: instant('starts_at'),
-      ends_at: instant('ends_at'),
-      seat_cap: 100,
-    });
-    expect([res.status, res.body['code']], JSON.stringify(res.body)).toEqual([409, 'STATE_CONFLICT']);
-    expect(res.body['field_errors']).toEqual([{ path: 'refusal', message: 'BETA_TERMS_FIXED' }]);
-    expect(campaignStatus(id)).toBe('PROPOSED');
+    expect(stored(id)).toBe('0');
+  });
+
+  it('the seeded campaign is the one that carries it', () => {
+    expect(q(`SELECT label_key FROM commerce.price_campaign WHERE source = 'SEED'`)).toBe(
+      'campaign.founding_beta',
+    );
   });
 });

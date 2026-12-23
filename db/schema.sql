@@ -247,6 +247,7 @@ CREATE TABLE commerce.price_campaign (
     closed_at timestamp with time zone,
     close_challenge_sha256 character(64),
     payload_sha256 character(64) NOT NULL,
+    CONSTRAINT chk_pc_beta_label CHECK (((label_key = 'campaign.founding_beta'::text) = (source = 'SEED'::text))),
     CONSTRAINT chk_pc_bounded CHECK (((ends_at IS NOT NULL) OR (seat_cap IS NOT NULL))),
     CONSTRAINT chk_pc_closed CHECK (((closed_by_admin_id IS NULL) = (closed_at IS NULL))),
     CONSTRAINT chk_pc_decision CHECK (((decided_by_admin_id IS NULL) = (decided_at IS NULL))),
@@ -3314,6 +3315,46 @@ END $$;
 
 
 --
+-- Name: experiment_auto_halt(text, text, jsonb); Type: FUNCTION; Schema: tel; Owner: -
+--
+
+CREATE FUNCTION tel.experiment_auto_halt(p_key text, p_reason text, p_stats jsonb) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  UPDATE tel.product_experiment
+     SET status = 'HALTED', halted_at = now(), halt_reason = p_reason, halt_stats = p_stats
+   WHERE experiment_key = p_key AND status = 'RUNNING';
+  RETURN FOUND;
+END $$;
+
+
+--
+-- Name: experiment_health(text); Type: FUNCTION; Schema: tel; Owner: -
+--
+
+CREATE FUNCTION tel.experiment_health(p_key text) RETURNS TABLE(variant text, subjects integer, matured integer, abandoned integer)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT v.variant,
+         count(a.subject_key)::integer,
+         (count(a.subject_key) FILTER (WHERE a.assigned_at < now() - INTERVAL '30 minutes'))::integer,
+         (count(a.subject_key) FILTER (WHERE a.assigned_at < now() - INTERVAL '30 minutes' AND NOT EXISTS (
+            SELECT 1 FROM tel.user_behavior_event e
+             WHERE e.authority = 'CLIENT' AND e.occurred_at > a.assigned_at
+               AND ((a.subject_kind = 'SESSION' AND e.session_id = a.subject_key)
+                 OR (a.subject_kind = 'APPLICANT' AND e.applicant_id = a.subject_key)))))::integer
+    FROM tel.product_experiment x
+   CROSS JOIN LATERAL jsonb_array_elements_text(x.variants_json) WITH ORDINALITY AS v(variant, ord)
+    LEFT JOIN tel.experiment_assignment a ON a.experiment_key = x.experiment_key AND a.variant = v.variant
+   WHERE x.experiment_key = p_key
+   GROUP BY v.variant, v.ord
+   ORDER BY v.ord $$;
+
+
+--
 -- Name: fn_lock_live_applicants(uuid[]); Type: FUNCTION; Schema: tel; Owner: -
 --
 
@@ -5864,9 +5905,15 @@ CREATE TABLE tel.product_experiment (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     started_at timestamp with time zone,
     stopped_at timestamp with time zone,
+    halted_at timestamp with time zone,
+    halt_reason text,
+    halt_stats jsonb,
+    CONSTRAINT chk_experiment_halt_reason CHECK ((halt_reason = ANY (ARRAY['SRM'::text, 'ABANDONMENT'::text, 'BREAKER'::text]))),
+    CONSTRAINT chk_experiment_halt_stats CHECK (((jsonb_typeof(halt_stats) = 'object'::text) AND (octet_length((halt_stats)::text) <= 2048))),
+    CONSTRAINT chk_experiment_halted CHECK ((((status = 'HALTED'::text) = (halted_at IS NOT NULL)) AND ((status = 'HALTED'::text) = (halt_reason IS NOT NULL)) AND ((status = 'HALTED'::text) = (halt_stats IS NOT NULL)))),
     CONSTRAINT chk_experiment_safe_slot_prefix CHECK (((slot_key ~ '^(landing|wiki_ui|onboarding_copy|match_layout|parent_faq)\.[a-z0-9_]+$'::text) AND (slot_key !~ '(legal|pricing|price|promo|vat|refund|otp|turnstile|voice|vault|biometric|consent|disclosure|checkout)'::text))),
     CONSTRAINT product_experiment_experiment_key_check CHECK ((experiment_key ~ '^[a-z][a-z0-9_]{2,63}$'::text)),
-    CONSTRAINT product_experiment_status_check CHECK ((status = ANY (ARRAY['DRAFT'::text, 'RUNNING'::text, 'STOPPED'::text]))),
+    CONSTRAINT product_experiment_status_check CHECK ((status = ANY (ARRAY['DRAFT'::text, 'RUNNING'::text, 'STOPPED'::text, 'HALTED'::text]))),
     CONSTRAINT product_experiment_traffic_pct_check CHECK (((traffic_pct >= 0) AND (traffic_pct <= 100))),
     CONSTRAINT product_experiment_variants_json_check CHECK (((jsonb_typeof(variants_json) = 'array'::text) AND ((jsonb_array_length(variants_json) >= 2) AND (jsonb_array_length(variants_json) <= 4))))
 );
@@ -11551,6 +11598,22 @@ GRANT ALL ON FUNCTION tel.ensure_monthly_partitions(p_months_ahead integer) TO a
 
 
 --
+-- Name: FUNCTION experiment_auto_halt(p_key text, p_reason text, p_stats jsonb); Type: ACL; Schema: tel; Owner: -
+--
+
+REVOKE ALL ON FUNCTION tel.experiment_auto_halt(p_key text, p_reason text, p_stats jsonb) FROM PUBLIC;
+GRANT ALL ON FUNCTION tel.experiment_auto_halt(p_key text, p_reason text, p_stats jsonb) TO app_core;
+
+
+--
+-- Name: FUNCTION experiment_health(p_key text); Type: ACL; Schema: tel; Owner: -
+--
+
+REVOKE ALL ON FUNCTION tel.experiment_health(p_key text) FROM PUBLIC;
+GRANT ALL ON FUNCTION tel.experiment_health(p_key text) TO app_core;
+
+
+--
 -- Name: FUNCTION fn_lock_live_applicants(p_ids uuid[]); Type: ACL; Schema: tel; Owner: -
 --
 
@@ -14100,3 +14163,4 @@ ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA wiki GRANT SELECT,INSERT,UP
 -- 2026121900036
 -- 2026121900037
 -- 2026121900038
+-- 2026122300039

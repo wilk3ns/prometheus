@@ -25,6 +25,8 @@ export type {
   TelemetrySink,
 } from './app/ports.js';
 export { KyselyExperimentAdmin } from './infra/kysely-experiment-admin.js';
+export { ExperimentGuard, type ExperimentHealthPort } from './app/experiment-guard-service.js';
+export { KyselyExperimentHealth } from './infra/kysely-experiment-health.js';
 export { KyselyTelemetrySink } from './infra/kysely-telemetry-sink.js';
 export { KyselyTelemetryMaintenance, KyselyAnalyticsOptOut } from './infra/kysely-telemetry-maintenance.js';
 export {
