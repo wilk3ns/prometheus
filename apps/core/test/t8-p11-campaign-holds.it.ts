@@ -37,13 +37,24 @@ describe('[T8-P11][ADR-S-T8-11] a campaign seat cannot be squatted', () => {
     restoreCap = openSeatHeadroom(60);
   });
   afterAll(async () => {
+    // the database is shared with later files: hand back every seat still held, so the restored cap is not left oversold
+    if (buyers.length > 0)
+      adminSql(
+        `UPDATE commerce."order" SET status = 'CANCELLED', close_reason = 'OPS'
+          WHERE status IN ('PENDING_PAYMENT','PENDING_PARENT') AND applicant_id IN (${buyers.map((id) => `'${id}'`).join(',')})`,
+      );
     restoreCap?.();
     await h?.close();
   });
   const c = commerceIt(() => h);
   const db = () => h.runtime.db;
   const items = (): CartItem[] => [cat.t2, cat.t3];
-  const buyer = (tag: string) => c.buyer(`hold-${tag}-${randomUUID().slice(0, 6)}`);
+  const buyers: string[] = [];
+  const buyer = async (tag: string) => {
+    const s = await c.buyer(`hold-${tag}-${randomUUID().slice(0, 6)}`);
+    buyers.push(s.applicantId);
+    return s;
+  };
 
   const orderFrom = (s: Session, quoteId: unknown, ip?: string, over: Record<string, unknown> = {}) =>
     c.order(s, quoteId, over, ip === undefined ? {} : { 'cf-connecting-ip': ip });
@@ -211,21 +222,21 @@ describe('[T8-P11][ADR-S-T8-11] a campaign seat cannot be squatted', () => {
     expect((await rowOf(await orderFrom(s, q['quote_id']))).campaign_id).toBeNull();
   });
 
-  it('51 buyers for 50 free seats: exactly 50 campaign orders, the 51st is offered the ordinary price, no 5xx', async () => {
-    const buyers: Array<{ s: Session; quoteId: unknown }> = [];
+  it('51 racers for 50 free seats: exactly 50 campaign orders, the 51st is offered the ordinary price, no 5xx', async () => {
+    const racers: Array<{ s: Session; quoteId: unknown }> = [];
     for (let i = 0; i < 51; i += 1) {
       const s = await buyer(`race${String(i)}`);
-      buyers.push({ s, quoteId: (await c.quoteOk(s, items()))['quote_id'] });
+      racers.push({ s, quoteId: (await c.quoteOk(s, items()))['quote_id'] });
     }
     setSeatCap(seatsTakenNow() + 50);
     const before = seatsTakenNow();
     // all at once. The global commerce mutex answers 503 SERVICE_UNAVAILABLE (lock_timeout 200 ms) to some of a burst this size; a
     // client retries, so they are fired again together until each has a final answer. A 500 or a deadlock is never retried here.
     const results: CallResult[] = [];
-    let waiting = buyers.map((_, i) => i);
+    let waiting = racers.map((_, i) => i);
     for (let round = 0; round < 50 && waiting.length > 0; round += 1) {
       const answers = await Promise.all(
-        waiting.map((i) => orderFrom(buyers[i]?.s as Session, buyers[i]?.quoteId)),
+        waiting.map((i) => orderFrom(racers[i]?.s as Session, racers[i]?.quoteId)),
       );
       waiting = waiting.filter((i, n) => {
         const answer = answers[n] as CallResult;
@@ -239,7 +250,7 @@ describe('[T8-P11][ADR-S-T8-11] a campaign seat cannot be squatted', () => {
     expect(refused.map((r) => r.body['code'])).toEqual(['PRICE_CHANGED']);
     expect(seatsTakenNow() - before).toBe(50);
     expect(seatsTakenNow()).toBe(readSeatCap());
-    const loser = buyers[results.findIndex((r) => r.status !== 201)];
+    const loser = racers[results.findIndex((r) => r.status !== 201)];
     if (loser === undefined) throw new Error('one buyer must lose');
     const requote = await c.quoteOk(loser.s, items());
     expect((await rowOf(await orderFrom(loser.s, requote['quote_id']))).campaign_id).toBeNull();
