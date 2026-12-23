@@ -10,6 +10,9 @@ import { VendorStepError } from '../src/adapters/types';
 
 const { prodVendors, VENDOR_STEP_MS } = await import('../src/adapters/prod/vendors');
 
+/** The actions Turnstile widgets were rendered for: the API refuses a token of another action. */
+const rendered: string[] = [];
+
 function stubSdks(): void {
   // the SDK scripts "load" at once (no network in a unit test)
   vi.spyOn(document.head, 'append').mockImplementation((...nodes: (Node | string)[]) => {
@@ -30,7 +33,8 @@ function stubSdks(): void {
       },
     },
     turnstile: {
-      render: (host: HTMLElement) => {
+      render: (host: HTMLElement, options: { readonly action: string }) => {
+        rendered.push(options.action);
         const widget = document.createElement('iframe');
         widget.dataset['vendor'] = 'turnstile';
         host.append(widget);
@@ -77,7 +81,7 @@ describe('vendor steps are abortable and own their node (R4a c3 M-11)', () => {
 
     // the e-mail form's Turnstile challenge renders into the same host and stays pending
     vi.advanceTimersByTime(1000);
-    const turnstile = vendors.captcha.token(host, 'en');
+    const turnstile = vendors.captcha.token(host, 'en', 'signin');
     turnstile.catch(() => undefined);
     await flush();
     expect(count(host, 'turnstile')).toBe(1);
@@ -103,13 +107,22 @@ describe('vendor steps are abortable and own their node (R4a c3 M-11)', () => {
     expect(count(host, 'turnstile')).toBe(1);
   });
 
+  it('the widget is rendered for the action the caller names (a token without it is refused by the API)', async () => {
+    rendered.length = 0;
+    const vendors = prodVendors();
+    for (const action of ['signin', 'intake_session', 'checkout'] as const)
+      vendors.captcha.token(document.createElement('div'), 'en', action).catch(() => undefined);
+    await flush();
+    expect(rendered).toEqual(['signin', 'intake_session', 'checkout']);
+  });
+
   it('an aborted Turnstile step removes its own widget and rejects `cancelled`', async () => {
     const vendors = prodVendors();
     const host = document.createElement('div');
     const keep = document.createElement('span');
     host.append(keep);
     const step = new AbortController();
-    const token = vendors.captcha.token(host, 'en', step.signal);
+    const token = vendors.captcha.token(host, 'en', 'signin', step.signal);
     const settled = token.then(
       () => 'resolved',
       (error: unknown) => (error instanceof VendorStepError ? error.reason : 'other'),
@@ -127,7 +140,7 @@ describe('vendor steps are abortable and own their node (R4a c3 M-11)', () => {
     // the 14ab1e8 shape: the Google button rendered into `host`, its bound clearing `host` after VENDOR_STEP_MS whatever happened since
     const stale = setTimeout(() => host.replaceChildren(), VENDOR_STEP_MS);
     const vendors = prodVendors();
-    const turnstile = vendors.captcha.token(host, 'en');
+    const turnstile = vendors.captcha.token(host, 'en', 'signin');
     turnstile.catch(() => undefined);
     await flush();
     expect(count(host, 'turnstile')).toBe(1);

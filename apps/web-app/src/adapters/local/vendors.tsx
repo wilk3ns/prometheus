@@ -116,7 +116,7 @@ export function localVendors(): VendorAdapters {
         }),
     },
     captcha: {
-      token: (_host, _locale, signal) =>
+      token: (_host, _locale, _action, signal) =>
         signal?.aborted === true
           ? Promise.reject(new VendorStepError('cancelled'))
           : Promise.resolve(TURNSTILE_TEST_PASS_TOKEN),

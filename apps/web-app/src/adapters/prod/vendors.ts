@@ -1,6 +1,6 @@
 import type { UiLocale } from '@prometheus/ui-tokens/primitives';
 import { runtimeConfig } from '../../config';
-import { VendorStepError, type OidcProviderName, type VendorAdapters } from '../types';
+import { VendorStepError, type BotCheckAction, type OidcProviderName, type VendorAdapters } from '../types';
 
 /**
  * PRODUCTION vendor adapters (ADR-S-T7-12): each SDK is loaded on first use, as an external script from exactly the origin the app. prod
@@ -117,6 +117,7 @@ interface Turnstile {
     host: HTMLElement,
     options: {
       sitekey: string;
+      action: BotCheckAction;
       language: string;
       appearance: 'interaction-only';
       callback: (token: string) => void;
@@ -203,7 +204,7 @@ export function prodVendors(): VendorAdapters {
       ) => (provider === 'GOOGLE' ? googleIdToken(nonce, host, locale, signal) : appleIdToken(nonce, signal)),
     },
     captcha: {
-      async token(host: HTMLElement, locale: UiLocale, signal?: AbortSignal) {
+      async token(host: HTMLElement, locale: UiLocale, action: BotCheckAction, signal?: AbortSignal) {
         const sitekey = runtimeConfig().turnstileSiteKey;
         if (sitekey === null) throw new VendorStepError('unavailable');
         await loadScript(SDK.turnstile);
@@ -215,6 +216,7 @@ export function prodVendors(): VendorAdapters {
           const fail = (): void => reject(new VendorStepError('unavailable'));
           widget = turnstile.render(own, {
             sitekey,
+            action,
             language: locale,
             appearance: 'interaction-only',
             callback: resolve,

@@ -52,12 +52,14 @@ describe('vendor ports under the runtime switches', () => {
     installRuntimeConfig({ vendorMode: 'rehearsal', turnstileSiteKey: null });
     const set = await ports();
     const { REHEARSAL_BOT_TOKEN } = await import('../src/adapters/ports');
-    await expect(set.captcha.token(host(), 'en')).resolves.toBe(REHEARSAL_BOT_TOKEN);
+    await expect(set.captcha.token(host(), 'en', 'checkout')).resolves.toBe(REHEARSAL_BOT_TOKEN);
     expect(prod.captcha).not.toHaveBeenCalled();
   });
 
   it('control: with a site key the real captcha step runs', async () => {
-    await expect((await ports()).captcha.token(host(), 'en')).resolves.toBe('real-turnstile-token');
+    await expect((await ports()).captcha.token(host(), 'en', 'checkout')).resolves.toBe(
+      'real-turnstile-token',
+    );
     expect(prod.captcha).toHaveBeenCalledOnce();
   });
 

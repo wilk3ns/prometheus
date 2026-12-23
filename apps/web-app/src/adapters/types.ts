@@ -33,12 +33,18 @@ export interface OidcPort {
   ): Promise<string>;
 }
 
+/**
+ * What a bot-check token is for. The API accepts a token only for the action it was minted for (apps/core `auth-service.ts`,
+ * `intake-service.ts`, `checkout-service.ts`), so every caller names its own.
+ */
+export type BotCheckAction = 'signin' | 'intake_session' | 'checkout';
+
 export interface CaptchaPort {
   /**
-   * A fresh single-use bot-check token (Turnstile) for one request. A visible challenge renders into its own child of `host`, removed
-   * when the step settles (R4a c3 M-11); `signal` aborts the step (`cancelled`).
+   * A fresh single-use bot-check token (Turnstile) of `action` for one request. A visible challenge renders into its own child of `host`,
+   * removed when the step settles (R4a c3 M-11); `signal` aborts the step (`cancelled`).
    */
-  token(host: HTMLElement, locale: UiLocale, signal?: AbortSignal): Promise<string>;
+  token(host: HTMLElement, locale: UiLocale, action: BotCheckAction, signal?: AbortSignal): Promise<string>;
 }
 
 export interface VendorAdapters {

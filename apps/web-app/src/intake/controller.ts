@@ -301,7 +301,7 @@ export function createIntakeController(
 
   async function captcha(): Promise<string> {
     const vendors = await deps.vendors();
-    return vendors.captcha.token(deps.captchaHost(), deps.locale());
+    return vendors.captcha.token(deps.captchaHost(), deps.locale(), 'intake_session');
   }
 
   async function startVoice(): Promise<void> {
