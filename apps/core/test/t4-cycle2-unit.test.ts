@@ -53,6 +53,7 @@ const state = (): PricingState => ({
   promo: undefined,
   promoUnknown: false,
   campaign: { active: FOUNDING_BETA_SEED, seatsTaken: 0 },
+  buyerMayHoldSeat: true,
   credits: [],
   eligibility: { profileVersion: 3, matched: new Set(['p|2027-FALL']) },
 });

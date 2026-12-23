@@ -18,6 +18,7 @@ const ctx = (over: Partial<CampaignContext> = {}): CampaignContext => ({
   orderKind: 'CART',
   campaignsEnabled: true,
   seatsTaken: 0,
+  buyerMayHoldSeat: true,
   ...over,
 });
 
@@ -87,6 +88,7 @@ const cartState = (seatsTaken: number): PricingState => ({
   promo: undefined,
   promoUnknown: false,
   campaign: { active: FOUNDING_BETA_SEED, seatsTaken },
+  buyerMayHoldSeat: true,
   credits: [],
   eligibility: { profileVersion: 1, matched: new Set(['p|2027-FALL', 'q|2027-FALL']) },
 });

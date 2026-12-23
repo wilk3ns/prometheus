@@ -18,6 +18,8 @@ export { DEADLINE_BUFFER_MS };
 export const QUOTE_TTL_MS = 15 * 60_000;
 export const STUDENT_PAYMENT_WINDOW_MS = 3_600_000;
 export const PARENT_LINK_TTL_MS = 24 * 3_600_000;
+/** ENG-T8 A1 S-2: nothing (a regenerated link, the order's window) extends a parent order past this age. */
+export const PARENT_ORDER_CAP_MS = 48 * 3_600_000;
 /** `processing` PaymentIntents re-arm the window by 15 min; the 8th re-arm raises P1 PAYMENT_STUCK_PROCESSING. */
 export const PROCESSING_REARM_MS = 15 * 60_000;
 export const PROCESSING_REARM_ALERT = 8;

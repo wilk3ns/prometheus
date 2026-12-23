@@ -1,17 +1,18 @@
 import { CampaignLabelKey, PricingCatalog } from '@prometheus/contracts';
 import type { CartItem, CreditType } from '@prometheus/contracts';
-import type { Database, DB } from '@prometheus/db';
-import { sql, type Transaction } from 'kysely';
+import { sql } from 'kysely';
 import type { ActiveCampaign, CampaignStanding } from '../domain/campaign.js';
 import { catalogKey, type CatalogEntry, type PricingState } from '../domain/cart-pricing.js';
 import type { PriceTable, PromoKind } from '../domain/pricing.js';
-
+import type { Executor } from './executor.js';
+import { mayHoldSeat, type HoldOrigin } from '../domain/campaign-hold.js';
+import { seatStandingIn } from './campaign-holds.js';
 /**
  * Reads behind the pure waterfall, taking the caller's executor so a re-price inside a `commerceTx` (L0 held) sees
  * one consistent view of wiki (via the `wiki_reader` SELECT grant), catalog prices, promo codes, the
  * Founding Beta counter and the applicant's credit heads.
  */
-export type Executor = Database | Transaction<DB>;
+export type { Executor };
 
 export async function loadCatalogEntries(
   ex: Executor,
@@ -256,6 +257,28 @@ export async function loadEligibility(
   };
 }
 
+/** Where a new seat is asked for from, and the orders that do not count against the asker (those the new one replaces). */
+export interface SeatClaim {
+  readonly origin: HoldOrigin;
+  readonly excludeOrderIds: readonly string[];
+}
+
+async function mayTakeSeat(
+  ex: Executor,
+  campaign: CampaignStanding,
+  applicantId: string,
+  claim: SeatClaim | null,
+): Promise<boolean> {
+  if (campaign.active === null || claim === null) return true;
+  const standing = await seatStandingIn(ex, {
+    applicantId,
+    campaignId: campaign.active.id,
+    origin: claim.origin,
+    excludeOrderIds: claim.excludeOrderIds,
+  });
+  return mayHoldSeat(claim.origin, standing);
+}
+
 export async function loadPricingState(
   ex: Executor,
   args: {
@@ -264,9 +287,12 @@ export async function loadPricingState(
     readonly promoCode: string | null;
     readonly applicantId: string;
     readonly reservedFor: readonly string[];
+    /** The NEW campaign seat this price would take; `null` for a price that takes none (a swap delta). */
+    readonly seat: SeatClaim | null;
   },
 ): Promise<PricingState> {
   const promo = args.promoCode === null ? undefined : await loadPromo(ex, args.promoCode);
+  const campaign = await loadCampaignStanding(ex);
   return {
     entries: await loadCatalogEntries(ex, args.items),
     ...(await loadActivePriceList(ex, args.catalog)),
@@ -280,7 +306,8 @@ export async function loadPricingState(
             ownerApplicantId: promo.ownerApplicantId,
           },
     promoUnknown: args.promoCode !== null && promo === undefined,
-    campaign: await loadCampaignStanding(ex),
+    campaign,
+    buyerMayHoldSeat: await mayTakeSeat(ex, campaign, args.applicantId, args.seat),
     credits: await loadUsableHeads(ex, args.applicantId, args.reservedFor),
     eligibility: await loadEligibility(ex, args.applicantId, args.items),
   };

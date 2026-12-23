@@ -27,6 +27,7 @@ import { pricedView } from '../domain/pricing.js';
 import {
   OPEN_ORDER_STATUSES,
   PARENT_LINK_TTL_MS,
+  PARENT_ORDER_CAP_MS,
   STUDENT_PAYMENT_WINDOW_MS,
   checkCartItem,
 } from '../domain/rules.js';
@@ -53,6 +54,8 @@ import type {
 import type { CloseReason } from '@prometheus/contracts';
 import { requestClose } from '../settlement/close-requests.js';
 import { resolveOpenCartsIn } from './open-cart.js';
+import { recordHoldSignalIn } from './campaign-holds.js';
+import type { HoldOrigin } from '../domain/campaign-hold.js';
 import type { CommerceRunner } from './commerce-runner.js';
 import { lockCampaignIfApplicable } from './campaign-seats.js';
 import { loadCatalogEntries, loadPricingState, type Executor } from './commerce-reads.js';
@@ -124,6 +127,7 @@ export class KyselyOrderStore implements OrderStore {
     buyer: Buyer,
     inputs: QuoteInputs,
     reservedFor: readonly string[],
+    origin: HoldOrigin,
   ): Promise<PricingOutcome> {
     if (inputs.kind === 'SWAP_DELTA') return this.priceSwapDeltaIn(ex, buyer, inputs, reservedFor);
     const state = await loadPricingState(ex, {
@@ -132,6 +136,7 @@ export class KyselyOrderStore implements OrderStore {
       promoCode: inputs.promoCode,
       applicantId: buyer.applicantId,
       reservedFor,
+      seat: { origin, excludeOrderIds: reservedFor },
     });
     return priceFromState(inputs.items, inputs.promoCode, state, this.context(buyer));
   }
@@ -176,6 +181,7 @@ export class KyselyOrderStore implements OrderStore {
       promoCode: null,
       applicantId: buyer.applicantId,
       reservedFor,
+      seat: null,
     });
     return priceSwapDelta({
       item: target,
@@ -190,8 +196,13 @@ export class KyselyOrderStore implements OrderStore {
     return this.readBuyerIn(this.db, applicantId);
   }
 
-  price(buyer: Buyer, inputs: QuoteInputs, reservedFor: readonly string[]): Promise<PricingOutcome> {
-    return this.priceIn(this.db, buyer, inputs, reservedFor);
+  price(
+    buyer: Buyer,
+    inputs: QuoteInputs,
+    reservedFor: readonly string[],
+    origin: HoldOrigin,
+  ): Promise<PricingOutcome> {
+    return this.priceIn(this.db, buyer, inputs, reservedFor, origin);
   }
 
   async insertQuote(quote: QuoteRow, cart: PricedCart): Promise<void> {
@@ -223,7 +234,14 @@ export class KyselyOrderStore implements OrderStore {
   async findQuote(quoteId: string, applicantId: string): Promise<QuoteRow | undefined> {
     const r = await this.db
       .selectFrom('commerce.quote')
-      .select(['id', 'applicant_id', 'inputs_json', 'priced_sha256', 'expires_at'])
+      .select([
+        'id',
+        'applicant_id',
+        'inputs_json',
+        'priced_sha256',
+        'expires_at',
+        sql<boolean>`result_json->>'campaign_id' IS NOT NULL`.as('campaign_priced'),
+      ])
       .where('id', '=', quoteId)
       .where('applicant_id', '=', applicantId)
       .executeTakeFirst();
@@ -235,6 +253,7 @@ export class KyselyOrderStore implements OrderStore {
           inputs: inputsFromJson(r.inputs_json),
           pricedSha256: r.priced_sha256,
           expiresAt: r.expires_at,
+          campaignPriced: r.campaign_priced,
         };
   }
 
@@ -413,7 +432,7 @@ export class KyselyOrderStore implements OrderStore {
         trx,
       ); // M-k: a new order withdraws the erasure request (the sticky DSR clock stops)
       const now = this.clock.now();
-      const priced = await this.priceIn(trx, request.buyer, inputs, []);
+      const priced = await this.priceIn(trx, request.buyer, inputs, [], request.origin);
       if (!priced.ok) return { kind: 'PRICING_FAILED', failure: priced.failure };
       // ENG-T8 ADR-S-T8-10 "locked = priced": a campaign's seats are counted only under its lock, so a price that took a campaign other than the locked one (one started or ended between the lock
       // and the price) is refused as a changed price. No campaign in the price needs no lock: sold out is not a change.
@@ -476,6 +495,7 @@ export class KyselyOrderStore implements OrderStore {
       if (swap === undefined) await this.insertItemsIn(trx, orderId, request.buyer.applicantId, priced.cart);
       await insertHoldsIn(trx, orderId, request.buyer.applicantId, inputs.items);
       await reserveAllocationsIn(trx, this.ids, orderId, priced.cart.priced.allocations);
+      if (campaign !== null) await recordHoldSignalIn(trx, orderId, campaign.id, request.origin);
       if (parent) {
         if (request.linkTokenSha256 === null) throw new Error('a parent order needs a link token hash');
         const linkId = this.ids.next();
@@ -741,8 +761,9 @@ export class KyselyOrderStore implements OrderStore {
         .executeTakeFirstOrThrow();
       if (Number(revoked.n) >= 3) return { kind: 'STATE_CONFLICT' };
       const cap = await sql<{ expires_at: Date; live: boolean }>`
-        SELECT LEAST(now() + interval '24 hours', created_at + interval '48 hours') AS expires_at,
-               created_at + interval '48 hours' > now() AS live
+        SELECT LEAST(now() + ${PARENT_LINK_TTL_MS} * interval '1 millisecond',
+                     created_at + ${PARENT_ORDER_CAP_MS} * interval '1 millisecond') AS expires_at,
+               created_at + ${PARENT_ORDER_CAP_MS} * interval '1 millisecond' > now() AS live
           FROM commerce."order" WHERE id = ${orderId}::uuid`.execute(trx);
       const row = cap.rows[0];
       if (row === undefined || !row.live) return { kind: 'STATE_CONFLICT' };

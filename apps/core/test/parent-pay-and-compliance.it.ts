@@ -10,6 +10,7 @@ import {
   verifyComplianceChains,
 } from '../src/modules/compliance/index.js';
 import {
+  PASS,
   call,
   completedAccount,
   minorAck,
@@ -53,7 +54,7 @@ describe('[T4-G6] parent pay, price re-validation and the compliance WORM chain'
     const r = await call(h, 'POST', '/api/v1/orders/parent-link', {
       token: s.accessToken,
       idem: true,
-      body: { quote_id: q['quote_id'] },
+      body: { quote_id: q['quote_id'], turnstile_token: PASS },
     });
     expect(r.status, JSON.stringify(r.body)).toBe(201);
     const url = String(r.body['share_url']);

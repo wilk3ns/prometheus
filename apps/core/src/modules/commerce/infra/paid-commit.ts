@@ -163,7 +163,13 @@ export class PaidCommitter {
       lateHoldsPossible: !late || order === undefined || (await this.holdsFreeIn(trx, order)),
       // ADR-S-T7-23b rule 12: a late payment re-acquires the campaign seat its expiry released, under the campaign lock (a leaf: after L1 / L2 above, before any later write)
       lateSeatPossible:
-        !late || order === undefined || (await lateSeatPossibleIn(trx, order.campaign?.id ?? null)),
+        !late ||
+        order === undefined ||
+        (await lateSeatPossibleIn(trx, {
+          id: order.id,
+          applicantId: order.applicantId,
+          campaignId: order.campaign?.id ?? null,
+        })),
     });
     let subject: SwapSubject | undefined;
     let decision = decided;

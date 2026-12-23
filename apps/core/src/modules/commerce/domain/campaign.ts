@@ -51,6 +51,8 @@ export interface CampaignContext {
   readonly campaignsEnabled: boolean;
   /** Seats held now: paid orders plus open ones (`campaign_seats_taken`). */
   readonly seatsTaken: number;
+  /** False: this buyer may not take another seat (`campaign-hold.ts`: one seat per buyer, a bounded number of holds per address). */
+  readonly buyerMayHoldSeat: boolean;
 }
 
 /** True when a seat-capped campaign still has a seat. An uncapped campaign always does. */
@@ -62,7 +64,7 @@ export function resolveCampaign(active: ActiveCampaign | null, ctx: CampaignCont
   if (active === null || !ctx.campaignsEnabled) return null;
   if (ctx.orderKind !== 'CART' || ctx.isAddOn) return null;
   if (active.catalog !== ctx.catalog) return null;
-  if (!hasFreeSeat(active, ctx.seatsTaken)) return null;
+  if (!hasFreeSeat(active, ctx.seatsTaken) || !ctx.buyerMayHoldSeat) return null;
   // a row outside the hard range never prices: no discount is the safe side of a bad percent
   if (!isValidCampaignPct(active.pct)) return null;
   return { id: active.id, pct: active.pct };

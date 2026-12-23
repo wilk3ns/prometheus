@@ -362,6 +362,7 @@ export async function openCoreRuntime(
     outbox: msg.receiptOutbox,
     incidents,
     ipRef: (ip) => crypto.opaqueRef('pay-ip', ip),
+    campaignIpRef: (ip) => crypto.opaqueRef('campaign-hold-ip', ip),
     log,
     events: telemetry.serverEvents,
     wireApps: (ineligibility, digester, commerceFacing) =>

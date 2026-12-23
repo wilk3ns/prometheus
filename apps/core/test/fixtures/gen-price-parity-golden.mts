@@ -24,6 +24,7 @@ for (const s of SCENARIOS) {
         orderKind: 'CART',
         campaignsEnabled: s.campaignEnabled,
         seatsTaken: s.paidSeats,
+        buyerMayHoldSeat: true,
       }),
       promo: s.promo
         ? { code: 'PEER-X', kind: 'PEER_REFERRAL', active: true, ownerApplicantId: null }

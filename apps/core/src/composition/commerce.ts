@@ -60,6 +60,7 @@ import { FieldDigester, KyselyComplianceStore } from '../modules/compliance/inde
 import type { IncidentSinkPort } from '../modules/ops/index.js';
 import { isMinor, type AccountEraser, type IdempotencyStore } from '../modules/identity/index.js';
 import type { CoreAdapters } from './adapters.js';
+import { holdOriginOf } from './hold-origin.js';
 
 /**
  * How long `driver.stop()` waits for in-flight settlement attempts. It must END INSIDE the process's own drain budget: the managed server cuts `stopClaiming` (the one `stop()` of the drain) at
@@ -124,6 +125,8 @@ export async function wireCommerce(deps: {
   /** The ops incident port (the receipt handler's NO_RECIPIENT alarm commits inside its settlement transaction). */
   readonly incidents: IncidentSinkPort;
   readonly ipRef: (ip: string) => string;
+  /** The keyed reference of an address in the campaign-hold domain (its own, never shared with `ipRef`). */
+  readonly campaignIpRef: (ip: string) => string;
   readonly log: (event: Record<string, unknown>) => void;
   /** The funnel's server-authoritative events (told after the paying commit). Optional: a composition without analytics wires none. */
   readonly events?: ServerEventPort;
@@ -217,6 +220,8 @@ export async function wireCommerce(deps: {
     payments,
     rateLimit: adapters.rateLimit,
     intents,
+    bot: adapters.bot,
+    originOf: holdOriginOf({ trustedNatCidrs: settings.trustedNatCidrs, ipRef: deps.campaignIpRef }),
     mail,
     ids,
     clock,

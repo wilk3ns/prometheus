@@ -412,6 +412,8 @@ services:
       PRICING_CATALOG: ${PRICING_CATALOG:-}
       ACTIVE_SEASON: ${ACTIVE_SEASON:-}
       CAMPAIGNS_ENABLED: ${CAMPAIGNS_ENABLED:-}
+      # optional: networks that put many students behind one address (the campaign's address cap, ENG-T8 ADR-S-T8-11)
+      TRUSTED_NAT_CIDRS: ${TRUSTED_NAT_CIDRS:-}
       # the document pipeline is an explicit state: `disabled` only in a rehearsal, `enabled` needs SANDBOX_URL (the `doc-sandbox` below, plain HTTP on the air-gapped `sbx_internal`: every job is signed)
       DOCUMENT_CHECKING: ${DOCUMENT_CHECKING:-}
       SANDBOX_URL: ${SANDBOX_URL:-}

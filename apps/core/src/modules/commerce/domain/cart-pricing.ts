@@ -44,6 +44,8 @@ export interface PricingState {
   readonly promoUnknown: boolean;
   /** The campaign in force and its seats now (ADR-S-T7-23b); `resolveCampaign` decides, per order, whether it applies. */
   readonly campaign: CampaignStanding;
+  /** Whether this buyer may take a seat of it (true when the price takes no seat at all). */
+  readonly buyerMayHoldSeat: boolean;
   readonly credits: readonly CreditHeadInput[];
   /**
    * B17 / M-3 / A6: the applicant's CURRENT profile version and the `(program, season)` keys present in
@@ -169,6 +171,7 @@ export function priceFromState(
     orderKind: 'CART',
     campaignsEnabled: ctx.campaignsEnabled,
     seatsTaken: state.campaign.seatsTaken,
+    buyerMayHoldSeat: state.buyerMayHoldSeat,
   });
   const result = priceCart({
     catalog: ctx.catalog,

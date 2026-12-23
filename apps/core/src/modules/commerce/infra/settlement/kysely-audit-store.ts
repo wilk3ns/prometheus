@@ -2,6 +2,7 @@ import { runTx, type Database } from '@prometheus/db';
 import { sql } from 'kysely';
 import { requestClose } from '../../settlement/close-requests.js';
 import type { AgedObligation, AuditStore, RepairHooks, RepairOutcome } from '../../settlement/ports.js';
+import { openHoldCountIn, purgeHoldSignalsIn } from '../campaign-holds.js';
 import type { ObligationWriter } from '../obligation-store.js';
 
 /** `AuditStore`: the repair transaction and the two alert scans of the 60 s `settlementAudit` sweep. */
@@ -58,6 +59,7 @@ export class KyselyAuditStore implements AuditStore {
         DELETE FROM commerce.quote q
          WHERE q.expires_at < now() - interval '1 hour'
            AND NOT EXISTS (SELECT 1 FROM commerce."order" o WHERE o.quote_id = q.id)`.execute(trx);
+      await purgeHoldSignalsIn(trx, now);
       return {
         orphansRepaired: orphans.rows.length,
         rechecksReopened: reopened,
@@ -89,6 +91,10 @@ export class KyselyAuditStore implements AuditStore {
       hooks.windowOverdue(o.id);
     }
     return closes;
+  }
+
+  openCampaignHolds() {
+    return openHoldCountIn(this.db);
   }
 
   async manualPayoutBacklog(): Promise<number> {

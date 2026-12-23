@@ -81,6 +81,10 @@ export interface AuditStore {
   /** The one repair transaction of the sweep (orphaned drive timers, due refund re-checks, overdue windows, age scan, purges). */
   repair(now: Date, ageFloorSeconds: number, hooks: RepairHooks): Promise<RepairOutcome>;
   manualPayoutBacklog(): Promise<number>;
+  /** The open (unpaid) orders of the seat-capped campaign in force and its cap; `undefined` without one. */
+  openCampaignHolds(): Promise<
+    { readonly campaignId: string; readonly open: number; readonly seatCap: number } | undefined
+  >;
   staleClaims(
     claimedBefore: Date,
   ): Promise<ReadonlyArray<{ readonly id: string; readonly claimed_at: Date }>>;

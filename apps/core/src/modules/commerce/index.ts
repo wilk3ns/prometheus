@@ -205,3 +205,4 @@ export {
 } from './domain/resolution.js';
 
 export { KyselyMrzReferralReconciler, type MrzReconcileOutcome } from './infra/mrz-reconcile.js';
+export { UNKNOWN_ORIGIN, holdPressureHigh, type HoldOrigin } from './domain/campaign-hold.js';

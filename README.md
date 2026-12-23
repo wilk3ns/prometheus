@@ -398,9 +398,18 @@ re-reads the secret; tokens are SHA-256 at rest, body-only).
 T4 environment (local defaults in `packages/config`): `PRICING_CATALOG` (`BETA_PRE_VAT` | `OPTION_C_VAT_INCLUSIVE`),
 `AZ_VAT_REGIME` (`PRE_STS_BETA` | `POST_STS_INCLUSIVE`), `CAMPAIGNS_ENABLED` (`true`), `VAT_REGISTRATIONS_JSON`
 (`{}`: KZ / GE / UZ refused with 422 VAT_REGISTRATION_PENDING), `PUBLIC_BASE_DOMAIN` (`prometheusedu.eu`; `PAY_PUBLIC_ORIGIN` defaults to `https://pay.${PUBLIC_BASE_DOMAIN}`),
-`STRIPE_WEBHOOK_AWAIT_MS` (5000), `VOICE_SWEEP_ESCALATE_AFTER_DEFERRALS` (10). New local secrets (`pnpm
+`STRIPE_WEBHOOK_AWAIT_MS` (5000), `VOICE_SWEEP_ESCALATE_AFTER_DEFERRALS` (10), `TRUSTED_NAT_CIDRS` (empty; see below). New local secrets (`pnpm
 secrets:init-local`): `stripe_webhook_secret`, `compliance_digest_key`, `commerce_signal_pepper`; prod additionally
 `stripe_secret_key`. The ops-api never reads `stripe_secret_key` nor `stripe_webhook_secret`: its one Stripe credential is `stripe_ops_read_key` (a restricted `rk_` key, Disputes + Refunds read; a local placeholder is generated).
+
+**Campaign seats cannot be squatted (ENG-T8 ADR-S-T8-11).** While a quote is campaign-priced, `POST /orders` and
+`POST /orders/parent-link` need a Turnstile token of action `checkout` (`403 TURNSTILE_FAILED`). One seat per buyer (a paid
+or open campaign order; a late payment for a second seat is refunded). Per client address: 2 open holds, 5 inside
+`TRUSTED_NAT_CIDRS` (comma-separated CIDR blocks); IPv6 counts by /64; a private or unknown address is not capped. Over the
+limit the price is the ordinary one (`409 PRICE_CHANGED`). The address is kept only as a keyed reference in
+`commerce.campaign_hold_signal`, purged after 7 days by the settlement audit, which also raises `CAMPAIGN_HOLD_PRESSURE`
+(P2, once a day, nothing is blocked) when open holds exceed a quarter of the seat cap. An applicant has at most one open cart
+order (`409 ORDER_CLOSING_IN_PROGRESS` + `Retry-After` while a previous one is still closing).
 
 ### Settlement driver, `dbos_sys` and the ops CLI (T4 M-A)
 

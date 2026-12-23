@@ -1,3 +1,4 @@
+import { isIP } from 'node:net';
 import { z } from 'zod';
 import { checkValkeyTls, ValkeyCaEnvShape } from './cache.js';
 import { resolveSecretsLocation, type SecretsLocation } from './secrets-location.js';
@@ -123,6 +124,11 @@ export const CommonShape = {
    */
   CAMPAIGNS_ENABLED: z.enum(['true', 'false']).optional(),
   /**
+   * Networks whose one address stands for many students (a school, a mobile operator), comma-separated CIDR blocks: a campaign allows 5
+   * open holds from such an address instead of 2 (ENG-T8 ADR-S-T8-11 item 5). Empty: none.
+   */
+  TRUSTED_NAT_CIDRS: z.string().default(''),
+  /**
    * VAT registration numbers per jurisdiction, e.g. `{"AZ":"1234567890","KZ":"123456789012"}` (TIN strings only).
    * Absent KZ / GE / UZ: checkouts are refused with 422 VAT_REGISTRATION_PENDING (fail closed); AZ is mandatory
    * under AZ_VAT_REGIME=POST_STS_INCLUSIVE; UA charges 20% only when its TIN is set.
@@ -168,6 +174,8 @@ export interface CommerceSettings {
   readonly catalog: 'BETA_PRE_VAT' | 'OPTION_C_VAT_INCLUSIVE';
   readonly azVatRegime: 'PRE_STS_BETA' | 'POST_STS_INCLUSIVE';
   readonly campaignsEnabled: boolean;
+  /** `TRUSTED_NAT_CIDRS`, parsed: `[network address, prefix length]`. */
+  readonly trustedNatCidrs: ReadonlyArray<readonly [string, number]>;
   /** VAT registration numbers (TIN strings only; the rates are code constants of the pricing domain). */
   readonly vatTin: Readonly<Partial<Record<VatJurisdiction, string>>>;
   readonly seasonCode: string;
@@ -325,6 +333,9 @@ export function buildCommon(
     refusals.addPlain('S3_ENDPOINT / S3_ACCESS_KEY_ID: set both (MinIO) or neither');
   const s3 = resolveS3Endpoints(profile, e, refusals);
   checkValkeyTls(profile, { url: e.VALKEY_URL, caPath: e.VALKEY_CA_PATH }, refusals);
+  const trustedNatCidrs = parseCidrList(e.TRUSTED_NAT_CIDRS);
+  if (trustedNatCidrs === undefined)
+    refusals.addPlain('TRUSTED_NAT_CIDRS: comma-separated CIDR blocks such as 203.0.113.0/24');
   let vatTin: CommerceSettings['vatTin'] = {};
   try {
     vatTin = parseVatTin(e.VAT_REGISTRATIONS_JSON, e.AZ_VAT_REGIME);
@@ -332,7 +343,7 @@ export function buildCommon(
     if (!(error instanceof ConfigError)) throw error;
     for (const issue of error.issues) refusals.addPlain(issue);
   }
-  if (!origins.ok || !opsOrigin.ok) return undefined;
+  if (!origins.ok || !opsOrigin.ok || trustedNatCidrs === undefined) return undefined;
   return {
     profile,
     postgres: {
@@ -393,6 +404,7 @@ export function buildCommon(
       catalog: e.PRICING_CATALOG,
       azVatRegime: e.AZ_VAT_REGIME,
       campaignsEnabled: e.CAMPAIGNS_ENABLED !== 'false',
+      trustedNatCidrs,
       vatTin,
       seasonCode: e.ACTIVE_SEASON,
       payPublicOrigin: (e.PAY_PUBLIC_ORIGIN ?? `https://pay.${domain.domain}`).replace(/\/$/, ''),
@@ -469,6 +481,27 @@ export function loadProdCoreConfig(env: Readonly<Record<string, string | undefin
   };
 }
 
+/** `a.b.c.d/nn` or `x:y::/nn`, comma-separated; `undefined` on anything else. */
+function parseCidrList(value: string): ReadonlyArray<readonly [string, number]> | undefined {
+  const out: Array<readonly [string, number]> = [];
+  for (const entry of value
+    .split(',')
+    .map((v) => v.trim())
+    .filter((v) => v !== '')) {
+    const [address = '', bits = '', extra] = entry.split('/');
+    const version = isIP(address);
+    const prefix = Number(bits);
+    if (
+      version === 0 ||
+      extra !== undefined ||
+      !/^\d{1,3}$/.test(bits) ||
+      prefix > (version === 4 ? 32 : 128)
+    )
+      return undefined;
+    out.push([address, prefix]);
+  }
+  return out;
+}
 function parseVatTin(
   raw: string,
   regime: 'PRE_STS_BETA' | 'POST_STS_INCLUSIVE',

@@ -42,6 +42,7 @@ function priced(s: ParityScenario, ts: readonly string[], pctOverride?: number) 
         orderKind: 'CART',
         campaignsEnabled: s.campaignEnabled,
         seatsTaken: s.paidSeats,
+        buyerMayHoldSeat: true,
       },
     ),
     promo: s.promo
@@ -105,6 +106,7 @@ describe('[ADR-S-T7-23b R0] price-parity golden', () => {
           orderKind: 'CART',
           campaignsEnabled: s.campaignEnabled,
           seatsTaken: s.paidSeats,
+          buyerMayHoldSeat: true,
         }) !== null;
       for (const row of rowsOf(s)) {
         const { scenario: _scenario, tiers, ...expected } = row;

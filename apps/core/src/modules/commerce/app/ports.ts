@@ -1,3 +1,4 @@
+import type { HoldOrigin } from '../domain/campaign-hold.js';
 import type {
   Attestation,
   AzVatRegime,
@@ -85,6 +86,8 @@ export interface QuoteRow {
   readonly inputs: QuoteInputs;
   readonly pricedSha256: string;
   readonly expiresAt: Date;
+  /** The quoted price carries a campaign: creating its order needs a Turnstile token (ADR-S-T8-11 item 1). */
+  readonly campaignPriced: boolean;
 }
 
 /** What an order remembers of its campaign: which one, and the percent it was priced at. */
@@ -175,6 +178,8 @@ export interface NewOrderRequest {
   readonly requiresGuardian: boolean;
   /** PARENT: the capability token's SHA-256 (the raw token never reaches the store). */
   readonly linkTokenSha256: string | null;
+  /** Where the request comes from, for the campaign's address cap. */
+  readonly origin: HoldOrigin;
 }
 
 export interface OpenOrderState {
@@ -262,7 +267,12 @@ export interface ReferralLedgerView {
 export interface OrderStore {
   readBuyer(applicantId: string): Promise<Buyer | undefined>;
   /** Prices a cart against live wiki / catalog / promo / credit state (AVAILABLE heads + those reserved by `reservedFor`). */
-  price(buyer: Buyer, inputs: QuoteInputs, reservedFor: readonly string[]): Promise<PricingOutcome>;
+  price(
+    buyer: Buyer,
+    inputs: QuoteInputs,
+    reservedFor: readonly string[],
+    origin: HoldOrigin,
+  ): Promise<PricingOutcome>;
   insertQuote(quote: QuoteRow, cart: PricedCart): Promise<void>;
   findQuote(quoteId: string, applicantId: string): Promise<QuoteRow | undefined>;
   /** T-CREATE: re-price (hash must match the quote), insert order + items, reserve credits, timers, logs, link. */

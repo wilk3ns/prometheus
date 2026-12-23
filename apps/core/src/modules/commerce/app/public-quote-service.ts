@@ -81,6 +81,8 @@ export class PublicQuoteService {
       orderKind: 'CART',
       campaignsEnabled: this.d.config.campaignsEnabled,
       seatsTaken: standing.seatsTaken,
+      // an anonymous price is nobody's seat: the per-buyer rules are applied by the signed-in quote
+      buyerMayHoldSeat: true,
     });
     if (applies === null || standing.active === null) return { campaign: null, maxAgeSeconds: 60 };
     const end = standing.active.endsAt;
@@ -107,6 +109,8 @@ export class PublicQuoteService {
       orderKind: 'CART',
       campaignsEnabled: this.d.config.campaignsEnabled,
       seatsTaken: standing.seatsTaken,
+      // an anonymous price is nobody's seat: the per-buyer rules are applied by the signed-in quote
+      buyerMayHoldSeat: true,
     });
     const result = priceCart({
       catalog,

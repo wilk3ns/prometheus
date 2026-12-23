@@ -468,6 +468,7 @@ describe('[T5-G3][S-3] SWAP_DELTA paid upgrades', () => {
       ),
       requiresGuardian: false,
       linkTokenSha256: null,
+      origin: { ipRef: null, trustedNet: false },
     });
     if (created.kind !== 'CREATED') throw new Error(`order not created: ${created.kind}`);
     expect((await c.heads(s.applicantId)).filter((x) => x.status === 'RESERVED')).not.toEqual([]);

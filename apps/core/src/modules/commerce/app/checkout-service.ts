@@ -9,10 +9,12 @@ import {
 } from '@prometheus/contracts';
 import {
   PaymentProviderError,
+  type BotProtectionPort,
   type EdgeContext,
   type PaymentPort,
   type RateLimitPort,
 } from '@prometheus/infra-ports';
+import type { HoldOrigin } from '../domain/campaign-hold.js';
 import type { ClockPort, IdGen } from '@prometheus/kernel';
 import {
   FAILED_CONFIRM_CAP,
@@ -65,6 +67,9 @@ export interface CheckoutServiceDeps {
   readonly rateLimit: RateLimitPort;
   /** The one place an order gets its PaymentIntent (and what an unknown vendor outcome does). */
   readonly intents: IntentMinter;
+  readonly bot: BotProtectionPort;
+  /** The client address of a request, reduced to what the campaign's address cap counts. */
+  readonly originOf: (clientIp: string | undefined) => HoldOrigin;
   readonly mail: InviteMailPort;
   readonly ids: IdGen;
   readonly clock: ClockPort;
@@ -75,6 +80,9 @@ export interface CheckoutServiceDeps {
 
 /** `Retry-After` of `ORDER_CLOSING_IN_PROGRESS` (ENG-T8 A1 H-6). */
 const ORDER_CLOSING_RETRY_AFTER_SECONDS = 2;
+
+/** The Turnstile action a checkout token is minted for. */
+export const TURNSTILE_CHECKOUT_ACTION = 'checkout';
 
 export interface RequestFacts {
   readonly edge: EdgeContext;
@@ -230,7 +238,7 @@ export class CheckoutService {
     throw new ApiError('PAYMENT_ATTEMPTS_EXHAUSTED', undefined, { retryAfterSeconds });
   }
 
-  async quote(applicantId: string, request: QuoteRequest) {
+  async quote(applicantId: string, request: QuoteRequest, facts: RequestFacts) {
     const buyer = await this.buyer(applicantId);
     const inputs: QuoteInputs =
       request.kind === 'SWAP_DELTA'
@@ -250,9 +258,24 @@ export class CheckoutService {
     // credits reserved by the applicant's own unpaid orders of the same kind count: a new order closes those first
     const reserved = await this.deps.orders.openOrderIds(applicantId, this.scopeOf(inputs));
     await this.assertNotHeld(applicantId, inputs.items, this.scopeOf(inputs));
-    const outcome = await this.deps.orders.price(buyer, inputs, reserved);
+    const outcome = await this.deps.orders.price(buyer, inputs, reserved, this.originOf(facts));
     if (!outcome.ok) throw pricingError(outcome.failure);
     return this.persistQuote(applicantId, inputs, outcome.cart);
+  }
+
+  private originOf(facts: RequestFacts): HoldOrigin {
+    return this.deps.originOf(facts.edge.clientIp);
+  }
+
+  /** ADR-S-T8-11 item 1: a campaign-priced order holds a seat, so only a passed Turnstile check creates it. Outside every transaction. */
+  private async assertHuman(quote: QuoteRow, token: string | undefined, facts: RequestFacts): Promise<void> {
+    if (!quote.campaignPriced) return;
+    const passed = await this.deps.bot.verify({
+      token: token ?? '',
+      remoteIp: facts.edge.clientIp,
+      action: TURNSTILE_CHECKOUT_ACTION,
+    });
+    if (!passed) throw new ApiError('TURNSTILE_FAILED');
   }
 
   private scopeOf(inputs: QuoteInputs): OpenOrderScope {
@@ -265,7 +288,14 @@ export class CheckoutService {
     const id = this.deps.ids.next();
     const expiresAt = new Date(this.deps.clock.now().getTime() + QUOTE_TTL_MS);
     await this.deps.orders.insertQuote(
-      { id, applicantId, inputs, pricedSha256: cart.pricedSha256, expiresAt },
+      {
+        id,
+        applicantId,
+        inputs,
+        pricedSha256: cart.pricedSha256,
+        expiresAt,
+        campaignPriced: cart.priced.campaign !== null,
+      },
       cart,
     );
     const fees = cart.lines.filter((l) => l.officialPortalFeeEurCents !== null);
@@ -334,6 +364,7 @@ export class CheckoutService {
     const locale = body.locale ?? buyer.preferredLanguage;
     const minor = buyer.dob !== null && this.deps.isMinor(buyer.dob, this.deps.clock.now());
     assertAttestations(locale, body.attestations, minor, body.guardian);
+    await this.assertHuman(quote, body.turnstile_token, facts);
     await this.assertAttemptsLeft(applicantId);
     await this.assertNotHeld(applicantId, quote.inputs.items, this.scopeOf(quote.inputs));
     const replaced = await this.closeOpenOrders(applicantId, this.scopeOf(quote.inputs));
@@ -345,6 +376,7 @@ export class CheckoutService {
         logs: this.logsOf(buyer, facts, body, locale, undefined),
         requiresGuardian: minor,
         linkTokenSha256: null,
+        origin: this.originOf(facts),
       }),
     );
     const settled = await this.settleOrder(order, obligationId);
@@ -418,7 +450,7 @@ export class CheckoutService {
     });
   }
 
-  async createParentLink(applicantId: string, body: ParentLinkRequest) {
+  async createParentLink(applicantId: string, body: ParentLinkRequest, facts: RequestFacts) {
     const buyer = await this.buyer(applicantId);
     const quote = await this.deps.orders.findQuote(body.quote_id, applicantId);
     if (quote === undefined) throw new ApiError('NOT_FOUND');
@@ -437,6 +469,7 @@ export class CheckoutService {
         };
       }
     }
+    await this.assertHuman(quote, body.turnstile_token, facts);
     await this.assertAttemptsLeft(applicantId);
     await this.assertNotHeld(applicantId, quote.inputs.items, this.scopeOf(quote.inputs));
     const replaced = await this.closeOpenOrders(applicantId, this.scopeOf(quote.inputs));
@@ -449,6 +482,7 @@ export class CheckoutService {
         logs: null,
         requiresGuardian: buyer.dob !== null && this.deps.isMinor(buyer.dob, this.deps.clock.now()),
         linkTokenSha256: tokenSha256(token),
+        origin: this.originOf(facts),
       }),
     );
     const shareUrl = `${this.deps.config.payPublicOrigin}/p/#${token}`;

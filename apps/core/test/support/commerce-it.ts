@@ -13,7 +13,7 @@ import { FieldDigester } from '../../src/modules/compliance/index.js';
 import { TicketIncidentSink } from '../../src/modules/ops/index.js';
 import { ObligationWriter, SettlementStore, type Claimed } from '../../src/modules/commerce/index.js';
 import { approvePendingRefunds } from './refund-approval.js';
-import { call, completedAccount, type CallResult, type Harness, type Session } from './core-it.js';
+import { PASS, call, completedAccount, type CallResult, type Harness, type Session } from './core-it.js';
 
 /**
  * Shared harness of the T4 commerce ITs: a sellable catalog seeded through `wiki_writer` (one university per pricing
@@ -208,7 +208,8 @@ export function commerceIt(harness: () => Harness) {
     call(h(), 'POST', '/api/v1/orders', {
       token: s.accessToken,
       idem: true,
-      body: { quote_id: quoteId, attestations: attestations(), ...over },
+      // a campaign-priced quote needs a passed Turnstile check; harmless on any other
+      body: { quote_id: quoteId, attestations: attestations(), turnstile_token: PASS, ...over },
       headers: { 'x-test-ip-country': 'AZ', ...headers },
     });
 
