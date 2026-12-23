@@ -33,6 +33,9 @@ import type { PostPaymentService } from '../app/post-payment-service.js';
  */
 export const STRIPE_SIGNATURE_HEADER = 'stripe-signature';
 
+/** The Turnstile token of a checkout attempt: single use, so a retry of the same create carries another one. */
+const CHECKOUT_CREDENTIAL_FIELDS = ['turnstile_token'] as const;
+
 export interface CommerceRouteDeps {
   readonly checkout: CheckoutService;
   readonly pay: PayService;
@@ -98,6 +101,7 @@ export function commerceRoutes(d: CommerceRouteDeps): RouteSpec[] {
       path: '/api/v1/orders',
       audience: 'app',
       idempotent: true,
+      idempotencyCredentialFields: CHECKOUT_CREDENTIAL_FIELDS,
       replayView: replayPick(
         'order_id',
         'order_ref',
@@ -130,6 +134,7 @@ export function commerceRoutes(d: CommerceRouteDeps): RouteSpec[] {
       path: '/api/v1/orders/parent-link',
       audience: 'app',
       idempotent: true,
+      idempotencyCredentialFields: CHECKOUT_CREDENTIAL_FIELDS,
       // the share URL carries the capability token: only the order id and expiry are replayable, and the replay says the link EXISTS (it is not shown again)
       replayView: (body) => ({
         ...replayPick('order_id', 'order_ref', 'expires_at', 'replaced_order_ids')(body),

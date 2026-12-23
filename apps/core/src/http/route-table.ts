@@ -24,8 +24,12 @@ export interface RouteGuards {
   readonly clientAddress: ClientAddressGate;
   readonly authenticate: AppMiddleware;
   readonly requireCompletedProfile: AppMiddleware;
-  /** Builds the idempotency middleware of one route from its (non-sensitive) replay view. */
-  readonly idempotency: (replayView: ReplayView | undefined, hydrate?: ReplayHydrate) => AppMiddleware;
+  /** Builds the idempotency middleware of one route from its (non-sensitive) replay view and the body members its request hash leaves out. */
+  readonly idempotency: (
+    replayView: ReplayView | undefined,
+    hydrate?: ReplayHydrate,
+    credentialFields?: readonly string[],
+  ) => AppMiddleware;
   /** `profile-gate-exemptions.ts` (identity module). */
   readonly isProfileGateExempt: (method: HttpMethod, path: string) => boolean;
 }
@@ -81,7 +85,9 @@ export class RouteTable {
     if (spec.idempotent === true) {
       if (spec.audience !== 'app')
         throw new Error(`${routeKey}: idempotency needs an authenticated principal`);
-      chain.push(this.guards.idempotency(spec.replayView, spec.replayHydrate));
+      chain.push(
+        this.guards.idempotency(spec.replayView, spec.replayHydrate, spec.idempotencyCredentialFields),
+      );
     }
     const handler: AppMiddleware = (c) => spec.handler(c);
     this.app.on([spec.method], [spec.path], ...chain, handler);

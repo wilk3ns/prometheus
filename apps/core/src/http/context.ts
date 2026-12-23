@@ -68,6 +68,11 @@ export interface RouteSpec {
   /** Requires `Idempotency-Key: <uuid>` (ENG-T3 §3.1). */
   readonly idempotent?: boolean;
   /**
+   * Top-level body members that are credentials of ONE attempt (a bot-check token), like the `Authorization` header: a retry under the same
+   * `Idempotency-Key` carries a fresh one, so they are left out of the request hash. Everything else must still be the same request.
+   */
+  readonly idempotencyCredentialFields?: readonly string[];
+  /**
    * T3 review MEDIUM-3: the ONLY part of a 2xx response stored for idempotent replay. It must contain no bearer
    * secret (conversation tokens, deep-link tokens) and no personal data; the full body is kept as a hash only.
    */
