@@ -65,7 +65,7 @@ describe('[T8-P11][ADR-S-T8-11] a campaign seat cannot be squatted', () => {
     });
     cat = await seedCatalog(randomUUID().slice(0, 6));
   });
-  afterEach(() => removePlanted());
+  afterEach(removePlanted);
   beforeEach(() => {
     restoreCap?.();
     restoreCap = openSeatHeadroom(60);
@@ -85,7 +85,7 @@ describe('[T8-P11][ADR-S-T8-11] a campaign seat cannot be squatted', () => {
   const items = (): CartItem[] => [cat.t2, cat.t3];
   const buyers: string[] = [];
   const planted: string[] = [];
-  const removePlanted = async (): Promise<void> => {
+  const removePlanted = (): void => {
     if (planted.length === 0) return;
     const ids = planted
       .splice(0)
@@ -468,7 +468,7 @@ describe('[T8-P11][ADR-S-T8-11] a campaign seat cannot be squatted', () => {
       );
       const sold = seatsTakenNow() - before;
       expect(filled).toHaveLength(49);
-      await removePlanted();
+      removePlanted();
       return sold;
     };
     expect(await run('UNDER_LOCK')).toBe(50);
