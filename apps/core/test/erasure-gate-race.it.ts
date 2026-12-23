@@ -20,14 +20,17 @@ const lockDouble = vi.hoisted(() => ({
   skipOrderLocks: false,
   skipApplicantLock: false,
   afterL1: undefined as undefined | ((trx: unknown) => Promise<void>),
+  beforeL1: undefined as undefined | (() => Promise<void>),
 }));
 
 vi.mock('../src/modules/commerce/infra/locks.js', async (importOriginal) => {
   const real = await importOriginal<typeof Locks>();
   return {
     ...real,
-    lockApplicant: (...a: Parameters<typeof real.lockApplicant>) =>
-      lockDouble.skipApplicantLock ? Promise.resolve(true) : real.lockApplicant(...a),
+    lockApplicant: async (...a: Parameters<typeof real.lockApplicant>) => {
+      if (lockDouble.beforeL1 !== undefined) await lockDouble.beforeL1();
+      return lockDouble.skipApplicantLock ? true : real.lockApplicant(...a);
+    },
     lockAllOrdersOf: async (...a: Parameters<typeof real.lockAllOrdersOf>) => {
       if (lockDouble.afterL1 !== undefined) await lockDouble.afterL1(a[0]);
       return lockDouble.skipOrderLocks ? 0 : real.lockAllOrdersOf(...a);
@@ -49,6 +52,7 @@ describe('[T4-G6][U-2][I12][I13][R-9] the erasure is atomic with its payment pre
     lockDouble.skipOrderLocks = false;
     lockDouble.skipApplicantLock = false;
     lockDouble.afterL1 = undefined;
+    lockDouble.beforeL1 = undefined;
     await h?.close();
   });
   const c = commerceIt(() => h);
@@ -322,6 +326,34 @@ describe('[T4-G6][U-2][I12][I13][R-9] the erasure is atomic with its payment pre
     return { release, done };
   };
 
+  /**
+   * One order create behind an open D1, following the create's own lock requests instead of a clock. A create that parks on L1 asks again only after it gave up on D1's row lock, so no order exists
+   * at its SECOND request: D1 commits there. A create that does not take L1 asks again from its next transaction, with the order already committed behind the still open D1.
+   */
+  const orderBehindOpenD1 = async (s: Session, quoteId: unknown, d1: Awaited<ReturnType<typeof openD1>>) => {
+    let requests = 0;
+    let ordersAtSecondRequest: number | undefined;
+    lockDouble.beforeL1 = async () => {
+      requests += 1;
+      if (requests === 2) {
+        ordersAtSecondRequest = await ordersOf(s.applicantId);
+        // nothing created: this request is the retry, D1 may commit now. An order already there: D1 stays open until the create has answered
+        if (ordersAtSecondRequest === 0) {
+          d1.release();
+          await d1.done;
+        }
+      }
+    };
+    try {
+      const response = await c.order(s, quoteId);
+      return { response, ordersAtSecondRequest };
+    } finally {
+      lockDouble.beforeL1 = undefined;
+      d1.release();
+      await d1.done;
+    }
+  };
+
   it('[I12] D1 first: T-CREATE behind a committed D1, and behind an UNCOMMITTED D1 (it parks on L1), is refused 409 STATE_CONFLICT', async () => {
     const a = await c.buyer('i12-after');
     const qa = await c.quoteOk(a, [cat.t2, cat.t3]);
@@ -334,11 +366,12 @@ describe('[T4-G6][U-2][I12][I13][R-9] the erasure is atomic with its payment pre
     const b = await c.buyer('i12-behind');
     const qb = await c.quoteOk(b, [cat.t2, cat.t3]);
     const d1 = await openD1(b.applicantId);
-    const creating = c.order(b, qb['quote_id']);
-    await sleep(300);
-    d1.release();
-    await d1.done;
-    expectRefused(await creating);
+    const behind = await orderBehindOpenD1(b, qb['quote_id'], d1);
+    expect(
+      behind.ordersAtSecondRequest,
+      'T-CREATE must be parked on L1: it asked again with nothing created',
+    ).toBe(0);
+    expectRefused(behind.response);
     expect(await ordersOf(b.applicantId)).toBe(0);
   });
 
@@ -379,15 +412,15 @@ describe('[T4-G6][U-2][I12][I13][R-9] the erasure is atomic with its payment pre
     const q = await c.quoteOk(s, [cat.t2, cat.t3]);
     const d1 = await openD1(s.applicantId);
     lockDouble.skipApplicantLock = true;
-    let created;
+    let behind;
     try {
-      created = await c.order(s, q['quote_id']);
+      behind = await orderBehindOpenD1(s, q['quote_id'], d1);
     } finally {
       lockDouble.skipApplicantLock = false;
-      d1.release();
-      await d1.done;
     }
-    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    // the same run as above: never parked, so the order was already committed while D1 was open
+    expect(behind.ordersAtSecondRequest).toBe(1);
+    expect(behind.response.status, JSON.stringify(behind.response.body)).toBe(201);
     expect(await ordersOf(s.applicantId)).toBe(1);
   });
   const ordersOf = async (applicantId: string) =>
