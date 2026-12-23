@@ -234,14 +234,7 @@ export class KyselyOrderStore implements OrderStore {
   async findQuote(quoteId: string, applicantId: string): Promise<QuoteRow | undefined> {
     const r = await this.db
       .selectFrom('commerce.quote')
-      .select([
-        'id',
-        'applicant_id',
-        'inputs_json',
-        'priced_sha256',
-        'expires_at',
-        sql<boolean>`result_json->>'campaign_id' IS NOT NULL`.as('campaign_priced'),
-      ])
+      .select(['id', 'applicant_id', 'inputs_json', 'priced_sha256', 'expires_at'])
       .where('id', '=', quoteId)
       .where('applicant_id', '=', applicantId)
       .executeTakeFirst();
@@ -253,7 +246,6 @@ export class KyselyOrderStore implements OrderStore {
           inputs: inputsFromJson(r.inputs_json),
           pricedSha256: r.priced_sha256,
           expiresAt: r.expires_at,
-          campaignPriced: r.campaign_priced,
         };
   }
 
@@ -442,6 +434,8 @@ export class KyselyOrderStore implements OrderStore {
         (campaign !== null && campaign.id !== lockedCampaignId)
       )
         return { kind: 'PRICE_CHANGED', cart: priced.cart };
+      // ADR-S-T8-11 item 1, decided where the seat would be taken: nothing of this order is written yet
+      if (campaign !== null && !request.humanVerified) return { kind: 'HUMAN_CHECK_REQUIRED' };
       const orderId = this.ids.next();
       const parent = request.mode === 'PARENT';
       const window = new Date(now.getTime() + (parent ? PARENT_LINK_TTL_MS : STUDENT_PAYMENT_WINDOW_MS));

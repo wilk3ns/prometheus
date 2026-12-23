@@ -267,15 +267,17 @@ export class CheckoutService {
     return this.deps.originOf(facts.edge.clientIp);
   }
 
-  /** ADR-S-T8-11 item 1: a campaign-priced order holds a seat, so only a passed Turnstile check creates it. Outside every transaction. */
-  private async assertHuman(quote: QuoteRow, token: string | undefined, facts: RequestFacts): Promise<void> {
-    if (!quote.campaignPriced) return;
-    const passed = await this.deps.bot.verify({
-      token: token ?? '',
+  /**
+   * ADR-S-T8-11 item 1: whether this request passed the Turnstile check. A vendor round trip, so it runs before every transaction;
+   * the store refuses a campaign seat without it.
+   */
+  private async humanVerified(token: string | undefined, facts: RequestFacts): Promise<boolean> {
+    if (token === undefined) return false;
+    return this.deps.bot.verify({
+      token,
       remoteIp: facts.edge.clientIp,
       action: TURNSTILE_CHECKOUT_ACTION,
     });
-    if (!passed) throw new ApiError('TURNSTILE_FAILED');
   }
 
   private scopeOf(inputs: QuoteInputs): OpenOrderScope {
@@ -294,7 +296,6 @@ export class CheckoutService {
         inputs,
         pricedSha256: cart.pricedSha256,
         expiresAt,
-        campaignPriced: cart.priced.campaign !== null,
       },
       cart,
     );
@@ -364,7 +365,7 @@ export class CheckoutService {
     const locale = body.locale ?? buyer.preferredLanguage;
     const minor = buyer.dob !== null && this.deps.isMinor(buyer.dob, this.deps.clock.now());
     assertAttestations(locale, body.attestations, minor, body.guardian);
-    await this.assertHuman(quote, body.turnstile_token, facts);
+    const humanVerified = await this.humanVerified(body.turnstile_token, facts);
     await this.assertAttemptsLeft(applicantId);
     await this.assertNotHeld(applicantId, quote.inputs.items, this.scopeOf(quote.inputs));
     const replaced = await this.closeOpenOrders(applicantId, this.scopeOf(quote.inputs));
@@ -377,6 +378,7 @@ export class CheckoutService {
         requiresGuardian: minor,
         linkTokenSha256: null,
         origin: this.originOf(facts),
+        humanVerified,
       }),
     );
     const settled = await this.settleOrder(order, obligationId);
@@ -417,6 +419,8 @@ export class CheckoutService {
         });
       case 'QUOTE_EXPIRED':
         throw new ApiError('QUOTE_EXPIRED');
+      case 'HUMAN_CHECK_REQUIRED':
+        throw new ApiError('TURNSTILE_FAILED');
       case 'PROGRAM_HELD':
         throw purchaseRefusal(outcome.conflicts);
       case 'PRICE_CHANGED':
@@ -469,7 +473,7 @@ export class CheckoutService {
         };
       }
     }
-    await this.assertHuman(quote, body.turnstile_token, facts);
+    const humanVerified = await this.humanVerified(body.turnstile_token, facts);
     await this.assertAttemptsLeft(applicantId);
     await this.assertNotHeld(applicantId, quote.inputs.items, this.scopeOf(quote.inputs));
     const replaced = await this.closeOpenOrders(applicantId, this.scopeOf(quote.inputs));
@@ -483,6 +487,7 @@ export class CheckoutService {
         requiresGuardian: buyer.dob !== null && this.deps.isMinor(buyer.dob, this.deps.clock.now()),
         linkTokenSha256: tokenSha256(token),
         origin: this.originOf(facts),
+        humanVerified,
       }),
     );
     const shareUrl = `${this.deps.config.payPublicOrigin}/p/#${token}`;

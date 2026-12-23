@@ -6,6 +6,7 @@ import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { runTx, VendorCallUnderL0Error, type Database } from '@prometheus/db';
 import {
+  guardBotProtectionAgainstL0,
   guardInviteMailAgainstL0,
   guardPaymentReadsAgainstL0,
   guardPaymentsAgainstL0,
@@ -40,7 +41,7 @@ const CLASSES: Readonly<Record<string, Classification>> = {
     reason: 'object-store deletes run from the erasure drainer, outside any transaction',
   },
   BlobStorePort: { kind: 'unguarded-vendor', reason: 'object store; the vault module only' },
-  BotProtectionPort: { kind: 'unguarded-vendor', reason: 'Turnstile siteverify at the HTTP edge of signup' },
+  BotProtectionPort: { kind: 'guarded', exempt: {} },
   IdentityProviderPort: { kind: 'unguarded-vendor', reason: 'OIDC code exchange in the login flow' },
   MailTransportPort: {
     kind: 'unguarded-vendor',
@@ -195,6 +196,7 @@ describe('[T8 P9 M-5][T4-G2 9.5] every vendor port refuses a call under L0', () 
   const guardedCalls: Record<string, () => Record<string, unknown>> = {
     PaymentPort: () => guardPaymentsAgainstL0(reached()) as unknown as Record<string, unknown>,
     PaymentReadPort: () => guardPaymentReadsAgainstL0(reached()),
+    BotProtectionPort: () => guardBotProtectionAgainstL0(reached()) as unknown as Record<string, unknown>,
     VaultBlobReaderPort: () => guardBlobReaderAgainstL0(reached()) as unknown as Record<string, unknown>,
   };
 

@@ -164,6 +164,7 @@ export {
   guardInviteMailAgainstL0,
   guardPaymentReadsAgainstL0,
   guardPaymentsAgainstL0,
+  guardBotProtectionAgainstL0,
 } from './infra/l0-guard.js';
 export { SettlementHandlers } from './settlement/handlers.js';
 export { SettlementDriver, DEFAULT_DRIVER } from './settlement/driver.js';

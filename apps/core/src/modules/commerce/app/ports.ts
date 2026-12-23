@@ -86,8 +86,6 @@ export interface QuoteRow {
   readonly inputs: QuoteInputs;
   readonly pricedSha256: string;
   readonly expiresAt: Date;
-  /** The quoted price carries a campaign: creating its order needs a Turnstile token (ADR-S-T8-11 item 1). */
-  readonly campaignPriced: boolean;
 }
 
 /** What an order remembers of its campaign: which one, and the percent it was priced at. */
@@ -180,6 +178,8 @@ export interface NewOrderRequest {
   readonly linkTokenSha256: string | null;
   /** Where the request comes from, for the campaign's address cap. */
   readonly origin: HoldOrigin;
+  /** A Turnstile check of this request passed: without it the order takes no campaign seat (ADR-S-T8-11 item 1). */
+  readonly humanVerified: boolean;
 }
 
 export interface OpenOrderState {
@@ -200,6 +200,7 @@ export type NewOrderOutcome =
     }
   /** An earlier open CART order is still being closed, or has its intent being created (409, retry shortly). */
   | { readonly kind: 'ORDER_CLOSING' }
+  | { readonly kind: 'HUMAN_CHECK_REQUIRED' }
   | { readonly kind: 'QUOTE_EXPIRED' }
   /** ENG-T7 M-Q: a programme of the quote is already held by a paid order, or by an open order the new one does not replace (re-checked in the order's transaction after the buyer lock). */
   | { readonly kind: 'PROGRAM_HELD'; readonly conflicts: readonly HoldConflict[] }
