@@ -1,5 +1,11 @@
 import type { PricingCatalog, PricingTier } from '@prometheus/contracts';
-import { contributionMarginBps, marginFloorBps } from './margin.js';
+import type { CampaignTerms } from './campaign.js';
+import {
+  DEFAULT_MARGIN_ASSUMPTIONS,
+  contributionMarginBps,
+  marginFloorBps,
+  type MarginAssumptions,
+} from './margin.js';
 import {
   MIN_INITIAL_LIST_SUBTOTAL_CENTS,
   priceCart,
@@ -83,7 +89,7 @@ interface TaxScenario {
   readonly tax: TaxContext;
   readonly floor: bigint;
 }
-const TAX_SCENARIOS: readonly TaxScenario[] = [
+export const TAX_SCENARIOS: readonly TaxScenario[] = [
   {
     name: 'AZ POST_STS 18%',
     tax: { jurisdiction: 'AZ', azVatRegime: 'POST_STS_INCLUSIVE', vatTin: {} },
@@ -101,55 +107,78 @@ const TAX_SCENARIOS: readonly TaxScenario[] = [
   },
 ];
 
+/** The carts one proof enumerates: every tier multiset of `minLines..maxLines`, each as every kind of order in `orders`, in every tax scenario. */
+export interface ProofShape {
+  readonly minLines: number;
+  readonly maxLines: number;
+  readonly orders: ReadonlyArray<{ readonly isAddOn: boolean; readonly withCode: boolean }>;
+  /** The campaign terms applied to every cart (null: none). A campaign replaces the bundle discount and blocks the code. */
+  readonly campaign: CampaignTerms | null;
+  /** The cost model (card fee, bounty); the default is the stated ENG-T4 assumption. */
+  readonly margin?: MarginAssumptions;
+}
+
+/**
+ * The margin proof both price-change paths share (a price list, `worstMargin`; a campaign over a list, campaign-policy.ts): the WORST margin over every cart of `shape` and the basket behind it,
+ * measured as headroom over the scenario's own floor (UA 48.5 %, AZ 49.0 %). `null` when no cart of the shape is sellable at all.
+ */
+export function proveWorstMargin(prices: PriceTable, shape: ProofShape): WorstMargin | null {
+  let worst: WorstMargin | null = null;
+  for (const basket of tierMultisets(shape.minLines, shape.maxLines)) {
+    for (const order of shape.orders) {
+      for (const s of TAX_SCENARIOS) {
+        const r = priceCart({
+          catalog: 'OPTION_C_VAT_INCLUSIVE',
+          prices,
+          lines: basket.map((tier, i) => ({ programId: `p${String(i)}`, admissionSeason: 'S', tier })),
+          applicantId: 'proof',
+          isAddOn: order.isAddOn,
+          campaign: shape.campaign,
+          promo: order.withCode ? CODE : undefined,
+          promoUnknown: false,
+          credits: [],
+          tax: s.tax,
+        });
+        if (!r.ok) continue;
+        const label = `${s.name}${order.isAddOn ? ', add-on' : ', initial'}${order.withCode ? ', code' : ''}`;
+        const bps = contributionMarginBps(
+          r.priced.totals,
+          r.priced.promoCode !== null,
+          shape.margin ?? DEFAULT_MARGIN_ASSUMPTIONS,
+        );
+        // net <= 0 has no margin: it is the worst case there is, never a skipped basket (R1b M-31)
+        if (bps === null) {
+          worst = { bps: NO_MARGIN_BPS, floorBps: s.floor, basket, scenario: `${label}: net <= 0` };
+          continue;
+        }
+        // the worst is the smallest HEADROOM over the scenario's own floor, so the UA floor (48.5%) is not compared against the AZ one
+        const headroom = bps - s.floor;
+        if (worst === null || headroom < worst.bps - worst.floorBps)
+          worst = { bps, floorBps: s.floor, basket, scenario: label };
+      }
+    }
+  }
+  return worst;
+}
+
 /**
  * ENG-T4 Gate 3 over the candidate list: every tier multiset of 1..8 lines, as an add-on (single lines exist) and as an initial order, with the worst-case
  * Tier-2 code (the 35 EUR bounty) wherever the cart may carry one, in every tax scenario. The result is the WORST margin and the basket behind it; a margin
  * below its floor is a MARGIN_FLOOR violation. Campaigns are proven separately (campaign-policy.ts) against this list.
  */
-export function worstMargin(prices: PriceTable): WorstMargin | null {
-  let worst: WorstMargin | null = null;
-  for (const basket of tierMultisets(1, 8)) {
-    for (const addOn of [true, false]) {
-      for (const withCode of [false, true]) {
-        for (const s of TAX_SCENARIOS) {
-          const r = priceCart({
-            catalog: 'OPTION_C_VAT_INCLUSIVE',
-            prices,
-            lines: basket.map((tier, i) => ({ programId: `p${String(i)}`, admissionSeason: 'S', tier })),
-            applicantId: 'proof',
-            isAddOn: addOn,
-            campaign: null,
-            promo: withCode ? CODE : undefined,
-            promoUnknown: false,
-            credits: [],
-            tax: s.tax,
-          });
-          if (!r.ok) continue;
-          const bps = contributionMarginBps(r.priced.totals, r.priced.promoCode !== null);
-          // net <= 0 has no margin: it is the worst case there is, never a skipped basket (R1b M-31)
-          if (bps === null) {
-            worst = {
-              bps: NO_MARGIN_BPS,
-              floorBps: s.floor,
-              basket,
-              scenario: `${s.name}${addOn ? ', add-on' : ', initial'}${withCode ? ', code' : ''}: net <= 0`,
-            };
-            continue;
-          }
-          // the worst is the smallest HEADROOM over the scenario's own floor, so the UA floor (48.5%) is not compared against the AZ one
-          const headroom = bps - s.floor;
-          if (worst === null || headroom < worst.bps - worst.floorBps)
-            worst = {
-              bps,
-              floorBps: s.floor,
-              basket,
-              scenario: `${s.name}${addOn ? ', add-on' : ', initial'}${withCode ? ', code' : ''}`,
-            };
-        }
-      }
-    }
-  }
-  return worst;
+export function worstMargin(prices: PriceTable, margin?: MarginAssumptions): WorstMargin | null {
+  return proveWorstMargin(prices, {
+    ...(margin === undefined ? {} : { margin }),
+    minLines: 1,
+    maxLines: 8,
+    orders: [
+      { isAddOn: true, withCode: false },
+      { isAddOn: true, withCode: true },
+      { isAddOn: false, withCode: false },
+      { isAddOn: false, withCode: true },
+    ],
+    campaign: null,
+  });
 }
 
 const pct = (next: bigint, prev: bigint): number => Number(((next - prev) * 100n) / prev);

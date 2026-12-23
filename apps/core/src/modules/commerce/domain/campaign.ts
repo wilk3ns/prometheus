@@ -20,6 +20,12 @@ export interface CampaignTerms {
 export const isValidCampaignPct = (pct: number): boolean =>
   Number.isInteger(pct) && pct >= CAMPAIGN_PCT_MIN && pct <= CAMPAIGN_PCT_MAX;
 
+/**
+ * Terms of a campaign that does NOT price an order: the margin proof (`campaign-policy.ts`) asks "what would a cart cost at this percent" before a campaign exists or applies. It is the only
+ * caller (a fitness test pins that), and the id is never stored or hashed into an order.
+ */
+export const proofCampaignTerms = (pct: number): CampaignTerms => ({ id: 'proof', pct });
+
 /** A campaign in force now, as `commerce.active_campaign()` states it. */
 export interface ActiveCampaign extends CampaignTerms {
   readonly code: string;
