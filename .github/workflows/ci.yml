@@ -201,6 +201,11 @@ jobs:
           pnpm selfhost:init 2>&1 | tee "$RUNNER_TEMP/selfhost-init.log"
           pnpm selfhost:up 2>&1 | tee "$RUNNER_TEMP/selfhost-up.log"
           echo "SELFHOST_TERMINAL_FILES=$RUNNER_TEMP/selfhost-init.log;$RUNNER_TEMP/selfhost-up.log" >> "$GITHUB_ENV"
+      - name: Probe images (without them the MinIO and ops-api-scope files are skipped)
+        run: |
+          for role in core ops-api migrate edge web-ssr doc-sandbox wiki-curator curator-net; do
+            docker build -f deploy/images/Dockerfile --target $role --build-arg WEB_BUILD=p8b -t prometheus-probe-p8b/$role:p8b .
+          done
       - name: Docker-level tests, one command
         run: pnpm test:selfhost
       - name: Stack logs on failure
