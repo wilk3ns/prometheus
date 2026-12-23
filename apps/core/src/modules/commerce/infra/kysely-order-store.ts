@@ -330,6 +330,7 @@ export class KyselyOrderStore implements OrderStore {
       if (quoteLive.rows[0]?.live !== true) return { kind: 'QUOTE_EXPIRED' };
       const inputs = request.quote.inputs;
       const swapApplicationId = inputs.kind === 'SWAP_DELTA' ? inputs.swap?.applicationId : undefined;
+      let lockedCampaignId: string | null = null;
       if (inputs.kind === 'SWAP_DELTA') {
         // ENG-T5 3.2: L0 -> L1 (buyer + referrers) -> L2 (every lineage order) -> L4 -> L5, then the price
         const seed =
@@ -379,7 +380,7 @@ export class KyselyOrderStore implements OrderStore {
           return { kind: 'APPLICANT_GONE' };
         // ADR-S-T7-23b: the campaign's seat count is exact only under its lock, taken AFTER the buyer's (a leaf: no L1 / L2 follows) whenever the campaign applies to this order, whatever an unlocked read of its seats says (review M-1);
         // the pricing below reads the count again under it. A SWAP_DELTA order (the branch above) never takes it.
-        await lockCampaignIfApplicable(trx, {
+        lockedCampaignId = await lockCampaignIfApplicable(trx, {
           catalog: this.config.catalog,
           isAddOn: request.buyer.status === 'ACTIVE_APPLICANT',
           orderKind: 'CART',
@@ -396,7 +397,13 @@ export class KyselyOrderStore implements OrderStore {
       const now = this.clock.now();
       const priced = await this.priceIn(trx, request.buyer, inputs, []);
       if (!priced.ok) return { kind: 'PRICING_FAILED', failure: priced.failure };
-      if (priced.cart.pricedSha256 !== request.quote.pricedSha256)
+      // ENG-T8 ADR-S-T8-10 "locked = priced": a campaign's seats are counted only under its lock, so a price that took a campaign other than the locked one (one started or ended between the lock
+      // and the price) is refused as a changed price. No campaign in the price needs no lock: sold out is not a change.
+      const campaign = priced.cart.priced.campaign;
+      if (
+        priced.cart.pricedSha256 !== request.quote.pricedSha256 ||
+        (campaign !== null && campaign.id !== lockedCampaignId)
+      )
         return { kind: 'PRICE_CHANGED', cart: priced.cart };
       const orderId = this.ids.next();
       const parent = request.mode === 'PARENT';
