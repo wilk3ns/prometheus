@@ -16,6 +16,7 @@ import { lockApplicantAndOrder } from './locks.js';
 import { finalizeItemIn } from './finalize-item.js';
 import { lockScope } from './lock-scope.js';
 import { cancelOpenOrderIn } from './order-cancel.js';
+import { paidPendingIn } from './paid-pending.js';
 import { lineageRefsOf } from './lineage.js';
 import type { Claimed, ObligationWriter } from './obligation-store.js';
 
@@ -24,7 +25,7 @@ import type { Claimed, ObligationWriter } from './obligation-store.js';
  * `COMMERCE` transaction (L0 held, L1 -> L2 -> L6 order), re-reads the `attempts` fence and settles the obligation in
  * the same commit as the state change it describes. None of them calls a vendor.
  */
-export type CommitResult = 'DONE' | 'FENCE_LOST' | 'OPS_SETTLED' | 'PI_CHANGED';
+export type CommitResult = 'DONE' | 'FENCE_LOST' | 'OPS_SETTLED' | 'PI_CHANGED' | 'PAYMENT_PENDING';
 
 export interface SettlementStoreDeps {
   readonly db: Database;
@@ -151,6 +152,8 @@ export class SettlementStore {
       return (await writer.settleIn(trx, claimed, 'SUCCEEDED', 'NOT_OPEN')) ? 'DONE' : 'FENCE_LOST';
     }
     if (o.provider_payment_intent_id !== expectPi) return 'PI_CHANGED';
+    // the paid commit decides this order; the close stays open and finds it settled
+    if (await paidPendingIn(trx, orderId)) return 'PAYMENT_PENDING';
     await cancelOpenOrderIn(trx, orderId, reason);
     return (await writer.settleIn(trx, claimed, 'SUCCEEDED', 'CLOSED')) ? 'DONE' : 'FENCE_LOST';
   }

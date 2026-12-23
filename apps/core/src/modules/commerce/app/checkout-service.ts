@@ -154,6 +154,9 @@ export function purchaseRefusal(conflicts: readonly HoldConflict[]): ApiError {
   });
 }
 
+const paymentInProgress = (): ApiError =>
+  new ApiError('PAYMENT_IN_PROGRESS', 'a previous payment is still being processed');
+
 export type IntentState = 'READY' | 'CONFIRMING' | 'NOT_REQUIRED';
 
 function intentView(out: MintOutcome): { clientSecret: string | null; intentState: IntentState } {
@@ -196,7 +199,7 @@ export class CheckoutService {
     const left = (await this.deps.orders.openOrders(applicantId, scope)).filter((o) => targeted.has(o.id));
     // a close that could not finish yet keeps its order open: the cart cannot change now
     if (left.some((o) => o.paying) || (scope.kind !== 'CART' && left.length > 0)) {
-      throw new ApiError('PAYMENT_IN_PROGRESS', 'a previous payment is still being processed');
+      throw paymentInProgress();
     }
     const stillOpen = new Set(left.map((o) => o.id));
     return targets.map((t) => t.id).filter((id) => !stillOpen.has(id));
@@ -423,6 +426,8 @@ export class CheckoutService {
         throw new ApiError('ORDER_CLOSING_IN_PROGRESS', 'a previous order is still being closed', {
           retryAfterSeconds: ORDER_CLOSING_RETRY_AFTER_SECONDS,
         });
+      case 'PAYMENT_PENDING':
+        throw paymentInProgress();
       case 'QUOTE_EXPIRED':
         throw new ApiError('QUOTE_EXPIRED');
       case 'HUMAN_CHECK_REQUIRED':

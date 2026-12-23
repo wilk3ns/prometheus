@@ -200,6 +200,8 @@ export type NewOrderOutcome =
     }
   /** An earlier open CART order is still being closed, or has its intent being created (409, retry shortly). */
   | { readonly kind: 'ORDER_CLOSING' }
+  /** An earlier open CART order is being paid (a pending `ORDER_PAID`): it is neither closed nor replaced. */
+  | { readonly kind: 'PAYMENT_PENDING' }
   | { readonly kind: 'HUMAN_CHECK_REQUIRED' }
   | { readonly kind: 'QUOTE_EXPIRED' }
   /** ENG-T7 M-Q: a programme of the quote is already held by a paid order, or by an open order the new one does not replace (re-checked in the order's transaction after the buyer lock). */

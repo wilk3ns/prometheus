@@ -53,6 +53,7 @@ const fromCommit = (r: CommitResult): HandlerOutcome => {
     case 'FENCE_LOST':
       return { kind: 'FENCE_LOST' };
     case 'PI_CHANGED':
+    case 'PAYMENT_PENDING':
       return { kind: 'RETIME', ms: SHORT_RETIME_MS };
   }
 };

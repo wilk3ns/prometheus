@@ -5,12 +5,15 @@ import type { Trx } from './commerce-runner.js';
 import { lockOrdersAsc } from './lock-set.js';
 import type { ObligationWriter } from './obligation-store.js';
 import { cancelOpenOrderIn } from './order-cancel.js';
+import { paidPendingIn } from './paid-pending.js';
 
 export type OpenCartResolution =
   /** Every earlier open CART order of the buyer is closed now; `closedOrderIds` were cancelled in this transaction. */
   | { readonly kind: 'CLEAR'; readonly closedOrderIds: readonly string[] }
   /** One of them has an intent (the vendor has to be asked) or its intent is being created right now: nothing was changed. */
-  | { readonly kind: 'CLOSING' };
+  | { readonly kind: 'CLOSING' }
+  /** One of them is being paid (a pending `ORDER_PAID`, with or without an intent): nothing was changed. */
+  | { readonly kind: 'PAYING' };
 
 /**
  * One open CART order per applicant (ENG-T8 A1 H-6, `uq_order_open_cart`), inside the order-create transaction, after L0 and L1 and
@@ -48,6 +51,7 @@ export async function resolveOpenCartsIn(
     .where('status', 'in', [...OPEN_ORDER_STATUSES])
     .orderBy('id')
     .execute();
+  for (const o of locked) if (await paidPendingIn(trx, o.id)) return { kind: 'PAYING' };
   const closing = locked.some(
     (o) => o.provider_payment_intent_id !== null || (o.status === 'PENDING_PAYMENT' && o.young),
   );

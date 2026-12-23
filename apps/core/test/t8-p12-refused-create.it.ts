@@ -3,12 +3,14 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { CartItem } from '@prometheus/contracts';
 import type * as Guards from '../src/modules/commerce/app/checkout-guards.js';
 import type * as Refusal from '../src/modules/commerce/infra/order-refusal.js';
+import type * as PaidPending from '../src/modules/commerce/infra/paid-pending.js';
+import { PaidCommitter } from '../src/modules/commerce/infra/paid-commit.js';
 import { PASS, call, openHarness, type Harness, type Session } from './support/core-it.js';
 import { FOUNDING_BETA_ID, openSeatHeadroom, seatsTakenNow } from './support/campaign-seats-it.js';
 import { adminSql, attestations, commerceIt, seedCatalog, type Catalog } from './support/commerce-it.js';
 
-/** Failing controls: each of the two rules switched off on its own. */
-const off = vi.hoisted(() => ({ preCheck: false, rollback: false }));
+/** Failing controls: each of the three rules switched off on its own. */
+const off = vi.hoisted(() => ({ preCheck: false, rollback: false, paidPending: false }));
 vi.mock('../src/modules/commerce/app/checkout-guards.js', async (importOriginal) => {
   const real = await importOriginal<typeof Guards>();
   return {
@@ -25,6 +27,15 @@ vi.mock('../src/modules/commerce/infra/order-refusal.js', async (importOriginal)
       off.rollback ? a[0] : real.commitOnlyCreated(...a),
   };
 });
+vi.mock('../src/modules/commerce/infra/paid-pending.js', async (importOriginal) => {
+  const real = await importOriginal<typeof PaidPending>();
+  return {
+    ...real,
+    paidPendingIn: (...a: Parameters<typeof real.paidPendingIn>) =>
+      off.paidPending ? Promise.resolve(false) : real.paidPendingIn(...a),
+  };
+});
+
 describe('[T8-P12][ADR-S-T8-11][H-6] a refused create changes nothing about the open order', () => {
   let h: Harness;
   let cat: Catalog;
@@ -147,6 +158,71 @@ describe('[T8-P12][ADR-S-T8-11][H-6] a refused create changes nothing about the 
       expect(await linkStates(firstId)).toEqual(['REVOKED']);
     } finally {
       off.rollback = false;
+    }
+  });
+
+  /** A 100 % credit order whose paid commit is delayed once: it stays open with a pending `ORDER_PAID`, past the intent grace period. */
+  const unsettledZeroOrder = async (tag: string) => {
+    const s = await buyer(tag);
+    await c.earn(s.applicantId, 'SWAP_CREDIT', 100_000);
+    const q = await c.quoteOk(s, items());
+    expect(q['gross_eur_cents']).toBe(0);
+    const delayed = vi
+      .spyOn(PaidCommitter.prototype, 'paidIn')
+      .mockResolvedValueOnce({ kind: 'TRANSIENT', reason: 'IT_DELAY' });
+    const placed = await c.order(s, q['quote_id']);
+    delayed.mockRestore();
+    expect(placed.status, JSON.stringify(placed.body)).toBe(201);
+    const orderId = String(placed.body['order_id']);
+    adminSql(`UPDATE commerce."order" SET created_at = now() - interval '1 minute' WHERE id = '${orderId}'`);
+    expect((await c.orderRow(orderId)).status).toBe('PENDING_PAYMENT');
+    expect((await c.obligations(orderId)).map((o) => [o.kind, o.status])).toEqual([
+      ['ORDER_PAID', 'PENDING'],
+    ]);
+    return { s, orderId };
+  };
+  const drainAll = async () => {
+    await c.makeDue();
+    await c.settle();
+  };
+
+  it('R4-M1: the next create answers 409 PAYMENT_IN_PROGRESS while a zero-gross order waits for its ORDER_PAID; the order is then PAID', async () => {
+    const { s, orderId } = await unsettledZeroOrder('zero');
+    const next = await c.quoteOk(s, [cat.t3b, cat.t1]);
+    for (const refused of [
+      await c.order(s, next['quote_id']),
+      await parentLink(s, next['quote_id'], { turnstile_token: PASS }),
+    ]) {
+      expect([refused.status, refused.body['code']]).toEqual([409, 'PAYMENT_IN_PROGRESS']);
+      expect(await openOrderIds(s.applicantId)).toEqual([orderId]);
+    }
+    await drainAll();
+    expect((await c.orderRow(orderId)).status).toBe('PAID');
+  });
+
+  it('R4-M1: no other close cancels it either (the payment window expires first): it waits for the paid commit', async () => {
+    const { orderId } = await unsettledZeroOrder('expiry');
+    await c.timeTravel(2);
+    expect((await c.orderRow(orderId)).status).toBe('PENDING_PAYMENT');
+    await drainAll();
+    expect((await c.orderRow(orderId)).status).toBe('PAID');
+    await drainAll();
+    expect((await c.obligations(orderId)).filter((o) => o.status !== 'SUCCEEDED')).toEqual([]);
+  });
+
+  it('CONTROL: without the pending-ORDER_PAID rule the next create cancels the zero-gross order, and so does the expiry', async () => {
+    off.paidPending = true;
+    try {
+      const replaced = await unsettledZeroOrder('zero-control');
+      const next = await c.quoteOk(replaced.s, [cat.t3b, cat.t1]);
+      expect((await c.order(replaced.s, next['quote_id'])).status).toBe(201);
+      expect((await c.orderRow(replaced.orderId)).status).toBe('CANCELLED');
+      const expired = await unsettledZeroOrder('expiry-control');
+      await c.timeTravel(2);
+      expect((await c.orderRow(expired.orderId)).status).toBe('CANCELLED');
+    } finally {
+      off.paidPending = false;
+      await drainAll();
     }
   });
 });

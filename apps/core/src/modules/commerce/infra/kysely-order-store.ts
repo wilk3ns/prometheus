@@ -407,6 +407,7 @@ export class KyselyOrderStore implements OrderStore {
         return { kind: 'APPLICANT_GONE' };
       const carts = await resolveOpenCartsIn(trx, this.writer, request.buyer.applicantId);
       if (carts.kind === 'CLOSING') return { kind: 'ORDER_CLOSING' };
+      if (carts.kind === 'PAYING') return { kind: 'PAYMENT_PENDING' };
       closedOrderIds = carts.closedOrderIds;
       // ADR-S-T7-23b: the campaign's seat count is exact only under its lock, taken AFTER the buyer's (a leaf: no L1 / L2 follows) whenever the campaign applies to this order, whatever an unlocked read of its seats says (review M-1);
       // the pricing below reads the count again under it. A SWAP_DELTA order (the branch above) never takes it.
