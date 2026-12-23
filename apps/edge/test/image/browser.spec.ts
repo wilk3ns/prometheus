@@ -1,5 +1,6 @@
 import { chromium, type Browser, type ConsoleMessage, type Page } from '@playwright/test';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { hostNetworkSettled } from '../support/host-network.js';
 import { PREFIX } from './docker.js';
 import { DOMAIN_LOCAL, Stack } from './stack.js';
 
@@ -43,6 +44,7 @@ async function open(url: string): Promise<{ page: Page; seen: Seen }> {
 beforeAll(async () => {
   stack.up();
   stack.start({ name: E, env: Stack.env({ EDGE_PUBLIC_HTTPS_PORT: String(PORT) }), publish: PORT });
+  await hostNetworkSettled();
   browser = await chromium.launch();
 });
 afterAll(async () => {
@@ -133,6 +135,7 @@ describe('[ADR-S-T8-04] the policy blocks a script that has no hash; control: wi
     expect(withoutPolicy).not.toEqual(withProbe);
     stack.mutant(`${PREFIX}-m-csp-on`, withProbe, 28444);
     stack.mutant(`${PREFIX}-m-csp-off`, withoutPolicy, 28445);
+    await hostNetworkSettled(); // two more containers, with the browser already running
     const run = async (port: number): Promise<number | undefined> => {
       const { page } = await open(`https://${DOMAIN_LOCAL}:${String(port)}/csp-probe`);
       const result = await page.evaluate(() => (window as unknown as { __pwned?: number }).__pwned);
