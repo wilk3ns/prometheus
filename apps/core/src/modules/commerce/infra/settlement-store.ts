@@ -555,7 +555,7 @@ export class SettlementStore {
           asn: checkout.asn,
           fxRateSource: checkout.fx_rate_source === 'CBAR' ? 'CBAR' : 'ECB',
           fxRate: String(checkout.fx_rate),
-          outcome: ob.reasonCode === 'REJECTED' ? 'REJECTED' : 'ACCEPTED',
+          outcome: 'ACCEPTED',
           clientIp: null,
           createdAt: clock.now(),
           evidencePhase: 'POST_PAYMENT',

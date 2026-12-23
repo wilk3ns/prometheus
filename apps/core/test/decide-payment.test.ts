@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
   decidePayment,
-  euResidencyViolation,
   type DecideFacts,
   type DecideInput,
   type DecideOrder,
@@ -33,7 +32,6 @@ const input = (i: Partial<DecideInput> = {}): DecideInput => ({
   facts: facts(),
   order: order(),
   fullRefundExists: false,
-  checkoutIpCountry: 'AZ',
   lateFundingPossible: true,
   lateHoldsPossible: true,
   lateSeatPossible: true,
@@ -112,25 +110,26 @@ describe('[T4-G5][T4-G6] decidePayment (pure, rules 0..13)', () => {
     });
   });
 
-  it('8: EU residency (NEW-3): non-card, or EU / unknown / Tor IP together with an EU / unknown card', () => {
-    expect(euResidencyViolation('sepa_debit', 'AZ', 'AZ')).toBe(true);
-    expect(euResidencyViolation('card', 'DE', 'DE')).toBe(true);
-    expect(euResidencyViolation('card', null, 'DE')).toBe(true);
-    expect(euResidencyViolation('card', 'T1', undefined)).toBe(true);
-    expect(euResidencyViolation('card', 'DE', 'AZ')).toBe(false);
-    expect(euResidencyViolation('card', 'AZ', 'DE')).toBe(false);
-    expect(decidePayment(input({ checkoutIpCountry: 'DE', facts: facts({ cardCountry: 'DE' }) }))).toEqual({
+  it('8: only a card settles (PAYMENT_METHOD_NOT_ALLOWED), and where the card was issued never matters', () => {
+    expect(decidePayment(input({ facts: facts({ paymentMethodType: 'sepa_debit' }) }))).toEqual({
       kind: 'FAIL',
-      reason: 'EU_RESIDENCY',
-      evidence: { cardCountry: 'DE', verdict: 'REJECTED' },
+      reason: 'PAYMENT_METHOD_NOT_ALLOWED',
+      evidence: { cardCountry: 'AZ' },
     });
+    // [founder directive 2026-12-17] an EU card, an unknown card country: paid, and the fact is kept as evidence
+    for (const cardCountry of ['DE', undefined])
+      expect(decidePayment(input({ facts: facts({ cardCountry }) }))).toEqual({
+        kind: 'PAY',
+        late: false,
+        evidence: { cardCountry: cardCountry ?? null },
+      });
   });
 
   it('9: an erased applicant FAILS (the evidence is kept)', () => {
     expect(decidePayment(input({ order: order({ applicantId: null }) }))).toMatchObject({
       kind: 'FAIL',
       reason: 'APPLICANT_ERASED',
-      evidence: { verdict: 'ACCEPTED' },
+      evidence: { cardCountry: 'AZ' },
     });
   });
 
@@ -170,7 +169,7 @@ describe('[T4-G5][T4-G6] decidePayment (pure, rules 0..13)', () => {
     expect(decidePayment(input())).toEqual({
       kind: 'PAY',
       late: false,
-      evidence: { cardCountry: 'AZ', verdict: 'ACCEPTED' },
+      evidence: { cardCountry: 'AZ' },
     });
   });
 

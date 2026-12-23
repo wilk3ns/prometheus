@@ -15,10 +15,9 @@ import { classifyPgFailure, DbBusyError, DbSessionLostError, type PgFailureClass
  * already-running timer cannot be shortened by `SET LOCAL`; PG17 `assign_transaction_timeout`).
  *
  *  - COMMERCE      : READ COMMITTED + L0 as statement #1, then lock_timeout 200 ms (F-2). Every L0 path.
- *  - REJECTED_GATE : the autonomous Non-EU REJECTED evidence commit (lock 2 s, 5 s total).
  *  - DEFAULT       : everything else (T-EVENT, T-CLAIM, T-REARM, quote, RVE, intake, identity, WF-21).
  */
-export type TxClass = 'COMMERCE' | 'REJECTED_GATE' | 'DEFAULT';
+export type TxClass = 'COMMERCE' | 'DEFAULT';
 
 export type TxIsolation = 'read committed' | 'repeatable read' | 'serializable';
 
@@ -54,7 +53,6 @@ interface Prelude {
 
 const PRELUDES: Readonly<Record<TxClass, Prelude>> = {
   COMMERCE: { lockTimeoutMs: 3000, statementMs: 5000, idleMs: 5000, transactionMs: 10_000 },
-  REJECTED_GATE: { lockTimeoutMs: 2000, statementMs: 5000, idleMs: 5000, transactionMs: 5000 },
   DEFAULT: { lockTimeoutMs: undefined, statementMs: 10_000, idleMs: 5000, transactionMs: 15_000 },
 };
 

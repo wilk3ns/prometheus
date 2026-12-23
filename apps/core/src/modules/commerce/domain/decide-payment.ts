@@ -1,4 +1,3 @@
-import { isEu27 } from '@prometheus/kernel';
 import { PAID_LIKE_STATUSES } from './obligations.js';
 
 /**
@@ -35,8 +34,6 @@ export interface DecideInput {
   /** The order carrying this PaymentIntent, else the order its metadata names (rule 3 attribution), else undefined. */
   readonly order: DecideOrder | undefined;
   readonly fullRefundExists: boolean;
-  /** IP country of the order's ACCEPTED checkout evidence (`null` = unknown). */
-  readonly checkoutIpCountry: string | null;
   /** Rule 12 / 11: whether the CANCELLED order's credit reservation can be re-made. */
   readonly lateFundingPossible: boolean;
   /** Rule 12 (R1b M-27): whether the CANCELLED order's programme holds can be re-made (no other open or paid order of the applicant holds them now). */
@@ -51,7 +48,8 @@ export interface DecideInput {
 export type FailReason =
   | 'MISMATCH'
   | 'EXTERNALLY_REFUNDED'
-  | 'EU_RESIDENCY'
+  /** Rule 8: the charge was not made by card (Checkout offers cards only, so this is a vendor-side surprise). */
+  | 'PAYMENT_METHOD_NOT_ALLOWED'
   | 'APPLICANT_ERASED'
   /** Rule 12: the campaign's seat of a CANCELLED order was taken while it was closed; the late payment is refunded (the stored reason keeps its pre-campaign name). */
   | 'BETA_CAP_EXCEEDED'
@@ -61,7 +59,10 @@ export type FailReason =
   /** Rule 10: the application a SWAP_DELTA upgrades was locked / swapped / disputed while the order was open. */
   | 'SWAP_STALE';
 
-export type VatEvidenceVerdict = 'ACCEPTED' | 'REJECTED';
+/** The card facts a settled charge adds to the order's location evidence. It is a record, never a condition of payment. */
+export interface PaymentEvidence {
+  readonly cardCountry: string | null;
+}
 
 export type Decision =
   | { readonly kind: 'DONE'; readonly reason: string; readonly severity?: 'P0' | 'P1' }
@@ -77,29 +78,13 @@ export type Decision =
   | {
       readonly kind: 'FAIL';
       readonly reason: FailReason;
-      readonly evidence:
-        { readonly cardCountry: string | null; readonly verdict: VatEvidenceVerdict } | undefined;
+      readonly evidence: PaymentEvidence | undefined;
     }
   | {
       readonly kind: 'PAY';
       readonly late: boolean;
-      readonly evidence:
-        { readonly cardCountry: string | null; readonly verdict: VatEvidenceVerdict } | undefined;
+      readonly evidence: PaymentEvidence | undefined;
     };
-
-/** `ip` / card country set that fails closed: an EU country, unknown, or the Tor sentinel `T1` (M-h). */
-const euOrUnknown = (country: string | null | undefined): boolean =>
-  country === null || country === undefined || country === 'T1' || isEu27(country);
-
-/** Rule 8 (NEW-3): non-card, or an EU/unknown/Tor checkout IP together with an EU/unknown/Tor card. */
-export function euResidencyViolation(
-  paymentMethodType: string | undefined,
-  ipCountry: string | null,
-  cardCountry: string | undefined,
-): boolean {
-  if (paymentMethodType !== 'card') return true;
-  return euOrUnknown(ipCountry) && euOrUnknown(cardCountry ?? null);
-}
 
 export function decidePayment(i: DecideInput): Decision {
   const { facts, order } = i;
@@ -124,7 +109,7 @@ export function decidePayment(i: DecideInput): Decision {
   // 5
   if (order.status === 'FAILED')
     return { kind: 'REFUND_ONLY', refundReason: 'FAILED_ORDER', orderId: order.id };
-  let evidence: { cardCountry: string | null; verdict: VatEvidenceVerdict } | undefined;
+  let evidence: PaymentEvidence | undefined;
   if (facts !== undefined) {
     // 6
     if (
@@ -138,9 +123,9 @@ export function decidePayment(i: DecideInput): Decision {
     if (facts.amountRefundedCents > 0n)
       return { kind: 'FAIL', reason: 'EXTERNALLY_REFUNDED', evidence: undefined };
     // 8
-    const violation = euResidencyViolation(facts.paymentMethodType, i.checkoutIpCountry, facts.cardCountry);
-    evidence = { cardCountry: facts.cardCountry ?? null, verdict: violation ? 'REJECTED' : 'ACCEPTED' };
-    if (violation) return { kind: 'FAIL', reason: 'EU_RESIDENCY', evidence };
+    evidence = { cardCountry: facts.cardCountry ?? null };
+    if (facts.paymentMethodType !== 'card')
+      return { kind: 'FAIL', reason: 'PAYMENT_METHOD_NOT_ALLOWED', evidence };
   }
   // 9
   if (order.applicantId === null) return { kind: 'FAIL', reason: 'APPLICANT_ERASED', evidence };

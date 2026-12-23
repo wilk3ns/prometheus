@@ -11,7 +11,6 @@ import {
   readProfileSnapshotIn,
   scheduleTimerIn,
 } from '../../apps/index.js';
-import { acceptedCheckoutIpCountryIn } from '../../compliance/index.js';
 import { markActiveApplicantIn } from '../../identity/index.js';
 import { clearShortlistedIn } from '../../matching/index.js';
 import { grantPaidVoiceBonusIn } from '../../intake/index.js';
@@ -22,6 +21,7 @@ import {
   type DecideFacts,
   type Decision,
   type FailReason,
+  type PaymentEvidence,
 } from '../domain/decide-payment.js';
 import { PRM_MINT_ATTEMPTS, peerCodeFromBytes } from '../domain/prm-code.js';
 import { legsJson } from '../domain/swap-legs.js';
@@ -77,7 +77,7 @@ export type PaidOutcome =
 const FAIL_ALERT = {
   MISMATCH: 'PAYMENT_MISMATCH',
   EXTERNALLY_REFUNDED: 'PAYMENT_EXTERNALLY_REFUNDED',
-  EU_RESIDENCY: 'PAYMENT_EU_RESIDENCY_REFUSED',
+  PAYMENT_METHOD_NOT_ALLOWED: 'PAYMENT_METHOD_NOT_ALLOWED',
   APPLICANT_ERASED: 'PAYMENT_APPLICANT_ERASED',
   BETA_CAP_EXCEEDED: 'PAYMENT_BETA_CAP_EXCEEDED',
   LATE_UNFUNDED: 'PAYMENT_LATE_UNFUNDED',
@@ -159,7 +159,6 @@ export class PaidCommitter {
               pricedSha256: order.pricedSha256,
             },
       fullRefundExists,
-      checkoutIpCountry: order === undefined ? null : await acceptedCheckoutIpCountryIn(trx, order.id),
       lateFundingPossible: plan !== undefined,
       lateHoldsPossible: !late || order === undefined || (await this.holdsFreeIn(trx, order)),
       // ADR-S-T7-23b rule 12: a late payment re-acquires the campaign seat its expiry released, under the campaign lock (a leaf: after L1 / L2 above, before any later write)
@@ -408,7 +407,7 @@ export class PaidCommitter {
     trx: Trx,
     order: OrderView,
     pi: string | null,
-    evidence: { readonly cardCountry: string | null; readonly verdict: 'ACCEPTED' | 'REJECTED' } | undefined,
+    evidence: PaymentEvidence | undefined,
   ): Promise<void> {
     if (evidence === undefined || pi === null) return;
     await trx
@@ -421,7 +420,7 @@ export class PaidCommitter {
       dedupeKey: `vat-ev:paid:${pi}`,
       orderId: order.id,
       paymentIntentId: pi,
-      reasonCode: evidence.verdict,
+      reasonCode: 'ACCEPTED',
     });
   }
 

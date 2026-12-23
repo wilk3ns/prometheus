@@ -6,7 +6,6 @@ import { createUuidV7Generator, systemClock } from '@prometheus/kernel';
 import { runTx } from '@prometheus/db';
 import { KyselyIdentityStore } from '../src/modules/identity/index.js';
 import type * as Locks from '../src/modules/commerce/infra/locks.js';
-import type { VatEvidenceRecord } from '../src/modules/compliance/index.js';
 import { call, openHarness, type Harness, type Session } from './support/core-it.js';
 import { adminSql, commerceIt, seedCatalog, type Catalog } from './support/commerce-it.js';
 import { captureEvents } from './support/voice-it.js';
@@ -75,21 +74,6 @@ describe('[T4-G6][U-2][I12][I13][R-9] the erasure is atomic with its payment pre
         }>`SELECT count(*) AS n FROM commerce.quote WHERE applicant_id = ${id}::uuid`.execute(db())
       ).rows[0]?.n,
     );
-  const rejected = (orderId: string | null = null): VatEvidenceRecord => ({
-    id: randomUUID(),
-    orderId,
-    attemptId: randomUUID(),
-    ipCountry: 'AZ',
-    cardBinCountry: null,
-    declaredResidency: 'AZ',
-    vpnDetected: false,
-    asn: null,
-    fxRateSource: 'ECB',
-    fxRate: '1.8800',
-    outcome: 'REJECTED',
-    clientIp: '203.0.113.9',
-    createdAt: new Date(),
-  });
   /** A PAID account: one order, settled. */
   const paidAccount = async (tag: string) => {
     const s = await c.buyer(tag);
@@ -557,27 +541,26 @@ describe('[T4-G6][U-2][I12][I13][R-9] the erasure is atomic with its payment pre
 
   // ---- the three-way race --------------------------------------------------------------------------------------------
 
-  it('[race x12] DELETE /account vs POST /orders vs the REJECTED evidence gate: whatever wins, no orphan, no applicant PII, no unredacted evidence', async () => {
+  it('[race x12] DELETE /account vs POST /orders: whatever wins, no orphan, no applicant PII, no unredacted evidence', async () => {
     const outcomes = { deleted: 0, refused: 0, orders: 0 };
     for (let round = 0; round < 12; round++) {
       const s = await c.buyer(`gate-race-${round}`);
       const q = await c.quoteOk(s, [cat.t2, cat.t3]);
-      const ev = rejected();
       const jitter = (max: number) => sleep(Math.floor(Math.random() * max));
-      const [ord, res, evi] = await Promise.all([
+      const [ord, res] = await Promise.all([
         jitter(20).then(() => c.order(s, q['quote_id'])),
         jitter(160).then(() => del(s)),
-        jitter(160).then(() => h.runtime.commerce.compliance.appendRejectedGate(s.applicantId, null, ev)),
       ]);
       const gone = !(await applicantExists(s.applicantId));
-      const unredacted = gone
-        ? Number(
-            (
-              await sql<{ n: string }>`SELECT count(*) AS n FROM compliance.non_eu_vat_evidence
-                WHERE id = ${ev.id}::uuid AND redacted_at IS NULL`.execute(db())
-            ).rows[0]?.n,
-          )
-        : 0;
+      const unredacted =
+        gone && ord.status === 201
+          ? Number(
+              (
+                await sql<{ n: string }>`SELECT count(*) AS n FROM compliance.non_eu_vat_evidence
+                WHERE order_id = ${String(ord.body['order_id'])}::uuid AND redacted_at IS NULL`.execute(db())
+              ).rows[0]?.n,
+            )
+          : 0;
       expect(unredacted, `round ${round}: evidence of an erased applicant stays unredacted`).toBe(0);
       if (ord.status === 201) {
         outcomes.orders++;
@@ -595,7 +578,6 @@ describe('[T4-G6][U-2][I12][I13][R-9] the erasure is atomic with its payment pre
       if (res.status === 204) {
         outcomes.deleted++;
         expect(await applicantExists(s.applicantId)).toBe(false);
-        expect(evi === 'APPLICANT_GONE' || evi === 'WRITTEN').toBe(true);
         expect(await quotesOf(s.applicantId)).toBe(0);
       } else {
         outcomes.refused++;

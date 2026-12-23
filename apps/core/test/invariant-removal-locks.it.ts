@@ -3,9 +3,12 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { sql, type Transaction } from 'kysely';
 import { runTx, type DB } from '@prometheus/db';
 import type * as Locks from '../src/modules/commerce/infra/locks.js';
-import type * as ApplicantLock from '../src/modules/compliance/infra/applicant-lock.js';
 import { SettlementStore } from '../src/modules/commerce/index.js';
-import { verifyComplianceChains, type VatEvidenceRecord } from '../src/modules/compliance/index.js';
+import {
+  appendVatEvidenceIn,
+  verifyComplianceChains,
+  type VatEvidenceRecord,
+} from '../src/modules/compliance/index.js';
 import { openHarness, type Harness } from './support/core-it.js';
 import {
   adminCleanupTx,
@@ -21,41 +24,15 @@ import {
  * Removal switches (consult-4 TQ1): a removed lock is a named production primitive swapped for its non-locking twin by
  * `vi.mock`; there is no production toggle. L10 lives in SQL (the chain trigger), so its mutant is a test-local DDL swap.
  */
-const removed = vi.hoisted(() => ({ evidenceL1: false, l2: false }));
-/**
- * A hook run by the REAL D3b right after it took L1 FOR UPDATE (it is the first statement of the "lock every order" step
- * of `lockAllOrdersOf`), inside D3b's own transaction: the ERASE tests use it to set the erasure flag where only D3b can
- * see it and to hold L1 while a gate writer arrives.
- */
-const afterL1 = vi.hoisted(() => ({ run: undefined as undefined | ((trx: unknown) => Promise<void>) }));
-
+const removed = vi.hoisted(() => ({ l2: false }));
 vi.mock('../src/modules/commerce/infra/locks.js', async (importOriginal) => {
   const real = await importOriginal<typeof Locks>();
   return {
     ...real,
-    lockAllOrdersOf: async (...a: Parameters<typeof real.lockAllOrdersOf>) => {
-      await afterL1.run?.(a[0]);
-      return real.lockAllOrdersOf(...a);
-    },
     lockOrder: (...a: Parameters<typeof real.lockOrder>) =>
       removed.l2
         ? a[0].selectFrom('commerce.order').select('status').where('id', '=', a[1]).executeTakeFirst()
         : real.lockOrder(...a),
-  };
-});
-
-vi.mock('../src/modules/compliance/infra/applicant-lock.js', async (importOriginal) => {
-  const real = await importOriginal<typeof ApplicantLock>();
-  return {
-    ...real,
-    lockLiveApplicant: async (...a: Parameters<typeof real.lockLiveApplicant>) => {
-      if (!removed.evidenceL1) return real.lockLiveApplicant(...a);
-      // L1 removed, the liveness check kept: the same predicate without `FOR NO KEY UPDATE`
-      const [trx, applicantId] = a;
-      const r = await sql<{ id: string }>`SELECT id FROM identity.applicant
-        WHERE id = ${applicantId}::uuid AND deletion_requested_at IS NULL`.execute(trx);
-      return r.rows.length > 0;
-    },
   };
 });
 
@@ -67,7 +44,6 @@ describe('[T4-G5][consult-4 TQ1] lock removal breaks the invariant (or a named s
     cat = await seedCatalog(randomUUID().slice(0, 6));
   });
   afterAll(async () => {
-    removed.evidenceL1 = false;
     removed.l2 = false;
     await h?.close();
   });
@@ -75,9 +51,9 @@ describe('[T4-G5][consult-4 TQ1] lock removal breaks the invariant (or a named s
   const db = () => h.runtime.db;
   const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
-  const rejected = (orderId: string | null): VatEvidenceRecord => ({
+  const evidenceRecord = (): VatEvidenceRecord => ({
     id: randomUUID(),
-    orderId,
+    orderId: null,
     attemptId: randomUUID(),
     ipCountry: 'AZ',
     cardBinCountry: null,
@@ -86,89 +62,10 @@ describe('[T4-G5][consult-4 TQ1] lock removal breaks the invariant (or a named s
     asn: null,
     fxRateSource: 'ECB',
     fxRate: '1.8800',
-    outcome: 'REJECTED',
+    outcome: 'ACCEPTED',
     clientIp: '203.0.113.9',
     createdAt: new Date(),
   });
-
-  // ---- ERASE: L1 on the REJECTED-gate path vs D3b ------------------------------------------------------------
-
-  /**
-   * The REAL D3b (`eraser.finalize`: L0 -> L1 FOR UPDATE -> every order -> predicate -> credits -> redaction -> order
-   * anonymisation). Test doubles, both inside D3b's own transaction: the erasure flag is set (and `holdMs` waited) right
-   * after L1, where only D3b can see it, so a gate writer that does not take L1 still reads "no erasure"; and identity's
-   * last step (the cascade) is replaced by a no-op so the applicant survives and the evidence link stays observable.
-   */
-  const d3b = async (applicantId: string, holdMs: number, onLocked: () => void): Promise<void> => {
-    afterL1.run = async (trx) => {
-      const t = trx as Transaction<DB>;
-      await sql`UPDATE identity.applicant
-                   SET deletion_requested_at = now(), first_deletion_requested_at = coalesce(first_deletion_requested_at, now())
-                 WHERE id = ${applicantId}::uuid`.execute(t);
-      onLocked();
-      if (holdMs > 0) await sql`SELECT pg_sleep(${holdMs / 1000})`.execute(t);
-    };
-    try {
-      await h.runtime.commerce.eraser.finalize(applicantId, () => Promise.resolve(true));
-    } finally {
-      afterL1.run = undefined;
-    }
-  };
-
-  const unredactedFor = async (applicantId: string): Promise<number> =>
-    Number(
-      (
-        await sql<{ n: string }>`SELECT count(*) AS n FROM compliance.applicant_vat_evidence_link l
-          JOIN compliance.non_eu_vat_evidence e ON e.id = l.evidence_id
-         WHERE l.applicant_id = ${applicantId}::uuid AND e.redacted_at IS NULL`.execute(db())
-      ).rows[0]?.n,
-    );
-
-  /** One erasure racing one REJECTED write; the gate arrives while D3b holds L1. */
-  const eraseRound = async (tag: string): Promise<{ outcome: string; unredacted: number }> => {
-    const s = await c.buyer(tag);
-    let locked!: () => void;
-    const lockedP = new Promise<void>((r) => (locked = r));
-    const erase = d3b(s.applicantId, 500, locked);
-    await lockedP;
-    await sleep(100);
-    const outcome = await h.runtime.commerce.compliance.appendRejectedGate(
-      s.applicantId,
-      null,
-      rejected(null),
-    );
-    await erase;
-    // a late redaction pass (what the account-delete worker repeats) must not be what saves the invariant
-    return { outcome, unredacted: await unredactedFor(s.applicantId) };
-  };
-
-  it('[ERASE] with L1: the gate waits for D3b and writes nothing (APPLICANT_GONE); no unredacted evidence remains', async () => {
-    const r = await eraseRound(`erase-real-${randomUUID().slice(0, 6)}`);
-    expect(r).toEqual({ outcome: 'APPLICANT_GONE', unredacted: 0 });
-  });
-
-  it('[ERASE] control: L1 removed from the REJECTED gate -> unredacted evidence for an erased applicant (breaks)', async () => {
-    removed.evidenceL1 = true;
-    try {
-      const r = await eraseRound(`erase-mutant-${randomUUID().slice(0, 6)}`);
-      expect(r.outcome).toBe('WRITTEN');
-      expect(r.unredacted).toBe(1);
-    } finally {
-      removed.evidenceL1 = false;
-    }
-  });
-
-  it('[ERASE] with L1, 12 unsynchronised rounds (random arrival): never unredacted evidence', async () => {
-    for (let i = 0; i < 12; i += 1) {
-      const s = await c.buyer(`erase-rnd-${i}-${randomUUID().slice(0, 4)}`);
-      const gate = (async () => {
-        await sleep(Math.random() * 40);
-        return h.runtime.commerce.compliance.appendRejectedGate(s.applicantId, null, rejected(null));
-      })();
-      await Promise.all([d3b(s.applicantId, 30, () => undefined), gate]);
-      expect(await unredactedFor(s.applicantId), `round ${i}`).toBe(0);
-    }
-  }, 120_000);
 
   // ---- L2 in T-EVENT vs T-PAID ---------------------------------------------------------------------------------
 
@@ -237,7 +134,7 @@ describe('[T4-G5][consult-4 TQ1] lock removal breaks the invariant (or a named s
     }
   });
 
-  // ---- L10: the chain advisory lock + chain_head row lock (SQL trigger) vs RVE + REJECTED -----------------------
+  // ---- L10: the chain advisory lock + chain_head row lock (SQL trigger) vs two evidence writers------------------
 
   const FN = 'compliance.chain_before_insert()';
   const forks = async (since: string): Promise<number> =>
@@ -250,11 +147,11 @@ describe('[T4-G5][consult-4 TQ1] lock removal breaks the invariant (or a named s
     );
 
   /** What a test created in the WORM chain, collected so cleanup deletes by id (never by a time window). */
-  const created = { orderIds: [] as string[], rejectedIds: [] as string[] };
+  const created = { orderIds: [] as string[], directIds: [] as string[] };
 
-  /** `n` RECORD_VAT_EVIDENCE writers and `n` REJECTED writers, all inside the same instant. */
+  /** `n` RECORD_VAT_EVIDENCE writers and `n` direct evidence appends (no L0), all inside the same instant. */
   const chainRound = async (n: number) => {
-    const { store } = await settlementStoreFor(h);
+    const { store, digester } = await settlementStoreFor(h);
     const claims = await Promise.all(
       Array.from({ length: n }, async (_, i) => {
         const s = await c.buyer(`l10-${i}-${randomUUID().slice(0, 4)}`);
@@ -263,18 +160,12 @@ describe('[T4-G5][consult-4 TQ1] lock removal breaks the invariant (or a named s
         return (await openRveObligation(h, orderId)).claim();
       }),
     );
-    const gates = await Promise.all(
-      Array.from(
-        { length: n },
-        async (_, i) => (await c.buyer(`l10g-${i}-${randomUUID().slice(0, 4)}`)).applicantId,
-      ),
-    );
     await Promise.all([
       ...claims.map((cl) => store.recordVatEvidence(cl)),
-      ...gates.map((a) => {
-        const ev = rejected(null);
-        created.rejectedIds.push(ev.id);
-        return h.runtime.commerce.compliance.appendRejectedGate(a, null, ev);
+      ...claims.map(() => {
+        const ev = evidenceRecord();
+        created.directIds.push(ev.id);
+        return runTx(db(), 'DEFAULT', (trx) => appendVatEvidenceIn(trx, digester, ev));
       }),
     ]);
   };
@@ -293,7 +184,7 @@ describe('[T4-G5][consult-4 TQ1] lock removal breaks the invariant (or a named s
     );
   const TRIGGERS = 'trg_chain_attestation,trg_chain_vat_evidence';
 
-  it('[L10] with the lock pair: 25 rounds of RVE + REJECTED concurrency never fork the chain, and it verifies', async () => {
+  it('[L10] with the lock pair: 25 rounds of RVE + direct-append concurrency never fork the chain, and it verifies', async () => {
     const since = adminSql('SELECT clock_timestamp()');
     for (let i = 0; i < 25; i += 1) {
       await chainRound(2);
@@ -319,7 +210,7 @@ describe('[T4-G5][consult-4 TQ1] lock removal breaks the invariant (or a named s
     const head0 = adminSql(
       `SELECT record_sha256 FROM compliance.chain_head WHERE table_name = 'non_eu_vat_evidence'`,
     );
-    const createdBefore = { orders: created.orderIds.length, rejected: created.rejectedIds.length };
+    const createdBefore = { orders: created.orderIds.length, direct: created.directIds.length };
     let forked = 0;
     const since = adminSql('SELECT clock_timestamp()');
     adminSql(mutant);
@@ -334,9 +225,9 @@ describe('[T4-G5][consult-4 TQ1] lock removal breaks the invariant (or a named s
       // the WORM chain cannot be edited by the application: the superuser removes exactly the rows THIS test created
       // (by id) and rewinds the head, in ONE transaction with the trigger bypass scoped to it (SET LOCAL)
       const orderIds = created.orderIds.slice(createdBefore.orders);
-      const rejectedIds = created.rejectedIds.slice(createdBefore.rejected);
+      const directIds = created.directIds.slice(createdBefore.direct);
       const ids = (xs: readonly string[]) => (xs.length === 0 ? "''" : xs.map((x) => `'${x}'`).join(','));
-      const evidence = `SELECT id FROM compliance.non_eu_vat_evidence WHERE order_id IN (${ids(orderIds)}) OR id IN (${ids(rejectedIds)})`;
+      const evidence = `SELECT id FROM compliance.non_eu_vat_evidence WHERE order_id IN (${ids(orderIds)}) OR id IN (${ids(directIds)})`;
       adminCleanupTx([
         `DELETE FROM compliance.applicant_vat_evidence_link WHERE evidence_id IN (${evidence})`,
         `DELETE FROM compliance.non_eu_vat_evidence WHERE id IN (${evidence})`,

@@ -1,9 +1,4 @@
-import {
-  assertGeoSourceForPayments,
-  ConfigError,
-  rehearsalOnlyAllowed,
-  type ProdCoreConfig,
-} from '@prometheus/config';
+import { ConfigError, rehearsalOnlyAllowed, type ProdCoreConfig } from '@prometheus/config';
 import type { SecretsPort } from '@prometheus/infra-ports';
 import type { MailTransportPort } from '@prometheus/infra-ports/mail';
 import { appleIdentityProvider } from '@prometheus/infra-adapters/apple-oidc';
@@ -62,7 +57,6 @@ export async function buildProdAdapters(config: ProdCoreConfig, secrets: Secrets
       ['TURNSTILE_DISABLED_FORBIDDEN'],
     );
   const stripeSecretKey = v.payments ? await secrets.getSecret('stripe_secret_key') : undefined;
-  assertGeoSourceForPayments({ payments: v.payments, edgeMode: config.edgeMode }, stripeSecretKey ?? '');
 
   const mail = await buildMail(v.mail, secrets);
   const rateLimit = new ValkeyRateLimiter(config.valkeyUrl, undefined, ca);

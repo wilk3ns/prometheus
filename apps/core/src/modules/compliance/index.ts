@@ -17,6 +17,4 @@ export {
   KyselyComplianceStore,
   appendAttestationIn,
   appendVatEvidenceIn,
-  acceptedCheckoutIpCountryIn,
-  type RejectedEvidenceOutcome,
 } from './infra/kysely-compliance-store.js';

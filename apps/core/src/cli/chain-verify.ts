@@ -21,7 +21,7 @@ async function main(): Promise<void> {
   });
   try {
     const digester = new FieldDigester(await secrets.getSecret('compliance_digest_key'));
-    const reports = await verifyComplianceChains(new KyselyComplianceStore(db, digester), digester);
+    const reports = await verifyComplianceChains(new KyselyComplianceStore(db), digester);
     for (const r of reports) console.log(JSON.stringify(r));
     process.exitCode = reports.every((r) => r.ok) ? 0 : 1;
   } finally {

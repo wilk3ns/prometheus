@@ -268,7 +268,7 @@ const ROLES_LOCK = 'SELECT pg_advisory_xact_lock(7240001);';
  * (ARCHITECT-D1-L0-RULING.md; the answer to a hostile holder of L0 is the core watchdog of P13b / 0041). What they do: the app bounds its own transactions through the prelude (`SET LOCAL`, packages/db/src/tx.ts),
  * a raw connection never sends it, so a buggy or hung ops-api session that takes the L0 advisory lock (7401, 1) is still cut off by the server. Each value is the LARGEST bound a legitimate ops transaction sets for itself:
  *   statement_timeout                    10s   DEFAULT-class prelude 10 s (COMMERCE 5 s)
- *   lock_timeout                         5s    COMMERCE prelude 3 s, REJECTED_GATE 2 s; DEFAULT-class ops transactions set none
+ *   lock_timeout                         5s    COMMERCE prelude 3 s; DEFAULT-class ops transactions set none
  *   idle_in_transaction_session_timeout  5s    every class's prelude: 5 s. A session that stops talking while holding L0 is killed by the server
  * NOT set: transaction_timeout (`connectAs*` refuses a login whose session value is not 0: factory.ts `assertNoSessionTransactionTimeout`). Production provisioning (T8 P5) applies the same three settings.
  */

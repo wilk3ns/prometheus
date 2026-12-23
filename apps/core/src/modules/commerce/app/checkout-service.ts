@@ -23,7 +23,6 @@ import {
   PARENT_LINK_TTL_MS,
   REWARD_VEST_MS,
   SETTLED_ORDERS_IN_LIST,
-  nonEuGate,
 } from '../domain/rules.js';
 import { holdConflicts, purchaseRefusalCode, type HoldConflict } from '../domain/purchase-holds.js';
 import type { PricedOrder } from '../domain/pricing.js';
@@ -51,28 +50,9 @@ import type {
 /**
  * Student commerce (ENG-T4 §4.1, `aud=app`, behind the 15s Profile Gate): quote -> order (self checkout) or parent
  * pay link, link regeneration, order and credit views. Money invariants live in the SERIALIZABLE store transactions;
- * this layer runs the gates that need request context (Non-EU, attestations, minor guardian) and the vendor calls
- * that must never run inside a database transaction (Stripe, mail).
+ * this layer runs the gates that need request context (attestations, minor guardian) and the vendor calls that must
+ * never run inside a database transaction (Stripe, mail). The payer's location is recorded, never judged.
  */
-export type RejectedWrite = 'WRITTEN' | 'THROTTLED' | 'APPLICANT_GONE' | 'LOCK_BUSY';
-
-export interface RejectedEvidencePort {
-  /**
-   * Writes the REJECTED Non-EU evidence in its own commit (before the 403 is returned), outside L0. Rate limited per
-   * applicant and per IP (M-10): a throttled attempt is still refused, but appends nothing.
-   */
-  appendRejected(e: {
-    readonly applicantId: string;
-    readonly orderId: string | null;
-    readonly ipCountry: string | null;
-    readonly cardBinCountry: string | null;
-    readonly declaredResidency: string;
-    readonly vpnDetected: boolean;
-    readonly asn: number | null;
-    readonly clientIp: string | null;
-  }): Promise<RejectedWrite>;
-}
-
 export interface CheckoutServiceDeps {
   readonly orders: OrderStore;
   /** The student's read side: holds, the order list, parent link state and the failed confirmations. */
@@ -84,7 +64,6 @@ export interface CheckoutServiceDeps {
   readonly rateLimit: RateLimitPort;
   /** The one place an order gets its PaymentIntent (and what an unknown vendor outcome does). */
   readonly intents: IntentMinter;
-  readonly evidence: RejectedEvidencePort;
   readonly mail: InviteMailPort;
   readonly ids: IdGen;
   readonly clock: ClockPort;
@@ -300,34 +279,6 @@ export class CheckoutService {
     };
   }
 
-  /** GR-LEG-001 / GR-TAX-023: a refused checkout is logged as REJECTED evidence (own commit), then 403. */
-  async assertNonEu(
-    buyer: Buyer,
-    facts: RequestFacts,
-    orderId: string | null,
-    cardBinCountry: string | undefined,
-  ) {
-    const residence = buyer.residenceCountry ?? '';
-    if (
-      nonEuGate({ residenceCountry: residence, ipCountry: facts.edge.ipCountry, cardBinCountry }) ===
-      'ACCEPTED'
-    )
-      return;
-    const written = await this.deps.evidence.appendRejected({
-      applicantId: buyer.applicantId,
-      orderId,
-      ipCountry: facts.edge.ipCountry ?? null,
-      cardBinCountry: cardBinCountry ?? null,
-      declaredResidency: residence,
-      vpnDetected: facts.edge.vpnDetected,
-      asn: facts.edge.asn ?? null,
-      clientIp: facts.edge.clientIp ?? null,
-    });
-    // no evidence could be written for an applicant that is gone / mid-deletion or whose row is busy: 409, no 403
-    if (written === 'APPLICANT_GONE' || written === 'LOCK_BUSY') throw new ApiError('STATE_CONFLICT');
-    throw new ApiError('EU_RESIDENCY_NOT_SUPPORTED');
-  }
-
   logsOf(
     buyer: Buyer,
     facts: RequestFacts,
@@ -367,7 +318,6 @@ export class CheckoutService {
     if (quote === undefined) throw new ApiError('NOT_FOUND');
     if (quote.expiresAt.getTime() <= this.deps.clock.now().getTime()) throw new ApiError('QUOTE_EXPIRED');
     assertNotDeleting(buyer);
-    await this.assertNonEu(buyer, facts, null, undefined);
     const locale = body.locale ?? buyer.preferredLanguage;
     const minor = buyer.dob !== null && this.deps.isMinor(buyer.dob, this.deps.clock.now());
     assertAttestations(locale, body.attestations, minor, body.guardian);

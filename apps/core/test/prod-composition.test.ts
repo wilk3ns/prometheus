@@ -269,57 +269,6 @@ describe('[P4/P5 s1] production composition: OPS_ALERTS is independent of TELEGR
   });
 });
 
-describe('[P5b-2 geo][GEO-AZURE s1] GEO_SOURCE_REQUIRED_FOR_PAYMENTS: edge mode x payments x Stripe key prefix', () => {
-  const FAKE_LIVE = 'sk_live_not_a_real_key_for_tests';
-  const compose = (env: Record<string, string | undefined>, key: string) =>
-    buildProdAdapters(loadProdCoreConfig(env), recordingSecrets({ stripe_secret_key: key }));
-  const codeOf = async (open: () => Promise<{ close(): Promise<void> }>): Promise<string[] | undefined> => {
-    try {
-      await (await open()).close();
-      return undefined;
-    } catch (error) {
-      if (!(error instanceof ConfigError)) throw error;
-      return [...error.codes];
-    }
-  };
-  const live = (edge: 'acme' | 'cloudflare') => liveSelfHostedEnv({ EDGE_MODE: edge });
-  const rehearsal = (over: Record<string, string | undefined>) =>
-    rehearsalSelfHostedEnv({ PAYMENTS: 'stripe', ...over });
-
-  it.each([
-    ['acme', 'sk_live_not_a_real_key_for_tests'],
-    ['acme', 'rk_live_not_a_real_key_for_tests'],
-    ['acme', 'xx_unknown_prefix_counts_as_live'],
-    ['acme', ''],
-  ] as const)('%s edge, payments on, key %s: refused', async (edge, key) => {
-    expect(await codeOf(() => compose(live(edge), key))).toEqual(['GEO_SOURCE_REQUIRED_FOR_PAYMENTS']);
-  });
-
-  it('the message names the rule and never the key', async () => {
-    const error = await compose(live('acme'), FAKE_LIVE).then(
-      () => undefined,
-      (e: unknown) => e,
-    );
-    expect(String(error)).toContain('EDGE_MODE=cloudflare');
-    expect(String(error)).not.toContain(FAKE_LIVE);
-  });
-
-  it.each([
-    ['a live key on a Cloudflare-fronted edge', () => live('cloudflare'), FAKE_LIVE],
-    ['a test key on acme', () => live('acme'), 'sk_test_never_used_offline'],
-    ['a test key in a localhost rehearsal', () => rehearsal({}), 'sk_test_never_used_offline'],
-    ['payments off on acme (control)', () => liveSelfHostedEnv({ PAYMENTS: 'disabled' }), FAKE_LIVE],
-  ] as const)('%s: boots', async (_label, env, key) => {
-    expect(await codeOf(() => compose(env(), key))).toBeUndefined();
-  });
-
-  it('a live key in a localhost rehearsal is refused too (nothing supplies a country there)', async () => {
-    expect(await codeOf(() => compose(rehearsal({}), FAKE_LIVE))).toEqual([
-      'GEO_SOURCE_REQUIRED_FOR_PAYMENTS',
-    ]);
-  });
-});
-
 describe('[P5b-2 M-6] the composition does not trust the configuration object it is handed', () => {
   it('a hand-built live configuration without Turnstile does not get the bot bypass: TURNSTILE_DISABLED_FORBIDDEN', async () => {
     const config = loadProdCoreConfig(liveSelfHostedEnv());

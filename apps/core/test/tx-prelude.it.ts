@@ -35,7 +35,6 @@ describe('[T4-G5] transaction prelude and role settings', () => {
 
   it.each([
     ['COMMERCE', { lock: '200ms', statement: '5s', idle: '5s', tx: '10s' }],
-    ['REJECTED_GATE', { lock: '2s', statement: '5s', idle: '5s', tx: '5s' }],
     ['DEFAULT', { lock: '0', statement: '10s', idle: '5s', tx: '15s' }],
   ] as const)(
     'class %s: SHOW inside the transaction equals the specified values',
@@ -78,8 +77,8 @@ describe('[T4-G5] transaction prelude and role settings', () => {
     await holder;
   }, 20_000);
 
-  it('boot check: a role-level transaction_timeout refuses to boot (and the REJECTED 5 s bound is lost) - failing control', async () => {
-    adminSql(`ALTER ROLE app_core SET transaction_timeout = '15s'`);
+  it('boot check: a role-level transaction_timeout refuses to boot (and a class bound is lost) - failing control', async () => {
+    adminSql(`ALTER ROLE app_core SET transaction_timeout = '30s'`);
     try {
       const pool = createPool({ ...itConnection('app_core'), user: 'app_core' });
       const poisoned = new Kysely<DB>({ dialect: new PostgresDialect({ pool }) });
@@ -87,9 +86,9 @@ describe('[T4-G5] transaction prelude and role settings', () => {
         await expect(assertNoSessionTransactionTimeout(poisoned)).rejects.toBeInstanceOf(
           TransactionTimeoutConfiguredError,
         );
-        // the prelude's SET LOCAL 5s cannot shorten the already running 15s timer: 6 x 1.1 s survives
-        const survived = await runTx(poisoned, 'REJECTED_GATE', async (trx) => {
-          for (let i = 0; i < 6; i += 1) await sql`SELECT pg_sleep(1.1)`.execute(trx);
+        // the prelude's SET LOCAL 10s cannot shorten the already running 30s timer: 11 x 1.1 s survives
+        const survived = await runTx(poisoned, 'COMMERCE', async (trx) => {
+          for (let i = 0; i < 11; i += 1) await sql`SELECT pg_sleep(1.1)`.execute(trx);
           return 'survived';
         });
         expect(survived).toBe('survived');
@@ -99,25 +98,25 @@ describe('[T4-G5] transaction prelude and role settings', () => {
     } finally {
       adminSql(`ALTER ROLE app_core RESET transaction_timeout`);
     }
-    // the healthy configuration: the same unit is cut at 5 s (25P04 transaction_timeout -> session lost)
-    const cut = runTx(db, 'REJECTED_GATE', async (trx) => {
-      for (let i = 0; i < 6; i += 1) await sql`SELECT pg_sleep(1.1)`.execute(trx);
+    // the healthy configuration: the same unit is cut at 10 s (25P04 transaction_timeout -> session lost)
+    const cut = runTx(db, 'COMMERCE', async (trx) => {
+      for (let i = 0; i < 11; i += 1) await sql`SELECT pg_sleep(1.1)`.execute(trx);
     });
     await expect(cut).rejects.toSatisfy(
       (e: unknown) => (e as Error).name === 'DbSessionLostError' || pgErrorCode(e) === '25P04',
     );
   }, 60_000);
 
-  it('timer-leak: a 5 s transaction that commits at 1 s does not shorten the next one on the same pooled connection', async () => {
+  it('timer-leak: a 10 s transaction that commits at 1 s does not shorten the next one on the same pooled connection', async () => {
     const pool = createPool({ ...itConnection('app_core'), user: 'app_core', maxConnections: 1 });
     const single = new Kysely<DB>({ dialect: new PostgresDialect({ pool }) });
     try {
-      await runTx(single, 'REJECTED_GATE', async (trx) => {
+      await runTx(single, 'COMMERCE', async (trx) => {
         await sql`SELECT pg_sleep(1)`.execute(trx);
       });
-      // a leaked 5 s timer would fire at ~5 s; DEFAULT allows 15 s
+      // a leaked 10 s timer would fire at ~10 s; DEFAULT allows 15 s
       const r = await runTx(single, 'DEFAULT', async (trx) => {
-        for (let i = 0; i < 4; i += 1) await sql`SELECT pg_sleep(1.5)`.execute(trx);
+        for (let i = 0; i < 4; i += 1) await sql`SELECT pg_sleep(2.8)`.execute(trx);
         return 'ok';
       });
       expect(r).toBe('ok');

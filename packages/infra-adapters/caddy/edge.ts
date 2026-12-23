@@ -7,7 +7,7 @@ import type { EdgeContext, EdgeContextPort } from '@prometheus/infra-ports';
  * reached the core without passing the edge could forge both, so the core is never published: only the edge is.
  */
 const COUNTRY = /^[A-Z]{2}$/;
-/** Cloudflare's "unknown" and "Tor" pseudo countries. `XX` is no country; `T1` is passed through, because `nonEuGate` rejects it (a Tor checkout is not accepted for want of a country). */
+/** Cloudflare's "unknown" and "Tor" pseudo countries. `XX` is no country; `T1` is passed through with `vpnDetected`, so the evidence says the visitor came over Tor. */
 const UNKNOWN = 'XX';
 const TOR = 'T1';
 
@@ -23,7 +23,7 @@ export class CaddyEdgeContext implements EdgeContextPort {
           : undefined,
       clientIp: ip === undefined || ip === '' ? undefined : ip.slice(0, 64),
       asn: undefined,
-      // Tor is the one anonymiser the edge reports (Cloudflare `T1`); no other VPN or proxy detector is wired (security/01 4.3 MaxMind: P11)
+      // Tor is the one anonymiser the edge reports (Cloudflare `T1`); no other VPN or proxy detector is wired
       vpnDetected: tor,
     };
   }

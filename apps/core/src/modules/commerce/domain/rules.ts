@@ -4,11 +4,11 @@ import {
   type OrderStatus,
   type PricingTier,
 } from '@prometheus/contracts';
-import { isEu27 } from '@prometheus/kernel';
 
 /**
- * Pure commerce rules (ENG-T4 §3.1, §4): cart preconditions, the checkout Non-EU gate, payment-window lengths and
- * the order statuses that still hold a credit reservation. Zero I/O.
+ * Pure commerce rules (ENG-T4 §3.1, §4): cart preconditions, payment-window lengths and the order statuses that still
+ * hold a credit reservation. Zero I/O. Nothing here (or anywhere at checkout or settlement) looks at where the payer is
+ * (founder directive 2026-12-17: anyone anywhere can pay); the location facts are kept as evidence only.
  */
 export const SELLABLE_COUNTRIES: readonly string[] = ['IT', 'DE', 'PL', 'HU', 'TR'];
 export const SELLABLE_DEGREES: readonly string[] = ['BACHELOR', 'MASTER'];
@@ -66,33 +66,6 @@ export function checkCartItem(facts: CatalogFacts | undefined, nowUtc: Date): Ca
 
 export function isPricingTier(v: string): v is PricingTier {
   return v === 'T1' || v === 'T2' || v === 'T3';
-}
-
-export interface NonEuFacts {
-  readonly residenceCountry: string;
-  readonly ipCountry: string | undefined;
-  /** Issuing country of the payer's card, once the vendor knows it (a previous attempt, or the paid charge). */
-  readonly cardBinCountry: string | undefined;
-}
-
-/**
- * GR-LEG-001 / GR-TAX-023 checkout Non-EU gate: refuse an EU resident, and an EU IP paying with an EU-issued card
- * (an EU IP alone is a travelling student: the declared, profile-gated non-EU residence stands). [DERIVED] reading of
- * "ipCountry ∈ EU27 AND card BIN / context is EU without non-EU residency proof".
- */
-export function nonEuGate(f: NonEuFacts): 'ACCEPTED' | 'REJECTED' {
-  if (isEu27(f.residenceCountry)) return 'REJECTED';
-  // Tor exit sentinel (M-h): the checkout location cannot be established, so it fails closed
-  if (f.ipCountry === 'T1') return 'REJECTED';
-  if (
-    f.ipCountry !== undefined &&
-    isEu27(f.ipCountry) &&
-    f.cardBinCountry !== undefined &&
-    isEu27(f.cardBinCountry)
-  ) {
-    return 'REJECTED';
-  }
-  return 'ACCEPTED';
 }
 
 /** PEER_REFERRAL reward of a paid referee order (`credit_earn` PROMO_CREDIT PENDING_VEST). */

@@ -55,7 +55,6 @@ import {
   type InviteMailPort,
   type MailOutboxPort,
   type OrderStore,
-  type RejectedWrite,
 } from '../modules/commerce/index.js';
 import { FieldDigester, KyselyComplianceStore } from '../modules/compliance/index.js';
 import type { IncidentSinkPort } from '../modules/ops/index.js';
@@ -113,9 +112,6 @@ const inviteMailOver = (transport: CoreAdapters['mail']): InviteMailPort => ({
   },
 });
 
-const REJECTED_PER_APPLICANT = { limit: 5, windowSeconds: 600 } as const;
-const REJECTED_PER_IP = { limit: 20, windowSeconds: 600 } as const;
-
 export async function wireCommerce(deps: {
   readonly db: Database;
   readonly ids: IdGen;
@@ -159,7 +155,7 @@ export async function wireCommerce(deps: {
   const payments = guardPaymentsAgainstL0(adapters.payments);
   const mail = guardInviteMailAgainstL0(inviteMailOver(adapters.mail));
 
-  const compliance = new KyselyComplianceStore(db, digester);
+  const compliance = new KyselyComplianceStore(db);
   const runner = new CommerceRunner(db, adapters.rateLimit, log, { driverPermits: settings.driverL0Permits });
   const writer = new ObligationWriter(ids, log);
   const queue = new ObligationQueue(db, log, writer);
@@ -221,27 +217,6 @@ export async function wireCommerce(deps: {
     payments,
     rateLimit: adapters.rateLimit,
     intents,
-    evidence: {
-      appendRejected: async (e): Promise<RejectedWrite> => {
-        if (!(await withinRejectedBudget(adapters, deps.ipRef, e.applicantId, e.clientIp, log)))
-          return 'THROTTLED';
-        return compliance.appendRejectedGate(e.applicantId, e.orderId, {
-          id: ids.next(),
-          orderId: e.orderId,
-          attemptId: ids.next(),
-          ipCountry: e.ipCountry,
-          cardBinCountry: e.cardBinCountry,
-          declaredResidency: e.declaredResidency,
-          vpnDetected: e.vpnDetected,
-          asn: e.asn,
-          fxRateSource: 'ECB',
-          fxRate: '1.8800',
-          outcome: 'REJECTED',
-          clientIp: e.clientIp,
-          createdAt: clock.now(),
-        });
-      },
-    },
     mail,
     ids,
     clock,
@@ -344,34 +319,4 @@ export async function wireCommerce(deps: {
     }),
     kick,
   };
-}
-
-/** M-10: REJECTED evidence appends a permanent WORM row, so it is rate limited per applicant and per IP. */
-async function withinRejectedBudget(
-  adapters: CoreAdapters,
-  ipRef: (ip: string) => string,
-  applicantId: string,
-  clientIp: string | null,
-  log: (event: Record<string, unknown>) => void,
-): Promise<boolean> {
-  try {
-    const a = await adapters.rateLimit.hit(
-      `rejected-app:${applicantId}`,
-      REJECTED_PER_APPLICANT.limit,
-      REJECTED_PER_APPLICANT.windowSeconds,
-    );
-    const i =
-      clientIp === null
-        ? { allowed: true }
-        : await adapters.rateLimit.hit(
-            `rejected-ip:${ipRef(clientIp)}`,
-            REJECTED_PER_IP.limit,
-            REJECTED_PER_IP.windowSeconds,
-          );
-    return a.allowed && i.allowed;
-  } catch {
-    // the evidence matters more than the throttle: a Valkey outage must not drop a legally relevant row
-    log({ event: 'REJECTED_THROTTLE_STORE_DOWN', severity: 'P1' });
-    return true;
-  }
 }

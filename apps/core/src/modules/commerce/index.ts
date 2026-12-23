@@ -43,7 +43,6 @@ export {
   type PricingContext,
 } from './domain/cart-pricing.js';
 export {
-  nonEuGate,
   checkCartItem,
   eurAmount,
   referralRewardCents,
@@ -68,8 +67,6 @@ export {
   CheckoutService,
   tokenSha256,
   type CheckoutServiceDeps,
-  type RejectedEvidencePort,
-  type RejectedWrite,
   type RequestFacts,
 } from './app/checkout-service.js';
 export { PayService, type PayIdempotencyPort } from './app/pay-service.js';

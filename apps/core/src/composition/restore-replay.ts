@@ -62,7 +62,7 @@ export async function replayRestoredErasures(
     if (out.kind !== 'WITHDRAWN') throw new Error(`the withdrawal of document ${documentId} was refused`);
     emit({ document: documentId, kind: out.kind });
   }
-  const reports = await verifyComplianceChains(new KyselyComplianceStore(db, digester), digester);
+  const reports = await verifyComplianceChains(new KyselyComplianceStore(db), digester);
   for (const report of reports) emit({ chain: report });
   return reports.every((report) => report.ok);
 }

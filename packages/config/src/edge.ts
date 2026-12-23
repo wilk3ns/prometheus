@@ -1,7 +1,7 @@
 import { EDGE_CLIENT_IP_HEADER } from '@prometheus/contracts';
 import { isIP } from 'node:net';
 import { z } from 'zod';
-import { ConfigError, type Refusals } from './errors.js';
+import type { Refusals } from './errors.js';
 import { isProduction, type InfraProfile } from './profile.js';
 
 export { EDGE_CLIENT_IP_HEADER, EDGE_COUNTRY_HEADER } from '@prometheus/contracts';
@@ -14,35 +14,6 @@ export const EDGE_MODES = ['localhost', 'acme', 'cloudflare'] as const;
 export type EdgeMode = (typeof EDGE_MODES)[number];
 
 export const EdgeModeEnv = z.enum(EDGE_MODES);
-
-/**
- * Does this edge tell the core which country a client address belongs to (`x-prom-country`)? Only a Cloudflare-fronted origin does: `localhost` has no country and `acme` has no
- * trustworthy source (ARCHITECT-GEO-AZURE-RULING s1; Azure runs the same Caddy image with `cloudflare` and Cloudflare in front).
- */
-export function edgeSuppliesCountry(mode: EdgeMode): boolean {
-  return mode === 'cloudflare';
-}
-
-const TEST_STRIPE_KEY = /^(?:sk|rk)_test_/;
-
-/**
- * GEO_SOURCE_REQUIRED_FOR_PAYMENTS: the EU-IP leg of the checkout Non-EU gate (security/01 4.3(b), GR-LEG-001 / GR-TAX-023) needs a country source before a PaymentIntent. A deployment that takes
- * payments, whose edge supplies no country and whose Stripe key is not a test key (`sk_test_` / `rk_test_`; an unknown prefix counts as LIVE) is refused at boot, after the secrets are read.
- * Test keys on a localhost edge stay legal, and so does `acme` with payments off. The key is never put in the message.
- */
-export function assertGeoSourceForPayments(
-  facts: { readonly payments: boolean; readonly edgeMode: EdgeMode },
-  stripeKey: string,
-): void {
-  if (!facts.payments || edgeSuppliesCountry(facts.edgeMode) || TEST_STRIPE_KEY.test(stripeKey.trim()))
-    return;
-  throw new ConfigError(
-    [
-      `EDGE_MODE=${facts.edgeMode}: PAYMENTS=stripe with a live Stripe key needs an edge that supplies the client country (EDGE_MODE=cloudflare); a test key or PAYMENTS=disabled boots without one`,
-    ],
-    ['GEO_SOURCE_REQUIRED_FOR_PAYMENTS'],
-  );
-}
 
 /** `*.localhost` (RFC 6761): resolves to loopback in every browser and can never be a public name. */
 export function isLocalhostDomain(domain: string): boolean {
