@@ -8,7 +8,7 @@ import type { CampaignTermsCandidate } from '../app/campaign-ports.js';
 import type { CampaignAdminService } from '../app/campaign-services.js';
 import type { StepUpProof } from '../app/ports.js';
 import type { ActionCtx } from './admin-route-table.js';
-import { stepUpHandler, type AdminHandlerPart } from './handler-kit.js';
+import { stepUpHandler, targetOf, type AdminHandlerPart } from './handler-kit.js';
 
 export interface CampaignHandlerDeps {
   readonly campaigns: CampaignAdminService;
@@ -27,11 +27,6 @@ type CampaignId =
 const proofOf = (ctx: ActionCtx): StepUpProof => {
   if (ctx.stepUp === undefined) throw new ApiError('STEP_UP_REQUIRED');
   return ctx.stepUp;
-};
-const targetOf = (ctx: ActionCtx): string => {
-  const id = ctx.pathParams['id'] ?? '';
-  if (!/^[0-9a-f-]{36}$/i.test(id)) throw new ApiError('NOT_FOUND');
-  return id;
 };
 
 const terms = (v: CampaignValidateInput): CampaignTermsCandidate => ({

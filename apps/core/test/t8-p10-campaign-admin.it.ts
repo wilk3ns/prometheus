@@ -231,6 +231,22 @@ describe('[T8-P10][ADR-S-T8-10] price campaigns: propose, decide, cancel, end', 
     );
   });
 
+  it('[R4-N1] a 36-character id that is no UUID is 404 on a campaign or price-list route, never 500 (control: a well-formed unknown id reaches the definer)', async () => {
+    const prices = '/api/v1/admin/pricing';
+    for (const bad of ['-'.repeat(36), 'a'.repeat(36), `${randomUUID().slice(0, 35)}-`]) {
+      for (const path of [`${base}/${bad}/withdraw`, `${prices}/proposals/${bad}/withdraw`]) {
+        const res = await h.post('FINANCE_ANALYST', path, {});
+        expect([res.status, res.body['code']], path).toEqual([404, 'NOT_FOUND']);
+      }
+      for (const verb of ['approve', 'reject', 'cancel', 'end'] as const) {
+        const res = await h.post('SUPER_ADMIN', `${base}/${bad}/${verb}`, { id: bad });
+        expect(res.status, `${verb} ${bad}`).toBeGreaterThanOrEqual(400);
+        expect(res.status, `${verb} ${bad}`).toBeLessThan(500);
+      }
+    }
+    expectRefused(await h.post('FINANCE_ANALYST', `${base}/${randomUUID()}/withdraw`, {}), 404, 'NOT_FOUND');
+  });
+
   it('withdraw: only the proposer, only while proposed; approve and reject after it are STATE', async () => {
     const b = await propose();
     expectRefused(await h.post('SUPER_ADMIN', `${base}/${b.id}/withdraw`, {}), 409, 'STATE');

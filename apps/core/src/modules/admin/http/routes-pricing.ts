@@ -7,7 +7,7 @@ import {
 import type { PricingAdminService } from '../app/pricing-services.js';
 import type { StepUpProof } from '../app/ports.js';
 import type { ActionCtx } from './admin-route-table.js';
-import { stepUpHandler, type AdminHandlerPart } from './handler-kit.js';
+import { stepUpHandler, targetOf, type AdminHandlerPart } from './handler-kit.js';
 
 export interface PricingHandlerDeps {
   readonly pricing: PricingAdminService;
@@ -26,11 +26,6 @@ type PricingId =
 const proofOf = (ctx: ActionCtx): StepUpProof => {
   if (ctx.stepUp === undefined) throw new ApiError('STEP_UP_REQUIRED');
   return ctx.stepUp;
-};
-const targetOf = (ctx: ActionCtx): string => {
-  const id = ctx.pathParams['id'] ?? '';
-  if (!/^[0-9a-f-]{36}$/i.test(id)) throw new ApiError('NOT_FOUND');
-  return id;
 };
 
 /** M6 "Commercial Controls" price lists (ADR-S-T7-23). The handlers never check a role: the table's capability rows did. */
