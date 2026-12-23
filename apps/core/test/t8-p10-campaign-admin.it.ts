@@ -448,6 +448,29 @@ describe('[T8-P10][ADR-S-T8-10] price campaigns: propose, decide, cancel, end', 
     expect(campaignStatus(b.id)).toBe('REJECTED');
   });
 
+  it('[R3-STEPUP] every definer called directly: a role without the capability is CAMPAIGN_ROLE; approve and cancel without a step-up are CAMPAIGN_STEP_UP_MISSING; end before the start is CAMPAIGN_STATE', async () => {
+    const b = await propose();
+    const ops = h.admin('OPS_MANAGER').id;
+    const admin = h.admin('SUPER_ADMIN').id;
+    const none = '0'.repeat(64);
+    const refused = (statement: string, message: string): void => {
+      expect(() => q(statement)).toThrow(message);
+    };
+    refused(
+      `SELECT commerce.campaign_propose('${ops}', '${randomUUID()}', 'DIRECT_CALL', 'campaign.founding_beta', 'OPTION_C_VAT_INCLUSIVE', 20, now() + interval '3 days', NULL, 5, 'direct call')`,
+      'CAMPAIGN_ROLE',
+    );
+    refused(`SELECT commerce.campaign_withdraw('${ops}', '${b.id}')`, 'CAMPAIGN_ROLE');
+    refused(`SELECT commerce.campaign_approve('${ops}', '${none}', '${b.id}')`, 'CAMPAIGN_ROLE');
+    refused(`SELECT commerce.campaign_cancel('${ops}', '${none}', '${b.id}')`, 'CAMPAIGN_ROLE');
+    refused(`SELECT commerce.campaign_end('${ops}', '${none}', '${b.id}')`, 'CAMPAIGN_ROLE');
+    expect(campaignStatus(b.id)).toBe('PROPOSED');
+    expect((await approve(b)).status).toBe(200);
+    refused(`SELECT commerce.campaign_cancel('${admin}', '${none}', '${b.id}')`, 'CAMPAIGN_STEP_UP_MISSING');
+    refused(`SELECT commerce.campaign_end('${admin}', '${none}', '${b.id}')`, 'CAMPAIGN_STATE');
+    expect(campaignStatus(b.id)).toBe('SCHEDULED');
+  });
+
   it('the row guard: a decision without who and when, a close without its challenge, a future end and a cancelled seed are refused even to the table owner', async () => {
     const b = await propose();
     const refused = (statement: string, message: string): void => {
