@@ -59,6 +59,7 @@ const TITLES: Readonly<Record<ErrorCode, string>> = {
   BREAK_GLASS_REQUIRED: 'A break-glass grant is required',
   BLOB_MIME_FORBIDDEN: 'This file type cannot be downloaded',
   PAYMENT_IN_PROGRESS: 'A payment of this order is in progress',
+  ORDER_CLOSING_IN_PROGRESS: 'A previous order is still being closed',
   PROGRAM_ALREADY_PURCHASED: 'A programme of the order is already purchased',
   PROGRAM_IN_OPEN_ORDER: 'A programme of the order is already in an open order',
   PAYMENT_ATTEMPTS_EXHAUSTED: 'Too many failed payment attempts; try again later',

@@ -2,6 +2,7 @@ import { randomInt } from 'node:crypto';
 import { ApiError, type Locale } from '@prometheus/contracts';
 import {
   PG_FOREIGN_KEY_VIOLATION,
+  PG_UNIQUE_VIOLATION,
   pgErrorCode,
   pgErrorConstraint,
   type Database,
@@ -47,9 +48,11 @@ import type {
   QuoteRow,
   ReferralLedgerView,
   RegenOutcome,
+  OpenOrderState,
 } from '../app/ports.js';
 import type { CloseReason } from '@prometheus/contracts';
 import { requestClose } from '../settlement/close-requests.js';
+import { resolveOpenCartsIn } from './open-cart.js';
 import type { CommerceRunner } from './commerce-runner.js';
 import { lockCampaignIfApplicable } from './campaign-seats.js';
 import { loadCatalogEntries, loadPricingState, type Executor } from './commerce-reads.js';
@@ -87,6 +90,9 @@ function orderRef(seasonCode: string): string {
 
 /** `commerce.quote.applicant_id -> identity.applicant(id)` (default name Postgres gives the inline FK). */
 const QUOTE_APPLICANT_FK = 'quote_applicant_id_fkey';
+
+/** Raised inside the order transaction when `uq_order_open_cart` refuses the insert, so that the whole transaction rolls back. */
+class OpenCartTaken extends Error {}
 
 export class KyselyOrderStore implements OrderStore {
   constructor(
@@ -323,6 +329,13 @@ export class KyselyOrderStore implements OrderStore {
   }
 
   createOrder(request: NewOrderRequest): Promise<NewOrderOutcome> {
+    return this.createOrderTx(request).catch((error: unknown): NewOrderOutcome => {
+      if (error instanceof OpenCartTaken) return { kind: 'ORDER_CLOSING' };
+      throw error;
+    });
+  }
+
+  private createOrderTx(request: NewOrderRequest): Promise<NewOrderOutcome> {
     return this.runner.http(request.buyer.applicantId, async (trx): Promise<NewOrderOutcome> => {
       const quoteLive = await sql<{ live: boolean }>`
         SELECT expires_at > now() AS live FROM commerce.quote WHERE id = ${request.quote.id}::uuid`.execute(
@@ -332,6 +345,7 @@ export class KyselyOrderStore implements OrderStore {
       const inputs = request.quote.inputs;
       const swapApplicationId = inputs.kind === 'SWAP_DELTA' ? inputs.swap?.applicationId : undefined;
       let lockedCampaignId: string | null = null;
+      let closedOrderIds: readonly string[] = [];
       if (inputs.kind === 'SWAP_DELTA') {
         // ENG-T5 3.2: L0 -> L1 (buyer + referrers) -> L2 (every lineage order) -> L4 -> L5, then the price
         const seed =
@@ -379,6 +393,9 @@ export class KyselyOrderStore implements OrderStore {
               )?.owner_applicant_id ?? null);
         if (!(await this.lockBuyerIn(trx, request.buyer.applicantId, promoOwner)))
           return { kind: 'APPLICANT_GONE' };
+        const carts = await resolveOpenCartsIn(trx, this.writer, request.buyer.applicantId);
+        if (carts.kind === 'CLOSING') return { kind: 'ORDER_CLOSING' };
+        closedOrderIds = carts.closedOrderIds;
         // ADR-S-T7-23b: the campaign's seat count is exact only under its lock, taken AFTER the buyer's (a leaf: no L1 / L2 follows) whenever the campaign applies to this order, whatever an unlocked read of its seats says (review M-1);
         // the pricing below reads the count again under it. A SWAP_DELTA order (the branch above) never takes it.
         lockedCampaignId = await lockCampaignIfApplicable(trx, {
@@ -423,33 +440,38 @@ export class KyselyOrderStore implements OrderStore {
                 deltaCents: swap.deltaCents.toString(),
               },
             };
-      await trx
-        .insertInto('commerce.order')
-        .values({
-          id: orderId,
-          order_ref: orderRef(this.config.seasonCode),
-          applicant_id: request.buyer.applicantId,
-          quote_id: request.quote.id,
-          price_set_id: priced.cart.priceSetId,
-          season_code: this.config.seasonCode,
-          priced_inputs_json: inputsToJson(frozenInputs, priced.cart.matchedProfileVersion),
-          status: parent ? 'PENDING_PARENT' : 'PENDING_PAYMENT',
-          paid_by_role: parent ? 'PARENT' : 'STUDENT',
-          payer_email: parent ? null : request.buyer.personalEmail,
-          requires_guardian: request.requiresGuardian,
-          guardian_name: request.logs?.guardian?.name ?? null,
-          guardian_email: request.logs?.guardian?.email ?? null,
-          payment_window_expires_at: window,
-          ...(swap === undefined
-            ? {}
-            : {
-                order_kind: 'SWAP_DELTA' as const,
-                swap_from_order_item_id: swap.oldItemId,
-                swap_target_application_id: swap.applicationId,
-              }),
-          ...this.totalsColumns(priced.cart),
-        })
-        .execute();
+      const inserting = trx.insertInto('commerce.order').values({
+        id: orderId,
+        order_ref: orderRef(this.config.seasonCode),
+        applicant_id: request.buyer.applicantId,
+        quote_id: request.quote.id,
+        price_set_id: priced.cart.priceSetId,
+        season_code: this.config.seasonCode,
+        priced_inputs_json: inputsToJson(frozenInputs, priced.cart.matchedProfileVersion),
+        status: parent ? 'PENDING_PARENT' : 'PENDING_PAYMENT',
+        paid_by_role: parent ? 'PARENT' : 'STUDENT',
+        payer_email: parent ? null : request.buyer.personalEmail,
+        requires_guardian: request.requiresGuardian,
+        guardian_name: request.logs?.guardian?.name ?? null,
+        guardian_email: request.logs?.guardian?.email ?? null,
+        payment_window_expires_at: window,
+        ...(swap === undefined
+          ? {}
+          : {
+              order_kind: 'SWAP_DELTA' as const,
+              swap_from_order_item_id: swap.oldItemId,
+              swap_target_application_id: swap.applicationId,
+            }),
+        ...this.totalsColumns(priced.cart),
+      });
+      try {
+        await inserting.execute();
+      } catch (error) {
+        // the backstop of H-6: whoever opened a CART order without passing the locked check above answers like any other race
+        if (pgErrorCode(error) === PG_UNIQUE_VIOLATION && pgErrorConstraint(error) === 'uq_order_open_cart')
+          throw new OpenCartTaken();
+        throw error;
+      }
       // a SWAP_DELTA order has no items: the new item and application are created when it is PAID (T-PAID rule 10)
       if (swap === undefined) await this.insertItemsIn(trx, orderId, request.buyer.applicantId, priced.cart);
       await insertHoldsIn(trx, orderId, request.buyer.applicantId, inputs.items);
@@ -485,7 +507,7 @@ export class KyselyOrderStore implements OrderStore {
       const obligationId = await this.enqueueZeroPaidIn(trx, orderId, priced.cart.priced.totals.gross);
       const order = await loadOrder(trx, orderId);
       if (order === undefined) throw new Error('order vanished inside its own transaction');
-      return { kind: 'CREATED', order, obligationId };
+      return { kind: 'CREATED', order, obligationId, closedOrderIds };
     });
   }
 
@@ -607,9 +629,38 @@ export class KyselyOrderStore implements OrderStore {
   }
 
   async openOrderIds(applicantId: string, scope?: OpenOrderScope): Promise<string[]> {
-    const rows = await this.db
+    const rows = await this.openOrdersQuery(applicantId, scope).select('id').execute();
+    return rows.map((r) => r.id);
+  }
+
+  async openOrders(applicantId: string, scope: OpenOrderScope): Promise<OpenOrderState[]> {
+    const rows = await this.openOrdersQuery(applicantId, scope)
+      .select((eb) => [
+        'id',
+        'provider_payment_intent_id',
+        'processing_rearm_count',
+        eb
+          .exists(
+            eb
+              .selectFrom('commerce.settlement_obligation as s')
+              .select('s.id')
+              .whereRef('s.order_id', '=', 'commerce.order.id')
+              .where('s.kind', '=', 'ORDER_PAID')
+              .where('s.status', 'in', ['PENDING', 'VENDOR_PENDING']),
+          )
+          .as('paid_pending'),
+      ])
+      .execute();
+    return rows.map((r) => ({
+      id: r.id,
+      hasIntent: r.provider_payment_intent_id !== null,
+      paying: r.processing_rearm_count > 0 || Boolean(r.paid_pending),
+    }));
+  }
+
+  private openOrdersQuery(applicantId: string, scope: OpenOrderScope | undefined) {
+    return this.db
       .selectFrom('commerce.order')
-      .select('id')
       .where('applicant_id', '=', applicantId)
       .where('status', 'in', [...OPEN_ORDER_STATUSES])
       .$call((q) =>
@@ -620,9 +671,7 @@ export class KyselyOrderStore implements OrderStore {
             : q
                 .where('order_kind', '=', 'SWAP_DELTA')
                 .where('swap_target_application_id', '=', scope.applicationId),
-      )
-      .execute();
-    return rows.map((r) => r.id);
+      );
   }
 
   async findLink(tokenSha256: string): Promise<PayLinkView | undefined> {

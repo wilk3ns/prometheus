@@ -177,13 +177,24 @@ export interface NewOrderRequest {
   readonly linkTokenSha256: string | null;
 }
 
+export interface OpenOrderState {
+  readonly id: string;
+  readonly hasIntent: boolean;
+  /** Money is moving: a close saw its intent `processing`, or found it succeeded and handed it to the paid commit. */
+  readonly paying: boolean;
+}
+
 export type NewOrderOutcome =
   | {
       readonly kind: 'CREATED';
       readonly order: OrderView;
       /** The zero-gross order's `ORDER_PAID` obligation to kick (no PaymentIntent is ever minted for it). */
       readonly obligationId: string | null;
+      /** Earlier open CART orders (no intent) this creation closed in the same transaction. */
+      readonly closedOrderIds: readonly string[];
     }
+  /** An earlier open CART order is still being closed, or has its intent being created (409, retry shortly). */
+  | { readonly kind: 'ORDER_CLOSING' }
   | { readonly kind: 'QUOTE_EXPIRED' }
   /** ENG-T7 M-Q: a programme of the quote is already held by a paid order, or by an open order the new one does not replace (re-checked in the order's transaction after the buyer lock). */
   | { readonly kind: 'PROGRAM_HELD'; readonly conflicts: readonly HoldConflict[] }
@@ -270,6 +281,8 @@ export interface OrderStore {
   findOrder(orderId: string): Promise<OrderView | undefined>;
   findOrderByIntent(intentId: string): Promise<OrderView | undefined>;
   openOrderIds(applicantId: string, scope?: OpenOrderScope): Promise<string[]>;
+  /** The same orders with what a replacement needs to know about each. */
+  openOrders(applicantId: string, scope: OpenOrderScope): Promise<OpenOrderState[]>;
   findLink(tokenSha256: string): Promise<PayLinkView | undefined>;
   /** Public Wiki names of programmes (PII-free): what the payer's lines show beside the ids. */
   programFacts(programIds: readonly string[]): Promise<ReadonlyMap<string, ProgramFacts>>;

@@ -68,6 +68,9 @@ export function isPricingTier(v: string): v is PricingTier {
   return v === 'T1' || v === 'T2' || v === 'T3';
 }
 
+/** An open payment order without an intent is, this long after its creation, having its intent created right now (ENG-T8 A1 H-6). */
+export const INTENT_ATTACH_GRACE_SECONDS = 30;
+
 /** PEER_REFERRAL reward of a paid referee order (`credit_earn` PROMO_CREDIT PENDING_VEST). */
 export function referralRewardCents(itemCount: number): bigint {
   return itemCount >= 3 ? REFERRAL_REWARD_3PLUS_CENTS : REFERRAL_REWARD_CENTS;

@@ -35,8 +35,11 @@ describe('[T4-G4] credit ledger: append-only, leaf conservation, concurrency, se
     }
   };
 
-  /** A minimal order row the reservations can point at (app_core may write orders; only the ledger is walled). */
-  const newOrder = async (applicantId: string): Promise<string> => {
+  /**
+   * A minimal order row the reservations can point at (app_core may write orders; only the ledger is walled). `null`: an order with
+   * no applicant (an applicant has at most one OPEN cart order, and the ledger functions never read the order's owner).
+   */
+  const newOrder = async (applicantId: string | null): Promise<string> => {
     const id = randomUUID();
     await h.runtime.db
       .insertInto('commerce.order')
@@ -202,11 +205,7 @@ describe('[T4-G4] credit ledger: append-only, leaf conservation, concurrency, se
           const s = await completedAccount(h, 'ledger-prop');
           await earn(h.runtime.db, s.applicantId, 'SWAP_CREDIT', 4000);
           await earn(h.runtime.db, s.applicantId, 'SWAP_CREDIT', 2500);
-          const orders = [
-            await newOrder(s.applicantId),
-            await newOrder(s.applicantId),
-            await newOrder(s.applicantId),
-          ];
+          const orders = [await newOrder(null), await newOrder(null), await newOrder(null)];
           const outcomes = await Promise.all(
             lanes.map(async (ops, lane) => {
               const out: string[] = [];

@@ -38,6 +38,7 @@ import type {
   CommerceConfig,
   FailedConfirm,
   OrderReadPort,
+  NewOrderOutcome,
   OrderStore,
   OpenOrderScope,
   OrderView,
@@ -71,6 +72,9 @@ export interface CheckoutServiceDeps {
   readonly isMinor: (dob: string, nowUtc: Date) => boolean;
   readonly log: (event: Record<string, unknown>) => void;
 }
+
+/** `Retry-After` of `ORDER_CLOSING_IN_PROGRESS` (ENG-T8 A1 H-6). */
+const ORDER_CLOSING_RETRY_AFTER_SECONDS = 2;
 
 export interface RequestFacts {
   readonly edge: EdgeContext;
@@ -167,33 +171,42 @@ export class CheckoutService {
   /**
    * Cart edits supersede earlier unpaid orders: they are closed (CART_EDIT) before the new order reserves credits. A CART
    * closes open CARTs only; a SWAP_DELTA closes only the open SWAP_DELTA of the SAME application (ENG-T5 section 3.1).
+   * Here go the ones the vendor has to be asked about. A CART order without an intent is closed by the new order's own
+   * transaction, which also refuses (409) while any earlier CART order is still open (ENG-T8 A1 H-6).
    */
   private async closeOpenOrders(applicantId: string, scope: OpenOrderScope): Promise<string[]> {
+    const open = await this.deps.orders.openOrders(applicantId, scope);
+    const targets = scope.kind === 'CART' ? open.filter((o) => o.hasIntent) : open;
     const requested: string[] = [];
-    const replaced = await this.deps.orders.openOrderIds(applicantId, scope);
-    for (const id of replaced) {
+    for (const { id } of targets) {
       const obligationId = await this.deps.orders.requestClose(id, 'CART_EDIT');
       if (obligationId !== undefined) requested.push(obligationId);
     }
-    if (requested.length === 0) return replaced;
-    await this.deps.settle(requested);
-    // a close that could not finish yet (a payment is processing) keeps its order open: the cart cannot change now
-    if ((await this.deps.orders.openOrderIds(applicantId, scope)).length > 0) {
+    if (requested.length > 0) await this.deps.settle(requested);
+    else return targets.map((t) => t.id);
+    const targeted = new Set(targets.map((t) => t.id));
+    const left = (await this.deps.orders.openOrders(applicantId, scope)).filter((o) => targeted.has(o.id));
+    // a close that could not finish yet keeps its order open: the cart cannot change now
+    if (left.some((o) => o.paying) || (scope.kind !== 'CART' && left.length > 0)) {
       throw new ApiError('PAYMENT_IN_PROGRESS', 'a previous payment is still being processed');
     }
-    return replaced;
+    const stillOpen = new Set(left.map((o) => o.id));
+    return targets.map((t) => t.id).filter((id) => !stillOpen.has(id));
   }
 
   /**
    * ENG-T7 M-Q (R4c H-1): a programme + season the applicant already bought, or has in another open order this request does not replace, is not bought twice. 409 with a stable code and the
    * offending programme ids; the store re-checks it inside the order's transaction (the unique hold index is the backstop for two concurrent orders).
+   * The holds are read BEFORE the orders that would be replaced: an order created between the two reads is then in neither, never held but not replaceable.
    */
   private async assertNotHeld(
     applicantId: string,
     items: readonly CartItem[],
-    replaced: readonly string[],
+    scope: OpenOrderScope,
   ): Promise<void> {
-    const conflicts = holdConflicts(await this.deps.reads.holds(applicantId), items, new Set(replaced));
+    const holds = await this.deps.reads.holds(applicantId);
+    const replaced = await this.deps.orders.openOrderIds(applicantId, scope);
+    const conflicts = holdConflicts(holds, items, new Set(replaced));
     if (conflicts.length > 0) throw purchaseRefusal(conflicts);
   }
 
@@ -236,7 +249,7 @@ export class CheckoutService {
           };
     // credits reserved by the applicant's own unpaid orders of the same kind count: a new order closes those first
     const reserved = await this.deps.orders.openOrderIds(applicantId, this.scopeOf(inputs));
-    await this.assertNotHeld(applicantId, inputs.items, reserved);
+    await this.assertNotHeld(applicantId, inputs.items, this.scopeOf(inputs));
     const outcome = await this.deps.orders.price(buyer, inputs, reserved);
     if (!outcome.ok) throw pricingError(outcome.failure);
     return this.persistQuote(applicantId, inputs, outcome.cart);
@@ -322,22 +335,19 @@ export class CheckoutService {
     const minor = buyer.dob !== null && this.deps.isMinor(buyer.dob, this.deps.clock.now());
     assertAttestations(locale, body.attestations, minor, body.guardian);
     await this.assertAttemptsLeft(applicantId);
-    await this.assertNotHeld(
-      applicantId,
-      quote.inputs.items,
-      await this.deps.orders.openOrderIds(applicantId, this.scopeOf(quote.inputs)),
-    );
+    await this.assertNotHeld(applicantId, quote.inputs.items, this.scopeOf(quote.inputs));
     const replaced = await this.closeOpenOrders(applicantId, this.scopeOf(quote.inputs));
-    const created = await this.deps.orders.createOrder({
-      buyer,
-      quote,
-      mode: 'STUDENT',
-      logs: this.logsOf(buyer, facts, body, locale, undefined),
-      requiresGuardian: minor,
-      linkTokenSha256: null,
-    });
-    const order = this.created(created);
-    const settled = await this.settleOrder(order, created.kind === 'CREATED' ? created.obligationId : null);
+    const { order, obligationId, closedOrderIds } = this.created(
+      await this.deps.orders.createOrder({
+        buyer,
+        quote,
+        mode: 'STUDENT',
+        logs: this.logsOf(buyer, facts, body, locale, undefined),
+        requiresGuardian: minor,
+        linkTokenSha256: null,
+      }),
+    );
+    const settled = await this.settleOrder(order, obligationId);
     return {
       order_id: order.id,
       order_ref: order.orderRef,
@@ -346,7 +356,7 @@ export class CheckoutService {
       gross_eur_cents: Number(order.gross),
       payment_intent_client_secret: settled.clientSecret,
       intent_state: settled.intentState,
-      replaced_order_ids: replaced,
+      replaced_order_ids: [...replaced, ...closedOrderIds],
     };
   }
 
@@ -367,8 +377,12 @@ export class CheckoutService {
     return { status: order.status, ...intentView(await this.deps.intents.mint(order)) };
   }
 
-  private created(outcome: Awaited<ReturnType<OrderStore['createOrder']>>): OrderView {
+  private created(outcome: NewOrderOutcome): Extract<NewOrderOutcome, { kind: 'CREATED' }> {
     switch (outcome.kind) {
+      case 'ORDER_CLOSING':
+        throw new ApiError('ORDER_CLOSING_IN_PROGRESS', 'a previous order is still being closed', {
+          retryAfterSeconds: ORDER_CLOSING_RETRY_AFTER_SECONDS,
+        });
       case 'QUOTE_EXPIRED':
         throw new ApiError('QUOTE_EXPIRED');
       case 'PROGRAM_HELD':
@@ -380,7 +394,7 @@ export class CheckoutService {
       case 'APPLICANT_GONE':
         throw new ApiError('STATE_CONFLICT', 'the account is being deleted');
       case 'CREATED':
-        return outcome.order;
+        return outcome;
     }
   }
 
@@ -424,14 +438,10 @@ export class CheckoutService {
       }
     }
     await this.assertAttemptsLeft(applicantId);
-    await this.assertNotHeld(
-      applicantId,
-      quote.inputs.items,
-      await this.deps.orders.openOrderIds(applicantId, this.scopeOf(quote.inputs)),
-    );
+    await this.assertNotHeld(applicantId, quote.inputs.items, this.scopeOf(quote.inputs));
     const replaced = await this.closeOpenOrders(applicantId, this.scopeOf(quote.inputs));
     const token = randomBytes(32).toString('base64url');
-    const order = this.created(
+    const { order, closedOrderIds } = this.created(
       await this.deps.orders.createOrder({
         buyer,
         quote,
@@ -450,7 +460,7 @@ export class CheckoutService {
       expires_at: order.paymentWindowExpiresAt.toISOString(),
       link_state: 'CREATED' as const,
       share_url: shareUrl,
-      replaced_order_ids: replaced,
+      replaced_order_ids: [...replaced, ...closedOrderIds],
     };
   }
 

@@ -234,13 +234,43 @@ export class ObligationWriter {
       .returning('id')
       .executeTakeFirst();
     if (r === undefined) return false;
+    await this.retireTimerIn(trx, claimed.ob.id);
+    return true;
+  }
+
+  /**
+   * Settles an OPEN obligation that the business transaction itself fulfilled (the inline close of an order with no intent), claimed or
+   * not: the caller holds the order lock, so a handler that claimed it meanwhile finds nothing left to do and loses its fence.
+   */
+  async settleOpenIn(
+    trx: Trx,
+    obligationId: string,
+    status: SettleStatus,
+    reasonCode: string,
+  ): Promise<void> {
+    const r = await trx
+      .updateTable('commerce.settlement_obligation')
+      .set({
+        status,
+        consecutive_failures: 0,
+        last_error: null,
+        updated_at: sql`now()`,
+        reason_code: reasonCode,
+      })
+      .where('id', '=', obligationId)
+      .where('status', 'in', [...OPEN])
+      .returning('id')
+      .executeTakeFirst();
+    if (r !== undefined) await this.retireTimerIn(trx, obligationId);
+  }
+
+  private async retireTimerIn(trx: Trx, obligationId: string): Promise<void> {
     await trx
       .updateTable('apps.due_timer')
       .set({ fired_at: sql<Date>`now()` })
-      .where('dedupe_key', '=', `drive:${claimed.ob.id}`)
+      .where('dedupe_key', '=', `drive:${obligationId}`)
       .where('fired_at', 'is', null)
       .execute();
-    return true;
   }
 
   /** Moves an open obligation's next attempt to `now() + delayMs` WITHOUT counting a failure (fenced by `attempts`). */

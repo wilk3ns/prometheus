@@ -1,4 +1,5 @@
 import { seedRefundObligations } from './support/refund-approval.js';
+import { parkedOrDone } from './support/lock-wait.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { sql } from 'kysely';
@@ -359,36 +360,47 @@ describe('[T4-G6][U-2][I12][I13][R-9] the erasure is atomic with its payment pre
     expect(await ordersOf(b.applicantId)).toBe(0);
   });
 
-  it('[I12] T-CREATE first: D1 waits for the L1 the order transaction holds, so the order is created BEFORE the flag and D2 will close it; afterwards T-CREATE is refused', async () => {
-    const s = await c.buyer('i12-first');
-    await c.quoteOk(s, [cat.t2, cat.t3]);
+  /**
+   * D1 against a stand-in for the order transaction. `takesL1` is what T-CREATE does; the answer follows the database's lock state:
+   * did D1 park behind the in-flight transaction, or finish while it was still open?
+   */
+  const d1AgainstOpenCreate = async (applicantId: string, takesL1: boolean) => {
     let held!: () => void;
     const heldP = new Promise<void>((r) => (held = r));
     let release!: () => void;
     const releaseP = new Promise<void>((r) => (release = r));
     const createTx = runTx(db(), 'DEFAULT', async (trx) => {
-      await sql`SELECT 1 FROM identity.applicant WHERE id = ${s.applicantId}::uuid FOR NO KEY UPDATE`.execute(
+      await sql`SELECT 1 FROM identity.applicant WHERE id = ${applicantId}::uuid ${sql.raw(takesL1 ? 'FOR NO KEY UPDATE' : '')}`.execute(
         trx,
       );
       held();
       await releaseP;
     });
     await heldP;
-    let stamped = false;
-    const d1 = eraser()
-      .prepare(s.applicantId)
-      .finally(() => {
-        stamped = true;
-      });
-    await sleep(400);
-    expect(stamped, 'D1 must wait behind the L1 of the in-flight T-CREATE').toBe(false);
+    const d1 = eraser().prepare(applicantId);
+    const seen = await parkedOrDone(db(), d1);
     release();
     await createTx;
     await d1;
+    return seen;
+  };
+
+  it('[I12] T-CREATE first: D1 waits for the L1 the order transaction holds, so the order is created BEFORE the flag and D2 will close it; afterwards T-CREATE is refused', async () => {
+    const s = await c.buyer('i12-first');
+    await c.quoteOk(s, [cat.t2, cat.t3]);
+    expect(
+      await d1AgainstOpenCreate(s.applicantId, true),
+      'D1 must wait behind the L1 of the in-flight T-CREATE',
+    ).toBe('PARKED');
     // D1's quote cleanup removed the old quote; quotes stay allowed while flagged (M-k), orders do not
     const fresh = await c.quoteOk(s, [cat.t2, cat.t3]);
     expectRefused(await c.order(s, fresh['quote_id']));
     expect(await ordersOf(s.applicantId)).toBe(0);
+  });
+
+  it('[I12][control] without that L1 D1 finishes while the order transaction is still open (the order would land behind the flag)', async () => {
+    const s = await c.buyer('i12-first-mutant');
+    expect(await d1AgainstOpenCreate(s.applicantId, false)).toBe('DONE');
   });
 
   it('[I12][control] with L1 removed from T-CREATE (lockApplicant no-op) an order IS created behind an uncommitted D1 (the invariant breaks)', async () => {

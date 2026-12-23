@@ -65,6 +65,8 @@ export const ErrorCode = z.enum([
   'BLOB_MIME_FORBIDDEN',
   /** 409: a payment of this order is processing or already succeeded at the vendor; nothing can be re-signed (the pay. screen shows its processing state, never "the order changed"). */
   'PAYMENT_IN_PROGRESS',
+  /** ENG-T8 A1 H-6 409 + `Retry-After`: an earlier open order of the buyer is still being closed (or its intent is being created); retry the same request shortly. */
+  'ORDER_CLOSING_IN_PROGRESS',
   /** ENG-T7 M-Q 409: a programme + season of the request is already in a PAID order of the applicant (`program_ids` / `conflicts` name them). */
   'PROGRAM_ALREADY_PURCHASED',
   /** ENG-T7 M-Q 409: a programme + season of the request is held by ANOTHER open order of the applicant (not the one the request replaces). */
@@ -170,6 +172,7 @@ export const ERROR_STATUS: Readonly<Record<ErrorCode, number>> = {
   BREAK_GLASS_REQUIRED: 403,
   BLOB_MIME_FORBIDDEN: 422,
   PAYMENT_IN_PROGRESS: 409,
+  ORDER_CLOSING_IN_PROGRESS: 409,
   PROGRAM_ALREADY_PURCHASED: 409,
   PROGRAM_IN_OPEN_ORDER: 409,
   PAYMENT_ATTEMPTS_EXHAUSTED: 429,

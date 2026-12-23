@@ -3,18 +3,19 @@ import { runTx, type Database } from '@prometheus/db';
 import type { RefundFacts } from '@prometheus/infra-ports';
 import type { ClockPort, IdGen } from '@prometheus/kernel';
 import { sql } from 'kysely';
-import { cancelTimersIn, scheduleTimerIn } from '../../apps/index.js';
+import { scheduleTimerIn } from '../../apps/index.js';
 import { appendVatEvidenceIn, type FieldDigester } from '../../compliance/index.js';
 import type { IncidentSinkPort } from '../../ops/index.js';
 import { DISPUTE_REVIEW_MS, OPEN_ORDER_STATUSES } from '../domain/rules.js';
 import { REFUND_FIRST_SEND_CUTOFF_MS, REFUND_RECHECK_DAYS } from '../domain/obligations.js';
 import { refundMailKey } from '../domain/receipt-source.js';
 import type { Trx } from './commerce-runner.js';
-import { creditTransitionIn, releaseForOrderIn, transitionPayoutsIn } from './credit-ledger.js';
+import { creditTransitionIn, transitionPayoutsIn } from './credit-ledger.js';
 import { clawbackSwapCreditsIn, restoreClawedSwapCreditIn } from './dispute-credits.js';
 import { lockApplicantAndOrder } from './locks.js';
 import { finalizeItemIn } from './finalize-item.js';
 import { lockScope } from './lock-scope.js';
+import { cancelOpenOrderIn } from './order-cancel.js';
 import { lineageRefsOf } from './lineage.js';
 import type { Claimed, ObligationWriter } from './obligation-store.js';
 
@@ -150,21 +151,7 @@ export class SettlementStore {
       return (await writer.settleIn(trx, claimed, 'SUCCEEDED', 'NOT_OPEN')) ? 'DONE' : 'FENCE_LOST';
     }
     if (o.provider_payment_intent_id !== expectPi) return 'PI_CHANGED';
-    await releaseForOrderIn(trx, orderId);
-    await trx
-      .updateTable('commerce.order')
-      .set({ status: 'CANCELLED', close_reason: reason, closed_at: sql`now()` })
-      .where('id', '=', orderId)
-      .execute();
-    const links = await trx
-      .updateTable('commerce.parent_pay_link')
-      .set({ status: reason === 'LINK_EXPIRED' || reason === 'WINDOW_EXPIRED' ? 'EXPIRED' : 'REVOKED' })
-      .where('order_id', '=', orderId)
-      .where('status', '=', 'ACTIVE')
-      .returning('id')
-      .execute();
-    await cancelTimersIn(trx, orderId, ['ORDER_PAYMENT_WINDOW']);
-    for (const l of links) await cancelTimersIn(trx, l.id, ['PARENT_LINK_EXPIRY']);
+    await cancelOpenOrderIn(trx, orderId, reason);
     return (await writer.settleIn(trx, claimed, 'SUCCEEDED', 'CLOSED')) ? 'DONE' : 'FENCE_LOST';
   }
 
