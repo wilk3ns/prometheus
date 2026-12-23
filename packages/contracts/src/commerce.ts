@@ -45,6 +45,8 @@ export const CloseReason = z.enum([
   'OPS',
   /** ENG-T7 M-Q (ADR-S-T7-21): the vendor reported the capped number of failed confirmations of the order's PaymentIntent in 24 h; the intent was cancelled. */
   'ATTEMPTS_EXHAUSTED',
+  /** ENG-T8 M-10: an ops correction made the buyer a minor; an order opened without the guardian's consent is closed, never paid. */
+  'MINOR_REATTEST',
 ]);
 export type CloseReason = z.infer<typeof CloseReason>;
 

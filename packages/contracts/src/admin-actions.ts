@@ -173,7 +173,8 @@ export const STEP_UP_ACTIONS = {
     ceiling: EVERY_ROLE,
     payload: z.strictObject({
       obligation_id: Uuid,
-      action: z.enum(['CLAIM', 'ABORT_CLAIM', 'SETTLE']),
+      /** `RETRY_NOW` (ENG-T8 P13) belongs to `POST .../retry-now`, the others to `POST .../resolve`; one capability and one signed shape for both. */
+      action: z.enum(['CLAIM', 'ABORT_CLAIM', 'SETTLE', 'RETRY_NOW']),
       resolution: z
         .enum([
           'PAID_MANUALLY',
@@ -191,6 +192,7 @@ export const STEP_UP_ACTIONS = {
         'STRIPE_REFUND_CONFIRMED_ON_DASHBOARD',
         'CHARGEBACK_LOSS_ACCEPTED',
         'DUPLICATE_OR_TEST_UNKNOWN_ORDER',
+        'RETRY_AFTER_CAUSE_FIXED',
       ]),
       ticket_ref: z
         .string()

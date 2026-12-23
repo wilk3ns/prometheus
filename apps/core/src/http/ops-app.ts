@@ -193,7 +193,11 @@ export function buildOpsApp(deps: OpsAppDeps): BuiltOpsApp {
         () => new Date(),
       ),
       documentOverride: new DocumentOverrideService(deps.resolution.documents),
-      profileCorrection: new ProfileCorrectionService(deps.resolution.profiles),
+      profileCorrection: new ProfileCorrectionService(
+        deps.resolution.profiles,
+        deps.resolution.minorOrders,
+        deps.resolution.minorChecklists,
+      ),
       applicantMessages: new ApplicantMessageService(deps.resolution.messages),
       applicationOps: new ApplicationOpsService(
         deps.resolution.applications,

@@ -148,6 +148,9 @@ export type SettlementResolveOutcome =
       readonly action: 'CLAIM' | 'ABORT_CLAIM' | 'SETTLE';
       readonly creditsReleased: boolean;
     }
+  | SettlementRefused;
+
+export type SettlementRefused =
   | { readonly kind: 'NOT_FOUND' }
   /** A refusal of the resolution rules (`commerce/domain/resolution.ts`): a closed code, never a sentence. */
   | { readonly kind: 'REFUSED'; readonly refusal: string; readonly stale: boolean };
@@ -183,6 +186,16 @@ export interface SettlementResolvePort {
     input: SettlementResolveInput,
     facts: SettlementVendorFacts,
   ): Promise<SettlementResolveOutcome>;
+  /** "The cause is fixed, try again now" (ENG-T8 P13): the audited retry of an open obligation in backoff, INSIDE the admin transaction. Changes its schedule and nothing else. */
+  retryNow(
+    tx: TxScope,
+    input: {
+      readonly obligationId: string;
+      readonly adminId: string;
+      readonly challengeSha256: string;
+      readonly ticketRef: string;
+    },
+  ): Promise<{ readonly kind: 'DONE' } | SettlementRefused>;
 }
 
 /** Everything the economics mutations need from the commerce module, as the composition hands it over in one piece. */

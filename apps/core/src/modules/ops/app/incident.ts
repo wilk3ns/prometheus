@@ -62,6 +62,7 @@ export function incidentKey(kind: 'stepup-assertion-fail', challengeSha256Prefix
 export function incidentKey(kind: 'admin-refusal-spike', securityEventKind: string): IncidentKey;
 export function incidentKey(kind: 'scanner-signatures', level: 'P1' | 'P2'): IncidentKey;
 export function incidentKey(kind: 'experiment-halted', experimentKey: string): IncidentKey;
+export function incidentKey(kind: 'minor-paid-order', orderId: string): IncidentKey;
 export function incidentKey(kind: string, subject: string, extra?: string): IncidentKey {
   const key = extra === undefined ? `${kind}:${subject}` : `${kind}:${subject}:${extra}`;
   if (key.length > 200) throw new RangeError('incident key too long');
@@ -445,6 +446,14 @@ export type Incident =
         readonly reason: 'SRM' | 'ABANDONMENT' | 'BREAKER';
         readonly stats: Readonly<Record<string, number | string | readonly string[]>>;
       };
+    }
+  | {
+      /** An ops correction made the buyer of a PAID order a minor, and the order was bought without a guardian (ENG-T8 M-10): the order is kept, a human decides. */
+      readonly priority: 'P1';
+      readonly category: 'MINOR_CORRECTION_PAID_ORDER';
+      readonly dedupeKey: IncidentKey;
+      readonly applicantId: string;
+      readonly summary: { readonly orderId: string };
     }
   | {
       /** More than the threshold of one kind of admin-plane refusal inside ten minutes (a login guesser, a raw-export probe, a break-glass probe). */

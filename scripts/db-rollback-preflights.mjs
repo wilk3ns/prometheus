@@ -444,6 +444,37 @@ function check0039(psql, database) {
 }
 
 /**
+ * 0040 (`2026122300040`, T8 P13): its `down` drops the pending re-acknowledgement of a corrected minor and narrows the close reasons and the resolution audit. It is refused while a student still owes the
+ * notice an answer (the older schema would read them as a minor without an acknowledgement), while an order or an obligation says MINOR_REATTEST, and while the append-only audit holds a retry. Counts only.
+ */
+export const CHECK_0040_QUERIES = [
+  [
+    'PENDING_MINOR_REACK',
+    'SELECT count(*) FROM identity.applicant WHERE minor_reack_required_at IS NOT NULL',
+  ],
+  ['MINOR_REATTEST_ORDERS', `SELECT count(*) FROM commerce."order" WHERE close_reason = 'MINOR_REATTEST'`],
+  [
+    'MINOR_REATTEST_OBLIGATIONS',
+    "SELECT count(*) FROM commerce.settlement_obligation WHERE reason_code = 'MINOR_REATTEST'",
+  ],
+  [
+    'RETRY_AUDIT_ROWS',
+    "SELECT count(*) FROM commerce.settlement_resolution_audit WHERE action = 'RETRY_NOW'",
+  ],
+];
+
+function check0040(psql, database) {
+  const hits = CHECK_0040_QUERIES.map(([name, sql]) => [name, Number(psql(database, sql))]).filter(
+    ([, n]) => n > 0,
+  );
+  if (hits.length === 0) return undefined;
+  return {
+    code: 'ROLLBACK_PREFLIGHT_0040_MINOR_CORRECTION_STATE_EXISTS',
+    detail: hits.map(([name, n]) => `${name}=${n}`).join(', '),
+  };
+}
+
+/**
  * 0036 and 0038: a rollback of these has nothing to refuse, and says so by name. 0036 replaces functions and adds two indexes. 0038 adds `uq_order_open_cart` (a constraint, no data) and
  * `commerce.campaign_hold_signal` (a transient abuse signal the settlement audit deletes after 7 days; no order, price or seat is decided from history).
  */
@@ -471,6 +502,7 @@ export const PREFLIGHTS = {
   2026121900037: check0037,
   2026121900038: nothingToRefuse,
   2026122300039: check0039,
+  2026122300040: check0040,
 };
 
 /** `undefined` when the rollback of `version` may proceed (no check registered, or the check passed). */

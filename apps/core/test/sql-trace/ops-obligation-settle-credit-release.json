@@ -11,7 +11,7 @@
         "0 | SAVEPOINT consume_challenge",
         "8 | SELECT ops.consume_webauthn_challenge($1::bpchar, $2, $3::uuid, $4, $5::bigint, $6, $7, $8) AS role",
         "0 | RELEASE SAVEPOINT consume_challenge",
-        "1 | SELECT s.id, s.kind, s.status, s.order_id, s.payment_intent_id, s.ops_resolution, s.attempts, s.updated_at::text AS updated_at_text, o.applicant_id FROM commerce.settlement_obligation s LEFT JOIN commerce.\"order\" o ON o.id = s.order_id WHERE s.id = $1::uuid",
+        "1 | SELECT s.id, s.kind, s.status, s.order_id, s.payment_intent_id, s.ops_resolution, s.attempts, s.consecutive_failures, s.updated_at::text AS updated_at_text, o.applicant_id FROM commerce.settlement_obligation s LEFT JOIN commerce.\"order\" o ON o.id = s.order_id WHERE s.id = $1::uuid",
         "0 | SELECT pg_catalog.pg_advisory_xact_lock(7401, 1)",
         "1 | select \"applicant_id\" from \"commerce\".\"order\" where \"id\" = $1",
         "1 | SELECT commerce.api_lock_applicant($1::uuid) AS locked",

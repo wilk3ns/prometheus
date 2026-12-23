@@ -35,6 +35,7 @@ const input = (i: Partial<DecideInput> = {}): DecideInput => ({
   lateFundingPossible: true,
   lateHoldsPossible: true,
   lateSeatPossible: true,
+  minorReattestPending: false,
   ...i,
 });
 
@@ -136,6 +137,32 @@ describe('[T4-G5][T4-G6] decidePayment (pure, rules 0..13)', () => {
   it('[ADR-S-T7-23b] there is no cap rule inside the window: an order that holds its seat pays however full its campaign is (rule 10b is gone)', () => {
     // the decision has no seat count to compare: a PENDING_PAYMENT order with lateSeatPossible=false (it is never asked) still pays
     expect(decidePayment(input({ lateSeatPossible: false }))).toMatchObject({ kind: 'PAY', late: false });
+  });
+
+  it('[T8 M-10] 9b: an order opened without a guardian for a buyer who has since become a minor is refused, late or not; one paid by credits alone is cancelled', () => {
+    const minorReattestPending = true;
+    for (const status of ['PENDING_PAYMENT', 'PENDING_PARENT', 'CANCELLED'])
+      expect(decidePayment(input({ order: order({ status }), minorReattestPending }))).toEqual({
+        kind: 'FAIL',
+        reason: 'MINOR_REATTEST',
+        evidence: { cardCountry: 'AZ' },
+      });
+    expect(
+      decidePayment(
+        input({
+          facts: undefined,
+          order: order({ grossCents: 0n, providerPaymentIntentId: null }),
+          minorReattestPending,
+        }),
+      ),
+    ).toEqual({ kind: 'CANCEL_STALE_ZERO', reason: 'MINOR_REATTEST' });
+    // a paid order is not touched, and a mismatched charge keeps its own reason
+    expect(decidePayment(input({ order: order({ status: 'PAID' }), minorReattestPending }))).toMatchObject({
+      kind: 'DONE',
+    });
+    expect(decidePayment(input({ facts: facts({ amountCents: 1n }), minorReattestPending }))).toMatchObject({
+      reason: 'MISMATCH',
+    });
   });
 
   it('11/12: a CANCELLED order pays late iff its credits can be re-reserved, else FAILS unfunded', () => {

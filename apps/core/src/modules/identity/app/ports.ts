@@ -176,6 +176,8 @@ export interface IdentityStore {
   completeProfile(write: CompletionWrite): Promise<boolean>;
   updateProfile(applicantId: string, patch: ProfilePatch): Promise<ApplicantRow | undefined>;
   appendConsents(applicantId: string, records: readonly ConsentRecordWrite[]): Promise<void>;
+  /** The student's answer to a pending minor notice and its `MINOR_NOTICE` consent record, in one transaction; false (and no record) when nothing was pending. */
+  acknowledgeMinorNotice(applicantId: string, record: ConsentRecordWrite): Promise<boolean>;
   /** The analytics switch (`analytics_opt_out`): the person's own flag, written only here; the telemetry engine reads it. False when the applicant is gone. */
   setAnalyticsOptOut(applicantId: string, optOut: boolean): Promise<boolean>;
   /** Latest consent record of `kind` (append-only history; the newest decides). */
@@ -236,6 +238,8 @@ export interface ErasureParticipant {
 export interface AccountState {
   readonly analyticsOptOut: boolean;
   readonly deletionRequestedAt: Date | null;
+  /** An ops correction made the student a minor and the notice is not answered yet (ENG-T8 M-10). */
+  readonly minorReackRequired: boolean;
 }
 
 /** An erasure request paused by a D3a block: the GDPR Art. 12(3) clock started at `firstRequestedAt`. */

@@ -234,6 +234,7 @@ describe('[T6-M-C1] ops-api', () => {
     PROMO_MINT: stepUpProbe('POST'),
     OPS_MAIL_RESEND: stepUpProbe('POST'),
     SETTLEMENT_RESOLVE: stepUpProbe('POST'),
+    SETTLEMENT_RETRY_NOW: stepUpProbe('POST'),
     // ENG-T7 M-0.2b: the directory reads (the node of a ghost key is 404 for every role the gate lets through)
     APPLICANTS_LIST: readProbe(200),
     PROMOS_LIST: readProbe(200),

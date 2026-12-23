@@ -4,6 +4,8 @@ import {
   type AccountConsentsRequest,
   type Locale,
   type MeView,
+  type MinorNoticeAckRequest,
+  type MinorNoticeAckResponse,
   type ProfileCompletionRequest,
   type ProfileUpdateRequest,
 } from '@prometheus/contracts';
@@ -57,6 +59,8 @@ const AUTO_ERASE_SCAN_CAP = 500;
 
 export const TELEGRAM_LINK_TTL_MS = 10 * 60_000;
 
+const MINOR_NOTICE_COPY_KEY = 'auth.signup.minor_notice';
+
 export function profileView(a: ApplicantRow) {
   return {
     id: a.id,
@@ -109,8 +113,8 @@ export class ProfileService {
         consentDescriptor('MARKETING_WHATSAPP', l),
         consentDescriptor('MARKETING_EMAIL', l),
       ],
-      minor_notice_copy_key: 'auth.signup.minor_notice',
-      minor_notice_copy_sha256: copySha256(l, 'auth.signup.minor_notice'),
+      minor_notice_copy_key: MINOR_NOTICE_COPY_KEY,
+      minor_notice_copy_sha256: copySha256(l, MINOR_NOTICE_COPY_KEY),
     };
   }
 
@@ -130,7 +134,7 @@ export class ProfileService {
           throw new ApiError('EU_RESIDENCY_NOT_SUPPORTED');
         case 'MINOR_ACK_REQUIRED':
           throw new ApiError('MINOR_NOTICE_ACK_REQUIRED', undefined, {
-            noticeCopyKey: 'auth.signup.minor_notice',
+            noticeCopyKey: MINOR_NOTICE_COPY_KEY,
           });
         case 'CONSENT_INVALID':
           throw new ApiError('CONSENT_INVALID', decision.detail);
@@ -144,7 +148,7 @@ export class ProfileService {
       residenceCountry: request.residence_country,
       preferredLanguage: request.preferred_language,
       minorNoticeCopySha256: decision.minor
-        ? copySha256(request.preferred_language, 'auth.signup.minor_notice')
+        ? copySha256(request.preferred_language, MINOR_NOTICE_COPY_KEY)
         : null,
       consents: decision.consents,
     });
@@ -167,6 +171,7 @@ export class ProfileService {
         pending: state.deletionRequestedAt !== null,
         requested_at: state.deletionRequestedAt?.toISOString() ?? null,
       },
+      minor_reack_required: state.minorReackRequired,
     };
   }
 
@@ -193,6 +198,26 @@ export class ProfileService {
     if (!(await this.deps.store.setAnalyticsOptOut(applicantId, optOut)))
       throw new ApiError('UNAUTHENTICATED');
     return { analytics_opt_out: optOut };
+  }
+
+  /** `POST /me/minor-notice/ack` (ENG-T8 M-10): the only way back from an ops correction that made the student a minor. Nobody can answer for them, and a repeat changes nothing. */
+  async acknowledgeMinorNotice(
+    applicantId: string,
+    request: MinorNoticeAckRequest,
+  ): Promise<MinorNoticeAckResponse> {
+    if (request.copy_sha256 !== copySha256(request.locale, MINOR_NOTICE_COPY_KEY))
+      throw new ApiError(
+        'CONSENT_INVALID',
+        `MINOR_NOTICE must bind ${MINOR_NOTICE_COPY_KEY} (${request.locale})`,
+      );
+    await this.deps.store.acknowledgeMinorNotice(applicantId, {
+      kind: 'MINOR_NOTICE',
+      granted: true,
+      copyKey: MINOR_NOTICE_COPY_KEY,
+      copySha256: request.copy_sha256,
+      locale: request.locale,
+    });
+    return { minor_reack_required: false };
   }
 
   /** Marketing grants / withdrawals; each must bind the exact COPY-U1 string shown (append-only history). */

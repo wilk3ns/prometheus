@@ -64,7 +64,7 @@ import { reserveAllocationsIn } from './credit-ledger.js';
 import { lockScope } from './lock-scope.js';
 import { applicantOfOrder, lockApplicant, lockOrder, lockPayLink } from './locks.js';
 import type { ObligationWriter } from './obligation-store.js';
-import { commitOnlyCreated, OrderRefused } from './order-refusal.js';
+import { commitOnlyCreated, OrderRefused, type RefusedOrder } from './order-refusal.js';
 import { paidPendingOf } from './paid-pending.js';
 import { inputsFromJson, inputsToJson, loadOrder } from './order-views.js';
 import {
@@ -93,6 +93,9 @@ function orderRef(seasonCode: string): string {
   for (let i = 0; i < 10; i += 1) tail += REF_ALPHABET[randomInt(0, REF_ALPHABET.length)];
   return `PRM-${seasonCode.slice(0, 4)}-${tail}`;
 }
+
+/** The refusals only the buyer's own row can give, read under L1. */
+type BuyerRefusal = Extract<RefusedOrder, { kind: 'APPLICANT_GONE' | 'MINOR_NOTICE_PENDING' }>;
 
 /** `commerce.quote.applicant_id -> identity.applicant(id)` (default name Postgres gives the inline FK). */
 const QUOTE_APPLICANT_FK = 'quote_applicant_id_fkey';
@@ -331,12 +334,16 @@ export class KyselyOrderStore implements OrderStore {
   }
 
   /** The buyer and the promo owner are locked (L1) in id order, so two checkouts can never deadlock on each other. */
-  private async lockBuyerIn(trx: Trx, buyerId: string, promoOwnerId: string | null): Promise<boolean> {
+  private async lockBuyerIn(
+    trx: Trx,
+    buyerId: string,
+    promoOwnerId: string | null,
+  ): Promise<BuyerRefusal | undefined> {
     const ids = [...new Set([buyerId, ...(promoOwnerId === null ? [] : [promoOwnerId])])].sort();
     for (const id of ids) {
-      if (!(await lockApplicant(trx, id)) && id === buyerId) return false;
+      if (!(await lockApplicant(trx, id)) && id === buyerId) return { kind: 'APPLICANT_GONE' };
     }
-    return this.buyerLiveIn(trx, buyerId);
+    return this.buyerRefusalIn(trx, buyerId);
   }
 
   createOrder(request: NewOrderRequest): Promise<NewOrderOutcome> {
@@ -371,7 +378,8 @@ export class KyselyOrderStore implements OrderStore {
       await lockScope(trx, seed.orderIds, [request.buyer.applicantId], (owners) =>
         this.log({ event: 'CREDIT_OWNER_MISSING', severity: 'P1', owners: owners.length }),
       );
-      if (!(await this.buyerLiveIn(trx, request.buyer.applicantId))) return { kind: 'APPLICANT_GONE' };
+      const refusedBuyer = await this.buyerRefusalIn(trx, request.buyer.applicantId);
+      if (refusedBuyer !== undefined) return refusedBuyer;
       const subject = await loadSwapSubjectIn(trx, request.buyer.applicantId, swapApplicationId, true);
       if (isRefusal(subject))
         return {
@@ -405,8 +413,8 @@ export class KyselyOrderStore implements OrderStore {
                 .where('code', '=', promoCode)
                 .executeTakeFirst()
             )?.owner_applicant_id ?? null);
-      if (!(await this.lockBuyerIn(trx, request.buyer.applicantId, promoOwner)))
-        return { kind: 'APPLICANT_GONE' };
+      const refusedBuyer = await this.lockBuyerIn(trx, request.buyer.applicantId, promoOwner);
+      if (refusedBuyer !== undefined) return refusedBuyer;
       const carts = await resolveOpenCartsIn(trx, this.writer, request.buyer.applicantId);
       if (carts.kind === 'CLOSING') return { kind: 'ORDER_CLOSING' };
       if (carts.kind === 'PAYING') return { kind: 'PAYMENT_PENDING' };
@@ -529,13 +537,14 @@ export class KyselyOrderStore implements OrderStore {
   }
 
   /** The buyer exists and is not mid-deletion (L1 is already held by the caller). */
-  private async buyerLiveIn(trx: Trx, buyerId: string): Promise<boolean> {
-    const del = await trx
+  private async buyerRefusalIn(trx: Trx, buyerId: string): Promise<BuyerRefusal | undefined> {
+    const buyer = await trx
       .selectFrom('identity.applicant')
-      .select('deletion_requested_at')
+      .select(['deletion_requested_at', 'minor_reack_required_at'])
       .where('id', '=', buyerId)
       .executeTakeFirst();
-    return del !== undefined && del.deletion_requested_at === null;
+    if (buyer === undefined || buyer.deletion_requested_at !== null) return { kind: 'APPLICANT_GONE' };
+    return buyer.minor_reack_required_at === null ? undefined : { kind: 'MINOR_NOTICE_PENDING' };
   }
 
   /** A 100%-credit order has no PaymentIntent: its `ORDER_PAID` obligation is written with the order itself. */
@@ -860,6 +869,7 @@ export class KyselyOrderStore implements OrderStore {
         'personal_email',
         'preferred_language',
         'deletion_requested_at',
+        'minor_reack_required_at',
       ])
       .where('id', '=', applicantId)
       .executeTakeFirst();
@@ -875,6 +885,7 @@ export class KyselyOrderStore implements OrderStore {
           personalEmail: r.personal_email,
           preferredLanguage: r.preferred_language as Locale,
           deletionRequested: r.deletion_requested_at !== null,
+          minorNoticePending: r.minor_reack_required_at !== null,
         };
   }
 

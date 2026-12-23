@@ -154,6 +154,9 @@ export function purchaseRefusal(conflicts: readonly HoldConflict[]): ApiError {
   });
 }
 
+const profileCompletionRequired = (): ApiError =>
+  new ApiError('PROFILE_COMPLETION_REQUIRED', '/profile/completion');
+
 const paymentInProgress = (): ApiError =>
   new ApiError('PAYMENT_IN_PROGRESS', 'a previous payment is still being processed');
 
@@ -173,9 +176,8 @@ export class CheckoutService {
 
   private async buyer(applicantId: string): Promise<Buyer> {
     const b = await this.deps.orders.readBuyer(applicantId);
-    if (b === undefined || !b.profileCompleted || b.residenceCountry === null) {
-      throw new ApiError('PROFILE_COMPLETION_REQUIRED', '/profile/completion');
-    }
+    if (b === undefined || !b.profileCompleted || b.residenceCountry === null || b.minorNoticePending)
+      throw profileCompletionRequired();
     return b;
   }
 
@@ -462,6 +464,8 @@ export class CheckoutService {
         throw pricingError(outcome.failure);
       case 'APPLICANT_GONE':
         throw new ApiError('STATE_CONFLICT', 'the account is being deleted');
+      case 'MINOR_NOTICE_PENDING':
+        throw profileCompletionRequired();
     }
   }
 

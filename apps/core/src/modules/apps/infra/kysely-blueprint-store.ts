@@ -20,14 +20,8 @@ import {
   type BlueprintPayload,
   type ChecklistDraft,
 } from '../domain/blueprint.js';
-import {
-  documentSatisfies,
-  DocumentConstraints,
-  isSatisfiable,
-  strictestOf,
-  type DocumentConstraints as Constraints,
-  type StoredDocumentFacts,
-} from '../domain/constraints.js';
+import { documentSatisfies, type StoredDocumentFacts } from '../domain/constraints.js';
+import { mergeChecklistItemIn, parseConstraints } from './checklist-items.js';
 import { countOpenMandatoryIn } from './checklist-store.js';
 import { applyTranslationWaiverIn } from './translation-waiver.js';
 import { scheduleTimerIn, scheduleTimersIn } from './kysely-apps-store.js';
@@ -36,14 +30,6 @@ import type { MatchedProfileSnapshot } from '../domain/profile-snapshot.js';
 type Trx = Transaction<DB>;
 
 const READY_STATUSES = ['COLLECTING_DOCS', 'READY_TO_SUBMIT'] as const;
-/** Applications that still count when a slot group's strictest constraints are folded (a closed application relaxes it). */
-const ACTIVE_STATUSES = [
-  'PAID_RESOLVING_REQ',
-  'OPS_REVIEW_REQ',
-  'COLLECTING_DOCS',
-  'READY_TO_SUBMIT',
-  'SUBMITTED',
-];
 const DAY_MS = 86_400_000;
 
 /**
@@ -382,7 +368,12 @@ export class KyselyBlueprintStore implements BlueprintStorePort, StaleResolvingS
     const deadline = new Date(payload.layers.program.app_window_close_at);
 
     // slot groups in ascending requirement_code: the same order in every sibling WF-02, so none can deadlock
-    for (const item of draft) await this.mergeItem(trx, app.applicant_id, app.id, item, deadline);
+    for (const item of draft)
+      await mergeChecklistItemIn(
+        trx,
+        { ids: this.ids, log: this.log },
+        { applicantId: app.applicant_id, applicationId: app.id, item, deadline },
+      );
     await this.relinkDocuments(trx, app.applicant_id, app.id, draft, asOf);
     // the waiver reads the blueprint through the application row: bind it first (the update below states the rest)
     await trx
@@ -424,58 +415,6 @@ export class KyselyBlueprintStore implements BlueprintStorePort, StaleResolvingS
       })),
     );
     return { kind: 'APPLIED', status };
-  }
-
-  /** Slot group + checklist item of one requirement; the group's strictest constraints fold every ACTIVE application. */
-  private async mergeItem(
-    trx: Trx,
-    applicantId: string,
-    applicationId: string,
-    item: ChecklistDraft,
-    deadline: Date,
-  ): Promise<void> {
-    // one statement: creates the group or takes the row lock of the existing one (ON CONFLICT DO UPDATE), either way returns it
-    const group = await trx
-      .insertInto('apps.slot_group')
-      .values({ id: this.ids.next(), applicant_id: applicantId, requirement_code: item.requirement_code })
-      .onConflict((oc) =>
-        oc.columns(['applicant_id', 'requirement_code']).doUpdateSet({ updated_at: sql`now()` }),
-      )
-      .returning(['id', 'strictest_constraints_json'])
-      .executeTakeFirstOrThrow();
-    await trx
-      .insertInto('apps.checklist_item')
-      .values({
-        id: this.ids.next(),
-        application_id: applicationId,
-        slot_group_id: group.id,
-        requirement_code: item.requirement_code,
-        is_mandatory: item.is_mandatory,
-        phase: item.phase,
-        constraints_json: JSON.stringify(item.constraints),
-        due_at: deadline,
-      })
-      .onConflict((oc) => oc.columns(['application_id', 'requirement_code']).doNothing())
-      .execute();
-    const all = await trx
-      .selectFrom('apps.checklist_item as c')
-      .innerJoin('apps.application as a', 'a.id', 'c.application_id')
-      .select('c.constraints_json')
-      .where('c.slot_group_id', '=', group.id)
-      .where('a.status', 'in', [...ACTIVE_STATUSES])
-      .execute();
-    const merged = strictestOf(all.map((r) => parseConstraints(r.constraints_json)));
-    if (!isSatisfiable(merged))
-      this.log({ event: 'SLOT_GROUP_UNSATISFIABLE', severity: 'P2', slotGroupId: group.id });
-    if (
-      JSON.stringify(sortedKeys(merged)) !==
-      JSON.stringify(sortedKeys(parseConstraints(group.strictest_constraints_json)))
-    )
-      await trx
-        .updateTable('apps.slot_group')
-        .set({ strictest_constraints_json: JSON.stringify(merged), updated_at: sql`now()` })
-        .where('id', '=', group.id)
-        .execute();
   }
 
   /**
@@ -554,15 +493,6 @@ export class KyselyBlueprintStore implements BlueprintStorePort, StaleResolvingS
       .where('id', '=', itemId)
       .execute();
   }
-}
-
-function sortedKeys(c: Constraints): Array<[string, unknown]> {
-  return Object.entries(c).sort(([a], [b]) => a.localeCompare(b));
-}
-
-function parseConstraints(raw: unknown): Constraints {
-  const parsed = DocumentConstraints.safeParse(raw);
-  return parsed.success ? parsed.data : {};
 }
 
 /** `pages` is the view's NUMERIC (a string over the wire): `Number()`, and only when the report really carried a number. */

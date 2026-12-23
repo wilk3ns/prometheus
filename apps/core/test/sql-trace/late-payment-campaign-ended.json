@@ -22,6 +22,7 @@
         "1 | SELECT h.order_id, o.status, h.program_id, h.admission_season FROM commerce.order_hold h JOIN commerce.\"order\" o ON o.id = h.order_id WHERE h.applicant_id = $1::uuid ORDER BY h.program_id, h.admission_season",
         "1 | SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1, 0))",
         "1 | SELECT (c.ended_at IS NOT NULL OR (c.ends_at IS NOT NULL AND c.ends_at <= pg_catalog.clock_timestamp())) AS over, c.seat_cap, commerce.campaign_seats_taken(c.id) AS taken FROM commerce.price_campaign c WHERE c.id = $1::uuid",
+        "1 | select \"minor_reack_required_at\" from \"identity\".\"applicant\" where \"id\" = $1",
         "2 | update \"commerce\".\"order\" set \"card_bin_country\" = $1 where \"id\" = $2",
         "8 | insert into \"commerce\".\"settlement_obligation\" (\"id\", \"dedupe_key\", \"kind\", \"order_id\", \"order_item_id\", \"payment_intent_id\", \"amount_eur_cents\", \"reason_code\") values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict (\"dedupe_key\") do nothing returning \"id\"",
         "6 | insert into \"apps\".\"due_timer\" (\"id\", \"kind\", \"dedupe_key\", \"target_id\", \"payload_json\", \"run_at\") values ($1, $2, $3, $4, $5, now() + $6 * interval '1 millisecond') on conflict (\"dedupe_key\") do nothing",

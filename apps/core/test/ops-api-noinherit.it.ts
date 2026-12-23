@@ -47,6 +47,7 @@ const COVERAGE: Readonly<Record<string, readonly [string, string]>> = {
   PROMO_MINT: ['t6-mc3-p3-money.it.ts', '/promos'],
   OPS_MAIL_RESEND: ['t6-mc3-p3-money.it.ts', 'mail-resend'],
   SETTLEMENT_RESOLVE: ['t6-mc3-p3-settle-sibling.it.ts', 'settlement-obligations'],
+  SETTLEMENT_RETRY_NOW: ['t8-p13-retry-now.it.ts', 'retry-now'],
   APPLICANT_PII_REVEAL: ['t6-mc3-p4-breakglass.it.ts', 'pii-reveal'],
   DOCUMENT_BREAK_GLASS_OPEN: ['t6-mc3-p4-breakglass.it.ts', 'break-glass'],
   DOCUMENT_OVERRIDE: ['t6-mc3-p4-resolution.it.ts', '/override'],

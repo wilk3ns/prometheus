@@ -184,6 +184,7 @@ export type {
 } from './app/stage6-ports.js';
 export { KyselyStage6Store } from './infra/kysely-stage6-store.js';
 export { KyselyApplicationOps } from './infra/admin/application-ops.js';
+export { KyselyMinorChecklist } from './infra/admin/minor-checklist.js';
 export { RE_RESOLVE_STUCK_AFTER_MS, reResolveIn, type ReResolveOutcome } from './infra/admin/re-resolve.js';
 export { applicationRoutes } from './http/routes.js';
 export { CorrectionService } from './app/correction-service.js';

@@ -24,7 +24,8 @@ type MoneyId =
   | 'ORDER_PII_REDACT'
   | 'PROMO_MINT'
   | 'OPS_MAIL_RESEND'
-  | 'SETTLEMENT_RESOLVE';
+  | 'SETTLEMENT_RESOLVE'
+  | 'SETTLEMENT_RETRY_NOW';
 
 const proofOf = (ctx: ActionCtx): StepUpProof => {
   if (ctx.stepUp === undefined) throw new ApiError('STEP_UP_REQUIRED');
@@ -63,6 +64,9 @@ export function moneyHandlers(d: MoneyHandlerDeps): AdminHandlerPart<MoneyId> {
       undefined,
       // M-5: the vendor reads happen here, before the runner opens its transaction
       (input) => d.settlements.gather(input),
+    ),
+    SETTLEMENT_RETRY_NOW: stepUpHandler('SETTLEMENT_RESOLVE', (tx, input, ctx) =>
+      d.settlements.retryNow(tx, ctx.principal, proofOf(ctx), input),
     ),
   };
 }

@@ -5,6 +5,7 @@ import { sql } from 'kysely';
 import {
   evaluateAbort,
   evaluateClaim,
+  evaluateRetryNow,
   evaluateSettle,
   type Resolution,
   type SettleArgs,
@@ -32,14 +33,26 @@ export interface SettlementResolveInput {
   readonly payeeVerifiedSameAsPayer: boolean;
 }
 
+type SettlementRefused =
+  | { readonly kind: 'NOT_FOUND' }
+  | { readonly kind: 'REFUSED'; readonly refusal: string; readonly stale: boolean };
+
 export type SettlementResolveOutcome =
   | {
       readonly kind: 'DONE';
       readonly action: 'CLAIM' | 'ABORT_CLAIM' | 'SETTLE';
       readonly creditsReleased: boolean;
     }
-  | { readonly kind: 'NOT_FOUND' }
-  | { readonly kind: 'REFUSED'; readonly refusal: string; readonly stale: boolean };
+  | SettlementRefused;
+
+export interface SettlementRetryInput {
+  readonly obligationId: string;
+  readonly adminId: string;
+  readonly challengeSha256: string;
+  readonly ticketRef: string;
+}
+
+export type SettlementRetryOutcome = { readonly kind: 'DONE' } | SettlementRefused;
 
 /** The refusals of `commerce.api_resolve_obligation` (SQLSTATE 55000, 22023, 42501 for the awaiting-approval gate): the database's copy of the rules, as a closed set of codes. */
 const DB_REFUSALS = new Set([
@@ -56,6 +69,8 @@ const DB_REFUSALS = new Set([
   'PAYEE_NOT_VERIFIED',
   'RESOLUTION_ARGS_INVALID',
   'OBLIGATION_AWAITING_APPROVAL',
+  'NOT_OPEN',
+  'NOT_IN_BACKOFF',
 ]);
 
 interface SnapshotRow {
@@ -66,6 +81,7 @@ interface SnapshotRow {
   payment_intent_id: string | null;
   ops_resolution: string | null;
   attempts: number;
+  consecutive_failures: number;
   updated_at_text: string;
   applicant_id: string | null;
 }
@@ -179,28 +195,15 @@ export class KyselySettlementAdmin {
       order = { status: o.status, pi: o.provider_payment_intent_id, applicantId: o.applicant_id };
     }
 
-    await sql`SAVEPOINT resolve_obligation`.execute(trx);
-    try {
-      await sql`SELECT commerce.api_resolve_obligation(
+    const refused = await this.refusalOf(trx, () =>
+      sql`SELECT commerce.api_resolve_obligation(
           ${input.adminId}::uuid, ${input.challengeSha256}::bpchar, ${input.obligationId}::uuid, ${input.action},
           ${snap.updatedAtText}::timestamptz, ${snap.attempts}::integer,
           ${input.resolution}, ${input.externalRef}, ${input.noteCode}, ${input.ticketRef}, ${
             input.action === 'SETTLE' ? input.payeeVerifiedSameAsPayer : null
-          })`.execute(trx);
-      await sql`RELEASE SAVEPOINT resolve_obligation`.execute(trx);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : '';
-      const code = pgErrorCode(error);
-      if (code === 'P0002') {
-        await sql`ROLLBACK TO SAVEPOINT resolve_obligation`.execute(trx);
-        return { kind: 'NOT_FOUND' };
-      }
-      if ((code === '55000' || code === '22023' || code === '42501') && DB_REFUSALS.has(message)) {
-        await sql`ROLLBACK TO SAVEPOINT resolve_obligation`.execute(trx);
-        return { kind: 'REFUSED', refusal: message, stale: message === 'STALE_SNAPSHOT' };
-      }
-      throw error;
-    }
+          })`.execute(trx),
+    );
+    if (refused !== undefined) return refused;
 
     if (input.action !== 'SETTLE' || args === undefined)
       return { kind: 'DONE', action: input.action, creditsReleased: false };
@@ -223,6 +226,49 @@ export class KyselySettlementAdmin {
     return { kind: 'DONE', action: 'SETTLE', creditsReleased: released };
   }
 
+  /**
+   * `POST /admin/settlement-obligations/:obligationId/retry-now` (ENG-T8 P13): the definer proves the step-up, repeats the rule under the obligation's row lock and writes the audit row; then the timer is
+   * pulled to now. The failure count stays, so a retry that fails again waits as long as it would have. No L0: obligation then timer, the order the driver's own re-arm takes. The settlement driver lives in
+   * the core process and finds the due timer on its next tick (5 s at most).
+   */
+  async retryNow(tx: TxScope, input: SettlementRetryInput): Promise<SettlementRetryOutcome> {
+    const trx = toKysely(tx);
+    const snap = await this.snapshot(trx, input.obligationId);
+    if (snap === undefined) return { kind: 'NOT_FOUND' };
+    const refusal = evaluateRetryNow(snap);
+    if (refusal !== undefined) return { kind: 'REFUSED', refusal, stale: false };
+    const refused = await this.refusalOf(trx, () =>
+      sql`SELECT commerce.api_retry_obligation_now(${input.adminId}::uuid, ${input.challengeSha256}::bpchar, ${input.obligationId}::uuid, ${input.ticketRef})`.execute(
+        trx,
+      ),
+    );
+    if (refused !== undefined) return refused;
+    await this.writer.nudgeIn(trx, input.obligationId);
+    return { kind: 'DONE' };
+  }
+
+  /** Runs a definer and turns its closed refusals into an outcome (the savepoint keeps the transaction usable); any other error is thrown. */
+  private async refusalOf(trx: Trx, work: () => Promise<unknown>): Promise<SettlementRefused | undefined> {
+    await sql`SAVEPOINT resolve_obligation`.execute(trx);
+    try {
+      await work();
+      await sql`RELEASE SAVEPOINT resolve_obligation`.execute(trx);
+      return undefined;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '';
+      const code = pgErrorCode(error);
+      const refused: SettlementRefused | undefined =
+        code === 'P0002'
+          ? { kind: 'NOT_FOUND' }
+          : (code === '55000' || code === '22023' || code === '42501') && DB_REFUSALS.has(message)
+            ? { kind: 'REFUSED', refusal: message, stale: message === 'STALE_SNAPSHOT' }
+            : undefined;
+      if (refused === undefined) throw error;
+      await sql`ROLLBACK TO SAVEPOINT resolve_obligation`.execute(trx);
+      return refused;
+    }
+  }
+
   /** The SEND_RECEIPT row `commerce.ops_enqueue_mail` writes for the `failed-refund` template (same key, kind and reason), through the obligation writer: the definer is `ops_admin`'s, and the ops-api login holds the INSERT itself. */
   private async enqueueFailedRefundMail(
     trx: Trx,
@@ -240,7 +286,7 @@ export class KyselySettlementAdmin {
 
   private async snapshot(trx: Trx, obligationId: string): Promise<ResolutionSnapshot | undefined> {
     const r = await sql<SnapshotRow>`
-      SELECT s.id, s.kind, s.status, s.order_id, s.payment_intent_id, s.ops_resolution, s.attempts,
+      SELECT s.id, s.kind, s.status, s.order_id, s.payment_intent_id, s.ops_resolution, s.attempts, s.consecutive_failures,
              s.updated_at::text AS updated_at_text, o.applicant_id
         FROM commerce.settlement_obligation s
         LEFT JOIN commerce."order" o ON o.id = s.order_id
@@ -255,6 +301,7 @@ export class KyselySettlementAdmin {
       paymentIntentId: row.payment_intent_id,
       opsResolution: row.ops_resolution,
       attempts: row.attempts,
+      consecutiveFailures: row.consecutive_failures,
       updatedAtText: row.updated_at_text,
       orderApplicantId: row.applicant_id,
     };

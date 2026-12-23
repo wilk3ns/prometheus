@@ -1,4 +1,4 @@
-import { partnerPayoutCents, type CreditType, type Locale } from '@prometheus/contracts';
+import { partnerPayoutCents, type CloseReason, type CreditType, type Locale } from '@prometheus/contracts';
 import { COPY_SOURCE, copyText, isLocale, renderCopy } from '@prometheus/copy';
 import type { PaymentFacts } from '@prometheus/infra-ports';
 import type { ClockPort, IdGen } from '@prometheus/kernel';
@@ -22,6 +22,7 @@ import {
   type Decision,
   type FailReason,
   type PaymentEvidence,
+  type StaleZeroReason,
 } from '../domain/decide-payment.js';
 import { PRM_MINT_ATTEMPTS, peerCodeFromBytes } from '../domain/prm-code.js';
 import { legsJson } from '../domain/swap-legs.js';
@@ -45,6 +46,7 @@ import {
   seasonPromoRootsIn,
 } from './credit-ledger.js';
 import { lockScope } from './lock-scope.js';
+import { minorReackPendingIn } from './minor-reack.js';
 import { cancelOpenOrderIn } from './order-cancel.js';
 import { insertHoldsIn, readHoldsIn } from './order-holds.js';
 import { baselineReaderIn } from './material-baseline.js';
@@ -84,7 +86,14 @@ const FAIL_ALERT = {
   LATE_UNFUNDED: 'PAYMENT_LATE_UNFUNDED',
   HELD_ELSEWHERE: 'PAYMENT_HELD_ELSEWHERE',
   SWAP_STALE: 'PAYMENT_SWAP_STALE',
+  MINOR_REATTEST: 'PAYMENT_MINOR_REATTEST',
 } as const satisfies Record<FailReason, string>;
+
+/** What a cancelled zero-gross order says about itself: a stale swap closes like any ops close, a minor's order names its reason. */
+const STALE_ZERO_CLOSE = {
+  SWAP_STALE: 'OPS',
+  MINOR_REATTEST: 'MINOR_REATTEST',
+} as const satisfies Record<StaleZeroReason, CloseReason>;
 
 /** What a SWAP_DELTA order swaps, both read under the locks: the old application's item and the catalog entry it moves to. */
 interface SwapWork {
@@ -177,6 +186,11 @@ export class PaidCommitter {
           applicantId: order.applicantId,
           campaignId: order.campaign?.id ?? null,
         })),
+      minorReattestPending:
+        order !== undefined &&
+        !order.requiresGuardian &&
+        order.applicantId !== null &&
+        (await minorReackPendingIn(trx, order.applicantId)),
     });
     let swap: SwapWork | undefined;
     let decision = decided;
@@ -327,9 +341,9 @@ export class PaidCommitter {
         if (order === undefined) throw new Error('CANCEL_STALE_ZERO decision without an order');
         // decideZero: no charge exists, so nothing is refunded; the reserved credits return to the buyer. Directly, never through a CLOSE_ORDER: that one waits for THIS obligation to settle
         if (OPEN_ORDER_STATUSES.some((s) => s === order.status))
-          await cancelOpenOrderIn(trx, order.id, 'OPS');
-        log({ event: FAIL_ALERT.SWAP_STALE, severity: 'P0', orderId: order.id, reason: 'SWAP_STALE' });
-        return settle('SUCCEEDED', 'SWAP_STALE');
+          await cancelOpenOrderIn(trx, order.id, STALE_ZERO_CLOSE[d.reason]);
+        log({ event: FAIL_ALERT[d.reason], severity: 'P0', orderId: order.id, reason: d.reason });
+        return settle('SUCCEEDED', d.reason);
       }
       case 'UNKNOWN_ORDER':
         log({ event: 'PAYMENT_UNKNOWN_ORDER', severity: 'P0', intentId: pi });

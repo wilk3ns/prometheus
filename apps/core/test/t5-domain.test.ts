@@ -236,7 +236,10 @@ describe('[T5-G3][rule 10] applySwapStaleness', () => {
       kind: 'FAIL',
       reason: 'SWAP_STALE',
     });
-    expect(applySwapStaleness(pay, { grossCents: 0n }, true)).toEqual({ kind: 'CANCEL_STALE_ZERO' });
+    expect(applySwapStaleness(pay, { grossCents: 0n }, true)).toEqual({
+      kind: 'CANCEL_STALE_ZERO',
+      reason: 'SWAP_STALE',
+    });
     expect(applySwapStaleness(pay, { grossCents: 5600n }, false)).toBe(pay);
     const done: Decision = { kind: 'DONE', reason: 'ALREADY_SETTLED' };
     expect(applySwapStaleness(done, { grossCents: 5600n }, true)).toBe(done);

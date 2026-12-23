@@ -366,6 +366,14 @@ export const ADMIN_ROUTES = [
     kind: 'MUTATION',
     stepUp: { action: 'SETTLEMENT_RESOLVE', targets: [{ field: 'obligation_id', param: 'obligationId' }] },
   },
+  {
+    id: 'SETTLEMENT_RETRY_NOW',
+    method: 'POST',
+    path: '/api/v1/admin/settlement-obligations/:obligationId/retry-now',
+    access: 'SESSION',
+    kind: 'MUTATION',
+    stepUp: { action: 'SETTLEMENT_RESOLVE', targets: [{ field: 'obligation_id', param: 'obligationId' }] },
+  },
   // ---- M4/M5 reads (ENG-T6 section 6): the Wiki Studio lists and the portal health board; no student data in any of them ------------------------------------
   {
     id: 'WIKI_QUARANTINES_LIST',

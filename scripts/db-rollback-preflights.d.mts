@@ -6,6 +6,7 @@ export declare const CHECK_0022_QUERIES: ReadonlyArray<readonly [string, string]
 export declare const CHECK_0035_QUERIES: ReadonlyArray<readonly [string, string]>;
 export declare const CHECK_0037_QUERIES: ReadonlyArray<readonly [string, string]>;
 export declare const CHECK_0039_QUERIES: ReadonlyArray<readonly [string, string]>;
+export declare const CHECK_0040_QUERIES: ReadonlyArray<readonly [string, string]>;
 export declare const PREFLIGHTS: Readonly<
   Record<
     string,

@@ -16,7 +16,7 @@ import {
 import { createUuidV7Generator, systemClock, type IdGen } from '@prometheus/kernel';
 import { ClientAddressGate, clientAddressPolicyOf } from '../http/client-address.js';
 import { buildOpsApp, type BuiltOpsApp } from '../http/ops-app.js';
-import { KyselyApplicationOps, KyselyStage6Store } from '../modules/apps/index.js';
+import { KyselyApplicationOps, KyselyMinorChecklist, KyselyStage6Store } from '../modules/apps/index.js';
 import { FieldDigester } from '../modules/compliance/index.js';
 import { KyselyProfileCorrection, canonicalEmail, emailCanonicalHmac } from '../modules/identity/index.js';
 import { KyselyDocumentAdmin, guardBlobReaderAgainstL0 } from '../modules/vault/index.js';
@@ -29,6 +29,7 @@ import {
   KyselyPromoMint,
   KyselyRefundApprover,
   KyselySettlementAdmin,
+  KyselyMinorCorrection,
   KyselySiblingHold,
   ObligationWriter,
   RefundApprovalStore,
@@ -207,6 +208,7 @@ export function composeResolutionOps(d: {
   readonly digester: FieldDigester;
   /** Keys the recipient identifier of a staff message pushed to the student's Telegram chat. */
   readonly recipientHasher: HmacRecipientHasher;
+  readonly incidents: IncidentSinkPort;
   readonly log: (event: Record<string, unknown>) => void;
   readonly vaultReader?: VaultBlobReaderPort;
 }): { readonly resolution: ResolutionPorts; readonly grants: BreakGlassPort } {
@@ -217,6 +219,8 @@ export function composeResolutionOps(d: {
       documents: new KyselyDocumentAdmin(d.now),
       documentLinks: d.vaultReader,
       profiles: new KyselyProfileCorrection(),
+      minorOrders: new KyselyMinorCorrection(new ObligationWriter(d.ids, d.log), d.incidents),
+      minorChecklists: new KyselyMinorChecklist({ ids: d.ids, log: d.log }),
       messages: new KyselyHumanMessages(d.ids, d.recipientHasher),
       applications: new KyselyApplicationOps(new KyselyStage6Store(d.db, d.ids, d.now, d.digester)),
       disputes: new KyselyDisputeUnlock(d.log),
@@ -372,6 +376,7 @@ export async function openOpsApi(
       now: () => clock.now(),
       digester: new FieldDigester(await secrets.getSecret('compliance_digest_key')),
       recipientHasher: new HmacRecipientHasher(await readRecipientHmacKey(secrets)),
+      incidents,
       log: logLine,
       ...(vaultReader === undefined ? {} : { vaultReader: vaultReader.port }),
     }),

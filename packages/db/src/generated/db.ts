@@ -723,6 +723,7 @@ export interface IdentityApplicant {
   last_login_at: Timestamp | null;
   minor_notice_ack_at: Timestamp | null;
   minor_notice_copy_sha256: string | null;
+  minor_reack_required_at: Timestamp | null;
   personal_email: string;
   phone_e164: string | null;
   preferred_channel: Generated<string>;

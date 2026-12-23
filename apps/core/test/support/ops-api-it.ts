@@ -223,6 +223,7 @@ export async function openOpsApiIt(
       now: () => new Date(),
       digester: new FieldDigester(secret('compliance_digest_key', 'it-digest-key-'.repeat(4))),
       recipientHasher: IT_RECIPIENT_HASHER,
+      incidents,
       log: () => undefined,
       ...(overrides.vaultReader === undefined ? {} : { vaultReader: overrides.vaultReader }),
     }),

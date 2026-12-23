@@ -155,7 +155,8 @@ export interface DocumentOpsPort {
 
 // ---- identity: the profile correction -------------------------------------------------------------------------------------------------------------------
 export type ProfileCorrectionOutcome =
-  | { readonly kind: 'CORRECTED'; readonly profileVersion: number }
+  /** `becameMinor`: this very correction moved the student from adult to minor, and the minor notice is theirs to answer again. */
+  | { readonly kind: 'CORRECTED'; readonly profileVersion: number; readonly becameMinor: boolean }
   | { readonly kind: 'NOT_FOUND' }
   | { readonly kind: 'REFUSED'; readonly constraint: string };
 
@@ -173,6 +174,28 @@ export interface ProfileCorrectionPort {
       readonly minorNoticeCopySha256: string | null;
     },
   ): Promise<ProfileCorrectionOutcome>;
+}
+
+/** The proof a correction's effects are bound to: the same consumed step-up as the correction itself. */
+export interface CorrectionProof {
+  readonly adminId: string;
+  readonly challengeSha256: string;
+  readonly applicantId: string;
+}
+
+/** commerce: the locks a correction takes before it writes the profile, and what a correction into a minor does to the student's orders (ENG-T8 M-10). */
+export interface MinorOrdersPort {
+  /** Takes the commerce mutex and the student's row; false when there is no such student. */
+  lockStudent(tx: TxScope, applicantId: string): Promise<boolean>;
+  applyToOrders(
+    tx: TxScope,
+    input: CorrectionProof,
+  ): Promise<{ readonly closingOrderIds: readonly string[]; readonly paidOrderIds: readonly string[] }>;
+}
+
+/** apps: the unsubmitted applications of the student ask for what a minor owes (ENG-T8 S-3); answers the applications concerned. */
+export interface MinorChecklistPort {
+  extendForMinor(tx: TxScope, input: CorrectionProof): Promise<readonly string[]>;
 }
 
 // ---- msg: a staff reply inside a takeover ------------------------------------------------------------------------------------------------------------
@@ -264,6 +287,8 @@ export interface ResolutionPorts {
   /** Composed only where the vault's read-only store user is; the break-glass view answers `download_url: null` without it. */
   readonly documentLinks: VaultBlobReaderPort | undefined;
   readonly profiles: ProfileCorrectionPort;
+  readonly minorOrders: MinorOrdersPort;
+  readonly minorChecklists: MinorChecklistPort;
   readonly messages: HumanMessagePort;
   readonly applications: ApplicationOpsPort;
   readonly disputes: DisputeUnlockPort;

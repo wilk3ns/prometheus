@@ -40,6 +40,8 @@ export interface Buyer {
   readonly preferredLanguage: Locale;
   /** `identity.applicant.deletion_requested_at IS NOT NULL`: the account is being deleted (U-2). */
   readonly deletionRequested: boolean;
+  /** `identity.applicant.minor_reack_required_at IS NOT NULL`: an ops correction made the buyer a minor who has not answered the minor notice (ENG-T8 M-10). */
+  readonly minorNoticePending: boolean;
 }
 
 /** Non-price inputs of a priced cart, frozen in `quote.inputs_json` and `order.priced_inputs_json`. */
@@ -208,6 +210,8 @@ export type NewOrderOutcome =
   | { readonly kind: 'PROGRAM_HELD'; readonly conflicts: readonly HoldConflict[] }
   /** The buyer is mid-deletion (U-2): no new order. */
   | { readonly kind: 'APPLICANT_GONE' }
+  /** The buyer became a minor by an ops correction and has not answered the minor notice (ENG-T8 M-10): no new order. */
+  | { readonly kind: 'MINOR_NOTICE_PENDING' }
   | { readonly kind: 'PRICE_CHANGED'; readonly cart: PricedCart }
   | { readonly kind: 'PRICING_FAILED'; readonly failure: PricingFailure };
 

@@ -7,6 +7,7 @@ import {
   EmailStartRequest,
   EmailVerifyRequest,
   Locale,
+  MinorNoticeAckRequest,
   NonceRequest,
   OidcSignInRequest,
   PrivacyPatchRequest,
@@ -300,6 +301,16 @@ export function identityRoutes(
       handler: async (c) => {
         const body = await readBody(c, PrivacyPatchRequest);
         return c.json(await profile.setAnalyticsOptOut(principal(c).applicantId, body.analytics_opt_out));
+      },
+    },
+    {
+      method: 'POST',
+      path: '/api/v1/me/minor-notice/ack',
+      audience: 'app',
+      bodyLimitBytes: 1024,
+      handler: async (c) => {
+        const body = await readBody(c, MinorNoticeAckRequest);
+        return c.json(await profile.acknowledgeMinorNotice(principal(c).applicantId, body));
       },
     },
     {

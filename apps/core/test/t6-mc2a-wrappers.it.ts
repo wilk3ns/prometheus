@@ -629,13 +629,23 @@ describe('[T6-M-C2a] api_* wrappers assert the step-up in the transaction', () =
              WHERE n.nspname IN ('commerce', 'ops', 'identity', 'compliance', 'fb') AND p.prosrc ~ 'released_at|''PENDING'''
              ORDER BY 1`.execute(trx)
         ).rows.map((r) => r.f);
+      // ENG-T8 P13 (ARCHITECT-P12-BE2-EXIT section 2, B): the audited retry READS the status to refuse a closed obligation; the assertion below proves it writes no obligation
+      const READS_ONLY = 'commerce.api_retry_obligation_now(uuid,character,uuid,text)';
       const PINNED = [
+        READS_ONLY,
         'commerce.guard_refund_obligation()',
         'commerce.ops_enqueue_mail(uuid,text)',
         'commerce.refund_approve_core(uuid,uuid,character,text,text)',
       ];
       expect(await scan(it$.db)).toEqual(PINNED);
-      for (const name of await scan(it$.db))
+      const body = (
+        await sql<{
+          src: string;
+        }>`SELECT prosrc AS src FROM pg_proc WHERE oid = ${READS_ONLY}::regprocedure`.execute(it$.db)
+      ).rows[0]?.src;
+      expect(body).toMatch(/'PENDING'/);
+      expect(body).not.toMatch(/released_at|UPDATE\s+commerce|DELETE\s|SET\s+status/i);
+      for (const name of (await scan(it$.db)).filter((f) => f !== READS_ONLY))
         expect(name).not.toMatch(/\.api_|fn_redact_comment|consume_webauthn_challenge|role_permission/);
       await inRolledBackMigratorTx(async (trx) => {
         await sql`CREATE FUNCTION commerce.api_h1_probe() RETURNS void LANGUAGE sql AS $$ UPDATE commerce.settlement_obligation SET released_at = now() WHERE false $$`.execute(

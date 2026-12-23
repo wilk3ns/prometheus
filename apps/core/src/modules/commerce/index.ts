@@ -139,6 +139,7 @@ export {
 } from './domain/price-policy.js';
 export { KyselyOrderOps } from './infra/admin/order-ops.js';
 export { KyselySettlementAdmin } from './infra/admin/settlement-admin.js';
+export { KyselyMinorCorrection } from './infra/admin/minor-correction.js';
 export { KyselyRefundApprover } from './infra/refund-approver.js';
 export {
   canApprove,

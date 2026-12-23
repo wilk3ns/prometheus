@@ -2,7 +2,7 @@ import { pgErrorCode, toKysely, type TxScope } from '@prometheus/db';
 import { sql } from 'kysely';
 
 export type AdminProfileCorrection =
-  | { readonly kind: 'CORRECTED'; readonly profileVersion: number }
+  | { readonly kind: 'CORRECTED'; readonly profileVersion: number; readonly becameMinor: boolean }
   | { readonly kind: 'NOT_FOUND' }
   | { readonly kind: 'REFUSED'; readonly constraint: string };
 
@@ -43,11 +43,15 @@ export class KyselyProfileCorrection {
       }
       throw error;
     }
+    // the definer stamps the pending notice with now(): the value of THIS transaction means this correction asked for it
     const v = await trx
       .selectFrom('identity.applicant')
-      .select('profile_version')
+      .select([
+        'profile_version',
+        sql<boolean>`minor_reack_required_at IS NOT DISTINCT FROM now()`.as('became_minor'),
+      ])
       .where('id', '=', input.applicantId)
       .executeTakeFirstOrThrow();
-    return { kind: 'CORRECTED', profileVersion: v.profile_version };
+    return { kind: 'CORRECTED', profileVersion: v.profile_version, becameMinor: v.became_minor };
   }
 }

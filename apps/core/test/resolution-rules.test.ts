@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  evaluateRetryNow,
   evaluateSettle,
   containsValidIban,
   isValidExternalRef,
@@ -18,6 +19,7 @@ const snap = (orderId: string | null): ObligationSnapshot => ({
   paymentIntentId: null,
   opsResolution: 'CLAIM_IN_PROGRESS',
   attempts: 1,
+  consecutiveFailures: 0,
   updatedAtText: 't',
 });
 const NONE: VendorFacts = { disputes: [], refunds: [] };
@@ -215,4 +217,17 @@ describe('[T4-G2][R-6][M-s] resolution vs obligation kind, and the IBAN filter',
       expect(isValidExternalRef(ref)).toBe(true);
     },
   );
+});
+
+/** [T8-P13][ARCHITECT-P12-BE2-EXIT section 2, B] the same refusals as `commerce.api_retry_obligation_now` (`t8-p13-retry-now.it.ts` runs both over one table of rows). */
+describe('[T8-P13] evaluateRetryNow', () => {
+  it('only an open, unclaimed obligation in backoff may be retried now', () => {
+    const inBackoff = { status: 'PENDING', opsResolution: null, consecutiveFailures: 3 };
+    expect(evaluateRetryNow(inBackoff)).toBeUndefined();
+    expect(evaluateRetryNow({ ...inBackoff, status: 'VENDOR_PENDING' })).toBeUndefined();
+    for (const status of ['SUCCEEDED', 'MANUAL_PAYOUT_REQUIRED', 'AWAITING_APPROVAL'])
+      expect(evaluateRetryNow({ ...inBackoff, status })).toBe('NOT_OPEN');
+    expect(evaluateRetryNow({ ...inBackoff, opsResolution: 'CLAIM_IN_PROGRESS' })).toBe('ALREADY_CLAIMED');
+    expect(evaluateRetryNow({ ...inBackoff, consecutiveFailures: 0 })).toBe('NOT_IN_BACKOFF');
+  });
 });
