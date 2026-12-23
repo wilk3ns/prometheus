@@ -32,6 +32,8 @@ export interface CampaignRecord {
   readonly proposedAt: string;
   readonly decidedByAdminId: string | null;
   readonly decidedAt: string | null;
+  readonly closedByAdminId: string | null;
+  readonly closedAt: string | null;
   readonly warnings: readonly CampaignWarning[];
 }
 

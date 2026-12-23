@@ -46,6 +46,7 @@ export async function openRouteHarness(
     vaultReader?: VaultBlobReaderPort;
     rateLimit?: RateLimitPort;
     margin?: MarginAssumptions;
+    hasCopy?: (key: string) => boolean;
   } = {},
 ): Promise<RouteHarness> {
   const it$ = await openOpsApiIt(overrides);

@@ -48,7 +48,7 @@ describe('[T8-P10][ADR-S-T8-10] price campaigns: propose, decide, cancel, end', 
     return {
       id,
       code: `T8_${id.replaceAll('-', '').slice(0, 24).toUpperCase()}`,
-      label_key: 'campaign.founding_beta',
+      label_key: 'campaign.sale',
       reason_code: 'SEASONAL_SALE',
       catalog: 'OPTION_C_VAT_INCLUSIVE',
       percent: 20,
@@ -197,13 +197,19 @@ describe('[T8-P10][ADR-S-T8-10] price campaigns: propose, decide, cancel, end', 
     expect(auditCountOf('CAMPAIGN_PROPOSE', bad.id)).toBe(0);
   });
 
-  it('[guardrail: no invented copy] a campaign.sale label is refused STATE while the copy pack has no sale keys (they are imported by a later part); the other label is accepted', async () => {
+  it('[guardrail: no invented copy] a campaign.sale label is refused STATE while the copy pack has no sale keys (they are imported by a later part); control: with them it is accepted', async () => {
     expect(
       isCopyKey('campaign.sale'),
       'the pack has no sale copy yet: update this test with the import',
     ).toBe(false);
     const sale = body({ label_key: 'campaign.sale' });
-    expectRefused(await h.post('FINANCE_ANALYST', `${base}/proposals`, sale), 409, 'STATE');
+    // the production copy gate: the pack as it is
+    const packOnly = await openRouteHarness({ hasCopy: isCopyKey });
+    try {
+      expectRefused(await packOnly.post('FINANCE_ANALYST', `${base}/proposals`, sale), 409, 'STATE');
+    } finally {
+      await packOnly.close();
+    }
     expect(q(`SELECT count(*) FROM commerce.price_campaign WHERE id = '${sale.id}'`)).toBe('0');
     await propose();
   });
@@ -403,6 +409,17 @@ describe('[T8-P10][ADR-S-T8-10] price campaigns: propose, decide, cancel, end', 
       const res = await decide('end', FOUNDING_BETA_ID, { id: FOUNDING_BETA_ID });
       expect(res.status, JSON.stringify(res.body)).toBe(200);
       expect(campaignStatus(FOUNDING_BETA_ID)).toBe('ENDED');
+      // the list says when and by whom it was closed; an end is no decision (the seed was never approved)
+      const listed = AdminCampaignsResponse.parse((await h.get('OPS_MANAGER', base)).body).campaigns.find(
+        (c) => c.id === FOUNDING_BETA_ID,
+      );
+      expect(listed).toMatchObject({
+        status: 'ENDED',
+        closed_by_admin_id: h.admin('SUPER_ADMIN').id,
+        decided_at: null,
+        decided_by_admin_id: null,
+      });
+      expect(Math.abs(Date.now() - Date.parse(listed?.closed_at ?? ''))).toBeLessThan(60_000);
     } finally {
       restoreSeed();
       setSeedAside();

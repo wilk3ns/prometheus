@@ -135,6 +135,8 @@ const campaign = (over: Partial<AdminCampaign>): AdminCampaign => ({
   proposed_at: '2026-01-01T00:00:00.000Z',
   decided_by_admin_id: null,
   decided_at: null,
+  closed_at: null,
+  closed_by_admin_id: null,
   warnings: [],
   ...over,
 });

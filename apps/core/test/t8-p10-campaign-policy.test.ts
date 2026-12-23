@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { CAMPAIGN_PROPOSABLE_LABEL_KEYS } from '@prometheus/contracts';
 import {
   SALE_COPY_KEYS,
   belowFloor,
@@ -189,6 +190,16 @@ describe('[T8-P10][ADR-S-T8-10] window, overlap, lead, terms and copy', () => {
       ).toBe(false);
     expect(ready('campaign.founding_beta', [])).toBe(true);
     expect(ready(undefined, [])).toBe(true);
+  });
+
+  it("[T8-P12] the Founding Beta label is BETA_TERMS_FIXED at any terms, the seed's own included, and no margin is proven for it; the sale label is not", () => {
+    for (const terms of [{ percent: 10 }, { percent: 20 }, { percent: 30, seatCap: 50 }]) {
+      const beta = validateCampaign(candidate({ ...terms, labelKey: 'campaign.founding_beta' }), ctx());
+      expect(beta.violations).toEqual(['BETA_TERMS_FIXED']);
+      expect(beta.worstMargin).toBeNull();
+      expect(violations({ ...terms, labelKey: 'campaign.sale' })).toEqual([]);
+    }
+    expect(CAMPAIGN_PROPOSABLE_LABEL_KEYS).toEqual(['campaign.sale']);
   });
 
   it('warnings never block: outside 15..50 %, longer than 60 days without a seat cap, and worse than the bundle discount', () => {

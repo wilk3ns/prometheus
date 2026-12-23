@@ -144,7 +144,7 @@ export class KyselyCampaignAdmin {
   }
 
   /**
-   * The margin floor and the copy gate are proven again on the STORED row, under the decision lock: the price lists may have moved since the proposal, and a proposal written past the application
+   * The reserved Founding Beta label, the margin floor and the copy gate are proven again on the STORED row, under the decision lock: the price lists may have moved since the proposal, and a proposal written past the application
    * never passed the proof. Overlap and lead times are the definer's (it names them more precisely than the form's codes).
    */
   async approve(tx: TxScope, adminId: string, challengeSha256: string, id: string) {
@@ -165,6 +165,8 @@ export class KyselyCampaignAdmin {
         ),
         id,
       );
+      if (proof.violations.includes('BETA_TERMS_FIXED'))
+        return { kind: 'REFUSED' as const, refusal: 'BETA_TERMS_FIXED' as const };
       if (proof.violations.includes('MARGIN_FLOOR'))
         return { kind: 'REFUSED' as const, refusal: 'MARGIN_FLOOR' as const };
       if (!proof.copyReady) return { kind: 'REFUSED' as const, refusal: 'STATE' as const };
@@ -254,6 +256,8 @@ function toRecord(r: CampaignRow, now: Date) {
     proposedAt: r.proposed_at.toISOString(),
     decidedByAdminId: r.decided_by_admin_id,
     decidedAt: r.decided_at === null ? null : r.decided_at.toISOString(),
+    closedByAdminId: r.closed_by_admin_id,
+    closedAt: r.closed_at === null ? null : r.closed_at.toISOString(),
     warnings: campaignWarnings({
       percent: r.pct,
       startsAt: r.starts_at,

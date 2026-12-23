@@ -85,7 +85,7 @@ describe('[T8-P10][H-7] the margin proof runs under the decision lock', () => {
     return {
       id,
       code: `H7_${id.replaceAll('-', '').slice(0, 24).toUpperCase()}`,
-      label_key: 'campaign.founding_beta',
+      label_key: 'campaign.sale',
       reason_code: 'SEASONAL_SALE',
       catalog: 'OPTION_C_VAT_INCLUSIVE',
       percent: 90,

@@ -31,6 +31,8 @@ export const campaignView = (r: CampaignRecord) => ({
   proposed_at: r.proposedAt,
   decided_by_admin_id: r.decidedByAdminId,
   decided_at: r.decidedAt,
+  closed_at: r.closedAt,
+  closed_by_admin_id: r.closedByAdminId,
   warnings: r.warnings,
 });
 

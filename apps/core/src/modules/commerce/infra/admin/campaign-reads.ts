@@ -24,6 +24,8 @@ export interface CampaignRow {
   readonly proposed_at: Date;
   readonly decided_by_admin_id: string | null;
   readonly decided_at: Date | null;
+  readonly closed_by_admin_id: string | null;
+  readonly closed_at: Date | null;
   readonly ended_at: Date | null;
   readonly seats_taken: number;
 }
@@ -34,7 +36,7 @@ export async function campaignRows(
 ): Promise<readonly CampaignRow[]> {
   const { rows } = await sql<CampaignRow>`
     SELECT c.id, c.code, c.label_key, c.catalog, c.pct, c.starts_at, c.ends_at, c.seat_cap, c.status, c.source, c.reason_code, c.proposed_by_admin_id, c.proposed_at,
-           c.decided_by_admin_id, c.decided_at, c.ended_at, commerce.campaign_seats_taken(c.id) AS seats_taken
+           c.decided_by_admin_id, c.decided_at, c.closed_by_admin_id, c.closed_at, c.ended_at, commerce.campaign_seats_taken(c.id) AS seats_taken
       FROM commerce.price_campaign c
      WHERE ${filter.id === undefined ? sql`true` : sql`c.id = ${filter.id}::uuid`}
      ORDER BY c.starts_at DESC, c.proposed_at DESC LIMIT ${filter.limit ?? 200}::integer`.execute(

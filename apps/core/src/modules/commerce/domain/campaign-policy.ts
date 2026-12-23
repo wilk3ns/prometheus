@@ -1,6 +1,7 @@
 import {
   CAMPAIGN_PCT_GUIDE_MAX,
   CAMPAIGN_PCT_GUIDE_MIN,
+  CAMPAIGN_PROPOSABLE_LABEL_KEYS,
   CAMPAIGN_WINDOW_GUIDE_DAYS,
   type CampaignLabelKey,
   type CampaignViolation,
@@ -24,6 +25,9 @@ export const SALE_COPY_KEYS = ['campaign.sale', 'campaign.sale.headline', 'campa
 const LARGEST_BUNDLE_PCT = 15;
 
 const DAY_MS = 86_400_000;
+
+const isProposableLabel = (key: CampaignLabelKey): boolean =>
+  CAMPAIGN_PROPOSABLE_LABEL_KEYS.some((k) => k === key);
 
 export interface CampaignCandidate {
   readonly catalog: PricingCatalog;
@@ -131,7 +135,9 @@ export const belowFloor = (m: WorstMargin | null): boolean => m !== null && m.bp
 
 export function validateCampaign(c: CampaignCandidate, ctx: CampaignPolicyContext): CampaignPolicyResult {
   const violations = new Set<CampaignViolation>();
-  const fixedBeta = c.catalog !== 'OPTION_C_VAT_INCLUSIVE';
+  // the Beta list and the Beta label belong to the seeded campaign (founder directive): the approver's step-up signs the terms, not the label a student reads
+  const fixedBeta =
+    c.catalog !== 'OPTION_C_VAT_INCLUSIVE' || (c.labelKey !== undefined && !isProposableLabel(c.labelKey));
   const pctOk = isValidCampaignPct(c.percent);
   if (fixedBeta) violations.add('BETA_TERMS_FIXED');
   if (!pctOk) violations.add('PCT_OUT_OF_RANGE');
