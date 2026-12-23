@@ -25,6 +25,9 @@ describe('[T8-P11][ADR-S-T8-11] the address a campaign hold is counted under', (
     'fd00::1',
     'fe80::1%eth0',
     '::ffff:10.0.0.1',
+    // R4-N3: the hex form of an IPv4-mapped private address is the same address (the block list reads the mapped range as IPv4)
+    '::ffff:c0a8:0101',
+    '0:0:0:0:0:FFFF:0a00:0001',
   ])('%s is unknown (the address cap is skipped)', (ip) => {
     expect(originOf(ip)).toEqual({ ipRef: null, trustedNet: false });
   });
@@ -33,6 +36,11 @@ describe('[T8-P11][ADR-S-T8-11] the address a campaign hold is counted under', (
     expect(originOf('198.51.100.9')).toEqual({ ipRef: 'ref(198.51.100.9)', trustedNet: false });
     expect(originOf('::ffff:198.51.100.9')).toEqual(originOf('198.51.100.9'));
     expect(originOf('203.0.113.7').trustedNet).toBe(true);
+  });
+
+  it('[R4-N3] the hex form of an IPv4-mapped public address counts as that IPv4 address, trusted network included', () => {
+    expect(originOf('::ffff:c633:6409')).toEqual(originOf('198.51.100.9'));
+    expect(originOf('::ffff:cb00:7107')).toEqual(originOf('203.0.113.7'));
   });
 
   it('IPv6 is reduced to its /64 before the keyed reference', () => {
