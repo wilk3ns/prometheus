@@ -30,7 +30,7 @@ import { holdConflicts, purchaseRefusalCode, type HoldConflict } from '../domain
 import type { PricedOrder } from '../domain/pricing.js';
 import { publicCampaignView } from './campaign-view.js';
 import { assertAttestations, renderParentInvite } from './copy-bound.js';
-import { assertNotDeleting } from './checkout-guards.js';
+import { assertNotDeleting, assertSeatClaimVerified } from './checkout-guards.js';
 import type { IntentMinter, MintOutcome } from './intent-minter.js';
 import { attemptsView, orderRead, programIdsOfOrder } from './order-read.js';
 import type {
@@ -368,6 +368,12 @@ export class CheckoutService {
     const humanVerified = await this.humanVerified(body.turnstile_token, facts);
     await this.assertAttemptsLeft(applicantId);
     await this.assertNotHeld(applicantId, quote.inputs.items, this.scopeOf(quote.inputs));
+    await assertSeatClaimVerified(this.deps.orders, {
+      buyer,
+      inputs: quote.inputs,
+      origin: this.originOf(facts),
+      humanVerified,
+    });
     const replaced = await this.closeOpenOrders(applicantId, this.scopeOf(quote.inputs));
     const { order, obligationId, closedOrderIds } = this.created(
       await this.deps.orders.createOrder({
@@ -476,6 +482,12 @@ export class CheckoutService {
     const humanVerified = await this.humanVerified(body.turnstile_token, facts);
     await this.assertAttemptsLeft(applicantId);
     await this.assertNotHeld(applicantId, quote.inputs.items, this.scopeOf(quote.inputs));
+    await assertSeatClaimVerified(this.deps.orders, {
+      buyer,
+      inputs: quote.inputs,
+      origin: this.originOf(facts),
+      humanVerified,
+    });
     const replaced = await this.closeOpenOrders(applicantId, this.scopeOf(quote.inputs));
     const token = randomBytes(32).toString('base64url');
     const { order, closedOrderIds } = this.created(

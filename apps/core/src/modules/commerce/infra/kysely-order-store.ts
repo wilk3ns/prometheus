@@ -63,6 +63,7 @@ import { reserveAllocationsIn } from './credit-ledger.js';
 import { lockScope } from './lock-scope.js';
 import { applicantOfOrder, lockApplicant, lockOrder, lockPayLink } from './locks.js';
 import type { ObligationWriter } from './obligation-store.js';
+import { commitOnlyCreated, OrderRefused } from './order-refusal.js';
 import { inputsFromJson, inputsToJson, loadOrder } from './order-views.js';
 import {
   isPricing,
@@ -93,9 +94,6 @@ function orderRef(seasonCode: string): string {
 
 /** `commerce.quote.applicant_id -> identity.applicant(id)` (default name Postgres gives the inline FK). */
 const QUOTE_APPLICANT_FK = 'quote_applicant_id_fkey';
-
-/** Raised inside the order transaction when `uq_order_open_cart` refuses the insert, so that the whole transaction rolls back. */
-class OpenCartTaken extends Error {}
 
 export class KyselyOrderStore implements OrderStore {
   constructor(
@@ -340,189 +338,191 @@ export class KyselyOrderStore implements OrderStore {
   }
 
   createOrder(request: NewOrderRequest): Promise<NewOrderOutcome> {
-    return this.createOrderTx(request).catch((error: unknown): NewOrderOutcome => {
-      if (error instanceof OpenCartTaken) return { kind: 'ORDER_CLOSING' };
-      throw error;
-    });
+    return this.runner
+      .http(request.buyer.applicantId, async (trx) =>
+        commitOnlyCreated(await this.createOrderIn(trx, request)),
+      )
+      .catch((error: unknown): NewOrderOutcome => {
+        if (error instanceof OrderRefused) return error.outcome;
+        throw error;
+      });
   }
 
-  private createOrderTx(request: NewOrderRequest): Promise<NewOrderOutcome> {
-    return this.runner.http(request.buyer.applicantId, async (trx): Promise<NewOrderOutcome> => {
-      const quoteLive = await sql<{ live: boolean }>`
+  private async createOrderIn(trx: Trx, request: NewOrderRequest): Promise<NewOrderOutcome> {
+    const quoteLive = await sql<{ live: boolean }>`
         SELECT expires_at > now() AS live FROM commerce.quote WHERE id = ${request.quote.id}::uuid`.execute(
-        trx,
+      trx,
+    );
+    if (quoteLive.rows[0]?.live !== true) return { kind: 'QUOTE_EXPIRED' };
+    const inputs = request.quote.inputs;
+    const swapApplicationId = inputs.kind === 'SWAP_DELTA' ? inputs.swap?.applicationId : undefined;
+    let lockedCampaignId: string | null = null;
+    let closedOrderIds: readonly string[] = [];
+    if (inputs.kind === 'SWAP_DELTA') {
+      // ENG-T5 3.2: L0 -> L1 (buyer + referrers) -> L2 (every lineage order) -> L4 -> L5, then the price
+      const seed =
+        swapApplicationId === undefined
+          ? undefined
+          : await readSwapSeed(trx, request.buyer.applicantId, swapApplicationId);
+      if (seed === undefined || swapApplicationId === undefined)
+        return { kind: 'PRICING_FAILED', failure: { kind: 'SWAP_REFUSED', code: 'NOT_FOUND' } };
+      await lockScope(trx, seed.orderIds, [request.buyer.applicantId], (owners) =>
+        this.log({ event: 'CREDIT_OWNER_MISSING', severity: 'P1', owners: owners.length }),
       );
-      if (quoteLive.rows[0]?.live !== true) return { kind: 'QUOTE_EXPIRED' };
-      const inputs = request.quote.inputs;
-      const swapApplicationId = inputs.kind === 'SWAP_DELTA' ? inputs.swap?.applicationId : undefined;
-      let lockedCampaignId: string | null = null;
-      let closedOrderIds: readonly string[] = [];
-      if (inputs.kind === 'SWAP_DELTA') {
-        // ENG-T5 3.2: L0 -> L1 (buyer + referrers) -> L2 (every lineage order) -> L4 -> L5, then the price
-        const seed =
-          swapApplicationId === undefined
-            ? undefined
-            : await readSwapSeed(trx, request.buyer.applicantId, swapApplicationId);
-        if (seed === undefined || swapApplicationId === undefined)
-          return { kind: 'PRICING_FAILED', failure: { kind: 'SWAP_REFUSED', code: 'NOT_FOUND' } };
-        await lockScope(trx, seed.orderIds, [request.buyer.applicantId], (owners) =>
-          this.log({ event: 'CREDIT_OWNER_MISSING', severity: 'P1', owners: owners.length }),
-        );
-        if (!(await this.buyerLiveIn(trx, request.buyer.applicantId))) return { kind: 'APPLICANT_GONE' };
-        const subject = await loadSwapSubjectIn(trx, request.buyer.applicantId, swapApplicationId, true);
-        if (isRefusal(subject))
-          return {
-            kind: 'PRICING_FAILED',
-            failure: {
-              kind: 'SWAP_REFUSED',
-              code: subject.kind,
-              ...('detail' in subject ? { detail: subject.detail } : {}),
-            },
-          };
-        // M2: swap_locked_at is read only AFTER L4 (inside swapRefusalIn on the locked subject)
-        const refused = await swapRefusalIn(trx, subject);
-        if (refused !== undefined)
-          return {
-            kind: 'PRICING_FAILED',
-            failure: {
-              kind: 'SWAP_REFUSED',
-              code: refused.kind,
-              ...('detail' in refused ? { detail: refused.detail } : {}),
-            },
-          };
-      } else {
-        const promoCode = inputs.promoCode;
-        const promoOwner =
-          promoCode === null
-            ? null
-            : ((
-                await trx
-                  .selectFrom('commerce.promo_code')
-                  .select('owner_applicant_id')
-                  .where('code', '=', promoCode)
-                  .executeTakeFirst()
-              )?.owner_applicant_id ?? null);
-        if (!(await this.lockBuyerIn(trx, request.buyer.applicantId, promoOwner)))
-          return { kind: 'APPLICANT_GONE' };
-        const carts = await resolveOpenCartsIn(trx, this.writer, request.buyer.applicantId);
-        if (carts.kind === 'CLOSING') return { kind: 'ORDER_CLOSING' };
-        closedOrderIds = carts.closedOrderIds;
-        // ADR-S-T7-23b: the campaign's seat count is exact only under its lock, taken AFTER the buyer's (a leaf: no L1 / L2 follows) whenever the campaign applies to this order, whatever an unlocked read of its seats says (review M-1);
-        // the pricing below reads the count again under it. A SWAP_DELTA order (the branch above) never takes it.
-        lockedCampaignId = await lockCampaignIfApplicable(trx, {
-          catalog: this.config.catalog,
-          isAddOn: request.buyer.status === 'ACTIVE_APPLICANT',
-          orderKind: 'CART',
-          campaignsEnabled: this.config.campaignsEnabled,
-        });
-      }
-      // ENG-T7 M-Q: re-check the holds under the buyer's lock (the service's pre-check ran outside it); the replaced open orders were closed before this transaction, which released their holds
-      const held = holdConflicts(await readHoldsIn(trx, request.buyer.applicantId), inputs.items, new Set());
-      if (held.length > 0) return { kind: 'PROGRAM_HELD', conflicts: held };
-      await sql`UPDATE identity.applicant SET first_deletion_requested_at = NULL
-                 WHERE id = ${request.buyer.applicantId}::uuid AND first_deletion_requested_at IS NOT NULL`.execute(
-        trx,
-      ); // M-k: a new order withdraws the erasure request (the sticky DSR clock stops)
-      const now = this.clock.now();
-      const priced = await this.priceIn(trx, request.buyer, inputs, [], request.origin);
-      if (!priced.ok) return { kind: 'PRICING_FAILED', failure: priced.failure };
-      // ENG-T8 ADR-S-T8-10 "locked = priced": a campaign's seats are counted only under its lock, so a price that took a campaign other than the locked one (one started or ended between the lock
-      // and the price) is refused as a changed price. No campaign in the price needs no lock: sold out is not a change.
-      const campaign = priced.cart.priced.campaign;
-      if (
-        priced.cart.pricedSha256 !== request.quote.pricedSha256 ||
-        (campaign !== null && campaign.id !== lockedCampaignId)
-      )
-        return { kind: 'PRICE_CHANGED', cart: priced.cart };
-      // ADR-S-T8-11 item 1, decided where the seat would be taken: nothing of this order is written yet
-      if (campaign !== null && !request.humanVerified) return { kind: 'HUMAN_CHECK_REQUIRED' };
-      const orderId = this.ids.next();
-      const parent = request.mode === 'PARENT';
-      const window = new Date(now.getTime() + (parent ? PARENT_LINK_TTL_MS : STUDENT_PAYMENT_WINDOW_MS));
-      const swap = priced.cart.swap;
-      const frozenInputs: QuoteInputs =
-        swap === undefined
-          ? inputs
-          : {
-              ...inputs,
-              swap: {
-                applicationId: swap.applicationId,
-                oldItemId: swap.oldItemId,
-                oldEntitledCents: swap.oldEntitledCents.toString(),
-                newPriceCents: swap.newPriceCents.toString(),
-                deltaCents: swap.deltaCents.toString(),
-              },
-            };
-      const inserting = trx.insertInto('commerce.order').values({
-        id: orderId,
-        order_ref: orderRef(this.config.seasonCode),
-        applicant_id: request.buyer.applicantId,
-        quote_id: request.quote.id,
-        price_set_id: priced.cart.priceSetId,
-        season_code: this.config.seasonCode,
-        priced_inputs_json: inputsToJson(frozenInputs, priced.cart.matchedProfileVersion),
-        status: parent ? 'PENDING_PARENT' : 'PENDING_PAYMENT',
-        paid_by_role: parent ? 'PARENT' : 'STUDENT',
-        payer_email: parent ? null : request.buyer.personalEmail,
-        requires_guardian: request.requiresGuardian,
-        guardian_name: request.logs?.guardian?.name ?? null,
-        guardian_email: request.logs?.guardian?.email ?? null,
-        payment_window_expires_at: window,
-        ...(swap === undefined
-          ? {}
-          : {
-              order_kind: 'SWAP_DELTA' as const,
-              swap_from_order_item_id: swap.oldItemId,
-              swap_target_application_id: swap.applicationId,
-            }),
-        ...this.totalsColumns(priced.cart),
+      if (!(await this.buyerLiveIn(trx, request.buyer.applicantId))) return { kind: 'APPLICANT_GONE' };
+      const subject = await loadSwapSubjectIn(trx, request.buyer.applicantId, swapApplicationId, true);
+      if (isRefusal(subject))
+        return {
+          kind: 'PRICING_FAILED',
+          failure: {
+            kind: 'SWAP_REFUSED',
+            code: subject.kind,
+            ...('detail' in subject ? { detail: subject.detail } : {}),
+          },
+        };
+      // M2: swap_locked_at is read only AFTER L4 (inside swapRefusalIn on the locked subject)
+      const refused = await swapRefusalIn(trx, subject);
+      if (refused !== undefined)
+        return {
+          kind: 'PRICING_FAILED',
+          failure: {
+            kind: 'SWAP_REFUSED',
+            code: refused.kind,
+            ...('detail' in refused ? { detail: refused.detail } : {}),
+          },
+        };
+    } else {
+      const promoCode = inputs.promoCode;
+      const promoOwner =
+        promoCode === null
+          ? null
+          : ((
+              await trx
+                .selectFrom('commerce.promo_code')
+                .select('owner_applicant_id')
+                .where('code', '=', promoCode)
+                .executeTakeFirst()
+            )?.owner_applicant_id ?? null);
+      if (!(await this.lockBuyerIn(trx, request.buyer.applicantId, promoOwner)))
+        return { kind: 'APPLICANT_GONE' };
+      const carts = await resolveOpenCartsIn(trx, this.writer, request.buyer.applicantId);
+      if (carts.kind === 'CLOSING') return { kind: 'ORDER_CLOSING' };
+      closedOrderIds = carts.closedOrderIds;
+      // ADR-S-T7-23b: the campaign's seat count is exact only under its lock, taken AFTER the buyer's (a leaf: no L1 / L2 follows) whenever the campaign applies to this order, whatever an unlocked read of its seats says (review M-1);
+      // the pricing below reads the count again under it. A SWAP_DELTA order (the branch above) never takes it.
+      lockedCampaignId = await lockCampaignIfApplicable(trx, {
+        catalog: this.config.catalog,
+        isAddOn: request.buyer.status === 'ACTIVE_APPLICANT',
+        orderKind: 'CART',
+        campaignsEnabled: this.config.campaignsEnabled,
       });
-      try {
-        await inserting.execute();
-      } catch (error) {
-        // the backstop of H-6: whoever opened a CART order without passing the locked check above answers like any other race
-        if (pgErrorCode(error) === PG_UNIQUE_VIOLATION && pgErrorConstraint(error) === 'uq_order_open_cart')
-          throw new OpenCartTaken();
-        throw error;
-      }
-      // a SWAP_DELTA order has no items: the new item and application are created when it is PAID (T-PAID rule 10)
-      if (swap === undefined) await this.insertItemsIn(trx, orderId, request.buyer.applicantId, priced.cart);
-      await insertHoldsIn(trx, orderId, request.buyer.applicantId, inputs.items);
-      await reserveAllocationsIn(trx, this.ids, orderId, priced.cart.priced.allocations);
-      if (campaign !== null) await recordHoldSignalIn(trx, orderId, campaign.id, request.origin);
-      if (parent) {
-        if (request.linkTokenSha256 === null) throw new Error('a parent order needs a link token hash');
-        const linkId = this.ids.next();
-        await trx
-          .insertInto('commerce.parent_pay_link')
-          .values({
-            id: linkId,
-            order_id: orderId,
-            token_sha256: request.linkTokenSha256,
-            expires_at: window,
-          })
-          .execute();
-        await scheduleTimerIn(trx, this.ids, {
-          kind: 'PARENT_LINK_EXPIRY',
-          dedupeKey: `link-expiry:${linkId}`,
-          targetId: linkId,
-          runAt: window,
-        });
-      } else {
-        await scheduleTimerIn(trx, this.ids, {
-          kind: 'ORDER_PAYMENT_WINDOW',
-          dedupeKey: `order-window:${orderId}:0`,
-          targetId: orderId,
-          runAt: window,
-        });
-        if (request.logs === null) throw new Error('a student order needs its checkout logs');
-        await this.writeLogsIn(trx, orderId, request.logs);
-      }
-      const obligationId = await this.enqueueZeroPaidIn(trx, orderId, priced.cart.priced.totals.gross);
-      const order = await loadOrder(trx, orderId);
-      if (order === undefined) throw new Error('order vanished inside its own transaction');
-      return { kind: 'CREATED', order, obligationId, closedOrderIds };
+    }
+    // ENG-T7 M-Q: re-check the holds under the buyer's lock (the service's pre-check ran outside it); the replaced open orders were closed before this transaction, which released their holds
+    const held = holdConflicts(await readHoldsIn(trx, request.buyer.applicantId), inputs.items, new Set());
+    if (held.length > 0) return { kind: 'PROGRAM_HELD', conflicts: held };
+    await sql`UPDATE identity.applicant SET first_deletion_requested_at = NULL
+                 WHERE id = ${request.buyer.applicantId}::uuid AND first_deletion_requested_at IS NOT NULL`.execute(
+      trx,
+    ); // M-k: a new order withdraws the erasure request (the sticky DSR clock stops)
+    const now = this.clock.now();
+    const priced = await this.priceIn(trx, request.buyer, inputs, [], request.origin);
+    if (!priced.ok) return { kind: 'PRICING_FAILED', failure: priced.failure };
+    // ENG-T8 ADR-S-T8-10 "locked = priced": a campaign's seats are counted only under its lock, so a price that took a campaign other than the locked one (one started or ended between the lock
+    // and the price) is refused as a changed price. No campaign in the price needs no lock: sold out is not a change.
+    const campaign = priced.cart.priced.campaign;
+    if (
+      priced.cart.pricedSha256 !== request.quote.pricedSha256 ||
+      (campaign !== null && campaign.id !== lockedCampaignId)
+    )
+      return { kind: 'PRICE_CHANGED', cart: priced.cart };
+    // ADR-S-T8-11 item 1, decided where the seat would be taken: nothing of this order is written yet
+    if (campaign !== null && !request.humanVerified) return { kind: 'HUMAN_CHECK_REQUIRED' };
+    const orderId = this.ids.next();
+    const parent = request.mode === 'PARENT';
+    const window = new Date(now.getTime() + (parent ? PARENT_LINK_TTL_MS : STUDENT_PAYMENT_WINDOW_MS));
+    const swap = priced.cart.swap;
+    const frozenInputs: QuoteInputs =
+      swap === undefined
+        ? inputs
+        : {
+            ...inputs,
+            swap: {
+              applicationId: swap.applicationId,
+              oldItemId: swap.oldItemId,
+              oldEntitledCents: swap.oldEntitledCents.toString(),
+              newPriceCents: swap.newPriceCents.toString(),
+              deltaCents: swap.deltaCents.toString(),
+            },
+          };
+    const inserting = trx.insertInto('commerce.order').values({
+      id: orderId,
+      order_ref: orderRef(this.config.seasonCode),
+      applicant_id: request.buyer.applicantId,
+      quote_id: request.quote.id,
+      price_set_id: priced.cart.priceSetId,
+      season_code: this.config.seasonCode,
+      priced_inputs_json: inputsToJson(frozenInputs, priced.cart.matchedProfileVersion),
+      status: parent ? 'PENDING_PARENT' : 'PENDING_PAYMENT',
+      paid_by_role: parent ? 'PARENT' : 'STUDENT',
+      payer_email: parent ? null : request.buyer.personalEmail,
+      requires_guardian: request.requiresGuardian,
+      guardian_name: request.logs?.guardian?.name ?? null,
+      guardian_email: request.logs?.guardian?.email ?? null,
+      payment_window_expires_at: window,
+      ...(swap === undefined
+        ? {}
+        : {
+            order_kind: 'SWAP_DELTA' as const,
+            swap_from_order_item_id: swap.oldItemId,
+            swap_target_application_id: swap.applicationId,
+          }),
+      ...this.totalsColumns(priced.cart),
     });
+    try {
+      await inserting.execute();
+    } catch (error) {
+      // the backstop of H-6: whoever opened a CART order without passing the locked check above answers like any other race
+      if (pgErrorCode(error) === PG_UNIQUE_VIOLATION && pgErrorConstraint(error) === 'uq_order_open_cart')
+        throw new OrderRefused({ kind: 'ORDER_CLOSING' });
+      throw error;
+    }
+    // a SWAP_DELTA order has no items: the new item and application are created when it is PAID (T-PAID rule 10)
+    if (swap === undefined) await this.insertItemsIn(trx, orderId, request.buyer.applicantId, priced.cart);
+    await insertHoldsIn(trx, orderId, request.buyer.applicantId, inputs.items);
+    await reserveAllocationsIn(trx, this.ids, orderId, priced.cart.priced.allocations);
+    if (campaign !== null) await recordHoldSignalIn(trx, orderId, campaign.id, request.origin);
+    if (parent) {
+      if (request.linkTokenSha256 === null) throw new Error('a parent order needs a link token hash');
+      const linkId = this.ids.next();
+      await trx
+        .insertInto('commerce.parent_pay_link')
+        .values({
+          id: linkId,
+          order_id: orderId,
+          token_sha256: request.linkTokenSha256,
+          expires_at: window,
+        })
+        .execute();
+      await scheduleTimerIn(trx, this.ids, {
+        kind: 'PARENT_LINK_EXPIRY',
+        dedupeKey: `link-expiry:${linkId}`,
+        targetId: linkId,
+        runAt: window,
+      });
+    } else {
+      await scheduleTimerIn(trx, this.ids, {
+        kind: 'ORDER_PAYMENT_WINDOW',
+        dedupeKey: `order-window:${orderId}:0`,
+        targetId: orderId,
+        runAt: window,
+      });
+      if (request.logs === null) throw new Error('a student order needs its checkout logs');
+      await this.writeLogsIn(trx, orderId, request.logs);
+    }
+    const obligationId = await this.enqueueZeroPaidIn(trx, orderId, priced.cart.priced.totals.gross);
+    const order = await loadOrder(trx, orderId);
+    if (order === undefined) throw new Error('order vanished inside its own transaction');
+    return { kind: 'CREATED', order, obligationId, closedOrderIds };
   }
 
   /** The buyer exists and is not mid-deletion (L1 is already held by the caller). */
