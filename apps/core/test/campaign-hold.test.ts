@@ -55,6 +55,7 @@ describe('[T8-P11] who may take a campaign seat', () => {
   const standing = (openHoldsFromOrigin: number, hasOtherSeat = false) => ({
     hasOtherSeat,
     openHoldsFromOrigin,
+    ownReplaceableSeats: 0,
   });
 
   it('one seat per buyer; 2 open holds per address, 5 on a trusted network, no address cap when unknown', () => {

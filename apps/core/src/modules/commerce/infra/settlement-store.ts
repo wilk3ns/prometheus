@@ -25,7 +25,7 @@ import type { Claimed, ObligationWriter } from './obligation-store.js';
  * `COMMERCE` transaction (L0 held, L1 -> L2 -> L6 order), re-reads the `attempts` fence and settles the obligation in
  * the same commit as the state change it describes. None of them calls a vendor.
  */
-export type CommitResult = 'DONE' | 'FENCE_LOST' | 'OPS_SETTLED' | 'PI_CHANGED' | 'PAYMENT_PENDING';
+export type CommitResult = 'DONE' | 'FENCE_LOST' | 'OPS_SETTLED' | 'PI_CHANGED';
 
 export interface SettlementStoreDeps {
   readonly db: Database;
@@ -136,7 +136,7 @@ export class SettlementStore {
     claimed: Claimed,
     expectPi: string | null,
     reason: CloseReason,
-  ): Promise<CommitResult> {
+  ): Promise<CommitResult | 'PAYMENT_PENDING'> {
     const { writer } = this.d;
     const orderId = claimed.ob.orderId;
     if (orderId === null || !(await lockApplicantAndOrder(trx, orderId))) {

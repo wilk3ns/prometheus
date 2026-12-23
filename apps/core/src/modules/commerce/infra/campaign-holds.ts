@@ -17,7 +17,7 @@ const openStatuses = sql.join(OPEN_ORDER_STATUSES.map((s) => sql.val(s)));
 /**
  * What a buyer asking for a new seat already holds: an order of theirs carrying the campaign that is paid (a refunded one keeps its
  * seat) or open, and the open holds created from the same address. `excludeOrderIds` are set aside (the order being paid; the open
- * orders a new quote would replace).
+ * orders a new one would replace); the seats those of the buyer still hold are counted apart, for `loadPricingState`.
  */
 export async function seatStandingIn(
   ex: Executor,
@@ -29,14 +29,21 @@ export async function seatStandingIn(
   },
 ): Promise<SeatStanding> {
   const excluded = sql`${sql.val(args.excludeOrderIds)}::uuid[]`;
-  const { rows } = await sql<{ other: boolean; holds: number }>`
+  const { rows } = await sql<{ other: boolean; holds: number; own: number }>`
     SELECT EXISTS (SELECT 1 FROM commerce."order" o
                     WHERE o.applicant_id = ${args.applicantId}::uuid AND o.campaign_id = ${args.campaignId}::uuid
                       AND (o.paid_at IS NOT NULL OR o.status IN (${openStatuses})) AND NOT (o.id = ANY(${excluded}))) AS other,
            (SELECT count(*)::int FROM commerce.campaign_hold_signal s JOIN commerce."order" o ON o.id = s.order_id
              WHERE s.campaign_id = ${args.campaignId}::uuid AND s.ip_hmac = ${args.origin.ipRef}
-               AND o.status IN (${openStatuses}) AND NOT (o.id = ANY(${excluded}))) AS holds`.execute(ex);
-  return { hasOtherSeat: rows[0]?.other === true, openHoldsFromOrigin: rows[0]?.holds ?? 0 };
+               AND o.status IN (${openStatuses}) AND NOT (o.id = ANY(${excluded}))) AS holds,
+           (SELECT count(*)::int FROM commerce."order" o
+             WHERE o.applicant_id = ${args.applicantId}::uuid AND o.campaign_id = ${args.campaignId}::uuid
+               AND o.status IN (${openStatuses}) AND o.id = ANY(${excluded})) AS own`.execute(ex);
+  return {
+    hasOtherSeat: rows[0]?.other === true,
+    openHoldsFromOrigin: rows[0]?.holds ?? 0,
+    ownReplaceableSeats: rows[0]?.own ?? 0,
+  };
 }
 
 /** The signal of a campaign-priced order (nothing for an unknown address). */

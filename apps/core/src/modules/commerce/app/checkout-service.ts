@@ -30,7 +30,7 @@ import { holdConflicts, purchaseRefusalCode, type HoldConflict } from '../domain
 import type { PricedOrder } from '../domain/pricing.js';
 import { publicCampaignView } from './campaign-view.js';
 import { assertAttestations, renderParentInvite } from './copy-bound.js';
-import { assertNotDeleting, assertSeatClaimVerified } from './checkout-guards.js';
+import { assertNotDeleting, refusalBeforeClose } from './checkout-guards.js';
 import type { IntentMinter, MintOutcome } from './intent-minter.js';
 import { attemptsView, orderRead, programIdsOfOrder } from './order-read.js';
 import type {
@@ -369,15 +369,8 @@ export class CheckoutService {
     const minor = buyer.dob !== null && this.deps.isMinor(buyer.dob, this.deps.clock.now());
     assertAttestations(locale, body.attestations, minor, body.guardian);
     const humanVerified = await this.humanVerified(body.turnstile_token, facts);
-    await this.assertAttemptsLeft(applicantId);
-    await this.assertNotHeld(applicantId, quote.inputs.items, this.scopeOf(quote.inputs));
-    await assertSeatClaimVerified(this.deps.orders, {
-      buyer,
-      inputs: quote.inputs,
-      origin: this.originOf(facts),
-      humanVerified,
-    });
-    const replaced = await this.closeOpenOrders(applicantId, this.scopeOf(quote.inputs));
+    const origin = this.originOf(facts);
+    const replaced = await this.clearTheWay(buyer, quote, origin, humanVerified);
     const { order, obligationId, closedOrderIds } = this.created(
       await this.deps.orders.createOrder({
         buyer,
@@ -386,7 +379,7 @@ export class CheckoutService {
         logs: this.logsOf(buyer, facts, body, locale, undefined),
         requiresGuardian: minor,
         linkTokenSha256: null,
-        origin: this.originOf(facts),
+        origin,
         humanVerified,
       }),
     );
@@ -420,7 +413,36 @@ export class CheckoutService {
     return { status: order.status, ...intentView(await this.deps.intents.mint(order)) };
   }
 
+  /**
+   * What runs between the request's own checks and the order transaction, on both create paths: every refusal that can be known now comes
+   * first, then the orders the new one replaces are closed. Returns the ids of those closed.
+   */
+  private async clearTheWay(
+    buyer: Buyer,
+    quote: QuoteRow,
+    origin: HoldOrigin,
+    humanVerified: boolean,
+  ): Promise<string[]> {
+    const scope = this.scopeOf(quote.inputs);
+    await this.assertAttemptsLeft(buyer.applicantId);
+    await this.assertNotHeld(buyer.applicantId, quote.inputs.items, scope);
+    const refused = await refusalBeforeClose(this.deps.orders, {
+      buyer,
+      quote,
+      scope,
+      origin,
+      humanVerified,
+    });
+    if (refused !== undefined) this.refuse(refused);
+    return this.closeOpenOrders(buyer.applicantId, scope);
+  }
+
   private created(outcome: NewOrderOutcome): Extract<NewOrderOutcome, { kind: 'CREATED' }> {
+    return outcome.kind === 'CREATED' ? outcome : this.refuse(outcome);
+  }
+
+  /** The one mapping of a refused create to its error. */
+  private refuse(outcome: Exclude<NewOrderOutcome, { kind: 'CREATED' }>): never {
     switch (outcome.kind) {
       case 'ORDER_CLOSING':
         throw new ApiError('ORDER_CLOSING_IN_PROGRESS', 'a previous order is still being closed', {
@@ -440,8 +462,6 @@ export class CheckoutService {
         throw pricingError(outcome.failure);
       case 'APPLICANT_GONE':
         throw new ApiError('STATE_CONFLICT', 'the account is being deleted');
-      case 'CREATED':
-        return outcome;
     }
   }
 
@@ -485,15 +505,8 @@ export class CheckoutService {
       }
     }
     const humanVerified = await this.humanVerified(body.turnstile_token, facts);
-    await this.assertAttemptsLeft(applicantId);
-    await this.assertNotHeld(applicantId, quote.inputs.items, this.scopeOf(quote.inputs));
-    await assertSeatClaimVerified(this.deps.orders, {
-      buyer,
-      inputs: quote.inputs,
-      origin: this.originOf(facts),
-      humanVerified,
-    });
-    const replaced = await this.closeOpenOrders(applicantId, this.scopeOf(quote.inputs));
+    const origin = this.originOf(facts);
+    const replaced = await this.clearTheWay(buyer, quote, origin, humanVerified);
     const token = randomBytes(32).toString('base64url');
     const { order, closedOrderIds } = this.created(
       await this.deps.orders.createOrder({
@@ -503,7 +516,7 @@ export class CheckoutService {
         logs: null,
         requiresGuardian: buyer.dob !== null && this.deps.isMinor(buyer.dob, this.deps.clock.now()),
         linkTokenSha256: tokenSha256(token),
-        origin: this.originOf(facts),
+        origin,
         humanVerified,
       }),
     );

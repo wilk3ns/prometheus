@@ -26,6 +26,8 @@ export interface SeatStanding {
   readonly hasOtherSeat: boolean;
   /** Open orders of this campaign created from the same address. */
   readonly openHoldsFromOrigin: number;
+  /** Seats of the campaign held by the buyer's open orders that the new one replaces: they are free again for it. */
+  readonly ownReplaceableSeats: number;
 }
 
 /** One seat per buyer, and a bounded number of open holds per address. */

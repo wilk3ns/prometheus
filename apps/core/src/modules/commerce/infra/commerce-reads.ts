@@ -170,8 +170,6 @@ export async function loadActiveCampaign(ex: Executor): Promise<ActiveCampaign |
 /**
  * The campaign in force and the seats it holds (ADR-S-T7-23b R3): ONE seat rule, `commerce.campaign_seats_taken()`: paid orders (a refunded one keeps its seat) plus open ones; an expired, cancelled or
  * failed unpaid order frees its seat. Read unlocked for a quote; order-create and the late payment read it again under the campaign lock (`campaign-seats.ts`).
- * Review L-3 (known, no behaviour change): a quote is priced while the buyer's OWN open order may still hold the last seat, so it can show the bundle price; the order-create closes that order first and re-prices
- * with the campaign (one `409 PRICE_CHANGED`, cheaper for the buyer), and the seat may be lost in between.
  */
 export async function loadCampaignStanding(ex: Executor): Promise<CampaignStanding> {
   const active = await loadActiveCampaign(ex);
@@ -263,20 +261,30 @@ export interface SeatClaim {
   readonly excludeOrderIds: readonly string[];
 }
 
-async function mayTakeSeat(
+/**
+ * The campaign as this buyer's new order finds it: the orders it replaces count as closed already, so a seat they hold is not taken
+ * (ADR-S-T7-23b section 2.2 as amended by ENG-T8). An order-create replaces nothing at this point: its own closes ran before it priced.
+ */
+async function campaignForClaim(
   ex: Executor,
   campaign: CampaignStanding,
   applicantId: string,
   claim: SeatClaim | null,
-): Promise<boolean> {
-  if (campaign.active === null || claim === null) return true;
+): Promise<Pick<PricingState, 'campaign' | 'buyerMayHoldSeat'>> {
+  if (campaign.active === null || claim === null) return { campaign, buyerMayHoldSeat: true };
   const standing = await seatStandingIn(ex, {
     applicantId,
     campaignId: campaign.active.id,
     origin: claim.origin,
     excludeOrderIds: claim.excludeOrderIds,
   });
-  return mayHoldSeat(claim.origin, standing);
+  return {
+    campaign: {
+      active: campaign.active,
+      seatsTaken: Math.max(0, campaign.seatsTaken - standing.ownReplaceableSeats),
+    },
+    buyerMayHoldSeat: mayHoldSeat(claim.origin, standing),
+  };
 }
 
 export async function loadPricingState(
@@ -306,8 +314,7 @@ export async function loadPricingState(
             ownerApplicantId: promo.ownerApplicantId,
           },
     promoUnknown: args.promoCode !== null && promo === undefined,
-    campaign,
-    buyerMayHoldSeat: await mayTakeSeat(ex, campaign, args.applicantId, args.seat),
+    ...(await campaignForClaim(ex, campaign, args.applicantId, args.seat)),
     credits: await loadUsableHeads(ex, args.applicantId, args.reservedFor),
     eligibility: await loadEligibility(ex, args.applicantId, args.items),
   };

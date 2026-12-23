@@ -45,6 +45,13 @@ export interface HandlerDeps {
 
 const SHORT_RETIME_MS = 5_000;
 
+/** A close waiting on its order's paid commit looks again soon while that commit is probably under way, then once a minute without limit. */
+const PAID_COMMIT_EXPECTED_WITHIN_MS = 2 * 60_000;
+const PAYMENT_PENDING_SLOW_RETIME_MS = 60_000;
+
+export const paymentPendingRetimeMs = (closeAgeMs: number): number =>
+  closeAgeMs < PAID_COMMIT_EXPECTED_WITHIN_MS ? SHORT_RETIME_MS : PAYMENT_PENDING_SLOW_RETIME_MS;
+
 const fromCommit = (r: CommitResult): HandlerOutcome => {
   switch (r) {
     case 'DONE':
@@ -53,7 +60,6 @@ const fromCommit = (r: CommitResult): HandlerOutcome => {
     case 'FENCE_LOST':
       return { kind: 'FENCE_LOST' };
     case 'PI_CHANGED':
-    case 'PAYMENT_PENDING':
       return { kind: 'RETIME', ms: SHORT_RETIME_MS };
   }
 };
@@ -168,9 +174,12 @@ export class SettlementHandlers {
         }
       }
     }
-    return fromCommit(
-      await d.runner.driver(KIND_PRIORITY.CLOSE_ORDER, (trx) => d.store.closeIn(trx, claimed, pi, reason)),
+    const closed = await d.runner.driver(KIND_PRIORITY.CLOSE_ORDER, (trx) =>
+      d.store.closeIn(trx, claimed, pi, reason),
     );
+    if (closed === 'PAYMENT_PENDING')
+      return { kind: 'RETIME', ms: paymentPendingRetimeMs(Date.now() - ob.createdAt.getTime()) };
+    return fromCommit(closed);
   }
 
   /** The cancel of an intent, with the named alarm for a key reused with other parameters (R1b N-W: the same P0 as the create path). */
