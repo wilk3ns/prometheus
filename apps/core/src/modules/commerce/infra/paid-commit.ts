@@ -28,23 +28,24 @@ import { legsJson } from '../domain/swap-legs.js';
 import {
   eurAmount,
   isPricingTier,
+  OPEN_ORDER_STATUSES,
   PROMO_SEASON_CAP_CENTS,
   REWARD_VEST_MS,
   referralRewardCents,
 } from '../domain/rules.js';
 import { largestRemainderSplit, type CreditAllocation } from '../domain/pricing.js';
 import type { Trx } from './commerce-runner.js';
-import { catalogKey } from '../domain/cart-pricing.js';
+import { catalogKey, type CatalogEntry } from '../domain/cart-pricing.js';
 import { lateSeatPossibleIn } from './campaign-seats.js';
 import { loadCatalogEntries, loadPromo, loadUsableHeads } from './commerce-reads.js';
 import {
   consumeForOrderIn,
   creditEarnIn,
-  releaseForOrderIn,
   reserveAllocationsIn,
   seasonPromoRootsIn,
 } from './credit-ledger.js';
 import { lockScope } from './lock-scope.js';
+import { cancelOpenOrderIn } from './order-cancel.js';
 import { insertHoldsIn, readHoldsIn } from './order-holds.js';
 import { baselineReaderIn } from './material-baseline.js';
 import { lineageRefsOf } from './lineage.js';
@@ -84,6 +85,12 @@ const FAIL_ALERT = {
   HELD_ELSEWHERE: 'PAYMENT_HELD_ELSEWHERE',
   SWAP_STALE: 'PAYMENT_SWAP_STALE',
 } as const satisfies Record<FailReason, string>;
+
+/** What a SWAP_DELTA order swaps, both read under the locks: the old application's item and the catalog entry it moves to. */
+interface SwapWork {
+  readonly subject: SwapSubject;
+  readonly target: CatalogEntry;
+}
 
 export type SignalHasher = (kind: 'card' | 'phone', value: string) => string;
 
@@ -171,15 +178,14 @@ export class PaidCommitter {
           campaignId: order.campaign?.id ?? null,
         })),
     });
-    let subject: SwapSubject | undefined;
+    let swap: SwapWork | undefined;
     let decision = decided;
     if (decided.kind === 'PAY' && order?.orderKind === 'SWAP_DELTA') {
       // rule 10: re-verify the old application under L4 / L5 (swap_locked_at is read only AFTER L4: M2)
-      const found = await this.swapSubjectIn(trx, order);
-      subject = found.subject;
-      decision = applySwapStaleness(decided, { grossCents: order.gross }, found.stale);
+      swap = await this.swapWorkIn(trx, order);
+      decision = applySwapStaleness(decided, { grossCents: order.gross }, swap === undefined);
     }
-    return this.apply(trx, claimed, decision, order, facts, plan, subject);
+    return this.apply(trx, claimed, decision, order, facts, plan, swap);
   }
 
   /** L1 + L2 of a paid order: the order itself, and for a SWAP_DELTA the whole lineage of the item it upgrades. */
@@ -204,17 +210,21 @@ export class PaidCommitter {
     );
   }
 
-  /** The locked subject of a SWAP_DELTA order's old application and whether it is still swappable. */
-  private async swapSubjectIn(
-    trx: Trx,
-    order: OrderView,
-  ): Promise<{ readonly subject: SwapSubject | undefined; readonly stale: boolean }> {
-    if (order.applicantId === null || order.swapTargetApplicationId === null)
-      return { subject: undefined, stale: true };
+  /**
+   * The locked work of a SWAP_DELTA order, or `undefined` when the swap is stale: its old application is no longer swappable, or the programme it moves to left
+   * the priced catalog while the order was open. Both are decided HERE, before any write: a throw later would retry forever and keep the order open.
+   */
+  private async swapWorkIn(trx: Trx, order: OrderView): Promise<SwapWork | undefined> {
+    if (order.applicantId === null || order.swapTargetApplicationId === null) return undefined;
     const subject = await loadSwapSubjectIn(trx, order.applicantId, order.swapTargetApplicationId, true);
-    if (isRefusal(subject)) return { subject: undefined, stale: true };
-    if (subject.item.id !== order.swapFromOrderItemId) return { subject: undefined, stale: true };
-    return { subject, stale: (await swapRefusalIn(trx, subject)) !== undefined };
+    if (isRefusal(subject) || subject.item.id !== order.swapFromOrderItemId) return undefined;
+    if ((await swapRefusalIn(trx, subject)) !== undefined) return undefined;
+    const item = order.inputs.items[0];
+    if (item === undefined) throw new Error('a SWAP_DELTA order without its target item');
+    const target = (await loadCatalogEntries(trx, [item])).get(
+      catalogKey(item.program_id, item.admission_season),
+    );
+    return target === undefined || !isPricingTier(target.pricingTier) ? undefined : { subject, target };
   }
 
   private async resolveOrderId(
@@ -294,7 +304,7 @@ export class PaidCommitter {
     order: OrderView | undefined,
     facts: PaymentFacts | undefined,
     plan: CreditAllocation[] | undefined,
-    subject: SwapSubject | undefined,
+    swap: SwapWork | undefined,
   ): Promise<PaidOutcome> {
     const { writer, log } = this.deps;
     const { ob } = claimed;
@@ -315,16 +325,9 @@ export class PaidCommitter {
         return settle('SUCCEEDED', d.reason);
       case 'CANCEL_STALE_ZERO': {
         if (order === undefined) throw new Error('CANCEL_STALE_ZERO decision without an order');
-        // decideZero: no charge exists, so nothing is refunded; the reserved credits return to the buyer
-        await releaseForOrderIn(trx, order.id);
-        await trx
-          .updateTable('commerce.order')
-          .set({ status: 'CANCELLED', close_reason: 'OPS', closed_at: sql`coalesce(closed_at, now())` })
-          .where('id', '=', order.id)
-          .where('status', 'in', ['PENDING_PAYMENT', 'PENDING_PARENT'])
-          .execute();
-        await this.revokeLinks(trx, order.id);
-        await cancelTimersIn(trx, order.id, ['ORDER_PAYMENT_WINDOW']);
+        // decideZero: no charge exists, so nothing is refunded; the reserved credits return to the buyer. Directly, never through a CLOSE_ORDER: that one waits for THIS obligation to settle
+        if (OPEN_ORDER_STATUSES.some((s) => s === order.status))
+          await cancelOpenOrderIn(trx, order.id, 'OPS');
         log({ event: FAIL_ALERT.SWAP_STALE, severity: 'P0', orderId: order.id, reason: 'SWAP_STALE' });
         return settle('SUCCEEDED', 'SWAP_STALE');
       }
@@ -395,7 +398,7 @@ export class PaidCommitter {
             await insertHoldsIn(trx, order.id, order.applicantId, order.inputs.items);
           log({ event: 'PAYMENT_LATE_SUCCESS', severity: 'P1', orderId: order.id });
         }
-        const started = await this.commitPaid(trx, order, facts, subject);
+        const started = await this.commitPaid(trx, order, facts, swap);
         if (!(await writer.settleIn(trx, claimed, 'SUCCEEDED', d.late ? 'PAID_LATE' : 'PAID')))
           return { kind: 'FENCE_LOST' };
         return {
@@ -446,7 +449,7 @@ export class PaidCommitter {
     trx: Trx,
     order: OrderView,
     facts: PaymentFacts | undefined,
-    subject: SwapSubject | undefined,
+    swap: SwapWork | undefined,
   ): Promise<string[]> {
     const { ids, writer } = this.deps;
     const applicantId = order.applicantId;
@@ -487,11 +490,11 @@ export class PaidCommitter {
     await this.upsertFraudSignalIn(trx, applicantId, facts?.cardFingerprint ?? null);
     let started: string[];
     if (swapDelta) {
-      if (subject === undefined) throw new Error('SWAP_DELTA paid without its locked subject');
+      if (swap === undefined) throw new Error('SWAP_DELTA paid without its locked subject');
       started = await this.applySwapDeltaIn(
         trx,
         order,
-        subject,
+        swap,
         facts?.intentId ?? order.providerPaymentIntentId,
       );
     } else {
@@ -553,21 +556,15 @@ export class PaidCommitter {
   private async applySwapDeltaIn(
     trx: Trx,
     order: OrderView,
-    subject: SwapSubject,
+    { subject, target: entry }: SwapWork,
     pi: string | null,
   ): Promise<string[]> {
     const { ids, clock } = this.deps;
     const { app, item: old } = subject;
-    const swap = order.inputs.swap;
-    const target = order.inputs.items[0];
-    if (swap?.deltaCents === undefined || target === undefined || order.applicantId === null)
+    const frozen = order.inputs.swap;
+    if (frozen?.deltaCents === undefined || order.applicantId === null)
       throw new Error('a SWAP_DELTA order without its frozen swap facts');
-    const delta = BigInt(swap.deltaCents);
-    const entry = (await loadCatalogEntries(trx, [target])).get(
-      catalogKey(target.program_id, target.admission_season),
-    );
-    if (entry === undefined || !isPricingTier(entry.pricingTier))
-      throw new Error('the upgrade target left the catalog');
+    const delta = BigInt(frozen.deltaCents);
     if (!(await closeItemForSwapIn(trx, old.id)) || !(await closeApplicationForSwapIn(trx, app.id)))
       throw new Error('SWAP_DELTA rule 10: the old application moved under its locks');
     const legs = [

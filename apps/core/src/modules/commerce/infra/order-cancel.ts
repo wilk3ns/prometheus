@@ -6,8 +6,9 @@ import { releaseForOrderIn } from './credit-ledger.js';
 
 /**
  * THE body of CANCELLED (ENG-T8 A1 H-6): credits released, the order closed, parent links revoked, its timers cancelled. Every path that
- * cancels an order runs it: the `CLOSE_ORDER` handler (after its vendor calls) and the inline close of an order that never had an intent.
- * The caller has locked the order (L2), seen it open, and owns the `CLOSE_ORDER` obligation it settles in the same transaction.
+ * cancels an order runs it: the `CLOSE_ORDER` handler (after its vendor calls), the inline close of an order that never had an intent, and the paid
+ * commit of a zero-gross order that can no longer be granted (T8 P13 F-2). The caller has locked the order (L2), seen it open, and settles its own
+ * obligation (`CLOSE_ORDER` or `ORDER_PAID`) in the same transaction. `test/fitness/one-order-cancel.test.ts` keeps it the only writer.
  */
 export async function cancelOpenOrderIn(trx: Trx, orderId: string, reason: CloseReason): Promise<void> {
   await releaseForOrderIn(trx, orderId);

@@ -58,12 +58,14 @@ import { recordHoldSignalIn } from './campaign-holds.js';
 import type { HoldOrigin } from '../domain/campaign-hold.js';
 import type { CommerceRunner } from './commerce-runner.js';
 import { lockCampaignIfApplicable } from './campaign-seats.js';
-import { loadCatalogEntries, loadPricingState, type Executor } from './commerce-reads.js';
+import { loadCatalogEntries, loadPricingState } from './commerce-reads.js';
+import type { Executor } from './executor.js';
 import { reserveAllocationsIn } from './credit-ledger.js';
 import { lockScope } from './lock-scope.js';
 import { applicantOfOrder, lockApplicant, lockOrder, lockPayLink } from './locks.js';
 import type { ObligationWriter } from './obligation-store.js';
 import { commitOnlyCreated, OrderRefused } from './order-refusal.js';
+import { paidPendingOf } from './paid-pending.js';
 import { inputsFromJson, inputsToJson, loadOrder } from './order-views.js';
 import {
   isPricing,
@@ -418,7 +420,7 @@ export class KyselyOrderStore implements OrderStore {
         campaignsEnabled: this.config.campaignsEnabled,
       });
     }
-    // ENG-T7 M-Q: re-check the holds under the buyer's lock (the service's pre-check ran outside it); the replaced open orders were closed before this transaction, which released their holds
+    // ENG-T7 M-Q: re-check the holds under the buyer's lock (the service's pre-check ran outside it); the replaced open cart was closed above, in this transaction, which released its holds
     const held = holdConflicts(await readHoldsIn(trx, request.buyer.applicantId), inputs.items, new Set());
     if (held.length > 0) return { kind: 'PROGRAM_HELD', conflicts: held };
     await sql`UPDATE identity.applicant SET first_deletion_requested_at = NULL
@@ -650,26 +652,17 @@ export class KyselyOrderStore implements OrderStore {
 
   async openOrders(applicantId: string, scope: OpenOrderScope): Promise<OpenOrderState[]> {
     const rows = await this.openOrdersQuery(applicantId, scope)
-      .select((eb) => [
+      .select([
         'id',
         'provider_payment_intent_id',
         'processing_rearm_count',
-        eb
-          .exists(
-            eb
-              .selectFrom('commerce.settlement_obligation as s')
-              .select('s.id')
-              .whereRef('s.order_id', '=', 'commerce.order.id')
-              .where('s.kind', '=', 'ORDER_PAID')
-              .where('s.status', 'in', ['PENDING', 'VENDOR_PENDING']),
-          )
-          .as('paid_pending'),
+        paidPendingOf(sql.ref('commerce.order.id')).as('paid_pending'),
       ])
       .execute();
     return rows.map((r) => ({
       id: r.id,
       hasIntent: r.provider_payment_intent_id !== null,
-      paying: r.processing_rearm_count > 0 || Boolean(r.paid_pending),
+      paying: r.processing_rearm_count > 0 || r.paid_pending,
     }));
   }
 

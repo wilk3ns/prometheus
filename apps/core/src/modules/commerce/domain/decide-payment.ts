@@ -56,7 +56,7 @@ export type FailReason =
   | 'LATE_UNFUNDED'
   /** Rule 12: the programmes of a CANCELLED order were bought or taken by another order while it was closed; the late payment is refunded. */
   | 'HELD_ELSEWHERE'
-  /** Rule 10: the application a SWAP_DELTA upgrades was locked / swapped / disputed while the order was open. */
+  /** Rule 10: the application a SWAP_DELTA upgrades was locked / swapped / disputed while the order was open, or the programme it upgrades to left the priced catalog. */
   | 'SWAP_STALE';
 
 /** The card facts a settled charge adds to the order's location evidence. It is a record, never a condition of payment. */
@@ -141,7 +141,7 @@ export function decidePayment(i: DecideInput): Decision {
 }
 
 /**
- * Rule 10 (ENG-T5 section 3.2): a `PAY` decision for a SWAP_DELTA order whose old application is no longer swappable.
+ * Rule 10 (ENG-T5 section 3.2): a `PAY` decision for a SWAP_DELTA order whose old application is no longer swappable or whose target left the catalog.
  * `decideZero` (no charge): release the credits and cancel; `decidePayment` (a charge exists): fail the order and refund
  * the card in full. Every other decision passes through untouched.
  */

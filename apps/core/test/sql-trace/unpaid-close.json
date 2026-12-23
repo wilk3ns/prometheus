@@ -19,7 +19,7 @@
         "1 | select \"status\" from \"commerce\".\"order\" where \"id\" = $1 for update",
         "1 | select \"attempts\", \"status\" from \"commerce\".\"settlement_obligation\" where \"id\" = $1 for update",
         "1 | select \"status\", \"provider_payment_intent_id\" from \"commerce\".\"order\" where \"id\" = $1",
-        "5 | select \"id\" from \"commerce\".\"settlement_obligation\" where \"kind\" = $1 and \"order_id\" = $2 and \"status\" in ($3, $4) limit $5",
+        "1 | SELECT EXISTS ( SELECT 1 FROM commerce.settlement_obligation paid WHERE paid.order_id = $1::uuid AND paid.kind = 'ORDER_PAID' AND paid.status IN ('PENDING', 'VENDOR_PENDING')) AS pending",
         "1 | SELECT commerce.credit_release_for_order($1::uuid) AS n",
         "3 | update \"commerce\".\"order\" set \"status\" = $1, \"close_reason\" = $2, \"closed_at\" = now() where \"id\" = $3",
         "3 | update \"commerce\".\"parent_pay_link\" set \"status\" = $1 where \"order_id\" = $2 and \"status\" = $3 returning \"id\"",

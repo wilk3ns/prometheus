@@ -442,16 +442,21 @@ describe('[T5-G3][S-3] SWAP_DELTA paid upgrades', () => {
     ).toEqual([]);
   });
 
-  it('rule 10 stale with NO charge (credit-only delta): credits released, order CANCELLED(OPS), P0 (decideZero)', async () => {
-    const { s, app } = await referred('sd-zero');
+  /** A credit-only delta order towards `target`, created WITHOUT the inline kick (the store call): the driver has not run it yet. */
+  const zeroDelta = async (tag: string, target: Catalog['t3']) => {
+    const { s, app } = await referred(tag);
     await c.earn(s.applicantId, 'SWAP_CREDIT', 6000);
-    await c.eligible(s.applicantId, [cat.t3]);
-    const quote = await quoteDelta(s, (await swapCall(s, app.id, cat.t3)).body['swap_quote_inputs']);
+    await c.eligible(s.applicantId, [target]);
+    const inputs = (await swapCall(s, app.id, target)).body['swap_quote_inputs'];
+    const quote = await call(h, 'POST', '/api/v1/cart/quote', {
+      token: s.accessToken,
+      idem: true,
+      body: inputs,
+    });
     expect(quote.body['gross_eur_cents']).toBe(0);
     const buyer = await h.runtime.commerce.orders.readBuyer(s.applicantId);
     const stored = await h.runtime.commerce.orders.findQuote(String(quote.body['quote_id']), s.applicantId);
     if (buyer === undefined || stored === undefined) throw new Error('no buyer / quote');
-    // create the order WITHOUT the inline kick (the store call), lock the application, then let the driver run it
     const created = await h.runtime.commerce.orders.createOrder({
       buyer,
       quote: stored,
@@ -473,19 +478,78 @@ describe('[T5-G3][S-3] SWAP_DELTA paid upgrades', () => {
     });
     if (created.kind !== 'CREATED') throw new Error(`order not created: ${created.kind}`);
     expect((await c.heads(s.applicantId)).filter((x) => x.status === 'RESERVED')).not.toEqual([]);
-    await sql`UPDATE apps.application SET swap_locked_at = now() WHERE id = ${app.id}::uuid`.execute(db());
+    return { s, app, orderId: created.order.id };
+  };
+  const settleCaptured = async () => {
     const events = captureEvents();
     try {
       await c.settle();
     } finally {
       events.restore();
     }
-    const row = await c.orderRow(created.order.id);
-    expect(row.status).toBe('CANCELLED');
-    expect(row.close_reason).toBe('OPS');
-    expect((await c.heads(s.applicantId)).filter((x) => x.status === 'RESERVED')).toEqual([]);
+    return events;
+  };
+  /** The one end of a zero-gross order that can no longer be granted: closed, credits back, its ORDER_PAID settled, nothing refunded. */
+  const expectCancelledStale = async (applicantId: string, orderId: string) => {
+    expect(await c.orderRow(orderId)).toMatchObject({
+      status: 'CANCELLED',
+      close_reason: 'OPS',
+      paid_at: null,
+    });
+    expect((await c.heads(applicantId)).filter((x) => x.status === 'RESERVED')).toEqual([]);
+    const obligations = await c.obligations(orderId);
+    expect(obligations.filter((x) => x.kind === 'FULL_REFUND')).toEqual([]);
+    expect(obligations.filter((x) => x.kind === 'ORDER_PAID').map((x) => x.status)).toEqual(['SUCCEEDED']);
+  };
+
+  it('rule 10 stale with NO charge (credit-only delta): credits released, order CANCELLED(OPS), P0 (decideZero)', async () => {
+    const { s, app, orderId } = await zeroDelta('sd-zero', cat.t3);
+    await sql`UPDATE apps.application SET swap_locked_at = now() WHERE id = ${app.id}::uuid`.execute(db());
+    const events = await settleCaptured();
+    await expectCancelledStale(s.applicantId, orderId);
     expect(events.named('PAYMENT_SWAP_STALE').length).toBe(1);
-    expect((await c.obligations(created.order.id)).filter((x) => x.kind === 'FULL_REFUND')).toEqual([]);
+  });
+
+  describe('[T8 P13 tripwire 7] the upgrade target left the catalog while the order was open', () => {
+    /** Runs `work` while the season spec of `target` is filed under another season, i.e. absent from the priced catalog. */
+    const withoutTarget = async (target: Catalog['t3'], work: () => Promise<void>) => {
+      const move = (from: string, to: string) =>
+        adminSql(
+          `UPDATE wiki.program_season_spec SET admission_season = '${to}' WHERE program_id = '${target.program_id}' AND admission_season = '${from}'`,
+        );
+      move(target.admission_season, 'FALL_2099');
+      try {
+        await work();
+      } finally {
+        move('FALL_2099', target.admission_season);
+      }
+    };
+
+    it('with NO charge: a decision (CANCELLED, credits back, obligation settled), never a throw that retries forever', async () => {
+      const { s, app, orderId } = await zeroDelta('sd-gone-zero', cat.t3b);
+      await withoutTarget(cat.t3b, async () => {
+        const events = await settleCaptured();
+        expect(events.named('PAYMENT_SWAP_STALE').length).toBe(1);
+      });
+      await expectCancelledStale(s.applicantId, orderId);
+      expect((await appRow(app.id)).status).not.toBe('SWAPPED_CLOSED');
+    });
+
+    it('with a charge: FAILED and one full refund request (SWAP_STALE), the old application untouched', async () => {
+      const { s, app } = await referred('sd-gone-card');
+      await c.eligible(s.applicantId, [cat.t3b]);
+      const quote = await quoteDelta(s, (await swapCall(s, app.id, cat.t3b)).body['swap_quote_inputs']);
+      const order = await c.order(s, quote.body['quote_id']);
+      expect(order.status, JSON.stringify(order.body)).toBe(201);
+      const row = await c.orderRow(String(order.body['order_id']));
+      await withoutTarget(cat.t3b, async () => {
+        expect(await c.payStatus(row.provider_payment_intent_id ?? '')).toBe('FAILED');
+      });
+      expect(
+        (await c.obligations(row.id)).filter((x) => x.kind === 'FULL_REFUND').map((x) => x.reason_code),
+      ).toEqual(['SWAP_STALE']);
+      expect((await appRow(app.id)).status).not.toBe('SWAPPED_CLOSED');
+    });
   });
 
   it('a stale open SWAP_DELTA of the SAME application is closed by a new quote; a CART order never closes it, and vice versa', async () => {

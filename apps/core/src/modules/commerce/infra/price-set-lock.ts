@@ -1,5 +1,5 @@
 import { sql } from 'kysely';
-import type { Executor } from './commerce-reads.js';
+import type { Executor } from './executor.js';
 
 /**
  * ENG-T8 A1 H-7: the ONE decision lock of what a student pays, the same advisory lock every `commerce.price_set_*` and `commerce.campaign_*` definer takes. The margin proof is the domain's (SQL

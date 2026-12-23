@@ -128,7 +128,7 @@ export class SettlementStore {
   }
 
   /**
-   * T-CLOSE: the ONLY path to CANCELLED / credit release. CAS on the order still being open AND still carrying the
+   * T-CLOSE: the close of an order through its CLOSE_ORDER obligation (the write itself is `cancelOpenOrderIn`, shared with the other cancels). CAS on the order still being open AND still carrying the
    * PaymentIntent the vendor calls were made for (`expectPi`); a different one means a re-attach raced the close.
    */
   async closeIn(

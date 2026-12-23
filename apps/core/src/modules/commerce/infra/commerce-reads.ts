@@ -7,13 +7,12 @@ import type { PriceTable, PromoKind } from '../domain/pricing.js';
 import type { Executor } from './executor.js';
 import { mayHoldSeat, type HoldOrigin } from '../domain/campaign-hold.js';
 import { seatStandingIn } from './campaign-holds.js';
+
 /**
  * Reads behind the pure waterfall, taking the caller's executor so a re-price inside a `commerceTx` (L0 held) sees
  * one consistent view of wiki (via the `wiki_reader` SELECT grant), catalog prices, promo codes, the
  * Founding Beta counter and the applicant's credit heads.
  */
-export type { Executor };
-
 export async function loadCatalogEntries(
   ex: Executor,
   items: readonly CartItem[],
