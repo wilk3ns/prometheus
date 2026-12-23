@@ -176,15 +176,12 @@ jobs:
           docker tag prometheus/curator-net:ci prometheus-probe-p8b/curator-net:p8b
           pnpm smoke:selfhost
 
-  # R2 M-5: the Docker-level tests of the self-hosted deployment on a Linux engine, as ONE command (files run one after another). The founder stack `prometheus-selfhost` is started first because the two
-  # running-deployment files (secret leaks, real browser) look at it; with SELFHOST_LEAK_CHECK and SELFHOST_BROWSER_CHECK set they run instead of being skipped.
+  # R2 M-5: the Docker-level tests of the self-hosted deployment on a Linux engine. One stack at a time, so in two parts: first the two files that look at a RUNNING deployment (secret leaks, real browser),
+  # against `prometheus-selfhost` set up and started as the founder does it, on its default ports; that deployment is then erased, and every other file runs as one command with its own probe projects.
   selfhost:
     name: self-hosted deployment on Linux (test:selfhost)
     runs-on: ubuntu-latest
     timeout-minutes: 180
-    env:
-      SELFHOST_LEAK_CHECK: '1'
-      SELFHOST_BROWSER_CHECK: '1'
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -196,22 +193,39 @@ jobs:
       - name: Install Chromium (and its system dependencies)
         working-directory: tests/e2e-web
         run: pnpm exec playwright install --with-deps chromium
+      # `shell: bash` turns pipefail on: without it a failed `up` disappears behind `tee` and the next step looks at nothing
       - name: The rehearsal deployment the leak scan and the browser check look at (its terminal output is scanned too)
+        shell: bash
         run: |
           pnpm selfhost:init 2>&1 | tee "$RUNNER_TEMP/selfhost-init.log"
           pnpm selfhost:up 2>&1 | tee "$RUNNER_TEMP/selfhost-up.log"
           echo "SELFHOST_TERMINAL_FILES=$RUNNER_TEMP/selfhost-init.log;$RUNNER_TEMP/selfhost-up.log" >> "$GITHUB_ENV"
+      - name: Leak scan and browser check against the running deployment
+        env:
+          SELFHOST_LEAK_CHECK: '1'
+          SELFHOST_BROWSER_CHECK: '1'
+        run: pnpm test:selfhost deploy/selfhost/test/leaks.docker.test.ts deploy/selfhost/test/browser.docker.test.ts
+      - name: State of that deployment on failure
+        if: failure()
+        run: |
+          pnpm selfhost:status || true
+          docker ps -a
+          free -m
+      - name: Erase that deployment (one stack at a time)
+        if: ${{ !cancelled() }}
+        run: pnpm selfhost:down --purge-data --confirm prometheus-selfhost
       - name: Probe images (without them the MinIO and ops-api-scope files are skipped)
+        if: ${{ !cancelled() }}
         run: |
           for role in core ops-api migrate edge web-ssr doc-sandbox wiki-curator curator-net; do
             docker build -f deploy/images/Dockerfile --target $role --build-arg WEB_BUILD=p8b -t prometheus-probe-p8b/$role:p8b .
           done
-      - name: Docker-level tests, one command
-        run: pnpm test:selfhost
-      - name: Stack logs on failure
+      - name: Every other Docker-level file, one command
+        if: ${{ !cancelled() }}
+        run: pnpm test:selfhost --exclude '**/leaks.docker.test.ts' --exclude '**/browser.docker.test.ts'
+      - name: Containers and memory on failure
         if: failure()
         run: |
-          pnpm selfhost:status || true
           docker ps -a
           free -m
 
