@@ -1184,6 +1184,7 @@ if (command === 'migrate' || command === 'reset-local') {
     const first = dumpSchema(scratch);
     // each of the newest migrations in turn: its down alone must leave EXACTLY the schema of the migrations before it (compared with a database migrated only that far)
     for (const [label, before, previous] of [
+      ['0038', '2026121900038', '0037'],
       ['0037', '2026121900037', '0036'],
       ['0036', '2026121900036', '0035'],
       ['0035', '2026121900035', '0034'],
@@ -1234,7 +1235,7 @@ if (command === 'migrate' || command === 'reset-local') {
       throw new Error(
         'the 0017 down did not restore commerce.credit_before_insert_guard / identity.snapshot_quota_tombstone_before_delete byte-for-byte',
       );
-    for (let i = 21; i < migrationCount(); i += 1) rollbackOne(scratch); // 0037, 0036, 0035, 0034, 0033, 0032, 0031, 0030, 0029, 0028, 0027, 0026, 0025, 0024, 0023, 0022, 0021, 0020, 0019, 0018 and 0017 are already down
+    for (let i = 21; i < migrationCount(); i += 1) rollbackOne(scratch); // 0038, 0037, 0036, 0035, 0034, 0033, 0032, 0031, 0030, 0029, 0028, 0027, 0026, 0025, 0024, 0023, 0022, 0021, 0020, 0019, 0018 and 0017 are already down
     const leftover = psql(
       scratch,
       `SELECT count(*) FROM pg_namespace WHERE nspname IN (${APP_SCHEMAS_SQL}, 'dbos_core') AND nspname <> 'public'`,

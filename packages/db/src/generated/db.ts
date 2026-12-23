@@ -166,6 +166,14 @@ export interface CommerceCacPayout {
   status: Generated<string>;
 }
 
+export interface CommerceCampaignHoldSignal {
+  campaign_id: string;
+  created_at: Generated<Timestamp>;
+  ip_hmac: string;
+  order_id: string;
+  trusted_net: boolean;
+}
+
 export interface CommerceCatalogPrice {
   catalog: string;
   price_eur_cents: Int8;
@@ -1739,6 +1747,7 @@ export interface DB {
   "apps.wiki_curator_request": AppsWikiCuratorRequest;
   "apps.wiki_verify_request": AppsWikiVerifyRequest;
   "commerce.cac_payout": CommerceCacPayout;
+  "commerce.campaign_hold_signal": CommerceCampaignHoldSignal;
   "commerce.catalog_price": CommerceCatalogPrice;
   "commerce.credit_head": CommerceCreditHead;
   "commerce.credit_ledger": CommerceCreditLedger;

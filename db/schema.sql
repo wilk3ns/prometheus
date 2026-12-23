@@ -3860,6 +3860,20 @@ CREATE TABLE commerce.cac_payout (
 
 
 --
+-- Name: campaign_hold_signal; Type: TABLE; Schema: commerce; Owner: -
+--
+
+CREATE TABLE commerce.campaign_hold_signal (
+    order_id uuid NOT NULL,
+    campaign_id uuid NOT NULL,
+    ip_hmac character(32) NOT NULL,
+    trusted_net boolean NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT chk_campaign_hold_signal_ip CHECK ((ip_hmac ~ '^[0-9a-f]{32}$'::text))
+);
+
+
+--
 -- Name: catalog_price; Type: TABLE; Schema: commerce; Owner: -
 --
 
@@ -6800,6 +6814,14 @@ ALTER TABLE ONLY commerce.cac_payout
 
 
 --
+-- Name: campaign_hold_signal campaign_hold_signal_pkey; Type: CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.campaign_hold_signal
+    ADD CONSTRAINT campaign_hold_signal_pkey PRIMARY KEY (order_id);
+
+
+--
 -- Name: catalog_price catalog_price_pkey; Type: CONSTRAINT; Schema: commerce; Owner: -
 --
 
@@ -8352,6 +8374,20 @@ CREATE INDEX idx_stripe_event_failed_by_intent ON commerce.stripe_event USING bt
 
 
 --
+-- Name: ix_campaign_hold_signal_created; Type: INDEX; Schema: commerce; Owner: -
+--
+
+CREATE INDEX ix_campaign_hold_signal_created ON commerce.campaign_hold_signal USING btree (created_at);
+
+
+--
+-- Name: ix_campaign_hold_signal_ip; Type: INDEX; Schema: commerce; Owner: -
+--
+
+CREATE INDEX ix_campaign_hold_signal_ip ON commerce.campaign_hold_signal USING btree (campaign_id, ip_hmac);
+
+
+--
 -- Name: ix_credit_ledger_restoration_item; Type: INDEX; Schema: commerce; Owner: -
 --
 
@@ -8384,6 +8420,13 @@ CREATE INDEX ix_so_refund_approval ON commerce.settlement_obligation USING btree
 --
 
 CREATE UNIQUE INDEX uq_order_hold_applicant_program ON commerce.order_hold USING btree (applicant_id, program_id, admission_season);
+
+
+--
+-- Name: uq_order_open_cart; Type: INDEX; Schema: commerce; Owner: -
+--
+
+CREATE UNIQUE INDEX uq_order_open_cart ON commerce."order" USING btree (applicant_id) WHERE ((order_kind = 'CART'::text) AND (status = ANY (ARRAY['PENDING_PAYMENT'::text, 'PENDING_PARENT'::text])));
 
 
 --
@@ -9705,6 +9748,14 @@ ALTER TABLE ONLY apps.wiki_curator_request
 
 ALTER TABLE ONLY commerce.cac_payout
     ADD CONSTRAINT cac_payout_referee_order_id_fkey FOREIGN KEY (referee_order_id) REFERENCES commerce."order"(id);
+
+
+--
+-- Name: campaign_hold_signal campaign_hold_signal_order_id_fkey; Type: FK CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.campaign_hold_signal
+    ADD CONSTRAINT campaign_hold_signal_order_id_fkey FOREIGN KEY (order_id) REFERENCES commerce."order"(id) ON DELETE CASCADE;
 
 
 --
@@ -11876,6 +11927,13 @@ GRANT UPDATE(status) ON TABLE commerce.cac_payout TO app_core;
 
 
 --
+-- Name: TABLE campaign_hold_signal; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT,INSERT,DELETE ON TABLE commerce.campaign_hold_signal TO app_core;
+
+
+--
 -- Name: TABLE catalog_price; Type: ACL; Schema: commerce; Owner: -
 --
 
@@ -14041,3 +14099,4 @@ ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA wiki GRANT SELECT,INSERT,UP
 -- 2026121900035
 -- 2026121900036
 -- 2026121900037
+-- 2026121900038
