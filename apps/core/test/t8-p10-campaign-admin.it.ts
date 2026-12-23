@@ -524,7 +524,7 @@ describe('[T8-P10][ADR-S-T8-10] price campaigns: propose, decide, cancel, end', 
     const query = (statement: string): string => adminSql(statement);
     // the assertion is about the whole shared database, and earlier files leave more seed seats taken than its cap (they raise it for
     // their own orders and put it back): give the seed room for what is already there
-    const restoreCap = openSeatHeadroom(0);
+    const restoreCap = openSeatHeadroom(1);
     try {
       expect(() => assertT8Campaigns(query)).not.toThrow();
     } finally {
