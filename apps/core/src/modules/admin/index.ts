@@ -54,6 +54,8 @@ export {
 } from './app/resolution-ports.js';
 export { ChannelSpendService, ExperimentService } from './app/growth-services.js';
 export { PricingAdminService } from './app/pricing-services.js';
+export { CampaignAdminService } from './app/campaign-services.js';
+export type { CampaignAdminPort } from './app/campaign-ports.js';
 export type {
   PriceCandidate,
   PriceRefusal,

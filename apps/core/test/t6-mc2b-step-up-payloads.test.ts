@@ -49,6 +49,17 @@ const FIXTURES: Readonly<Record<StepUpActionName, Record<string, unknown>>> = {
     effective_from: '2027-01-01T00:00:00.000Z',
   },
   PRICE_SET_CANCEL: { id: UUID },
+  CAMPAIGN_REJECT: { id: UUID },
+  CAMPAIGN_APPROVE: {
+    id: UUID,
+    code: 'SPRING_SALE',
+    percent: 20,
+    starts_at: '2027-03-01T00:00:00.000Z',
+    ends_at: null,
+    seat_cap: 50,
+  },
+  CAMPAIGN_CANCEL: { id: UUID },
+  CAMPAIGN_END: { id: UUID },
   DOC_OVERRIDE: { document_id: UUID, decision: 'APPROVE', reason: REASON },
   FEEDBACK_COMMENT_REDACT: { event_id: UUID, reason: REASON },
   MANUAL_REFUND_REQUEST: {

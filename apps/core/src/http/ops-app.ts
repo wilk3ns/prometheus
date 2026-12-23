@@ -14,6 +14,8 @@ import {
   ChannelSpendService,
   ExperimentService,
   PricingAdminService,
+  CampaignAdminService,
+  type CampaignAdminPort,
   DocumentBreakGlassService,
   DocumentOverrideService,
   ProfileCorrectionService,
@@ -94,6 +96,7 @@ export interface OpsAppDeps {
   readonly growth: { readonly experiments: ExperimentAdminPort; readonly channelSpend: ChannelSpendPort };
   /** M6: the price lists (ADR-S-T7-23), implemented by the commerce module that owns `commerce.price_set`. */
   readonly pricing: PricingAdminPort;
+  readonly campaigns: CampaignAdminPort;
   /** M3: the break-glass grants (`ops.break_glass_grant`, owned by the admin plane). */
   readonly grants: BreakGlassPort;
   /** M7 / M8: the Looking Glass and the Observatory readers (K5 and FULL) and the loop actions on a feedback event. */
@@ -173,6 +176,7 @@ export function buildOpsApp(deps: OpsAppDeps): BuiltOpsApp {
       experiments: new ExperimentService(deps.growth.experiments),
       channelSpend: new ChannelSpendService(deps.growth.channelSpend, () => new Date()),
       pricing: new PricingAdminService(deps.pricing),
+      campaigns: new CampaignAdminService(deps.campaigns),
       inbox: new InboxService(deps.tickets, deps.tickets),
       studio: deps.studio,
       portals: deps.studio,

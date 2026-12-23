@@ -130,6 +130,7 @@ export { KyselyDisputeUnlock } from './infra/admin/dispute-unlock.js';
 export { KyselySiblingHold } from './infra/admin/sibling-hold.js';
 export { KyselyPromoMint } from './infra/admin/promo-mint.js';
 export { KyselyPricingAdmin } from './infra/admin/pricing-admin.js';
+export { KyselyCampaignAdmin, type CampaignAdminOptions } from './infra/admin/campaign-admin.js';
 export {
   validatePriceSet,
   worstMargin,

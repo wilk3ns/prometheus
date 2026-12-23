@@ -404,6 +404,29 @@ function check0035(psql, database) {
   };
 }
 
+/**
+ * 0037 (`2026121900037`, T8 P10): its `down` drops the campaign definers and restores the 0032 guard. It is refused while a back-office campaign exists, the seed left SCHEDULED, or a role set of a
+ * campaign capability was ever changed (the `down` raises the same conditions). Counts only.
+ */
+export const CHECK_0037_QUERIES = [
+  ...CHECK_0032_QUERIES.filter(([name]) => name !== 'ORDERS_UNDER_OTHER_CAMPAIGNS'),
+  [
+    'CAMPAIGN_CAPABILITY_CHANGES',
+    "SELECT count(*) FROM ops.role_permission_change WHERE capability LIKE 'CAMPAIGN\\_%'",
+  ],
+];
+
+function check0037(psql, database) {
+  const hits = CHECK_0037_QUERIES.map(([name, sql]) => [name, Number(psql(database, sql))]).filter(
+    ([, n]) => n > 0,
+  );
+  if (hits.length === 0) return undefined;
+  return {
+    code: 'ROLLBACK_PREFLIGHT_0037_CAMPAIGN_STATE_EXISTS',
+    detail: hits.map(([name, n]) => `${name}=${n}`).join(', '),
+  };
+}
+
 /** Migration version (the filename prefix) -> check. */
 export const PREFLIGHTS = {
   2026120700016: check0016,
@@ -422,6 +445,7 @@ export const PREFLIGHTS = {
   2026121800033: check0033,
   2026121900034: check0034,
   2026121900035: check0035,
+  2026121900037: check0037,
 };
 
 /** `undefined` when the rollback of `version` may proceed (no check registered, or the check passed). */

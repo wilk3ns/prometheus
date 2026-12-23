@@ -8,7 +8,7 @@ import { asMigrator } from './migrator-sql.js';
  * repairs an earlier departure is not blamed for it.
  *
  * The clean state is what a freshly migrated database holds: every breaker GREEN, every feature flag (kill switches are flags) disabled with source SEED, every capability of the role permission
- * table held by its default roles, and no price set scheduled except the seeded catalogue (a set a file schedules prices every later checkout). A run asserts it at its start (`it-global-setup.mjs`).
+ * table held by its default roles, no price set scheduled except the seeded catalogue (a set a file schedules prices every later checkout), and no campaign but the Founding Beta seed, as migrated, scheduled or waiting. A run asserts it at its start (`it-global-setup.mjs`).
  */
 export type Departure = string;
 
@@ -31,6 +31,9 @@ export function readDepartures(): Departure[] {
     ),
     ...rows(
       "SELECT 'price set ' || id::text || ' (' || catalog || ') is scheduled by ' || source FROM commerce.price_set WHERE status = 'SCHEDULED' AND source <> 'SEED' ORDER BY catalog, effective_from, id",
+    ),
+    ...rows(
+      "SELECT 'campaign ' || id::text || ' is ' || status || ' by ' || source FROM commerce.price_campaign WHERE (source = 'BACKOFFICE' AND status IN ('PROPOSED', 'SCHEDULED')) OR (source = 'SEED' AND (status <> 'SCHEDULED' OR ends_at IS NOT NULL)) ORDER BY id",
     ),
   ];
 }

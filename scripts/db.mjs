@@ -21,6 +21,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { assertT8Campaigns } from './db-campaigns.mjs';
 import { assertMayRollBack0034, runPreflight } from './db-rollback-preflights.mjs';
 import { REPO_ROOT, adminUrl, applyLocalDefaults, required } from './env.mjs';
 
@@ -1090,8 +1091,8 @@ function assertMc2aHardening(db) {
   )
     fail('ops_api_server can EXECUTE ops.fn_advance_credential_counter');
   // the 45 of 0021, the two route capabilities 0026 seeds (EXPERIMENT_WORK, CHANNEL_SPEND_WORK; asserted by assertT7M02) and the four of 0028 (the price lists)
-  if (psql(db, 'SELECT count(*) FROM ops.role_permission') !== '51')
-    fail('ops.role_permission is not the 51-row seed');
+  if (psql(db, 'SELECT count(*) FROM ops.role_permission') !== '58')
+    fail('ops.role_permission is not the 58-row seed');
 }
 
 /**
@@ -1179,9 +1180,11 @@ if (command === 'migrate' || command === 'reset-local') {
     assertT7Campaigns(scratch);
     assertT8OpsApi(scratch);
     assertT8Art9(scratch);
+    assertT8Campaigns((statement) => psql(scratch, statement));
     const first = dumpSchema(scratch);
     // each of the newest migrations in turn: its down alone must leave EXACTLY the schema of the migrations before it (compared with a database migrated only that far)
     for (const [label, before, previous] of [
+      ['0037', '2026121900037', '0036'],
       ['0036', '2026121900036', '0035'],
       ['0035', '2026121900035', '0034'],
       ['0034', '2026121900034', '0033'],
@@ -1231,7 +1234,7 @@ if (command === 'migrate' || command === 'reset-local') {
       throw new Error(
         'the 0017 down did not restore commerce.credit_before_insert_guard / identity.snapshot_quota_tombstone_before_delete byte-for-byte',
       );
-    for (let i = 20; i < migrationCount(); i += 1) rollbackOne(scratch); // 0036, 0035, 0034, 0033, 0032, 0031, 0030, 0029, 0028, 0027, 0026, 0025, 0024, 0023, 0022, 0021, 0020, 0019, 0018 and 0017 are already down
+    for (let i = 21; i < migrationCount(); i += 1) rollbackOne(scratch); // 0037, 0036, 0035, 0034, 0033, 0032, 0031, 0030, 0029, 0028, 0027, 0026, 0025, 0024, 0023, 0022, 0021, 0020, 0019, 0018 and 0017 are already down
     const leftover = psql(
       scratch,
       `SELECT count(*) FROM pg_namespace WHERE nspname IN (${APP_SCHEMAS_SQL}, 'dbos_core') AND nspname <> 'public'`,

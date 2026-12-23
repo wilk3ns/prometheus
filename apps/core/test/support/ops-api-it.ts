@@ -1,4 +1,6 @@
-import { KyselyPricingAdmin } from '../../src/modules/commerce/index.js';
+import { isCopyKey } from '@prometheus/copy';
+import { KyselyCampaignAdmin, KyselyPricingAdmin } from '../../src/modules/commerce/index.js';
+import type { MarginAssumptions } from '../../src/modules/commerce/domain/margin.js';
 import { execFileSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
@@ -160,6 +162,8 @@ export async function openOpsApiIt(
     /** The process has no read-only vendor key (H-2): the settlement CLAIM / SETTLE routes answer 503. */
     noVendorKey?: true;
     vaultReader?: VaultBlobReaderPort;
+    /** The cost model of the price and campaign margin proofs (default: the production assumption). */
+    margin?: MarginAssumptions;
     /** The address policy of the app (default: the dev-test header rule, never required). */
     clientAddress?: ClientAddressGate;
   } = {},
@@ -201,7 +205,11 @@ export async function openOpsApiIt(
     directory: new KyselyDirectoryReader(),
     economics: new KyselyEconomicsReader(),
     growth: { experiments: new KyselyExperimentAdmin(), channelSpend: new KyselyChannelSpend() },
-    pricing: new KyselyPricingAdmin(),
+    pricing: new KyselyPricingAdmin(undefined, overrides.margin),
+    campaigns: new KyselyCampaignAdmin({
+      hasCopy: isCopyKey,
+      ...(overrides.margin === undefined ? {} : { margin: overrides.margin }),
+    }),
     tickets: new KyselyTicketStore(),
     studio: new KyselyStudioReader(),
     intelligence: composeIntelligence(),

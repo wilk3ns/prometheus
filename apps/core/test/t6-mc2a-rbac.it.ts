@@ -79,9 +79,9 @@ describe('[T6-M-C2a][RBAC] the permission table, its locks and what rides on it'
 
   // ---- seed equality (IT 2) --------------------------------------------------------------------------------------------------
 
-  it('[IT 2] the database seed IS the code catalogue (51 rows: kind, default roles, ceiling) and on a fresh table roles = default_roles; version 1 means "never edited"', async () => {
+  it('[IT 2] the database seed IS the code catalogue (58 rows: kind, default roles, ceiling) and on a fresh table roles = default_roles; version 1 means "never edited"', async () => {
     expect(catalogueDrift(await it$.store.readCapabilityRows())).toEqual([]);
-    expect(adminSql('SELECT count(*) FROM ops.role_permission')).toBe('51');
+    expect(adminSql('SELECT count(*) FROM ops.role_permission')).toBe('58');
     expect(adminSql('SELECT count(*) FROM ops.role_permission WHERE roles <> default_roles')).toBe('0');
     // FAILING CONTROL: a catalogue that drifted names the capability (and the service would not start)
     const rows = (await it$.store.readCapabilityRows()).map((r) =>
@@ -264,7 +264,7 @@ describe('[T6-M-C2a][RBAC] the permission table, its locks and what rides on it'
           "INSERT INTO ops.role_permission (capability, kind, roles, default_roles, ceiling) VALUES ('EXPORT_RAW', 'ROUTE', '{SUPER_ADMIN}', '{SUPER_ADMIN}', '{SUPER_ADMIN}')",
         ),
       ).toThrow(/chk_rp_capability/);
-      expect(adminSql('SELECT count(*) FROM ops.role_permission')).toBe('51');
+      expect(adminSql('SELECT count(*) FROM ops.role_permission')).toBe('58');
     });
 
     it('the ops-api login can read the table and the history and cannot write either; a reset by a non-SUPER_ADMIN role is refused; a reset that changes nothing writes no history', async () => {
@@ -277,7 +277,7 @@ describe('[T6-M-C2a][RBAC] the permission table, its locks and what rides on it'
           (await sql<{ n: string }>`SELECT count(*) AS n FROM ops.role_permission`.execute(it$.db)).rows[0]
             ?.n,
         ),
-      ).toBe(51);
+      ).toBe(58);
       const before = adminSql('SELECT count(*) FROM ops.role_permission_change');
       // a reset on defaults (the epoch is the sum of the versions): nothing to restore, so no row
       const epoch = Number(adminSql('SELECT sum(version) FROM ops.role_permission'));

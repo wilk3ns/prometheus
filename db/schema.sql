@@ -563,7 +563,8 @@ BEGIN
   FOR v_leg IN SELECT e FROM pg_catalog.jsonb_array_elements(v_legs) e LOOP
     IF pg_catalog.jsonb_typeof(v_leg) IS DISTINCT FROM 'object'
        OR pg_catalog.jsonb_typeof(v_leg -> 'order_id') IS DISTINCT FROM 'string'
-       OR pg_catalog.jsonb_typeof(v_leg -> 'payment_intent_id') NOT IN ('string', 'null')
+       OR (pg_catalog.jsonb_typeof(v_leg -> 'payment_intent_id') IS DISTINCT FROM 'string'
+           AND pg_catalog.jsonb_typeof(v_leg -> 'payment_intent_id') IS DISTINCT FROM 'null')
        OR pg_catalog.jsonb_typeof(v_leg -> 'card_cents') IS DISTINCT FROM 'number' THEN
       RETURN 0;
     END IF;
@@ -745,6 +746,168 @@ END $$;
 
 
 --
+-- Name: campaign_admin_role(uuid, text); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.campaign_admin_role(p_admin uuid, p_capability text) RETURNS text
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE v_role text;
+BEGIN
+  SELECT u.role INTO v_role FROM ops.admin_user u WHERE u.id = p_admin AND u.status = 'ACTIVE';
+  IF v_role IS NULL OR NOT ops.role_may(v_role, p_capability) THEN
+    RAISE EXCEPTION 'CAMPAIGN_ROLE' USING ERRCODE = '42501'; END IF;
+  RETURN v_role;
+END $$;
+
+
+--
+-- Name: campaign_approve(uuid, character, uuid); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.campaign_approve(p_admin uuid, p_challenge_sha character, p_id uuid) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE v_role text; v_row commerce.price_campaign;
+BEGIN
+  v_role := commerce.campaign_admin_role(p_admin, 'CAMPAIGN_APPROVE');
+  PERFORM commerce.campaign_decision_locks();
+  v_row := commerce.campaign_lock_row(p_id, false);
+  IF v_row.status <> 'PROPOSED' THEN RAISE EXCEPTION 'CAMPAIGN_STATE' USING ERRCODE = '42501'; END IF;
+  -- the signature is over exactly this row: the hash is recomputed from the stored terms, never taken from the caller
+  PERFORM commerce.campaign_assert_step_up(p_admin, p_challenge_sha, 'CAMPAIGN_APPROVE',
+    commerce.campaign_payload_sha(v_row.id, v_row.code, v_row.pct, v_row.starts_at, v_row.ends_at, v_row.seat_cap));
+  -- four-eyes: the decider is not the proposer, except a SUPER_ADMIN's own proposal that starts at least 24 h after the approval; otherwise 5 min of lead
+  IF v_row.proposed_by_admin_id = p_admin THEN
+    IF v_role <> 'SUPER_ADMIN' OR v_row.starts_at < pg_catalog.now() + INTERVAL '24 hours' THEN
+      RAISE EXCEPTION 'CAMPAIGN_SELF_APPROVAL_TOO_SOON' USING ERRCODE = '42501'; END IF;
+  ELSIF v_row.starts_at < pg_catalog.now() + INTERVAL '5 minutes' THEN
+    RAISE EXCEPTION 'CAMPAIGN_EFFECTIVE_TOO_SOON' USING ERRCODE = '22023'; END IF;
+  -- an overlap with a scheduled or ended campaign is refused by ex_pc_one_at_a_time (23P01)
+  UPDATE commerce.price_campaign SET status = 'SCHEDULED', decided_by_admin_id = p_admin, decided_at = pg_catalog.now(), decision_challenge_sha256 = p_challenge_sha WHERE id = p_id;
+END $$;
+
+
+--
+-- Name: campaign_assert_step_up(uuid, character, text, character); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.campaign_assert_step_up(p_admin uuid, p_challenge_sha character, p_action text, p_payload_sha character) RETURNS void
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM ops.admin_webauthn_challenge c
+                  WHERE c.challenge_sha256 = p_challenge_sha AND c.admin_user_id = p_admin AND c.purpose = 'STEP_UP'
+                    AND c.action_type = p_action AND c.payload_sha256 = p_payload_sha AND c.consumed_at = pg_catalog.now()) THEN
+    RAISE EXCEPTION 'CAMPAIGN_STEP_UP_MISSING' USING ERRCODE = '42501'; END IF;
+END $$;
+
+
+--
+-- Name: campaign_cancel(uuid, character, uuid); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.campaign_cancel(p_admin uuid, p_challenge_sha character, p_id uuid) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE v_row commerce.price_campaign;
+BEGIN
+  PERFORM commerce.campaign_admin_role(p_admin, 'CAMPAIGN_CANCEL');
+  PERFORM commerce.campaign_decision_locks();
+  v_row := commerce.campaign_lock_row(p_id, false);
+  IF v_row.status <> 'SCHEDULED' OR v_row.starts_at <= pg_catalog.now() + INTERVAL '60 seconds' THEN RAISE EXCEPTION 'CAMPAIGN_STATE' USING ERRCODE = '42501'; END IF;
+  PERFORM commerce.campaign_assert_step_up(p_admin, p_challenge_sha, 'CAMPAIGN_CANCEL', commerce.campaign_id_payload_sha(p_id));
+  UPDATE commerce.price_campaign SET status = 'CANCELLED', closed_by_admin_id = p_admin, closed_at = pg_catalog.now(), close_challenge_sha256 = p_challenge_sha WHERE id = p_id;
+END $$;
+
+
+--
+-- Name: campaign_decision_locks(); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.campaign_decision_locks() RETURNS void
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('commerce.price_set', 0));
+  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('commerce.price_campaign', 0));
+END $$;
+
+
+--
+-- Name: campaign_end(uuid, character, uuid); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.campaign_end(p_admin uuid, p_challenge_sha character, p_id uuid) RETURNS timestamp with time zone
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE v_row commerce.price_campaign;
+BEGIN
+  PERFORM commerce.campaign_admin_role(p_admin, 'CAMPAIGN_END');
+  PERFORM commerce.campaign_decision_locks();
+  v_row := commerce.campaign_lock_row(p_id, true);
+  IF v_row.status <> 'SCHEDULED' OR v_row.starts_at > pg_catalog.now() THEN RAISE EXCEPTION 'CAMPAIGN_STATE' USING ERRCODE = '42501'; END IF;
+  PERFORM commerce.campaign_assert_step_up(p_admin, p_challenge_sha, 'CAMPAIGN_END', commerce.campaign_id_payload_sha(p_id));
+  -- the seat leaf lock: an order create or a late payment holding it finishes first, one that waits reads the ended row
+  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('commerce.price_campaign:' || p_id::text, 0));
+  UPDATE commerce.price_campaign SET status = 'ENDED', ended_at = pg_catalog.now(), closed_by_admin_id = p_admin, closed_at = pg_catalog.now(), close_challenge_sha256 = p_challenge_sha WHERE id = p_id;
+  RETURN pg_catalog.now();
+END $$;
+
+
+--
+-- Name: campaign_id_payload_sha(uuid); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.campaign_id_payload_sha(p_id uuid) RETURNS character
+    LANGUAGE sql IMMUTABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(pg_catalog.format('{"id":%s}', pg_catalog.to_json(p_id::text)::text), 'UTF8')), 'hex')::char(64) $$;
+
+
+--
+-- Name: campaign_lock_row(uuid, boolean); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.campaign_lock_row(p_id uuid, p_end boolean) RETURNS commerce.price_campaign
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE v_row commerce.price_campaign;
+BEGIN
+  SELECT * INTO v_row FROM commerce.price_campaign c WHERE c.id = p_id FOR NO KEY UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'CAMPAIGN_NOT_FOUND' USING ERRCODE = 'P0002'; END IF;
+  IF v_row.source = 'SEED' AND NOT p_end THEN RAISE EXCEPTION 'CAMPAIGN_BETA_TERMS_FIXED' USING ERRCODE = '42501'; END IF;
+  RETURN v_row;
+END $$;
+
+
+--
+-- Name: campaign_payload_sha(uuid, text, integer, timestamp with time zone, timestamp with time zone, integer); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.campaign_payload_sha(p_id uuid, p_code text, p_pct integer, p_starts timestamp with time zone, p_ends timestamp with time zone, p_seat_cap integer) RETURNS character
+    LANGUAGE sql IMMUTABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(pg_catalog.format(
+    '{"code":%s,"ends_at":%s,"id":%s,"percent":%s,"seat_cap":%s,"starts_at":%s}',
+    pg_catalog.to_json(p_code)::text,
+    COALESCE(pg_catalog.to_json(pg_catalog.to_char(p_ends AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))::text, 'null'),
+    pg_catalog.to_json(p_id::text)::text,
+    p_pct::text,
+    COALESCE(p_seat_cap::text, 'null'),
+    pg_catalog.to_json(pg_catalog.to_char(p_starts AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))::text), 'UTF8')), 'hex')::char(64) $$;
+
+
+--
 -- Name: campaign_period(timestamp with time zone, timestamp with time zone, timestamp with time zone); Type: FUNCTION; Schema: commerce; Owner: -
 --
 
@@ -753,6 +916,53 @@ CREATE FUNCTION commerce.campaign_period(p_starts timestamp with time zone, p_en
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
   SELECT pg_catalog.tstzrange(p_starts, COALESCE(LEAST(p_ends, p_ended), 'infinity'::timestamptz), '[)') $$;
+
+
+--
+-- Name: campaign_propose(uuid, uuid, text, text, text, integer, timestamp with time zone, timestamp with time zone, integer, text); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.campaign_propose(p_admin uuid, p_id uuid, p_code text, p_label_key text, p_catalog text, p_pct integer, p_starts timestamp with time zone, p_ends timestamp with time zone, p_seat_cap integer, p_reason text) RETURNS TABLE(created boolean)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE v_sha char(64); v_existing commerce.price_campaign;
+BEGIN
+  PERFORM commerce.campaign_admin_role(p_admin, 'CAMPAIGN_PROPOSE');
+  PERFORM commerce.campaign_decision_locks();
+  v_sha := commerce.campaign_payload_sha(p_id, p_code, p_pct, p_starts, p_ends, p_seat_cap);
+  SELECT * INTO v_existing FROM commerce.price_campaign c WHERE c.id = p_id;
+  IF FOUND THEN
+    IF v_existing.payload_sha256 = v_sha AND v_existing.label_key = p_label_key AND v_existing.catalog = p_catalog AND v_existing.reason_code = p_reason
+       AND v_existing.proposed_by_admin_id = p_admin THEN RETURN QUERY SELECT false; RETURN; END IF;
+    RAISE EXCEPTION 'CAMPAIGN_ID_CONFLICT' USING ERRCODE = '23505'; END IF;
+  IF p_catalog = 'BETA_PRE_VAT' THEN RAISE EXCEPTION 'CAMPAIGN_BETA_TERMS_FIXED' USING ERRCODE = '42501'; END IF;
+  IF p_starts <> pg_catalog.date_trunc('milliseconds', p_starts) OR (p_ends IS NOT NULL AND p_ends <> pg_catalog.date_trunc('milliseconds', p_ends)) THEN
+    RAISE EXCEPTION 'CAMPAIGN_INSTANT_PRECISION' USING ERRCODE = '22023'; END IF;
+  IF p_starts <= pg_catalog.now() THEN RAISE EXCEPTION 'CAMPAIGN_EFFECTIVE_TOO_SOON' USING ERRCODE = '22023'; END IF;
+  INSERT INTO commerce.price_campaign (id, code, label_key, catalog, pct, starts_at, ends_at, seat_cap, status, source, reason_code, proposed_by_admin_id, payload_sha256)
+  VALUES (p_id, p_code, p_label_key, p_catalog, p_pct, p_starts, p_ends, p_seat_cap, 'PROPOSED', 'BACKOFFICE', p_reason, p_admin, v_sha);
+  RETURN QUERY SELECT true;
+END $$;
+
+
+--
+-- Name: campaign_reject(uuid, character, uuid); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.campaign_reject(p_admin uuid, p_challenge_sha character, p_id uuid) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE v_row commerce.price_campaign;
+BEGIN
+  PERFORM commerce.campaign_admin_role(p_admin, 'CAMPAIGN_REJECT');
+  PERFORM commerce.campaign_decision_locks();
+  v_row := commerce.campaign_lock_row(p_id, false);
+  IF v_row.status <> 'PROPOSED' THEN RAISE EXCEPTION 'CAMPAIGN_STATE' USING ERRCODE = '42501'; END IF;
+  PERFORM commerce.campaign_assert_step_up(p_admin, p_challenge_sha, 'CAMPAIGN_REJECT', commerce.campaign_id_payload_sha(p_id));
+  UPDATE commerce.price_campaign SET status = 'REJECTED', decided_by_admin_id = p_admin, decided_at = pg_catalog.now(), decision_challenge_sha256 = p_challenge_sha WHERE id = p_id;
+END $$;
 
 
 --
@@ -765,6 +975,24 @@ CREATE FUNCTION commerce.campaign_seats_taken(p_campaign uuid) RETURNS integer
     AS $$
   SELECT pg_catalog.count(*)::integer FROM commerce."order" o
    WHERE o.campaign_id = p_campaign AND (o.paid_at IS NOT NULL OR o.status IN ('PENDING_PAYMENT', 'PENDING_PARENT')) $$;
+
+
+--
+-- Name: campaign_withdraw(uuid, uuid); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.campaign_withdraw(p_admin uuid, p_id uuid) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE v_row commerce.price_campaign;
+BEGIN
+  PERFORM commerce.campaign_admin_role(p_admin, 'CAMPAIGN_WITHDRAW');
+  PERFORM commerce.campaign_decision_locks();
+  v_row := commerce.campaign_lock_row(p_id, false);
+  IF v_row.status <> 'PROPOSED' OR v_row.proposed_by_admin_id IS DISTINCT FROM p_admin THEN RAISE EXCEPTION 'CAMPAIGN_STATE' USING ERRCODE = '42501'; END IF;
+  UPDATE commerce.price_campaign SET status = 'WITHDRAWN', decided_by_admin_id = p_admin, decided_at = pg_catalog.now() WHERE id = p_id;
+END $$;
 
 
 --
@@ -1636,10 +1864,18 @@ BEGIN
     -- the decision is written here, and only here
     IF (NEW.ended_at, NEW.closed_by_admin_id, NEW.closed_at, NEW.close_challenge_sha256) IS DISTINCT FROM (OLD.ended_at, OLD.closed_by_admin_id, OLD.closed_at, OLD.close_challenge_sha256) THEN
       RAISE EXCEPTION 'PRICE_CAMPAIGN_IMMUTABLE' USING ERRCODE = '23514'; END IF;
+    IF NEW.status IN ('SCHEDULED', 'REJECTED') AND (NEW.decided_by_admin_id IS NULL OR NEW.decided_at IS NULL OR NEW.decision_challenge_sha256 IS NULL) THEN
+      RAISE EXCEPTION 'PRICE_CAMPAIGN_DECISION_INCOMPLETE' USING ERRCODE = '23514'; END IF;
   ELSIF OLD.status = 'SCHEDULED' AND NEW.status IN ('CANCELLED', 'ENDED') THEN
     -- the close is written here, and only here; the approver and the challenge they signed stay as they were
     IF (NEW.decided_by_admin_id, NEW.decided_at, NEW.decision_challenge_sha256) IS DISTINCT FROM (OLD.decided_by_admin_id, OLD.decided_at, OLD.decision_challenge_sha256) THEN
       RAISE EXCEPTION 'PRICE_CAMPAIGN_IMMUTABLE' USING ERRCODE = '23514'; END IF;
+    IF NEW.closed_by_admin_id IS NULL OR NEW.closed_at IS NULL OR NEW.close_challenge_sha256 IS NULL THEN
+      RAISE EXCEPTION 'PRICE_CAMPAIGN_DECISION_INCOMPLETE' USING ERRCODE = '23514'; END IF;
+    IF NEW.status = 'ENDED' AND NEW.ended_at IS DISTINCT FROM pg_catalog.now() THEN
+      RAISE EXCEPTION 'PRICE_CAMPAIGN_ENDED_AT' USING ERRCODE = '23514'; END IF;
+    IF OLD.source = 'SEED' AND NEW.status <> 'ENDED' THEN
+      RAISE EXCEPTION 'CAMPAIGN_BETA_TERMS_FIXED' USING ERRCODE = '23514'; END IF;
   ELSE
     RAISE EXCEPTION 'PRICE_CAMPAIGN_STATUS_TRANSITION' USING ERRCODE = '23514'; END IF;
   RETURN NEW;
@@ -5289,6 +5525,7 @@ CREATE TABLE ops.role_permission (
     CONSTRAINT chk_rp_kind CHECK ((kind = ANY (ARRAY['STEP_UP_ACTION'::text, 'ROUTE'::text]))),
     CONSTRAINT chk_rp_lock_allowlist CHECK (((capability <> 'WIKI_ALLOWLIST_UPSERT'::text) OR (ceiling = '{SUPER_ADMIN}'::text[]))),
     CONSTRAINT chk_rp_lock_break_glass CHECK (((capability <> ALL (ARRAY['BREAK_GLASS_APPLICANT_PII'::text, 'BREAK_GLASS_DOCUMENT'::text, 'DOCUMENT_BREAK_GLASS_READ'::text])) OR (ceiling <@ '{OPS_MANAGER,SUPER_ADMIN}'::text[]))),
+    CONSTRAINT chk_rp_lock_campaign_decision CHECK (((capability <> ALL (ARRAY['CAMPAIGN_REJECT'::text, 'CAMPAIGN_APPROVE'::text, 'CAMPAIGN_CANCEL'::text, 'CAMPAIGN_END'::text])) OR (ceiling = '{SUPER_ADMIN}'::text[]))),
     CONSTRAINT chk_rp_lock_lg_full CHECK (((capability <> 'LG_FULL_READ'::text) OR (ceiling <@ '{OPS_MANAGER,SUPER_ADMIN}'::text[]))),
     CONSTRAINT chk_rp_lock_price_decision CHECK (((capability <> ALL (ARRAY['PRICE_SET_APPROVE'::text, 'PRICE_SET_CANCEL'::text])) OR (ceiling = '{SUPER_ADMIN}'::text[]))),
     CONSTRAINT chk_rp_lock_role_admin CHECK (((capability <> ALL (ARRAY['ROLE_PERMISSION_SET'::text, 'ROLE_PERMISSIONS_RESET'::text])) OR (ceiling = '{SUPER_ADMIN}'::text[]))),
@@ -10565,6 +10802,74 @@ REVOKE ALL ON FUNCTION commerce.assert_l0_held() FROM PUBLIC;
 
 
 --
+-- Name: FUNCTION campaign_admin_role(p_admin uuid, p_capability text); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.campaign_admin_role(p_admin uuid, p_capability text) FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION campaign_approve(p_admin uuid, p_challenge_sha character, p_id uuid); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.campaign_approve(p_admin uuid, p_challenge_sha character, p_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION commerce.campaign_approve(p_admin uuid, p_challenge_sha character, p_id uuid) TO ops_api;
+
+
+--
+-- Name: FUNCTION campaign_assert_step_up(p_admin uuid, p_challenge_sha character, p_action text, p_payload_sha character); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.campaign_assert_step_up(p_admin uuid, p_challenge_sha character, p_action text, p_payload_sha character) FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION campaign_cancel(p_admin uuid, p_challenge_sha character, p_id uuid); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.campaign_cancel(p_admin uuid, p_challenge_sha character, p_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION commerce.campaign_cancel(p_admin uuid, p_challenge_sha character, p_id uuid) TO ops_api;
+
+
+--
+-- Name: FUNCTION campaign_decision_locks(); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.campaign_decision_locks() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION campaign_end(p_admin uuid, p_challenge_sha character, p_id uuid); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.campaign_end(p_admin uuid, p_challenge_sha character, p_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION commerce.campaign_end(p_admin uuid, p_challenge_sha character, p_id uuid) TO ops_api;
+
+
+--
+-- Name: FUNCTION campaign_id_payload_sha(p_id uuid); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.campaign_id_payload_sha(p_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION commerce.campaign_id_payload_sha(p_id uuid) TO ops_api;
+
+
+--
+-- Name: FUNCTION campaign_lock_row(p_id uuid, p_end boolean); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.campaign_lock_row(p_id uuid, p_end boolean) FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION campaign_payload_sha(p_id uuid, p_code text, p_pct integer, p_starts timestamp with time zone, p_ends timestamp with time zone, p_seat_cap integer); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.campaign_payload_sha(p_id uuid, p_code text, p_pct integer, p_starts timestamp with time zone, p_ends timestamp with time zone, p_seat_cap integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION commerce.campaign_payload_sha(p_id uuid, p_code text, p_pct integer, p_starts timestamp with time zone, p_ends timestamp with time zone, p_seat_cap integer) TO ops_api;
+
+
+--
 -- Name: FUNCTION campaign_period(p_starts timestamp with time zone, p_ends timestamp with time zone, p_ended timestamp with time zone); Type: ACL; Schema: commerce; Owner: -
 --
 
@@ -10574,12 +10879,36 @@ GRANT ALL ON FUNCTION commerce.campaign_period(p_starts timestamp with time zone
 
 
 --
+-- Name: FUNCTION campaign_propose(p_admin uuid, p_id uuid, p_code text, p_label_key text, p_catalog text, p_pct integer, p_starts timestamp with time zone, p_ends timestamp with time zone, p_seat_cap integer, p_reason text); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.campaign_propose(p_admin uuid, p_id uuid, p_code text, p_label_key text, p_catalog text, p_pct integer, p_starts timestamp with time zone, p_ends timestamp with time zone, p_seat_cap integer, p_reason text) FROM PUBLIC;
+GRANT ALL ON FUNCTION commerce.campaign_propose(p_admin uuid, p_id uuid, p_code text, p_label_key text, p_catalog text, p_pct integer, p_starts timestamp with time zone, p_ends timestamp with time zone, p_seat_cap integer, p_reason text) TO ops_api;
+
+
+--
+-- Name: FUNCTION campaign_reject(p_admin uuid, p_challenge_sha character, p_id uuid); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.campaign_reject(p_admin uuid, p_challenge_sha character, p_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION commerce.campaign_reject(p_admin uuid, p_challenge_sha character, p_id uuid) TO ops_api;
+
+
+--
 -- Name: FUNCTION campaign_seats_taken(p_campaign uuid); Type: ACL; Schema: commerce; Owner: -
 --
 
 REVOKE ALL ON FUNCTION commerce.campaign_seats_taken(p_campaign uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION commerce.campaign_seats_taken(p_campaign uuid) TO app_core;
 GRANT ALL ON FUNCTION commerce.campaign_seats_taken(p_campaign uuid) TO ops_api;
+
+
+--
+-- Name: FUNCTION campaign_withdraw(p_admin uuid, p_id uuid); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.campaign_withdraw(p_admin uuid, p_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION commerce.campaign_withdraw(p_admin uuid, p_id uuid) TO ops_api;
 
 
 --
@@ -13711,3 +14040,4 @@ ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA wiki GRANT SELECT,INSERT,UP
 -- 2026121900034
 -- 2026121900035
 -- 2026121900036
+-- 2026121900037

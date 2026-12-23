@@ -300,6 +300,18 @@ describe('[T6-M-C1] ops-api', () => {
     },
     PRICE_SET_APPROVE: stepUpProbe('POST'),
     PRICE_SET_CANCEL: stepUpProbe('POST'),
+    // T8 P10 (ADR-S-T8-10): the price campaigns. A validate or a proposal without a body is the strict-schema 400; a withdraw of a campaign that does not exist is 404; the four decisions are step-up rows.
+    CAMPAIGNS_LIST: readProbe(200),
+    CAMPAIGN_VALIDATE: stepUpProbe('POST'),
+    CAMPAIGN_PROPOSE: stepUpProbe('POST'),
+    CAMPAIGN_WITHDRAW: {
+      call: (_a, token, path) => it$.request('POST', path, { token, body: {} }),
+      ok: () => 404,
+    },
+    CAMPAIGN_REJECT: stepUpProbe('POST'),
+    CAMPAIGN_APPROVE: stepUpProbe('POST'),
+    CAMPAIGN_CANCEL: stepUpProbe('POST'),
+    CAMPAIGN_END: stepUpProbe('POST'),
   };
 
   describe('the canonical permission table', () => {

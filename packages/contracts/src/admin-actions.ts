@@ -11,6 +11,12 @@ import {
 } from './admin-ops-actions.js';
 import { DocOverridePayload } from './admin-resolution-actions.js';
 import { PriceSetApprovePayload, PriceSetCancelPayload } from './admin-pricing-actions.js';
+import {
+  CampaignApprovePayload,
+  CampaignCancelPayload,
+  CampaignEndPayload,
+  CampaignRejectPayload,
+} from './admin-campaigns.js';
 import { ManualRefundPayload, PromoMintPayload, SiblingOverridePayload } from './admin-money-actions.js';
 import {
   WikiAllowlistUpsertPayload,
@@ -97,6 +103,30 @@ export const STEP_UP_ACTIONS = {
     defaultRoles: ['SUPER_ADMIN'],
     ceiling: ['SUPER_ADMIN'],
     payload: PriceSetCancelPayload,
+  }),
+  /**
+   * ENG-T8 ADR-S-T8-10 campaigns: rejecting and approving a proposal, cancelling a scheduled campaign and ending a running one. SUPER_ADMIN only, and the ceiling says the same: what a student
+   * pays is not the founder's to delegate. Approve signs the terms; the others sign the id. The SQL recomputes every payload from the stored row.
+   */
+  CAMPAIGN_REJECT: defineAction({
+    defaultRoles: ['SUPER_ADMIN'],
+    ceiling: ['SUPER_ADMIN'],
+    payload: CampaignRejectPayload,
+  }),
+  CAMPAIGN_APPROVE: defineAction({
+    defaultRoles: ['SUPER_ADMIN'],
+    ceiling: ['SUPER_ADMIN'],
+    payload: CampaignApprovePayload,
+  }),
+  CAMPAIGN_CANCEL: defineAction({
+    defaultRoles: ['SUPER_ADMIN'],
+    ceiling: ['SUPER_ADMIN'],
+    payload: CampaignCancelPayload,
+  }),
+  CAMPAIGN_END: defineAction({
+    defaultRoles: ['SUPER_ADMIN'],
+    ceiling: ['SUPER_ADMIN'],
+    payload: CampaignEndPayload,
   }),
   /** The third distinct passport on one card in a season is refused by the database (`SIBLING_OVERRIDE_CAP_REACHED`). */
   SIBLING_CARD_OVERRIDE: defineAction({

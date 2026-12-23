@@ -3,7 +3,7 @@ import { StepUpRefusedError } from './action-runner.js';
 
 /** What the step-up proof of a SECURITY DEFINER wrapper or trigger raises (SQLSTATE 42501) when the challenge was not consumed in this transaction or the role lost the capability. */
 const STEP_UP_REFUSAL =
-  /STEP_UP_NOT_CONSUMED_IN_TX|CAPABILITY_NOT_GRANTED|PAYLOAD_UNBOUND|OVERRIDE_PAYLOAD_MISMATCH|PRICE_SET_STEP_UP_MISSING|PRICE_ADMIN_ROLE/;
+  /STEP_UP_NOT_CONSUMED_IN_TX|CAPABILITY_NOT_GRANTED|PAYLOAD_UNBOUND|OVERRIDE_PAYLOAD_MISMATCH|PRICE_SET_STEP_UP_MISSING|PRICE_ADMIN_ROLE|CAMPAIGN_STEP_UP_MISSING|CAMPAIGN_ROLE/;
 
 /**
  * A refusal INSIDE the database after the verifier accepted the assertion: the same 403 as every refused step-up (the runner records the security event and the

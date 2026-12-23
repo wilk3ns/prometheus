@@ -15,7 +15,7 @@ import {
 
 /**
  * [T6 M-C2a][architect RBAC-CONFIGURABLE revision 2 sections R and 4][guardrails: docs/08 5-tier RBAC matrix, founder locks L1-L9] the pure half of the
- * founder-adjustable permission table: the catalogue (51 capabilities with the docs/08 seed and the ceilings), the locks as data, the preflight of an edit
+ * founder-adjustable permission table: the catalogue (58 capabilities with the docs/08 seed and the ceilings), the locks as data, the preflight of an edit
  * and the self-approval rule of a staff manual refund (docs/08 L57).
  */
 const rowsOf = (): CapabilityRow[] =>
@@ -27,13 +27,13 @@ const rowsOf = (): CapabilityRow[] =>
   }));
 
 describe('[T6-M-C2a][RBAC] the capability catalogue', () => {
-  it('has 51 capabilities: 29 step-up actions and 22 route groups (T7 M-0.2 added EXPERIMENT_WORK and CHANNEL_SPEND_WORK, T7 M-P the price lists), unique, sorted by key', () => {
-    expect(CAPABILITY_CATALOGUE).toHaveLength(51);
-    expect(CAPABILITY_CATALOGUE.filter((c) => c.kind === 'STEP_UP_ACTION')).toHaveLength(29);
-    expect(CAPABILITY_CATALOGUE.filter((c) => c.kind === 'ROUTE')).toHaveLength(22);
-    expect(ROUTE_CAPABILITIES).toHaveLength(22);
+  it('has 58 capabilities: 33 step-up actions and 25 route groups (T7 M-0.2 added EXPERIMENT_WORK and CHANNEL_SPEND_WORK, T7 M-P the price lists, T8 P10 the price campaigns), unique, sorted by key', () => {
+    expect(CAPABILITY_CATALOGUE).toHaveLength(58);
+    expect(CAPABILITY_CATALOGUE.filter((c) => c.kind === 'STEP_UP_ACTION')).toHaveLength(33);
+    expect(CAPABILITY_CATALOGUE.filter((c) => c.kind === 'ROUTE')).toHaveLength(25);
+    expect(ROUTE_CAPABILITIES).toHaveLength(25);
     const keys = CAPABILITY_CATALOGUE.map((c) => c.key);
-    expect(new Set(keys).size).toBe(51);
+    expect(new Set(keys).size).toBe(58);
     expect(keys).toEqual([...keys].sort());
   });
 

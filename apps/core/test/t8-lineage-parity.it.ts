@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { connectAsMigratorCli, type Database } from '@prometheus/db';
@@ -10,7 +12,7 @@ import { M3Fixtures } from './support/m3-fixtures.js';
 import { ENSURE_TESTKIT_APPROVER_SQL, TESTKIT_APPROVER } from './support/refund-release.js';
 
 /**
- * [reviewer R3 M-6] Two rules exist twice, in TypeScript and in the SQL of `commerce.api_unlock_dispute_swap` (migration 0034, the ops-api login cannot run the TS):
+ * [reviewer R3 M-6] Two rules exist twice, in TypeScript and in the SQL of `commerce.api_unlock_dispute_swap` (migration 0034, its leg predicate corrected by 0037; the ops-api login cannot run the TS):
  *   1. "the lineage is disputed": `lineageDisputedIn` (infra/lineage.ts) and the check at the end of the definer;
  *   2. the legs parser: `parseLegs` (domain/swap-legs.ts) and the loop at the top of the definer (fail-closed: one malformed leg = nothing to unlock).
  * Both are driven over one table of states. The expected value of each row is written here from the rule's definition, never taken from either implementation, so a change to one of them
@@ -189,6 +191,8 @@ const LEGS: ReadonlyArray<readonly [string, unknown, boolean]> = [
   ['fractional cents', [{ order_id: OID, payment_intent_id: 'pi_1', card_cents: 1.5 }], false],
   ['cents as a string', [{ order_id: OID, payment_intent_id: 'pi_1', card_cents: '4000' }], false],
   ['cents missing', [{ order_id: OID, payment_intent_id: 'pi_1' }], false],
+  // D-1 (reviewer R3 M-6): the 0034 predicate `jsonb_typeof(..) NOT IN (..)` was NULL for a missing key and accepted the leg; 0037 asks IS DISTINCT FROM
+  ['intent key missing', [{ order_id: OID, card_cents: 1 }], false],
   ['order id missing', [{ payment_intent_id: 'pi_1', card_cents: 1 }], false],
   [
     'order id a number (second leg: the first one feeds a generated uuid column)',
@@ -224,7 +228,18 @@ describe('[R3 M-6] the payment-legs parser: parseLegs and the definer agree on e
     retireStateSince(clock);
   });
 
-  const unlockedBy = async (legs: unknown): Promise<number> => {
+  /** The definer as migration 0034 wrote it (the body 0037 corrects), taken from the frozen migration file. */
+  const definer0034 = (): string => {
+    const text = readFileSync(
+      fileURLToPath(new URL('../../../db/migrations/2026121900034_t8_ops_api_grants.sql', import.meta.url)),
+      'utf8',
+    );
+    const from = text.indexOf('CREATE FUNCTION commerce.api_unlock_dispute_swap(');
+    const to = text.indexOf('END $$;', from);
+    if (from < 0 || to < 0) throw new Error('the 0034 definer is not where it was');
+    return text.slice(from, to + 'END $$;'.length).replace('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION');
+  };
+  const unlockedBy = async (legs: unknown, replaceDefinerWith?: string): Promise<number> => {
     const s = fx.student();
     const app = fx.application(s.id, { legsJson: JSON.stringify(legs).replace(/'/g, "''") });
     const id = randomUUID();
@@ -235,6 +250,8 @@ describe('[R3 M-6] the payment-legs parser: parseLegs and the definer agree on e
     return withSuperuserSessions(1, async ([session]) => {
       await session?.query('BEGIN');
       try {
+        // DDL is transactional: the ROLLBACK below restores the current definer
+        if (replaceDefinerWith !== undefined) await session?.query(replaceDefinerWith);
         await session?.query('SELECT pg_advisory_xact_lock(7401, 1)');
         const rows = await session?.query<{ cleared: number }>(
           `SELECT commerce.api_unlock_dispute_swap('${TESTKIT_APPROVER}'::uuid, '${app.id}'::uuid) AS cleared`,
@@ -251,13 +268,10 @@ describe('[R3 M-6] the payment-legs parser: parseLegs and the definer agree on e
     expect(await unlockedBy(legs)).toBe(ok ? 1 : 0);
   });
 
-  // KNOWN DIVERGENCE D-1 (found by this test, reviewer R3 M-6): a leg WITHOUT a `payment_intent_id` key. parseLegs refuses it (`pi === null || typeof pi === 'string'` fails for undefined, fail-closed);
-  // the definer's `jsonb_typeof(v_leg -> 'payment_intent_id') NOT IN ('string','null')` is NULL for a missing key, so the leg is accepted and the unlock proceeds (fail-open by one leg).
-  // Fixing it is a function body change = migration 0037 (0034 is applied; the brief forbids editing it). When 0037 lands this test flips: expect 0 and move the row into LEGS as `false`.
-  it('KNOWN DIVERGENCE D-1: a leg without the payment_intent_id key is refused by parseLegs and still accepted by the definer', async () => {
+  it('[D-1] FAILING CONTROL: the 0034 body of the definer accepts the leg without the payment_intent_id key and unlocks; the corrected one (the LEGS row above) does not', async () => {
     const legs = [{ order_id: OID, card_cents: 1 }];
-    expect(parseLegs(legs)).toBeUndefined();
-    expect(await unlockedBy(legs)).toBe(1);
+    expect(await unlockedBy(legs, definer0034())).toBe(1);
+    expect(await unlockedBy(legs)).toBe(0);
   });
 
   it('a leg whose order id is not a UUID is the one place the two differ in KIND: parseLegs accepts a string, the definer refuses to cast it. Neither unlocks.', async () => {

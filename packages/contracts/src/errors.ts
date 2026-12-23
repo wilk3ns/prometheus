@@ -74,6 +74,8 @@ export const ErrorCode = z.enum([
   /** ENG-T7 M-Q 422: a health document (`handling` HEALTH) is uploaded without the explicit Art. 9 consent bound to its text (`art9_consent` of `POST /documents/upload-url`). */
   'ART9_CONSENT_REQUIRED',
   'SUBMISSION_CONFIRMATION_REQUIRED',
+  /** ENG-T8 P10 422: a price campaign would sell below the contribution-margin floor (ENG-T4 Gate 3); `field_errors` carries `MARGIN_FLOOR`. */
+  'MARGIN_FLOOR_BREACH',
 ]);
 export type ErrorCode = z.infer<typeof ErrorCode>;
 
@@ -173,6 +175,7 @@ export const ERROR_STATUS: Readonly<Record<ErrorCode, number>> = {
   PAYMENT_ATTEMPTS_EXHAUSTED: 429,
   ART9_CONSENT_REQUIRED: 422,
   SUBMISSION_CONFIRMATION_REQUIRED: 422,
+  MARGIN_FLOOR_BREACH: 422,
 };
 
 /** Typed domain/application error carried to the HTTP boundary and rendered as problem+json. */

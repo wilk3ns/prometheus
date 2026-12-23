@@ -65,6 +65,7 @@ const TITLES: Readonly<Record<ErrorCode, string>> = {
   SUBMISSION_CONFIRMATION_REQUIRED:
     'Confirm that you submitted the application on the official portal yourself',
   ART9_CONSENT_REQUIRED: 'Explicit consent is required to upload a health document',
+  MARGIN_FLOOR_BREACH: 'The campaign would sell below the margin floor',
 };
 
 export function problemBody(error: ApiError, traceId: string): ProblemDetails {

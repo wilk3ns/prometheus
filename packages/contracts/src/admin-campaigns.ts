@@ -84,7 +84,8 @@ export const CampaignApprovePayload = z.strictObject({
   seat_cap: z.number().int().min(1).max(100_000).nullable(),
 });
 export type CampaignApprovePayload = z.infer<typeof CampaignApprovePayload>;
-/** Cancel (a scheduled campaign never starts) and End (an active one stops now; open orders keep their price) sign the id alone. */
+/** Reject (a proposal is refused, ENG-T8 ADR-S-T8-10), Cancel (a scheduled campaign never starts) and End (an active one stops now; open orders keep their price) sign the id alone. */
+export const CampaignRejectPayload = z.strictObject({ id: Uuid });
 export const CampaignCancelPayload = z.strictObject({ id: Uuid });
 export const CampaignEndPayload = z.strictObject({ id: Uuid });
 

@@ -1,5 +1,6 @@
 import { createHmac } from 'node:crypto';
 import type { OpsApiConfig } from '@prometheus/config';
+import { isCopyKey } from '@prometheus/copy';
 import { assertOpsAdminSealedIn, connectAsOpsApi, type Database } from '@prometheus/db';
 import { SimpleWebAuthnVerifier } from '@prometheus/infra-adapters/webauthn';
 import { StripeReadPayments } from '@prometheus/infra-adapters/stripe';
@@ -24,6 +25,7 @@ import {
   KyselyManualRefund,
   KyselyOrderOps,
   KyselyPricingAdmin,
+  KyselyCampaignAdmin,
   KyselyPromoMint,
   KyselyRefundApprover,
   KyselySettlementAdmin,
@@ -351,6 +353,7 @@ export async function openOpsApi(
     economics: new KyselyEconomicsReader(),
     growth: { experiments: new KyselyExperimentAdmin(), channelSpend: new KyselyChannelSpend() },
     pricing: new KyselyPricingAdmin(() => clock.now()),
+    campaigns: new KyselyCampaignAdmin({ now: () => clock.now(), hasCopy: isCopyKey }),
     tickets: new KyselyTicketStore(),
     studio: new KyselyStudioReader(),
     intelligence: composeIntelligence(),

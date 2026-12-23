@@ -2,6 +2,10 @@ import { pgErrorCode, toKysely, type TxScope } from '@prometheus/db';
 import { sql } from 'kysely';
 import { approxAzn, type PriceTable } from '../../domain/pricing.js';
 import { validatePriceSet, worstMargin } from '../../domain/price-policy.js';
+import { belowFloor, campaignWorstMargin, canServe, periodEnd } from '../../domain/campaign-policy.js';
+import type { MarginAssumptions } from '../../domain/margin.js';
+import { lockPriceSetIn } from '../price-set-lock.js';
+import { activeOptionCPrices, campaignRows } from './campaign-reads.js';
 
 /**
  * The commerce side of the back-office price lists (ADR-S-T7-23, migration 0028): reads of `commerce.price_set`, the pure proof (`validatePriceSet`: bounds, 25% step, margin
@@ -56,7 +60,11 @@ export interface PriceCandidateInput {
 }
 
 export class KyselyPricingAdmin {
-  constructor(private readonly now: () => Date = () => new Date()) {}
+  constructor(
+    private readonly now: () => Date = () => new Date(),
+    /** The cost model of the margin proof on approval; absent: the stated ENG-T4 assumption. */
+    private readonly margin?: MarginAssumptions,
+  ) {}
 
   async sets(tx: TxScope, limit: number) {
     const { rows } = await sql<SetRow>`
@@ -80,12 +88,7 @@ export class KyselyPricingAdmin {
   }
 
   async validate(tx: TxScope, c: PriceCandidateInput) {
-    const { rows } = await sql<{ t1: string; t2: string; t3: string }>`
-      SELECT t1_eur_cents::text AS t1, t2_eur_cents::text AS t2, t3_eur_cents::text AS t3 FROM commerce.active_price_set('OPTION_C_VAT_INCLUSIVE')`.execute(
-      toKysely(tx),
-    );
-    const active = rows[0];
-    if (active === undefined) throw new Error('no OPTION_C price set in force');
+    const active = await activeOptionCPrices(tx);
     const prices: PriceTable = {
       T1: BigInt(c.t1EurCents),
       T2: BigInt(c.t2EurCents),
@@ -97,7 +100,7 @@ export class KyselyPricingAdmin {
         prices,
         effectiveFrom: c.effectiveFrom,
       },
-      { active: { T1: BigInt(active.t1), T2: BigInt(active.t2), T3: BigInt(active.t3) }, now: this.now() },
+      { active, now: this.now() },
     );
     return {
       violations: v.violations,
@@ -157,17 +160,22 @@ export class KyselyPricingAdmin {
 
   /**
    * The margin floor is proven again on the STORED row (R1b M-31): constants may have moved since the proposal, and a proposal written past the application (a compromised
-   * ops-api process) never passed the proof at all. A list below its floor is returned as a violation and never reaches the definer (so its step-up is not consumed).
+   * ops-api process) never passed the proof at all. ENG-T8 F-24: it is proven alone AND under every proposed or scheduled campaign this list could ever price, under the decision lock the
+   * campaign paths take (A1 H-7). A list below its floor is returned as a violation and never reaches the definer (so its step-up is not consumed).
    */
   async approve(tx: TxScope, adminId: string, challengeSha256: string, id: string) {
+    await lockPriceSetIn(toKysely(tx));
     const stored = await this.setById(tx, id);
     if (stored?.status === 'PROPOSED' && stored.catalog === 'OPTION_C_VAT_INCLUSIVE') {
-      const margin = worstMargin({
+      const prices: PriceTable = {
         T1: BigInt(stored.t1EurCents),
         T2: BigInt(stored.t2EurCents),
         T3: BigInt(stored.t3EurCents),
-      });
-      if (margin !== null && margin.bps < margin.floorBps) {
+      };
+      if (
+        belowFloor(worstMargin(prices, this.margin)) ||
+        (await this.breaksACampaign(tx, prices, new Date(stored.effectiveFrom)))
+      ) {
         const validation = await this.validate(tx, {
           catalog: stored.catalog,
           t1EurCents: stored.t1EurCents,
@@ -184,6 +192,24 @@ export class KyselyPricingAdmin {
       );
       return false;
     });
+  }
+
+  /**
+   * True when a campaign that waits for approval or is scheduled would fall below the floor over this list. A proposal whose start has passed can no longer be approved, so it blocks nothing.
+   */
+  private async breaksACampaign(tx: TxScope, prices: PriceTable, effectiveFrom: Date): Promise<boolean> {
+    const now = this.now();
+    const percents = new Set(
+      (await campaignRows(tx))
+        .filter((c) => {
+          if (c.catalog !== 'OPTION_C_VAT_INCLUSIVE') return false;
+          if (c.status !== 'SCHEDULED' && !(c.status === 'PROPOSED' && c.starts_at > now)) return false;
+          const end = periodEnd({ endsAt: c.ends_at, endedAt: c.ended_at });
+          return (end === null || end > now) && canServe(effectiveFrom, end);
+        })
+        .map((c) => c.pct),
+    );
+    return [...percents].some((pct) => belowFloor(campaignWorstMargin(pct, [prices], this.margin)));
   }
 
   cancel(tx: TxScope, adminId: string, challengeSha256: string, id: string) {
