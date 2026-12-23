@@ -427,7 +427,13 @@ function check0037(psql, database) {
   };
 }
 
-/** Migration version (the filename prefix) -> check. */
+/**
+ * 0036 and 0038: a rollback of these has nothing to refuse, and says so by name. 0036 replaces functions and adds two indexes. 0038 adds `uq_order_open_cart` (a constraint, no data) and
+ * `commerce.campaign_hold_signal` (a transient abuse signal the settlement audit deletes after 7 days; no order, price or seat is decided from history).
+ */
+const nothingToRefuse = () => undefined;
+
+/** Migration version (the filename prefix) -> check. Every migration from 0034 on has an entry, `nothingToRefuse` included: `t8-p13-migration-registry.test.ts` fails on a missing one. */
 export const PREFLIGHTS = {
   2026120700016: check0016,
   2026120800017: check0017,
@@ -445,7 +451,9 @@ export const PREFLIGHTS = {
   2026121800033: check0033,
   2026121900034: check0034,
   2026121900035: check0035,
+  2026121900036: nothingToRefuse,
   2026121900037: check0037,
+  2026121900038: nothingToRefuse,
 };
 
 /** `undefined` when the rollback of `version` may proceed (no check registered, or the check passed). */

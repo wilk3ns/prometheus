@@ -1,5 +1,6 @@
 import { generateKeyPairSync } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
+import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ConfigError, loadProdCoreConfig } from '@prometheus/config';
 import { SecretNotFoundError, type SecretsPort } from '@prometheus/infra-ports';
@@ -383,5 +384,58 @@ describe('[T8-P6-2] REHEARSAL-TURNSTILE-OFF passes the rehearsal bot policy and 
     expect(() => loadProdCoreConfig(liveSelfHostedEnv({ TURNSTILE: 'disabled' }))).toThrow(
       /TURNSTILE_DISABLED_FORBIDDEN|TURNSTILE=disabled/,
     );
+  });
+});
+
+/**
+ * [P10 deviation 6 / ARCHITECT-R4] the margin assumptions of the price and campaign proofs are injectable for tests only: production proves with the stated default cost model. The pin reads every
+ * construction in production source, so a second composition cannot pass an override either.
+ */
+describe('[ADR-S-T8-10] the pricing and campaign admins are composed without a margin override', () => {
+  const SRC = new URL('../src/', import.meta.url);
+  type Verdict = 'DEFAULT_MARGIN' | 'MARGIN_OVERRIDE';
+
+  const constructions = (text: string): Array<{ readonly name: string; readonly verdict: Verdict }> => {
+    const found: Array<{ readonly name: string; readonly verdict: Verdict }> = [];
+    const visit = (node: ts.Node): void => {
+      if (ts.isNewExpression(node) && ts.isIdentifier(node.expression)) {
+        const name = node.expression.text;
+        const args = node.arguments ?? ts.factory.createNodeArray<ts.Expression>();
+        if (name === 'KyselyPricingAdmin')
+          found.push({ name, verdict: args.length <= 1 ? 'DEFAULT_MARGIN' : 'MARGIN_OVERRIDE' });
+        if (name === 'KyselyCampaignAdmin') {
+          const options = args[0];
+          // only a literal without a spread can be read: anything else might carry a margin
+          const readable =
+            options !== undefined &&
+            ts.isObjectLiteralExpression(options) &&
+            options.properties.every((p) => !ts.isSpreadAssignment(p) && p.name?.getText() !== 'margin');
+          found.push({ name, verdict: readable ? 'DEFAULT_MARGIN' : 'MARGIN_OVERRIDE' });
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(ts.createSourceFile('x.ts', text, ts.ScriptTarget.Latest, true));
+    return found;
+  };
+
+  it('every production construction uses the default cost model', () => {
+    const files = readdirSync(SRC, { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.ts'));
+    const all = files.flatMap((f) =>
+      constructions(readFileSync(new URL(f.replaceAll('\\', '/'), SRC), 'utf8')),
+    );
+    expect(all).toEqual([
+      { name: 'KyselyPricingAdmin', verdict: 'DEFAULT_MARGIN' },
+      { name: 'KyselyCampaignAdmin', verdict: 'DEFAULT_MARGIN' },
+    ]);
+  });
+
+  it('FAILING CONTROL: an injected margin, a spread and a prebuilt options object are all reported', () => {
+    const verdicts = constructions(`
+      new KyselyPricingAdmin(now, cheap);
+      new KyselyCampaignAdmin({ now, hasCopy, margin: cheap });
+      new KyselyCampaignAdmin({ ...options });
+      new KyselyCampaignAdmin(options);`).map((c) => c.verdict);
+    expect(verdicts).toEqual(Array(4).fill('MARGIN_OVERRIDE'));
   });
 });
