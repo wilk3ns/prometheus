@@ -11,7 +11,7 @@ import type { TracedStatement, TracedTx } from '../../../../packages/db/test/tx-
  * Four checks, all pure over a trace:
  *  1. lock order, of the COMMERCE transactions AND of the other transactions that touched money tables (the ones that hold no L0, and so the only ones that can really deadlock). The order is
  *     L0 -> L1 -> L2 -> L3 -> {L4 -> L5 | L6} (architect ruling 2026-12-16): under L0 a driver commit may take L4 / L5 after its own L6 fence, in the scenarios of
- *     {@link LOCK_ORDER_EXEMPTIONS} only; outside L0 L6 is never taken while L4 / L5 are held. No L1 / L2 after the campaign leaf lock (ADR-S-T7-23b section 2.2);
+ *     {@link LOCK_ORDER_EXEMPTIONS} only; outside L0 L6 is never taken while L4 / L5 are held. No L1 / L2 after the campaign leaf lock (ADR-S-T7-23b section 2.2). Rows of one level are locked in ascending id order (ENG-T8 P10);
  *     one connection per transaction attempt (a query on a second connection bypassed the transaction handle);
  *  2. no vendor call while L0 is held (the `assertNoL0` markers, kept even when the caller swallows the error);
  *  3. a declared statement budget per scenario, and no growth of the statement count with the item count (no N+1) between two runs of the same scenario;
@@ -132,7 +132,15 @@ interface Acquisition {
   readonly rank: number;
   readonly key: string;
   readonly index: number;
+  /** The row of a single-row lock statement (its one uuid parameter); undefined for a lock of several rows, an implicit write or the campaign leaf. */
+  readonly id?: string;
 }
+
+const UUID_PARAM = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const lockedRow = (params: readonly string[]): { id?: string } => {
+  const [only, ...rest] = params;
+  return only !== undefined && rest.length === 0 && UUID_PARAM.test(only) ? { id: only.toLowerCase() } : {};
+};
 
 /** The lock acquisitions of one transaction, in order. A repeat of the identical statement with identical parameters is not a new lock. */
 function acquisitions(tx: TracedTx, withImplicit: boolean): Acquisition[] {
@@ -148,7 +156,7 @@ function acquisitions(tx: TracedTx, withImplicit: boolean): Acquisition[] {
     if (rule !== undefined) {
       seen.add(key);
       levels.add(rule.level);
-      out.push({ level: rule.level, rank: rule.rank, key, index });
+      out.push({ level: rule.level, rank: rule.rank, key, index, ...lockedRow(st.params) });
     } else if (withImplicit && implicitWriteLevel(sql) !== undefined) {
       const w = implicitWriteLevel(sql);
       if (w !== undefined && !levels.has(w.level)) {
@@ -190,7 +198,19 @@ export function structuralViolations(txs: readonly TracedTx[], scenario?: string
     let highestBelowL6: Acquisition | undefined;
     let leaf: Acquisition | undefined;
     let l4l5: Acquisition | undefined;
+    const held = new Map<string, Acquisition & { id: string }>();
+    const rows = new Set<string>();
     for (const a of acquisitions(tx, !underL0)) {
+      // rows of ONE level are locked in ascending id order, or two transactions taking the same two rows deadlock; a row already held is no new acquisition
+      if (a.id !== undefined && !rows.has(`${a.level}|${a.id}`)) {
+        rows.add(`${a.level}|${a.id}`);
+        const highestRow = held.get(a.level);
+        if (highestRow !== undefined && a.id < highestRow.id)
+          out.push(
+            `${where}: ${a.level} row locks out of id order: statement #${String(a.index)} locks a lower id after statement #${String(highestRow.index)}`,
+          );
+        else held.set(a.level, { ...a, id: a.id });
+      }
       if (leaf !== undefined && (a.level === 'L1' || a.level === 'L2'))
         out.push(
           `${where}: ${a.level} lock at statement #${String(a.index)} after the campaign leaf lock (statement #${String(leaf.index)})`,

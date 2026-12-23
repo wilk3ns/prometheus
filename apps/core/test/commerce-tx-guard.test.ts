@@ -136,6 +136,22 @@ describe('[ADR-S-T8-14] lock rules over a trace', () => {
       /L2 lock at statement #3 after the campaign leaf lock \(statement #2\)/,
     );
   });
+  it('[ENG-T8 P10] rows of one level are locked in ascending id order: a lower id after a higher one is named; a re-lock of a held row and a second level are not', () => {
+    const low = '00000000-0000-4000-8000-000000000001';
+    const high = 'ffffffff-ffff-4fff-8fff-fffffffffff1';
+    const lock = (id: string) =>
+      st('select "id" from "identity"."applicant" where "id" = $1 for no key update', [id]);
+    const order = (id: string) =>
+      st('select "status" from "commerce"."order" where "id" = $1 for update', [id]);
+    expect(structuralViolations([tx(lock(low), lock(high))])).toEqual([]);
+    expect(structuralViolations([tx(lock(high), lock(low))])).toEqual([
+      'tx #0 (COMMERCE): L1 row locks out of id order: statement #2 locks a lower id after statement #1',
+    ]);
+    expect(structuralViolations([dflt(lock(high), lock(low))])).toHaveLength(1);
+    // the same row again, by another statement, is held already; ids of different levels are independent
+    expect(structuralViolations([tx(lock(low), lock(high), st(L1_DEFINER.sql, [low]))])).toEqual([]);
+    expect(structuralViolations([tx(lock(high), order(low))])).toEqual([]);
+  });
   it('CONTROL (c) a vendor call recorded under L0 fails; a COMMERCE transaction without L0 in its prelude fails', () => {
     expect(structuralViolations([{ ...tx(L1), vendorCalls: ['payments.createRefund'] }])).toEqual([
       'tx #0 (COMMERCE): vendor call while L0 is held: payments.createRefund',
