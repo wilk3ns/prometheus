@@ -12,7 +12,7 @@ import { sql, type Transaction } from 'kysely';
 import { cancelTimersIn, scheduleTimerIn } from '../../apps/index.js';
 import { holdConflicts } from '../domain/purchase-holds.js';
 import { insertHoldsIn, readHoldsIn } from './order-holds.js';
-import { baselineColumnsIn } from './material-baseline.js';
+import { baselineReaderIn } from './material-baseline.js';
 import { appendAttestationIn, appendVatEvidenceIn, type FieldDigester } from '../../compliance/index.js';
 import {
   catalogKey,
@@ -266,6 +266,7 @@ export class KyselyOrderStore implements OrderStore {
   }
 
   private async insertItemsIn(trx: Trx, orderId: string, buyerId: string, cart: PricedCart): Promise<void> {
+    const baselineColumnsOf = await baselineReaderIn(trx, buyerId);
     for (const [i, line] of cart.priced.lines.entries()) {
       const facts = cart.lines[i];
       if (facts === undefined) throw new Error('priced line without catalog facts');
@@ -284,7 +285,7 @@ export class KyselyOrderStore implements OrderStore {
           // L-2: the entitled value is what the item is worth to the customer, whatever backs it (cash or credit)
           entitled_value_eur_cents: line.effectiveCash.toString(),
           // ruling 1: what the buyer was shown, frozen with the item (all four columns or none)
-          ...(await baselineColumnsIn(trx, facts, buyerId)),
+          ...baselineColumnsOf(facts),
         })
         .execute();
     }

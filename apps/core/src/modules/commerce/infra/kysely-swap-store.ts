@@ -11,7 +11,7 @@ import type { CommerceRunner } from './commerce-runner.js';
 import { creditEarnIn, scheduleCreditExpiryIn } from './credit-ledger.js';
 import { lockScope } from './lock-scope.js';
 import { insertHoldsIn } from './order-holds.js';
-import { baselineColumnsIn } from './material-baseline.js';
+import { baselineReaderIn } from './material-baseline.js';
 import { closeItemForSwapIn } from './swap-guards.js';
 import type { ObligationWriter } from './obligation-store.js';
 import {
@@ -162,6 +162,7 @@ export class KyselySwapStore implements SwapStore {
     m: SwapItemMoney,
   ): Promise<string> {
     const id = this.ids.next();
+    const baselineColumnsOf = await baselineReaderIn(trx, buyerId);
     await trx
       .insertInto('commerce.order_item')
       .values({
@@ -180,7 +181,7 @@ export class KyselySwapStore implements SwapStore {
         refunded_eur_cents: '0',
         item_status: 'ACTIVE',
         // ruling 1: a swap freezes the NEW programme's facts and the buyer's budget at this moment
-        ...(await baselineColumnsIn(trx, entry, buyerId)),
+        ...baselineColumnsOf(entry),
       })
       .execute();
     return id;

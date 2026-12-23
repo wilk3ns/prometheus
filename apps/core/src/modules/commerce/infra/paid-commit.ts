@@ -46,7 +46,7 @@ import {
 } from './credit-ledger.js';
 import { lockScope } from './lock-scope.js';
 import { insertHoldsIn, readHoldsIn } from './order-holds.js';
-import { baselineColumnsIn } from './material-baseline.js';
+import { baselineReaderIn } from './material-baseline.js';
 import { lineageRefsOf } from './lineage.js';
 import { loadOrder, pricedFacts } from './order-views.js';
 import { closeItemForSwapIn } from './swap-guards.js';
@@ -571,6 +571,7 @@ export class PaidCommitter {
     ];
     const newItemId = ids.next();
     const list = order.listSubtotal;
+    const baselineColumnsOf = await baselineReaderIn(trx, order.applicantId);
     await trx
       .insertInto('commerce.order_item')
       .values({
@@ -591,7 +592,7 @@ export class PaidCommitter {
         refunded_eur_cents: '0',
         item_status: 'ACTIVE',
         // ruling 1: the upgrade freezes the target programme's facts and the buyer's budget at this moment
-        ...(await baselineColumnsIn(trx, entry, order.applicantId)),
+        ...baselineColumnsOf(entry),
       })
       .execute();
     const snapshot = await readProfileSnapshotIn(trx, order.applicantId, clock.now());
