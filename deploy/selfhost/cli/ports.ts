@@ -1,18 +1,55 @@
-import { createServer } from 'node:net';
+import { connect, createServer } from 'node:net';
 import { runCommand, type Docker } from './docker.js';
 import { SelfhostError } from './errors.js';
 
 /** Is the port free on the loopback address the stack publishes on (the only address it ever uses)? */
 export type PortProbe = (port: number) => Promise<boolean>;
 
-export const probeLoopbackPort: PortProbe = (port) =>
-  new Promise((resolve) => {
-    const server = createServer();
-    server.once('error', () => resolve(false));
-    server.listen({ port, host: '127.0.0.1', exclusive: true }, () => {
-      server.close(() => resolve(true));
-    });
-  });
+export interface PortSockets {
+  /** Tries to listen on 127.0.0.1: `undefined` when it could, else the error code. */
+  readonly bindError: (port: number) => Promise<string | undefined>;
+  /** Does anything accept a connection on 127.0.0.1? */
+  readonly answers: (port: number) => Promise<boolean>;
+  readonly platform: NodeJS.Platform;
+}
+
+const loopbackSockets: PortSockets = {
+  bindError: (port) =>
+    new Promise((resolve) => {
+      const server = createServer();
+      server.once('error', (error: NodeJS.ErrnoException) => resolve(error.code ?? 'UNKNOWN'));
+      server.listen({ port, host: '127.0.0.1', exclusive: true }, () => {
+        server.close(() => resolve(undefined));
+      });
+    }),
+  answers: (port) =>
+    new Promise((resolve) => {
+      const socket = connect({ port, host: '127.0.0.1' });
+      const done = (answered: boolean): void => {
+        socket.destroy();
+        resolve(answered);
+      };
+      socket.once('connect', () => done(true));
+      socket.once('error', () => done(false));
+      socket.setTimeout(2000, () => done(true));
+    }),
+  platform: process.platform,
+};
+
+/**
+ * A bind is the witness, except where the system forbids THIS user the port: outside Windows an ordinary user cannot listen below 1024, while the Docker daemon (root) can. A refusal to bind then says
+ * nothing about who holds the port, so a connection is tried instead. On Windows the same error means a reserved range, which Docker cannot use either: it stays "taken".
+ */
+export const createPortProbe =
+  (sockets: PortSockets = loopbackSockets): PortProbe =>
+  async (port) => {
+    const error = await sockets.bindError(port);
+    if (error === undefined) return true;
+    if (error !== 'EACCES' || sockets.platform === 'win32') return false;
+    return !(await sockets.answers(port));
+  };
+
+export const probeLoopbackPort: PortProbe = createPortProbe();
 
 /** Who holds a port: a program of Windows or a container of Docker, in words. `undefined` when nothing can be named. */
 export type PortOwner = (port: number) => Promise<string | undefined>;

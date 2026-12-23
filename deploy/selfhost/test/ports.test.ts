@@ -1,7 +1,13 @@
 import { createServer, type Server } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 import { type SelfhostError } from '../cli/errors.js';
-import { assertPortsFree, dockerPortOwner, probeLoopbackPort, windowsPortOwner } from '../cli/ports.js';
+import {
+  assertPortsFree,
+  createPortProbe,
+  dockerPortOwner,
+  probeLoopbackPort,
+  windowsPortOwner,
+} from '../cli/ports.js';
 import { FakeDocker, when } from './support/fake-docker.js';
 
 const servers: Server[] = [];
@@ -21,6 +27,26 @@ function listen(host: string): Promise<number> {
 }
 
 const check = (port: number) => [{ port, purpose: 'the secure website port', flag: '--https-port' }];
+
+describe('[T8 R2-M-5] a port this user may not bind is not a taken port', () => {
+  const probe = (bind: string | undefined, answers: boolean, platform: NodeJS.Platform) =>
+    createPortProbe({
+      bindError: () => Promise.resolve(bind),
+      answers: () => Promise.resolve(answers),
+      platform,
+    })(443);
+
+  it('outside Windows EACCES is judged by a connection: silent is free, answering is taken', async () => {
+    expect(await probe('EACCES', false, 'linux')).toBe(true);
+    expect(await probe('EACCES', true, 'linux')).toBe(false);
+  });
+
+  it('control: every other bind error stays "taken", and so does EACCES on Windows (a reserved range)', async () => {
+    expect(await probe('EADDRINUSE', false, 'linux')).toBe(false);
+    expect(await probe('EACCES', false, 'win32')).toBe(false);
+    expect(await probe(undefined, true, 'linux')).toBe(true);
+  });
+});
 
 describe('[T8-P5c] a taken port is named, a port setting is offered, nothing is stopped (SELFHOST_PORT_IN_USE)', () => {
   it('control: a free port passes, and a port a real listener holds is reported as taken, whichever address it listens on', async () => {
