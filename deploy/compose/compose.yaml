@@ -64,16 +64,17 @@ services:
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?run pnpm secrets:init-local}
       S3_APP_USER: ${S3_APP_USER:?run pnpm secrets:init-local}
       S3_APP_SECRET: ${S3_APP_SECRET:?run pnpm secrets:init-local}
+    # the keys reach `mc` on its standard input (as in deploy/selfhost/config/minio-init.sh), never as arguments: a generated value may begin with `-`, which `mc` reads as a flag
     entrypoint: ['/usr/bin/bash', '-c']
     command:
       - >
-        mc alias set local http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD" &&
+        printf '%s\n%s\n' "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD" | mc alias set local http://minio:9000 &&
         for b in wiki-snapshots quarantine clean-vault exports; do mc mb --ignore-existing "local/$$b"; done &&
         { [ -n "$$(mc ilm rule ls local/quarantine 2>/dev/null)" ] || mc ilm rule add --expire-days 1 local/quarantine; } &&
         { [ -n "$$(mc ilm rule ls local/exports 2>/dev/null)" ] || mc ilm rule add --expire-days 1 local/exports; } &&
         printf '%s' '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:*"],"Resource":["arn:aws:s3:::wiki-snapshots","arn:aws:s3:::wiki-snapshots/*","arn:aws:s3:::quarantine","arn:aws:s3:::quarantine/*","arn:aws:s3:::clean-vault","arn:aws:s3:::clean-vault/*","arn:aws:s3:::exports","arn:aws:s3:::exports/*"]}]}' > /tmp/prometheus-app-policy.json &&
         mc admin policy create local prometheus-app /tmp/prometheus-app-policy.json &&
-        mc admin user add local "$$S3_APP_USER" "$$S3_APP_SECRET" &&
+        printf '%s\n' "$$S3_APP_SECRET" | mc admin user add local "$$S3_APP_USER" &&
         { mc admin policy attach local prometheus-app --user "$$S3_APP_USER" || true; }
     restart: 'no'
 
