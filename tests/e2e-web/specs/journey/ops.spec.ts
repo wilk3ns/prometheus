@@ -343,7 +343,10 @@ test('SUPER_ADMIN: Module 6 ledger: a promo minted by step-up, a channel spend e
     await expect(page.getByTestId(ready)).toBeVisible();
     await gates(page, axe);
   }
-  await expect(page.getByRole('button', { name: 'Campaigns' })).toBeDisabled();
+  // T8 P12: the Founding Beta runs, with its private seat count (campaigns.spec.ts walks the decisions)
+  await page.getByRole('link', { name: 'Campaigns' }).click();
+  await expect(page.getByTestId('campaign-current')).toContainText(/\d+ \/ 50/);
+  await gates(page, axe);
 });
 
 test('SUPER_ADMIN: a permission changed and restored by step-up, its SYSTEM ticket claimed and resolved in M1, both in the audit log', async ({

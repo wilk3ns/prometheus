@@ -15,16 +15,29 @@
 //   needs: the playwright.journey.config.ts header stack (local-adapter web-app AND web-public builds mounted by the edge, core with
 //   PAY_PUBLIC_ORIGIN = the edge's pay. origin), plus INFRA_PROFILE=local PG_DATABASE=<scratch> CORE_HTTP_PORT=<core> and
 //   PROMETHEUS_VAULT_DIR (the seed's catalogue fixtures and the mockup).
-import type { Browser, BrowserContext, Page, Response } from '@playwright/test';
+import type { Browser, BrowserContext, Page } from '@playwright/test';
 import { copySha256 } from '@prometheus/copy';
 import { copyString } from '@prometheus/copy/strings';
-import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expectConsentUncheckedOnFirstPaint } from '../../support/consent.ts';
 import { HOST, originUrl } from '../../support/edge.ts';
 import { expect, test } from '../../support/guard.ts';
+import {
+  app,
+  eur,
+  expectLedger,
+  fillCard,
+  IMMEDIATE,
+  quoteAnswer,
+  seedStudentWithId,
+  SERVICE_SCOPE,
+  signIn,
+  toCheckout,
+  type Locale,
+  type Quote,
+} from '../../support/checkout-steps.ts';
 import { countPrimaryCtasPerViewport, overflowX } from '../../support/layout.ts';
 import {
   OUT,
@@ -40,20 +53,14 @@ import { api, voiceIntake } from '../../../e2e/support/smoke-kit.ts';
 import { settlePaid, signIn as signInApi } from '../../support/pay-seed.ts';
 import { serverEventsOf } from '../../support/telemetry-stream.ts';
 
-type Locale = 'az' | 'ru' | 'en';
 const LOCALES: readonly Locale[] = ['az', 'ru', 'en'];
 const WIDTHS = [390, 768, 1440] as const;
-const MAILPIT = process.env['MAILPIT_HTTP_URL'] ?? 'http://localhost:8025';
 const VAULT = process.env['PROMETHEUS_VAULT_DIR'];
 const HERE = import.meta.dirname;
 const ROOT = join(HERE, '../../../..');
 const FONT_ASSETS = join(ROOT, 'apps/web-public/dist/client/_astro');
 const SHOTS = 'test-results/checkout-journey';
 const PRIMARY = '[data-cta="primary"]';
-const SERVICE_SCOPE = '#checkout-checkout-waiver-service_scope';
-const IMMEDIATE = '#checkout-checkout-waiver-immediate_delivery';
-/** The mockup's own button words (apps/web-app/src/mockup/dashboard-copy.ts, byte-checked against the vault). */
-const CONTINUE = { en: 'Continue to Checkout', az: 'Ödənişə keç', ru: 'Перейти к оплате' } as const;
 
 test.use({ appSession: HOST.app });
 test.beforeEach(async ({ context }) => {
@@ -64,96 +71,8 @@ test.beforeEach(async ({ context }) => {
   });
 });
 
-const app = (path: string): string => originUrl('app', path);
-
 /** A `student-matched` applicant through the real surfaces only (the seed never writes to the database). */
-function seedStudent(): string {
-  return seedStudentWithId().email;
-}
-
-/** The journey student (scripts/edge/seed.ts: e-mail OTP sign-up, Profile Gate, signed voice intake), with the applicant id it printed. */
-function seedStudentWithId(): { readonly email: string; readonly applicantId: string } {
-  const email = `checkout.${randomUUID().slice(0, 12)}@example.test`;
-  const out = execFileSync(
-    process.execPath,
-    [
-      'scripts/with-local-env.mjs',
-      'node',
-      '--conditions=@prometheus/source',
-      '--import',
-      'tsx',
-      'scripts/edge/seed.ts',
-      '--email',
-      email,
-    ],
-    { cwd: ROOT, stdio: 'pipe', env: process.env, encoding: 'utf8' },
-  );
-  const line = out
-    .trim()
-    .split('\n')
-    .reverse()
-    .find((l) => l.trim().startsWith('{'));
-  const applicantId = (JSON.parse(line ?? '{}') as { applicant_id?: string }).applicant_id ?? '';
-  expect(applicantId, 'the seed names its applicant').toMatch(/^[0-9a-f-]{36}$/);
-  return { email, applicantId };
-}
-
-async function otpFor(email: string, after: number): Promise<string> {
-  for (let i = 0; i < 100; i += 1) {
-    const found = (await (
-      await fetch(`${MAILPIT}/api/v1/search?query=${encodeURIComponent(`to:"${email}"`)}`)
-    ).json()) as { messages: { Subject: string; Created: string }[] };
-    const otp = found.messages
-      .filter((m) => Date.parse(m.Created) >= after)
-      .map((m) => /(\d{6})/.exec(m.Subject)?.[1])
-      .find((x) => x !== undefined);
-    if (otp !== undefined) return otp;
-    await new Promise((r) => setTimeout(r, 150));
-  }
-  throw new Error(`no sign-in code for ${email} in Mailpit`);
-}
-
-async function signIn(page: Page, email: string, locale: Locale): Promise<void> {
-  const after = Date.now() - 1000;
-  await page.goto(app(`/sign-in?lang=${locale}`));
-  await page.locator('#signInEmail').fill(email);
-  await page.locator('.pm-email-form button[type="submit"]').click();
-  await expect(page.locator('#signInCode')).toBeVisible();
-  await page.locator('#signInCode').fill(await otpFor(email, after));
-  await page.locator('.pm-email-form button[type="submit"]').click();
-  await expect(page.locator('.match-card').first()).toBeVisible({ timeout: 15_000 });
-  const narrow = (page.viewportSize()?.width ?? 1440) <= 820;
-  if (narrow) await page.locator('.mobile-topbar .icon-btn-dark').click();
-  await page.locator(`.rail-lang-btn[lang="${locale}"]`).click();
-  if (narrow) await page.keyboard.press('Escape');
-  await expect(page.locator('html')).toHaveAttribute('lang', locale);
-}
-
-const quoteAnswer = (page: Page): Promise<Response> =>
-  page.waitForResponse((r) => new URL(r.url()).pathname === '/api/v1/cart/quote');
-
-/** Shortlists the first `n` cards (n >= 2; the one-program cart in between is the server's 422, declared), then opens the checkout. */
-async function toCheckout(
-  page: Page,
-  locale: Locale,
-  n: number,
-  expectHttpError: (status: number, target: string) => void,
-): Promise<void> {
-  expectHttpError(422, '/api/v1/cart/quote');
-  for (let i = 0; i < n; i += 1) {
-    const answered = quoteAnswer(page);
-    const button = page.locator('.match-card').nth(i).locator('.shortlist-btn');
-    await button.focus();
-    await page.keyboard.press('Enter');
-    await answered;
-    await expect(button).toHaveAttribute('aria-pressed', 'true');
-  }
-  const quoted = quoteAnswer(page);
-  await page.getByRole('button', { name: new RegExp(CONTINUE[locale]) }).click();
-  await expect(page).toHaveURL(app('/checkout'));
-  expect((await quoted).status()).toBe(201);
-  await expect(page.locator('#checkoutFeeLedger')).toBeVisible();
-}
+const seedStudent = (): string => seedStudentWithId().email;
 
 async function expectLayout(page: Page, maxEmber = 1): Promise<void> {
   await page.evaluate(() => document.fonts.ready);
@@ -180,52 +99,49 @@ async function tabTo(page: Page, selector: string, limit = 120): Promise<void> {
   throw new Error(`${selector} not reachable with Tab`);
 }
 
-interface Quote {
-  readonly quote_id: string;
-  readonly lines: readonly { readonly unit_price_eur_cents: number }[];
-  readonly list_subtotal_eur_cents: number;
-  readonly gross_eur_cents: number;
-  readonly approx_azn: number;
-  readonly vat_block_state: string | null;
-  readonly tier1_discount_eur_cents: number;
-  readonly campaign: { readonly label_key: string; readonly percent: number } | null;
-}
-
-const eur = (cents: number): string => `€${(cents / 100).toFixed(2)}`;
-
-/** Every figure of the ledger is the quote's field (no client price). */
-async function expectLedger(page: Page, quote: Quote): Promise<void> {
-  await expect(page.locator('#checkoutTotalEur')).toHaveText(eur(quote.gross_eur_cents));
-  await expect(page.locator('#checkoutTotalAzn')).toHaveText(`≈ ${String(quote.approx_azn)} AZN*`);
-  await expect(page.locator('#checkoutFeeLedger .ledger-line').first()).toContainText(
-    eur(quote.list_subtotal_eur_cents),
-  );
-  for (const line of quote.lines)
-    await expect(
-      page.locator('.checkout-item-price', { hasText: eur(line.unit_price_eur_cents) }).first(),
-    ).toBeVisible();
-  await expect(page.locator('#paySecurelyBtn')).toContainText(eur(quote.gross_eur_cents));
-  // ADR-S-T7-23b: the campaign line is the server's: its words for the campaign, its discount cents, and that discount IS the server's
-  // percent of the list subtotal (the client computes nothing; this checks the server's answer is one campaign, consistently)
-  if (quote.campaign !== null) {
-    const offerLine = page.getByTestId('ledger-offer-line');
-    await expect(offerLine).toContainText(`-${eur(quote.tier1_discount_eur_cents)}`);
-    if (quote.campaign.label_key === 'campaign.founding_beta')
-      await expect(offerLine.locator('[data-copy-pending="offer-founding-beta"]')).not.toHaveText('');
-    else await expect(offerLine).toContainText(`−${String(quote.campaign.percent)}%`);
-    expect(quote.tier1_discount_eur_cents).toBe(
-      Math.round((quote.list_subtotal_eur_cents * quote.campaign.percent) / 100),
-    );
-  }
-}
-
-async function fillCard(page: Page, number: string): Promise<void> {
-  await page.locator('#cardNumberInput').fill(number);
-  await page.locator('#cardExpInput').fill('12 / 34');
-  await page.locator('#cardCvcInput').fill('123');
-}
-
 for (const locale of LOCALES) {
+  test(`T8 P12 campaign price ${locale}: bought end to end at the server's campaign total with a bot check; no seat number and no struck price anywhere`, async ({
+    page,
+    axe,
+    expectHttpError,
+  }) => {
+    test.setTimeout(180_000);
+    await page.setViewportSize({ width: 390, height: 844 });
+    const answers: Promise<string>[] = [];
+    page.on('response', (r) => {
+      if (new URL(r.url()).pathname.startsWith('/api/')) answers.push(r.text().catch(() => ''));
+    });
+    await signIn(page, seedStudentWithId().email, locale);
+    await toCheckout(page, locale, 2, expectHttpError);
+    const quoted = quoteAnswer(page);
+    await page.goto(app(`/checkout?lang=${locale}`));
+    const quote = (await (await quoted).json()) as Quote;
+    expect(quote.campaign, 'the Founding Beta is running').toMatchObject({ percent: 30 });
+    await expectLedger(page, quote);
+    await expectLayout(page);
+    await axe(page);
+    await page.screenshot({ path: `${SHOTS}/campaign-${locale}-390.png`, fullPage: true });
+    await page.locator(SERVICE_SCOPE).check();
+    await page.locator(IMMEDIATE).check();
+    await fillCard(page, '4242 4242 4242 4242');
+    const ordered = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/v1/orders');
+    await page.locator('#paySecurelyBtn').click();
+    const order = await ordered;
+    expect(order.status()).toBe(201);
+    const sent = JSON.parse(order.request().postData() ?? '{}') as Record<string, unknown>;
+    expect(sent['quote_id']).toBe(quote.quote_id);
+    expect(sent['turnstile_token']).toMatch(/.+/);
+    await settlePaid(
+      ((await order.json()) as { payment_intent_client_secret: string }).payment_intent_client_secret,
+    );
+    await expect(page.locator('#orderPaidPanel')).toBeVisible({ timeout: 30_000 });
+    await expect(page.locator('#paidReceiptSummary')).toContainText(eur(quote.gross_eur_cents));
+    // campaign seats are the back-office's: neither a page nor any answer the student's browser got carries them
+    expect((await Promise.all(answers)).join('\n')).not.toMatch(/seats_taken|seat_cap/);
+    expect(await page.content()).not.toMatch(/seats_taken|seat_cap|seats-taken|seat-cap/);
+    await expect(page.locator('s, del, strike')).toHaveCount(0);
+  });
+
   for (const width of WIDTHS) {
     test(`pay myself ${locale} @ ${String(width)}: ledger = quote, consents, keyboard, card, paid panel from the server`, async ({
       page,
@@ -286,6 +202,8 @@ for (const locale of LOCALES) {
       expect(order.status()).toBe(201);
       const body = JSON.parse(order.request().postData() ?? '{}') as Record<string, unknown>;
       expect(body['quote_id']).toBe(quote.quote_id);
+      // T8 P12: a bot-check token goes with the create exactly when the quote shows a campaign
+      expect(typeof body['turnstile_token'] === 'string').toBe(quote.campaign !== null);
       expect(JSON.stringify(body)).not.toMatch(/cents|price|amount/);
       const created = (await order.json()) as { order_ref: string; payment_intent_client_secret: string };
 

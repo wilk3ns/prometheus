@@ -8,11 +8,12 @@
 //      the one programme they expect QUARANTINED quarantined for that step only) (must be a prometheus_*_it scratch name), the core and the ops-api on loopback ports,
 //      `pnpm e2e:seed` (catalogue), the edge (`pnpm edge:up`);
 //   3. the journey projects of playwright.journey.config.ts in a fixed order: app first (its fresh-database Founding Beta case runs
-//      before any journey sells the 50 seats), then every student project (incl. pay.), then every ops. project. Each journey runs
+//      before any journey sells the 50 seats), then every student project (incl. pay.), then every ops. project, last campaigns-journey (it ends
+//      the Founding Beta). Each journey runs
 //      under the auto-guard (0 uncaught page / console errors, 0 pre-consent storage, nothing off-origin, axe WCAG 2.1 AA);
 //   4. everything it started is stopped and the scratch database dropped, pass, fail or interrupt (SIGINT / SIGTERM); the exit code is the
 //      pass/fail. The core's and the ops-api's output go to tests/e2e-web/smoke-t7-logs/test-results/ (git-ignored).
-// Usage (from src/): node scripts/init-local-secrets.mjs && PG_DATABASE=prometheus_<name>_it PROMETHEUS_VAULT_DIR=<vault>
+// Usage (from src/): node --conditions=@prometheus/source --import tsx scripts/init-local-secrets.mjs && PG_DATABASE=prometheus_<name>_it PROMETHEUS_VAULT_DIR=<vault>
 //   node scripts/with-local-env.mjs node --import tsx tests/e2e-web/smoke-t7.ts
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { mkdirSync, openSync } from 'node:fs';
@@ -260,6 +261,7 @@ try {
     ['app', ['app-journey']],
     ['student', STUDENT],
     ['ops', OPS],
+    ['campaigns', ['campaigns-journey']],
   ] as const)
     if (journeys(projects) !== 0) failed.push(label);
 } catch (error) {
