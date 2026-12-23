@@ -336,7 +336,7 @@ async function main(): Promise<void> {
           await api('POST', '/api/v1/orders/parent-link', {
             token,
             idem: true,
-            body: { quote_id: quote['quote_id'] },
+            body: { quote_id: quote['quote_id'], turnstile_token: TURNSTILE },
           }),
           201,
           'orders/parent-link',

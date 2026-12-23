@@ -108,7 +108,7 @@ export async function seedParentLink(opts: {
     await api('POST', '/api/v1/orders/parent-link', {
       token: student.token,
       idem: true,
-      body: { quote_id: quote['quote_id'], locale: opts.locale },
+      body: { quote_id: quote['quote_id'], locale: opts.locale, turnstile_token: TURNSTILE },
     }),
     201,
     'orders/parent-link',

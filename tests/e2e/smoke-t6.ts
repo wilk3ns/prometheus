@@ -58,6 +58,7 @@ import {
   step,
   voiceIntake,
   waitFor,
+  TURNSTILE,
 } from './support/smoke-kit.js';
 import {
   GOLDEN_WUT,
@@ -360,7 +361,7 @@ async function stageS2(): Promise<void> {
           await api('POST', '/api/v1/orders', {
             token: s.token,
             idem: true,
-            body: { quote_id: quote['quote_id'], attestations: attestations() },
+            body: { quote_id: quote['quote_id'], attestations: attestations(), turnstile_token: TURNSTILE },
             headers: { 'x-test-ip-country': 'AZ', 'cf-connecting-ip': s.ip },
           }),
           201,
@@ -733,7 +734,7 @@ async function stageS3(): Promise<void> {
               ai_disclosure_acknowledged: true,
               disclosure_copy_sha256: copySha256('en', 'intake.voice.ai_banner'),
               store_audio: false,
-              turnstile_token: 'XXXX.DUMMY.TOKEN.XXXX',
+              turnstile_token: TURNSTILE,
             },
           }),
           201,
@@ -800,7 +801,7 @@ async function stageS3(): Promise<void> {
         await api('POST', '/api/v1/orders', {
           token: s.token,
           idem: true,
-          body: { quote_id: quote['quote_id'], attestations: attestations() },
+          body: { quote_id: quote['quote_id'], attestations: attestations(), turnstile_token: TURNSTILE },
           headers: { 'x-test-ip-country': 'AZ', 'cf-connecting-ip': s.ip },
         }),
         201,
@@ -1550,7 +1551,11 @@ async function stageS6(): Promise<void> {
           await api('POST', '/api/v1/orders', {
             token: s.token,
             idem: true,
-            body: { quote_id: await quote(s, programs), attestations: attestations() },
+            body: {
+              quote_id: await quote(s, programs),
+              attestations: attestations(),
+              turnstile_token: TURNSTILE,
+            },
             headers: { 'x-test-ip-country': 'AZ', 'cf-connecting-ip': s.ip },
           }),
           201,
@@ -1739,7 +1744,7 @@ async function stageS6(): Promise<void> {
           await api('POST', '/api/v1/orders/parent-link', {
             token: s.token,
             idem: true,
-            body: { quote_id: await quote(s, programs) },
+            body: { quote_id: await quote(s, programs), turnstile_token: TURNSTILE },
           }),
           201,
           'parent link',
