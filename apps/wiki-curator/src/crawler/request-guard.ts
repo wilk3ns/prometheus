@@ -17,6 +17,8 @@ export class BlockedAddressError extends Error {
 
 export type Resolver = (hostname: string) => Promise<readonly string[]>;
 
+const canonicalHost = (hostname: string): string => hostname.toLowerCase().replace(/\.$/, '');
+
 const systemResolver: Resolver = (hostname) =>
   new Promise((resolve, reject) => {
     dnsLookup(hostname, { all: true, verbatim: true }, (error, addresses: LookupAddress[]) => {
@@ -27,29 +29,43 @@ const systemResolver: Resolver = (hostname) =>
 
 /**
  * Per-request / per-hop policy: (1) host must be on the official allowlist, (2) every resolved address must
- * be public unless the hostname is an explicitly exempted local fixture host, (3) the URL must be https, the
- * fixture hosts aside: the deployed crawler has no way out on port 80, so an http hop is refused by name here
+ * be public unless the hostname is an explicitly exempted local fixture host, (3) the URL must be https, unless the host is
+ * a local fixture host granted plain http: the deployed crawler has no way out on port 80, so an http hop is refused by name here
  * instead of ending as a timeout in the network. `connectLookup` re-applies
  * (2) at socket connect time so a DNS answer that changes between check and connect (rebinding) is still
  * refused. IP-literal URLs never reach a lookup, so the pre-check (deterministic, no DNS) is final for them.
  */
+export interface RequestGuardOptions {
+  readonly resolve?: Resolver;
+  /** Local fixture hosts that serve plain http. A separate grant from the address exemption; none by default. */
+  readonly plainHttpHosts?: ReadonlySet<string>;
+}
+
 export class RequestGuard {
+  private readonly resolve: Resolver;
+  private readonly plainHttpHosts: ReadonlySet<string>;
+
   constructor(
     private readonly allowlist: DomainAllowlist,
     readonly addressPolicy: AddressPolicy,
-    private readonly resolve: Resolver = systemResolver,
-  ) {}
+    options: RequestGuardOptions = {},
+  ) {
+    this.resolve = options.resolve ?? systemResolver;
+    this.plainHttpHosts = options.plainHttpHosts ?? new Set();
+  }
 
   async check(url: URL, exemption: LocalExemption): Promise<GuardDecision> {
     if (!this.allowlist.allows(url)) return 'DISALLOWED_HOST';
     const address = await this.checkAddressOnly(url, exemption);
     if (address !== 'OK') return address;
-    return url.protocol === 'http:' && !this.isExemptHost(url.hostname) ? 'DISALLOWED_HOST' : 'OK';
+    return url.protocol === 'http:' && !this.plainHttpHosts.has(canonicalHost(url.hostname))
+      ? 'DISALLOWED_HOST'
+      : 'OK';
   }
 
   /** True when `hostname` is one of the configured local fixture hosts. */
   isExemptHost(hostname: string): boolean {
-    return this.addressPolicy.nonPublicAllowedHosts.has(hostname.toLowerCase().replace(/\.$/, ''));
+    return this.addressPolicy.nonPublicAllowedHosts.has(canonicalHost(hostname));
   }
 
   /** Address-only check for browser sub-resources (third-party CDNs allowed, internal networks never). */

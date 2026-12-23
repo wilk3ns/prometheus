@@ -91,7 +91,8 @@ export async function openHarness(opts: HarnessOptions = {}): Promise<Harness> {
   const guard = new RequestGuard(
     allowlist,
     opts.exemptFixtureAddresses === false ? STRICT_ADDRESS_POLICY : { nonPublicAllowedHosts: exempt },
-    ...(opts.resolver ? [opts.resolver] : []),
+    // the fixture site speaks plain http also under the strict address policy: a rebinding test must reach the socket
+    { plainHttpHosts: exempt, ...(opts.resolver ? { resolve: opts.resolver } : {}) },
   );
   const client = new GuardedHttpClient(guard, { userAgent: config.crawler.userAgent, ...opts.http });
   const guardedHttp = new UndiciHttpFetcher(client);

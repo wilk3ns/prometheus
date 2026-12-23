@@ -35,6 +35,13 @@ describe('[T1-G4][MEDIUM] SSRF regression: connect-time DNS-rebinding defence is
     const out = await strict.renderer.render(new URL(`${FIXTURE_ORIGIN}/canary/${id}-t2-rebind`));
     expect(out).toMatchObject({ kind: 'HOP_REFUSED', refusal: 'BLOCKED_PRIVATE_ADDRESS' });
     expect((await canaryHits())[`${id}-t2-rebind`] ?? 0).toBe(0);
+    // control: the same navigation through the exempted fixture policy does reach the server
+    expect(
+      await exempt.renderer.render(new URL(`${FIXTURE_ORIGIN}/canary/${id}-t2-control`)),
+    ).not.toMatchObject({
+      kind: 'HOP_REFUSED',
+    });
+    expect((await canaryHits())[`${id}-t2-control`]).toBe(1);
   });
 });
 

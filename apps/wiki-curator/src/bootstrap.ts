@@ -163,7 +163,7 @@ export async function openCrawlSession(runtime: CuratorRuntime): Promise<CrawlSe
   // host-scoped: only these hostnames may resolve to non-public addresses or use non-default ports.
   const exempt: ReadonlySet<string> = new Set(runtime.config.crawler.localFixtureHosts);
   const allowlist = new DomainAllowlist(await runtime.repo.loadAllowlist(), { nonDefaultPortHosts: exempt });
-  const guard = new RequestGuard(allowlist, { nonPublicAllowedHosts: exempt });
+  const guard = new RequestGuard(allowlist, { nonPublicAllowedHosts: exempt }, { plainHttpHosts: exempt });
   const client = new GuardedHttpClient(guard, { userAgent: runtime.config.crawler.userAgent });
   const guardedHttp = new UndiciHttpFetcher(client);
   // Politeness (robots.txt + per-host token bucket) on every non-fixture host; robots.txt itself is
