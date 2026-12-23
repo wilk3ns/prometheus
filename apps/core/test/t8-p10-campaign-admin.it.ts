@@ -14,7 +14,6 @@ import {
   setSeedAside,
 } from './support/campaign-it.js';
 import { restoreRolePermissions } from './support/step-up-it.js';
-// @ts-expect-error: the operations scripts are plain ES modules without types
 import { assertT8Campaigns } from '../../../scripts/db-campaigns.mjs';
 import { runPreflight } from '../../../scripts/db-rollback-preflights.mjs';
 
@@ -503,9 +502,7 @@ describe('[T8-P10][ADR-S-T8-10] price campaigns: propose, decide, cancel, end', 
     expect(() => assertT8Campaigns(query)).not.toThrow();
     const b = await propose();
     const psql = (_database: string, statement: string): string => adminSql(statement);
-    const hit = (
-      runPreflight as (p: typeof psql, d: string, v: string) => { code: string; detail: string } | undefined
-    )(psql, 'it', '2026121900037');
+    const hit = runPreflight(psql, 'it', '2026121900037');
     expect(hit?.code).toBe('ROLLBACK_PREFLIGHT_0037_CAMPAIGN_STATE_EXISTS');
     expect(hit?.detail).toMatch(/BACKOFFICE_CAMPAIGNS=\d+/);
     expect(hit?.detail, 'counts only').not.toContain(b.id);

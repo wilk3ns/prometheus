@@ -5,7 +5,7 @@ import { CHECK_0037_QUERIES, runPreflight } from '../../../scripts/db-rollback-p
  * [ENG-T8 P10] the 0037 rollback preflight: any campaign state refuses the rollback, by name and count. The SQL itself is the `down` migration's own condition; `rollback-preflight.it.ts` runs the
  * rollback on a throwaway cluster.
  */
-const VERSION = 2026121900037;
+const VERSION = '2026121900037';
 
 describe('[ENG-T8][P10] rollback preflight of 0037', () => {
   it('a database with no back-office campaign state may roll back', () => {

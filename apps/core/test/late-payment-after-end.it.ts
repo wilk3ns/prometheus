@@ -11,7 +11,6 @@ import {
   readSeatCap,
 } from './support/campaign-seats-it.js';
 import { restoreSeed } from './support/campaign-it.js';
-// @ts-expect-error: the operations scripts are plain ES modules without types
 import { assertNoCampaignOversold } from '../../../scripts/db-campaigns.mjs';
 
 /**
