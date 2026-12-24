@@ -155,6 +155,8 @@ export class OrderOpsService {
         challengeSha256: proof.challengeSha256,
       });
       if (out.kind === 'SOURCE_NOT_FOUND') throw new ApiError('NOT_FOUND');
+      if (out.kind === 'SOURCE_NOT_ELIGIBLE')
+        throw new ApiError('STATE_CONFLICT', 'MAIL_SOURCE_NOT_ELIGIBLE');
       return {
         result: { obligation_id: out.obligationId, enqueued: out.inserted },
         audit: {

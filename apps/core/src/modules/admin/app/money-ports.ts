@@ -128,6 +128,8 @@ export interface MailResendPort {
   ): Promise<
     | { readonly kind: 'ENQUEUED'; readonly obligationId: string; readonly inserted: boolean }
     | { readonly kind: 'SOURCE_NOT_FOUND' }
+    /** The mail would not be true: the source is not a refund in the state the template tells of. */
+    | { readonly kind: 'SOURCE_NOT_ELIGIBLE' }
   >;
 }
 

@@ -6,7 +6,7 @@ import type { TakeoverService } from '../app/takeover-service.js';
 import { auditState } from '../domain/audit.js';
 import type { AdminRouteId } from '../domain/permissions.js';
 import type { AdminRouteHandler } from './admin-route-table.js';
-import { stepUpHandler } from './handler-kit.js';
+import { proofOf, stepUpHandler } from './handler-kit.js';
 import { clearOpsSessionCookie, setOpsSessionCookie } from './session-cookie.js';
 import { controlHandlers, type ControlHandlerDeps } from './routes-control.js';
 import { directoryHandlers, type DirectoryHandlerDeps } from './routes-directory.js';
@@ -103,7 +103,7 @@ export function adminHandlers(
         }),
     },
     APPLICANT_HUMAN_TAKEOVER: stepUpHandler('HUMAN_TAKEOVER', (tx, input, ctx) =>
-      d.takeover.apply(tx, ctx.principal, input),
+      d.takeover.apply(tx, ctx.principal, proofOf(ctx), input),
     ),
     REFUND_REQUESTS_LIST: {
       kind: 'READ',

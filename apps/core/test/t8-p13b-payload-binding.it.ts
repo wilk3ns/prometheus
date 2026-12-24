@@ -184,6 +184,27 @@ describe('[ENG-T8 P13b][M-2] every consumer of a step-up is bound to the payload
         call: (sha) => `SELECT * FROM commerce.api_enqueue_mail(${me}, '${sha}', ${lit(id)}, 'receipt')`,
         refusal: 'STEP_UP_PAYLOAD_MISMATCH',
       },
+      {
+        // the row fence: it reads the source and the template from the row itself
+        fn: 'commerce.guard_so_ops_insert()',
+        action: 'OPS_MAIL_RESEND',
+        payload: { source_obligation_id: id, template: 'manual' },
+        rows: `${buyerRows(order, other)}; INSERT INTO commerce.settlement_obligation (id, dedupe_key, kind, order_id, amount_eur_cents, reason_code, status, refund_approval_request_id, released_at)
+          VALUES (${lit(id)}, ${lit(`it:${id}`)}, 'PARTIAL_REFUND', ${lit(order)}, 1500, 'GOODWILL_DELAY', 'MANUAL_PAYOUT_REQUIRED', gen_random_uuid(), now())`,
+        call: () =>
+          `INSERT INTO commerce.settlement_obligation (id, dedupe_key, kind, order_id, reason_code, status)
+             VALUES (gen_random_uuid(), ${lit(`mail:manual:${id}`)}, 'SEND_RECEIPT', ${lit(order)}, 'MANUAL_PAYOUT', 'PENDING')`,
+        refusal: 'OBLIGATION_ROW_FORBIDDEN',
+      },
+      {
+        fn: 'msg.api_set_takeover(uuid,character,uuid,uuid,boolean,text,text)',
+        action: 'HUMAN_TAKEOVER',
+        payload: { active: true, applicant_id: id, reason: REASON, reason_code: 'STUDENT_REQUEST' },
+        rows: applicantRow(id),
+        call: (sha) =>
+          `SELECT msg.api_set_takeover(${me}, '${sha}', ${lit(other)}, ${lit(id)}, true, 'STUDENT_REQUEST', ${lit(REASON)})`,
+        refusal: 'STEP_UP_PAYLOAD_MISMATCH',
+      },
       mint(undefined),
       mint(700),
       resolve('CLAIM', false, null),
@@ -330,7 +351,7 @@ describe('[ENG-T8 P13b][M-2] every consumer of a step-up is bound to the payload
     ];
   };
 
-  /** Runs one consumer as the ops-api's group role after a step-up for `signed`; the server's SQLSTATE and message, or 'ACCEPTED'. The whole transaction is rolled back. */
+  /** Runs one consumer as the ops-api's login (some fences ask who the session is, not which role it has assumed) after a step-up for `signed`; the server's SQLSTATE and message, or 'ACCEPTED'. The whole transaction is rolled back. */
   async function attempt(
     s: SuperuserSession,
     c: Pick<Case, 'action' | 'rows' | 'call'>,
@@ -346,7 +367,7 @@ describe('[ENG-T8 P13b][M-2] every consumer of a step-up is bound to the payload
          ${c.rows ?? 'SELECT 1'};
          SET LOCAL session_replication_role = origin;
          SELECT pg_advisory_xact_lock(7401, 1);
-         SET LOCAL ROLE ops_api`,
+         SET LOCAL SESSION AUTHORIZATION ops_api_server`,
       );
       try {
         await s.query(c.call(sha));

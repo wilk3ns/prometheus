@@ -257,7 +257,11 @@ CREATE FUNCTION apps.guard_checklist_item_ops() RETURNS trigger
 BEGIN
   IF NOT ops.session_is_ops_api() THEN RETURN NEW; END IF;
   IF TG_OP = 'UPDATE' THEN
-    IF OLD.is_mandatory AND NOT NEW.is_mandatory THEN RAISE EXCEPTION 'CHECKLIST_MANDATORY_ONLY_ADDED' USING ERRCODE = '42501'; END IF;
+    IF NEW.is_mandatory IS NOT DISTINCT FROM OLD.is_mandatory THEN RETURN NEW; END IF;
+    IF OLD.is_mandatory THEN RAISE EXCEPTION 'CHECKLIST_MANDATORY_ONLY_ADDED' USING ERRCODE = '42501'; END IF;
+    IF NOT EXISTS (SELECT 1 FROM apps.application p JOIN identity.applicant a ON a.id = p.applicant_id
+                    WHERE p.id = NEW.application_id AND a.minor_reack_required_at = now()) THEN
+      RAISE EXCEPTION 'CHECKLIST_ITEM_FORBIDDEN' USING ERRCODE = '42501'; END IF;
     RETURN NEW;
   END IF;
   IF NOT EXISTS (
@@ -1854,7 +1858,8 @@ END $$;
 CREATE FUNCTION commerce.guard_so_ops_insert() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
-    AS $$
+    AS $_$
+DECLARE v_template text; v_rest text; v_src uuid;
 BEGIN
   IF NOT ops.session_is_ops_api() THEN RETURN NEW; END IF;
   CASE
@@ -1867,15 +1872,37 @@ BEGIN
          AND EXISTS (SELECT 1 FROM commerce."order" o JOIN identity.applicant a ON a.id = o.applicant_id
                       WHERE o.id = NEW.order_id AND o.status IN ('PENDING_PAYMENT', 'PENDING_PARENT') AND NOT o.requires_guardian
                         AND a.minor_reack_required_at = now()) THEN RETURN NEW; END IF;
-    WHEN NEW.kind = 'SEND_RECEIPT' AND NEW.reason_code IN ('FAILED_REFUND', 'MANUAL_PAYOUT') THEN      -- the mail about ONE obligation, named by the key
-      IF NEW.status = 'PENDING' AND NEW.amount_eur_cents IS NULL AND NEW.order_item_id IS NULL AND NEW.refund_approval_request_id IS NULL
-         AND EXISTS (SELECT 1 FROM commerce.settlement_obligation s
-                      WHERE NEW.dedupe_key = CASE NEW.reason_code WHEN 'FAILED_REFUND' THEN 'mail:failed-refund:' ELSE 'mail:manual:' END || s.id
-                        AND s.order_id IS NOT DISTINCT FROM NEW.order_id AND s.payment_intent_id IS NOT DISTINCT FROM NEW.payment_intent_id) THEN RETURN NEW; END IF;
+    WHEN NEW.kind = 'SEND_RECEIPT' AND NEW.reason_code IN ('FAILED_REFUND', 'MANUAL_PAYOUT') THEN
+      -- the mail about ONE refund, named by the key, in a state where the template is true: the source gets there only in the transaction where the core writes its own mail, so this row suppresses none
+      v_template := CASE NEW.reason_code WHEN 'FAILED_REFUND' THEN 'failed-refund' ELSE 'manual' END;
+      v_rest := substr(NEW.dedupe_key, length('mail:' || v_template || ':') + 1);
+      IF NEW.dedupe_key = 'mail:' || v_template || ':' || v_rest
+         AND v_rest ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+         AND NEW.status = 'PENDING' AND NEW.amount_eur_cents IS NULL AND NEW.order_item_id IS NULL
+         AND NEW.refund_approval_request_id IS NULL THEN
+        SELECT s.id INTO v_src
+          FROM commerce.settlement_obligation s JOIN commerce."order" o ON o.id = s.order_id
+         WHERE s.id = v_rest::uuid AND s.order_id = NEW.order_id
+           AND s.payment_intent_id IS NOT DISTINCT FROM NEW.payment_intent_id
+           AND CASE v_template
+                 WHEN 'failed-refund' THEN s.kind = 'FULL_REFUND' AND s.status = 'SUCCEEDED' AND o.status = 'FAILED'
+                                           AND o.provider_payment_intent_id IS NOT DISTINCT FROM s.payment_intent_id
+                 ELSE s.kind IN ('FULL_REFUND', 'PARTIAL_REFUND') AND s.status = 'MANUAL_PAYOUT_REQUIRED' END;
+        -- and evidence of THIS transaction that the login cannot write: a consumed step-up for exactly this mail, or the audit row of the SETTLE that repaid the order
+        IF FOUND AND (
+             EXISTS (SELECT 1 FROM ops.admin_webauthn_challenge c JOIN ops.admin_user u ON u.id = c.admin_user_id
+                      WHERE c.purpose = 'STEP_UP' AND c.action_type = 'OPS_MAIL_RESEND' AND c.consumed_at = now()
+                        AND u.status = 'ACTIVE'
+                        AND c.payload_sha256 = encode(sha256(convert_to(format('{"source_obligation_id":%s,"template":%s}',
+                              to_json(v_src::text)::text, to_json(v_template)::text), 'UTF8')), 'hex'))
+             OR (v_template = 'failed-refund' AND EXISTS (SELECT 1 FROM commerce.settlement_resolution_audit r
+                      WHERE r.obligation_id = v_src AND r.action = 'SETTLE' AND r.created_at = now())))
+        THEN RETURN NEW; END IF;
+      END IF;
     ELSE RAISE EXCEPTION 'OBLIGATION_KIND_FORBIDDEN' USING ERRCODE = '42501';
   END CASE;
   RAISE EXCEPTION 'OBLIGATION_ROW_FORBIDDEN' USING ERRCODE = '42501';
-END $$;
+END $_$;
 
 
 --
@@ -2990,6 +3017,34 @@ END $$;
 
 
 --
+-- Name: api_set_takeover(uuid, character, uuid, uuid, boolean, text, text); Type: FUNCTION; Schema: msg; Owner: -
+--
+
+CREATE FUNCTION msg.api_set_takeover(p_admin_id uuid, p_challenge_sha character, p_thread_id uuid, p_applicant_id uuid, p_active boolean, p_reason_code text, p_reason text) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE v_was boolean;
+BEGIN
+  PERFORM ops.assert_step_up_bound(p_admin_id, p_challenge_sha, 'HUMAN_TAKEOVER', format('{"active":%s,"applicant_id":%s,"reason":%s,"reason_code":%s}',
+    to_json(p_active)::text, to_json(p_applicant_id::text)::text, to_json(p_reason)::text, to_json(p_reason_code)::text));
+  IF p_thread_id IS NULL THEN RAISE EXCEPTION 'TAKEOVER_ARGS_INVALID' USING ERRCODE = '22023'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM identity.applicant a WHERE a.id = p_applicant_id) THEN RETURN NULL; END IF;
+  INSERT INTO msg.conversation_thread (id, applicant_id) VALUES (p_thread_id, p_applicant_id) ON CONFLICT (applicant_id) DO NOTHING;
+  SELECT t.human_takeover_active INTO v_was FROM msg.conversation_thread t WHERE t.applicant_id = p_applicant_id FOR UPDATE;
+  IF v_was IS DISTINCT FROM p_active THEN
+    UPDATE msg.conversation_thread
+       SET human_takeover_active = p_active,
+           takeover_admin_id = CASE WHEN p_active THEN p_admin_id END,
+           takeover_started_at = CASE WHEN p_active THEN now() END,
+           takeover_reason_code = CASE WHEN p_active THEN p_reason_code END
+     WHERE applicant_id = p_applicant_id;
+  END IF;
+  RETURN v_was;
+END $$;
+
+
+--
 -- Name: guard_human_message(); Type: FUNCTION; Schema: msg; Owner: -
 --
 
@@ -3006,6 +3061,26 @@ BEGIN
                   WHERE u.id = NEW.admin_user_id AND u.status = 'ACTIVE' AND ops.role_may(u.role, 'APPLICANT_MESSAGE_SEND')) THEN
     RAISE EXCEPTION 'HUMAN_MESSAGE_ROLE' USING ERRCODE = '42501'; END IF;
   RETURN NEW;
+END $$;
+
+
+--
+-- Name: guard_message_ops_insert(); Type: FUNCTION; Schema: msg; Owner: -
+--
+
+CREATE FUNCTION msg.guard_message_ops_insert() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NOT ops.session_is_ops_api() THEN RETURN NEW; END IF;
+  IF NEW.direction = 'OUTBOUND_HUMAN' AND NEW.channel = 'OPS_CONSOLE' AND NEW.provider_msg_id IS NULL AND NEW.idempotency_key LIKE 'ops:%'
+     AND NEW.model_provider IS NULL AND NEW.model_version IS NULL AND NEW.prompt_version IS NULL AND NEW.grounded_sources_json IS NULL
+     AND NEW.claim_validator_result = 'NOT_APPLICABLE' THEN
+    NEW.created_at := now();
+    RETURN NEW;
+  END IF;
+  RAISE EXCEPTION 'MESSAGE_ROW_FORBIDDEN' USING ERRCODE = '42501';
 END $$;
 
 
@@ -9908,6 +9983,13 @@ CREATE TRIGGER trg_human_message_guard BEFORE INSERT ON msg.conversation_message
 
 
 --
+-- Name: conversation_message trg_message_ops_guard; Type: TRIGGER; Schema: msg; Owner: -
+--
+
+CREATE TRIGGER trg_message_ops_guard BEFORE INSERT ON msg.conversation_message FOR EACH ROW EXECUTE FUNCTION msg.guard_message_ops_insert();
+
+
+--
 -- Name: outbox trg_outbox_ops_guard; Type: TRIGGER; Schema: msg; Owner: -
 --
 
@@ -12021,10 +12103,25 @@ GRANT ALL ON FUNCTION intake.record_chat_tombstone_spend(p_anchor_hmac character
 
 
 --
+-- Name: FUNCTION api_set_takeover(p_admin_id uuid, p_challenge_sha character, p_thread_id uuid, p_applicant_id uuid, p_active boolean, p_reason_code text, p_reason text); Type: ACL; Schema: msg; Owner: -
+--
+
+REVOKE ALL ON FUNCTION msg.api_set_takeover(p_admin_id uuid, p_challenge_sha character, p_thread_id uuid, p_applicant_id uuid, p_active boolean, p_reason_code text, p_reason text) FROM PUBLIC;
+GRANT ALL ON FUNCTION msg.api_set_takeover(p_admin_id uuid, p_challenge_sha character, p_thread_id uuid, p_applicant_id uuid, p_active boolean, p_reason_code text, p_reason text) TO ops_api;
+
+
+--
 -- Name: FUNCTION guard_human_message(); Type: ACL; Schema: msg; Owner: -
 --
 
 REVOKE ALL ON FUNCTION msg.guard_human_message() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION guard_message_ops_insert(); Type: ACL; Schema: msg; Owner: -
+--
+
+REVOKE ALL ON FUNCTION msg.guard_message_ops_insert() FROM PUBLIC;
 
 
 --
@@ -13834,35 +13931,7 @@ GRANT SELECT,INSERT ON TABLE msg.conversation_message TO ops_api;
 --
 
 GRANT SELECT,INSERT,UPDATE ON TABLE msg.conversation_thread TO app_core;
-GRANT SELECT,INSERT ON TABLE msg.conversation_thread TO ops_api;
-
-
---
--- Name: COLUMN conversation_thread.human_takeover_active; Type: ACL; Schema: msg; Owner: -
---
-
-GRANT UPDATE(human_takeover_active) ON TABLE msg.conversation_thread TO ops_api;
-
-
---
--- Name: COLUMN conversation_thread.takeover_admin_id; Type: ACL; Schema: msg; Owner: -
---
-
-GRANT UPDATE(takeover_admin_id) ON TABLE msg.conversation_thread TO ops_api;
-
-
---
--- Name: COLUMN conversation_thread.takeover_started_at; Type: ACL; Schema: msg; Owner: -
---
-
-GRANT UPDATE(takeover_started_at) ON TABLE msg.conversation_thread TO ops_api;
-
-
---
--- Name: COLUMN conversation_thread.takeover_reason_code; Type: ACL; Schema: msg; Owner: -
---
-
-GRANT UPDATE(takeover_reason_code) ON TABLE msg.conversation_thread TO ops_api;
+GRANT SELECT ON TABLE msg.conversation_thread TO ops_api;
 
 
 --
@@ -14930,3 +14999,4 @@ ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA wiki GRANT SELECT,INSERT,UP
 -- 2026122300040
 -- 2026122400041
 -- 2026122400042
+-- 2026122400043

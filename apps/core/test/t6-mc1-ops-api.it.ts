@@ -658,6 +658,61 @@ describe('[T6-M-C1] ops-api', () => {
       expect(flag()).toBe('false');
     });
 
+    it('[R5-M1] the first takeover creates the thread of a student who never wrote, a staff message then goes out, and the takeover is handed back; an unknown applicant is 404 and spends nothing', async () => {
+      const student = randomUUID();
+      adminSql(
+        `INSERT INTO identity.applicant (id, personal_email, email_canonical_hmac, identity_anchor_hmac)
+           VALUES ('${student}', 'mc1.${student.slice(0, 8)}@example.test', '${student.replaceAll('-', '')}${'1'.repeat(32)}', '${student.replaceAll('-', '')}${'2'.repeat(32)}')`,
+      );
+      const threads = (id: string): string =>
+        q(
+          `SELECT coalesce(string_agg(human_takeover_active::text || '|' || coalesce(takeover_admin_id::text, '-') || '|' || coalesce(takeover_reason_code, '-'), ','), 'none') FROM msg.conversation_thread WHERE applicant_id = '${id}'`,
+        );
+      try {
+        expect(threads(student)).toBe('none');
+        const reason = 'asked for a "person": tələbə, студент';
+        const on = await put(
+          await envelope(token, a.auth, payload(true, { applicant_id: student, reason })),
+          token,
+          student,
+        );
+        expect([on.status, on.body], JSON.stringify(on.body)).toEqual([200, { active: true, changed: true }]);
+        expect(threads(student)).toBe(`true|${a.id}|STUDENT_REQUEST`);
+        const sent = await it$.request('POST', `/api/v1/admin/applicants/${student}/messages`, {
+          token,
+          body: { client_message_id: randomUUID(), content: 'Hello, a person here.' },
+        });
+        expect(sent.status, JSON.stringify(sent.body)).toBe(201);
+        expect(
+          q(
+            `SELECT last_message_at IS NOT NULL FROM msg.conversation_thread WHERE applicant_id = '${student}'`,
+          ),
+        ).toBe('t');
+        const off = await put(
+          await envelope(token, a.auth, payload(false, { applicant_id: student })),
+          token,
+          student,
+        );
+        expect(off.body).toEqual({ active: false, changed: true });
+        expect(threads(student)).toBe('false|-|-');
+      } finally {
+        adminCleanupTx([
+          `DELETE FROM msg.conversation_message WHERE applicant_id = '${student}'`,
+          `DELETE FROM msg.conversation_thread WHERE applicant_id = '${student}'`,
+          `DELETE FROM identity.applicant WHERE id = '${student}'`,
+        ]);
+      }
+
+      const ghost = randomUUID();
+      const env = await envelope(token, a.auth, payload(true, { applicant_id: ghost }));
+      expect((await put(env, token, ghost)).status).toBe(404);
+      expect(threads(ghost)).toBe('none');
+      const sha = challengeShaOf(env.assertion as { response: { clientDataJSON: string } });
+      expect(
+        q(`SELECT consumed_at IS NULL FROM ops.admin_webauthn_challenge WHERE challenge_sha256 = '${sha}'`),
+      ).toBe('t');
+    });
+
     it('[replay] the same envelope a second time is STEP_UP_REQUIRED and changes nothing', async () => {
       const env = await envelope(token, a.auth, payload(true));
       expect((await put(env)).status).toBe(200);

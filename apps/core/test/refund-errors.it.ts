@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { withSuperuserSessions } from '@prometheus/db/testing';
+import { payloadSha256, sha256Hex } from '@prometheus/kernel';
 import { openHarness, type Harness } from './support/core-it.js';
 import { adminSql, commerceIt, seedCatalog, type Catalog } from './support/commerce-it.js';
+import { as, functionBefore } from './support/session-as.js';
 import { captureEvents } from './support/voice-it.js';
 
 /**
@@ -109,5 +112,38 @@ describe('[T4-G6] refund machine: typed vendor outcomes', () => {
       reason_code: 'VENDOR_FAILED:expired_or_canceled_card',
     });
     expect(await r.mail()).toBe(1);
+  });
+
+  it('[T8 R5 C2-H1] the ops-api login cannot queue the payer mail of a refund that is still open, not even with a step-up for it, so the mail of the core goes out; FAILING CONTROL: the fence of 0042 lets it take the key', async () => {
+    const s = await c.buyer('q3-suppress');
+    const { orderId, intentId } = await c.placeOrder(s, [cat.t2, cat.t3]);
+    adminSql(
+      `UPDATE apps.due_timer SET run_at = now() + interval '1 day' WHERE kind = 'COMMERCE_DRIVE' AND fired_at IS NULL`,
+    );
+    c.fake().tamper(intentId, { amountCents: 100n, pricedSha256: '0'.repeat(64) });
+    c.fake().setNextRefundStatus('failed');
+    c.fake().setNextRefundFailureReason('expired_or_canceled_card');
+    await c.pay(intentId);
+    const refund = (await c.obligations(orderId)).find((o) => o.kind === 'FULL_REFUND');
+    if (refund === undefined) throw new Error('no refund');
+    const mailKey = `mail:manual:${refund.id}`;
+    const admin = randomUUID();
+    const rows = `INSERT INTO ops.admin_user (id, email, display_name, role, status) VALUES ('${admin}', '${admin}@it.example.eu', 'IT', 'SUPER_ADMIN', 'ACTIVE');
+      INSERT INTO ops.admin_webauthn_challenge (challenge_sha256, admin_user_id, purpose, action_type, payload_sha256, expires_at, consumed_at)
+        VALUES ('${sha256Hex(admin)}', '${admin}', 'STEP_UP', 'OPS_MAIL_RESEND', '${payloadSha256({ source_obligation_id: refund.id, template: 'manual' })}', now() + interval '60 seconds', now())`;
+    const squat = `INSERT INTO commerce.settlement_obligation (id, dedupe_key, kind, order_id, payment_intent_id, reason_code, status)
+      VALUES (gen_random_uuid(), '${mailKey}', 'SEND_RECEIPT', '${orderId}', '${intentId}', 'MANUAL_PAYOUT', 'PENDING')`;
+    await withSuperuserSessions(1, async ([session]) => {
+      if (session === undefined) throw new Error('no session');
+      expect(await as(session, 'ops_api_server', squat, { rows })).toBe('42501 OBLIGATION_ROW_FORBIDDEN');
+      const setup = functionBefore('2026122400043', 'commerce.guard_so_ops_insert');
+      expect(await as(session, 'ops_api_server', squat, { rows, setup })).toBe('ACCEPTED');
+    });
+    await c.approveRefunds();
+    c.fake().setNextRefundStatus('succeeded');
+    c.fake().setNextRefundFailureReason(undefined);
+    const after = await c.obligations(orderId);
+    expect(after.find((o) => o.id === refund.id)?.status).toBe('MANUAL_PAYOUT_REQUIRED');
+    expect(after.filter((o) => o.dedupe_key === mailKey)).toHaveLength(1);
   });
 });

@@ -236,7 +236,8 @@ describe('[T6-M-C2a] api_* wrappers assert the step-up in the transaction', () =
   });
 
   it('commerce.api_enqueue_mail: succeeds in the transaction and is idempotent on its key; a challenge consumed in an EARLIER transaction is 42501', async () => {
-    const source = obligation();
+    const source = refundNeedingPayout('FULL_REFUND'); // since 0043 the mail must be true of its source
+    cleanup.push(`DELETE FROM commerce.settlement_obligation WHERE dedupe_key = 'mail:manual:${source}'`);
     const mail = (sha: string, tx: { scope: Parameters<typeof toKysely>[0] }) =>
       sql<{
         inserted: boolean;

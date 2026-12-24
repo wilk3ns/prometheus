@@ -745,7 +745,7 @@ describe('[T6-M-C3][M2/M6] POST /orders/:id/refund, /promos, /orders/:id/pii-red
     });
 
     it('[reviewer P2 M-5] the failed-refund template succeeds as the real login too: ONE SEND_RECEIPT / FAILED_REFUND obligation with its drive timer, the same row on replay, and the manual template stays a different row', async () => {
-      const { obligationId } = fx.manualPayout({ kind: 'FULL_REFUND' });
+      const { obligationId } = fx.refundedFailedOrder();
       const p = { source_obligation_id: obligationId, template: 'failed-refund' };
       const path = `${base}/settlement-obligations/${obligationId}/mail-resend`;
       const res = await h.signed('SUPER_ADMIN', 'POST', path, 'OPS_MAIL_RESEND', p);
@@ -767,6 +767,42 @@ describe('[T6-M-C3][M2/M6] POST /orders/:id/refund, /promos, /orders/:id/pii-red
       );
       q(`DELETE FROM apps.due_timer WHERE target_id = '${mailId}'`);
       q(`DELETE FROM commerce.settlement_obligation WHERE id = '${mailId}'`);
+    });
+
+    it('[R5 C2-H1] a signed mail that would not be true of its source is 409 MAIL_SOURCE_NOT_ELIGIBLE: no mail, no audit row, and the step-up is not spent', async () => {
+      const manual = fx.manualPayout().obligationId;
+      const repaid = fx.refundedFailedOrder().obligationId;
+      const payment = randomUUID();
+      q(
+        `INSERT INTO commerce.settlement_obligation (id, dedupe_key, kind, order_id, payment_intent_id, reason_code, status)
+           VALUES ('${payment}', 'it:${payment}', 'ORDER_PAID', '${fx.order({ status: 'FAILED', pi: 'pi_it_untrue' })}', 'pi_it_untrue', 'IT', 'SUCCEEDED')`,
+      );
+      for (const [source, template] of [
+        [manual, 'failed-refund'],
+        [repaid, 'manual'],
+        [payment, 'failed-refund'],
+        [payment, 'manual'],
+      ] as const) {
+        const who = h.admin('SUPER_ADMIN').id;
+        const unspent = unconsumedStepUps(who, 'OPS_MAIL_RESEND');
+        const res = await h.signed(
+          'SUPER_ADMIN',
+          'POST',
+          `${base}/settlement-obligations/${source}/mail-resend`,
+          'OPS_MAIL_RESEND',
+          { source_obligation_id: source, template },
+        );
+        expect([res.status, res.body['code']], template).toEqual([409, 'STATE_CONFLICT']);
+        expect(JSON.stringify(res.body)).toContain('MAIL_SOURCE_NOT_ELIGIBLE');
+        expect(
+          q(
+            `SELECT count(*) FROM commerce.settlement_obligation WHERE dedupe_key = 'mail:${template}:${source}'`,
+          ),
+        ).toBe('0');
+        expect(auditCountOf('OPS_MAIL_RESEND', source)).toBe(0);
+        expect(unconsumedStepUps(who, 'OPS_MAIL_RESEND')).toBe(unspent + 1);
+      }
+      q(`DELETE FROM commerce.settlement_obligation WHERE id = '${payment}'`);
     });
 
     it('TAMPERED PAYLOAD: signed for the manual template, sent as failed-refund is 403 and enqueues nothing; a ghost source is 404; the allowed set is S and O only', async () => {

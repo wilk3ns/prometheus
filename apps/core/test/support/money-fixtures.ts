@@ -90,4 +90,18 @@ export class Fixtures {
     this.obligations.push(obligationId);
     return { obligationId, orderId, pi };
   }
+
+  /** A FAILED order whose whole payment went back: what the `failed-refund` mail tells of. */
+  refundedFailedOrder(): { obligationId: string; orderId: string; pi: string } {
+    const pi = piId();
+    const refund = this.manualPayout({
+      orderId: this.order({ status: 'FAILED', pi }),
+      pi,
+      kind: 'FULL_REFUND',
+    });
+    adminSql(
+      `UPDATE commerce.settlement_obligation SET status = 'SUCCEEDED' WHERE id = '${refund.obligationId}'`,
+    );
+    return refund;
+  }
 }

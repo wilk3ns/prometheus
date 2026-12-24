@@ -1,41 +1,12 @@
-import { existsSync, readFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
+import { OPS_API_ENTRIES, closure, readSource } from '../support/import-closure.js';
 
 /**
  * [ENG-T8 gate R5][ARCHITECT M-6] The timer fences of the ops-api login (0041) are allow-lists made from what its routes write to `apps.due_timer`. This test pins the code they were made from: every
  * function in a file the ops-api process loads that writes the table, and every function there that calls one a caller's transaction can use (`...In`; the others are the core's own jobs). A line that appears here for the first time is a writer the fences may refuse with a 42501
  * at run time: drive its route in `t8-p13b-fences.it.ts` ("T1") before adding it. (The database's own definers write timers too; they are in the migrations.)
  */
-const SRC = resolve(dirname(fileURLToPath(import.meta.url)), '../../src');
-const ENTRIES = ['composition/ops-api.ts', 'http/ops-app.ts', 'ops-server-prod.ts'];
-
-/** The files a process loads from `entries`: relative imports and re-exports, without those that are types only. */
-function closure(
-  entries: readonly string[],
-  read: (file: string) => string | undefined,
-): Map<string, string> {
-  const seen = new Map<string, string>();
-  const queue = [...entries];
-  for (let file = queue.pop(); file !== undefined; file = queue.pop()) {
-    const source = seen.has(file) ? undefined : read(file);
-    if (source === undefined) continue;
-    seen.set(file, source);
-    for (const s of ts.createSourceFile(file, source, ts.ScriptTarget.Latest).statements) {
-      const typeOnly = ts.isImportDeclaration(s)
-        ? s.importClause?.phaseModifier === ts.SyntaxKind.TypeKeyword
-        : ts.isExportDeclaration(s) && s.isTypeOnly;
-      if (typeOnly || !(ts.isImportDeclaration(s) || ts.isExportDeclaration(s))) continue;
-      const spec = s.moduleSpecifier;
-      if (spec !== undefined && ts.isStringLiteral(spec) && spec.text.startsWith('.'))
-        queue.push(join(dirname(file), spec.text).replaceAll('\\', '/').replace(/\.js$/, '.ts'));
-    }
-  }
-  return seen;
-}
-
 const RAW_WRITE = /(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+apps\.due_timer\b/i;
 const BUILDER_WRITE = new Set(['insertInto', 'updateTable', 'deleteFrom', 'mergeInto']);
 
@@ -87,13 +58,8 @@ export function timerWriters(files: ReadonlyMap<string, string>): { writers: str
   return { writers: [...writers].sort(), callers: [...callers].sort() };
 }
 
-const readSource = (file: string): string | undefined => {
-  const path = join(SRC, file);
-  return existsSync(path) ? readFileSync(path, 'utf8') : undefined;
-};
-
 describe('[R5][ARCHITECT M-6] who writes apps.due_timer in the ops-api process', () => {
-  const files = closure(ENTRIES, readSource);
+  const files = closure(OPS_API_ENTRIES, readSource);
 
   it('the writers and their callers are the ones the timer fences were made for', () => {
     expect(files.size).toBeGreaterThan(100);

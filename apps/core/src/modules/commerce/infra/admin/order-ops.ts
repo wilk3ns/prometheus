@@ -1,5 +1,6 @@
-import { toKysely, type TxScope } from '@prometheus/db';
+import { pgErrorCode, toKysely, type TxScope } from '@prometheus/db';
 import { sql } from 'kysely';
+import type { Trx } from '../commerce-runner.js';
 import type { ObligationWriter } from '../obligation-store.js';
 
 /**
@@ -44,6 +45,7 @@ export class KyselyOrderOps {
   ): Promise<
     | { readonly kind: 'ENQUEUED'; readonly obligationId: string; readonly inserted: boolean }
     | { readonly kind: 'SOURCE_NOT_FOUND' }
+    | { readonly kind: 'SOURCE_NOT_ELIGIBLE' }
   > {
     const trx = toKysely(tx);
     const source = await trx
@@ -52,13 +54,39 @@ export class KyselyOrderOps {
       .where('id', '=', input.sourceObligationId)
       .executeTakeFirst();
     if (source === undefined) return { kind: 'SOURCE_NOT_FOUND' };
-    const r = await sql<{ obligation_id: string; inserted: boolean }>`
-      SELECT * FROM commerce.api_enqueue_mail(${input.adminId}::uuid, ${input.challengeSha256}::bpchar, ${input.sourceObligationId}::uuid, ${input.template})`.execute(
-      trx,
-    );
-    const row = r.rows[0];
-    if (row === undefined) throw new Error('api_enqueue_mail returned no row');
+    const row = await this.enqueueMailIn(trx, input);
+    if (row === 'NOT_ELIGIBLE') return { kind: 'SOURCE_NOT_ELIGIBLE' };
     if (row.inserted) await this.writer.armIn(trx, row.obligation_id, 0);
     return { kind: 'ENQUEUED', obligationId: row.obligation_id, inserted: row.inserted };
+  }
+  /** The definer; the row fence (0043) refuses a mail that would not be true of its source, and that refusal is an answer: the SAVEPOINT keeps the caller's transaction usable. */
+  private async enqueueMailIn(
+    trx: Trx,
+    input: {
+      readonly sourceObligationId: string;
+      readonly template: string;
+      readonly adminId: string;
+      readonly challengeSha256: string;
+    },
+  ): Promise<{ readonly obligation_id: string; readonly inserted: boolean } | 'NOT_ELIGIBLE'> {
+    await sql`SAVEPOINT enqueue_mail`.execute(trx);
+    try {
+      const r = await sql<{ obligation_id: string; inserted: boolean }>`
+        SELECT * FROM commerce.api_enqueue_mail(${input.adminId}::uuid, ${input.challengeSha256}::bpchar, ${input.sourceObligationId}::uuid, ${input.template})`.execute(
+        trx,
+      );
+      await sql`RELEASE SAVEPOINT enqueue_mail`.execute(trx);
+      const row = r.rows[0];
+      if (row === undefined) throw new Error('api_enqueue_mail returned no row');
+      return row;
+    } catch (error) {
+      if (
+        pgErrorCode(error) !== '42501' ||
+        !(error instanceof Error && error.message === 'OBLIGATION_ROW_FORBIDDEN')
+      )
+        throw error;
+      await sql`ROLLBACK TO SAVEPOINT enqueue_mail`.execute(trx);
+      return 'NOT_ELIGIBLE';
+    }
   }
 }

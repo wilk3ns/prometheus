@@ -139,14 +139,19 @@ export interface AdminSessionTokens {
 
 /** The thread takeover flag lives in `msg.conversation_thread` (the msg module owns the table); this is its write port. */
 export interface ThreadTakeoverPort {
-  /** Sets or clears the flag inside the admin's transaction; returns the previous state, or `undefined` when the applicant does not exist. */
+  /**
+   * Sets or clears the flag inside the admin's transaction; returns the previous state, or `undefined` when the applicant does not exist. The database proves that the step-up of
+   * `challengeSha256` was consumed in this transaction for exactly these values, so `reason` is the text that was signed and not the scrubbed one.
+   */
   set(
     tx: TxScope,
     input: {
       readonly applicantId: string;
       readonly active: boolean;
       readonly adminId: string;
+      readonly challengeSha256: string;
       readonly reasonCode: string;
+      readonly reason: string;
     },
   ): Promise<{ readonly wasActive: boolean } | undefined>;
 }
