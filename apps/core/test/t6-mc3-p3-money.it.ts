@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { connectAs, pgErrorCode, type Database } from '@prometheus/db';
 import { adminSql, itConnection } from '@prometheus/db/testing';
+import { SoftAuthenticator } from '@prometheus/infra-adapters/testing';
 import { FieldDigester, appendVatEvidenceIn } from '../src/modules/compliance/index.js';
 import { asMigrator } from './support/migrator-sql.js';
 import { auditCountOf, auditText, openRouteHarness, type RouteHarness } from './support/admin-route-it.js';
@@ -312,13 +313,14 @@ describe('[T6-M-C3][M2/M6] POST /orders/:id/refund, /promos, /orders/:id/pii-red
     });
 
     it('[T7 U-7][R1 HIGH] two concurrent self-approvals of one order cannot both pass the total: exactly one of 2 x EUR 100 (ceiling EUR 150) is APPROVED', async () => {
-      const o = h.admin('OPS_MANAGER');
-      q(`UPDATE ops.admin_user SET refund_cap_eur_cents = 1000000 WHERE id = '${o.id}'`);
+      // the total is per creator, so it is one admin twice: a passkey that always reports 0, because two rising counters are refused when the later one is consumed first
+      const o = await h.another('OPS_MANAGER', new SoftAuthenticator({ counterMode: 'fixed', signCount: 0 }));
+      q(`UPDATE ops.admin_user SET refund_cap_eur_cents = 1000000 WHERE id = '${o.admin.id}'`);
       const order = fx.order({ grossCents: 100_000 });
       const fire = (): Promise<string> => {
         const p = refundPayload(order, { amount_eur_cents: 10_000 });
         return h
-          .signed('OPS_MANAGER', 'POST', `${base}/orders/${order}/refund`, 'MANUAL_REFUND_REQUEST', p)
+          .signed(o, 'POST', `${base}/orders/${order}/refund`, 'MANUAL_REFUND_REQUEST', p)
           .then((res) => String(res.body['status']));
       };
       const results = await Promise.all([fire(), fire()]);
