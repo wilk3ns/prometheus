@@ -58,6 +58,8 @@ export interface SettlementListRow {
   readonly amountEurCents: number | null;
   readonly reasonCode: string;
   readonly attempts: number;
+  /** Failures since the last success: above zero the obligation is in backoff, and `retry-now` applies. */
+  readonly consecutiveFailures: number;
   readonly opsResolution: string | null;
   readonly disputeStatus: string | null;
   readonly lastError: string | null;

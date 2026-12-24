@@ -199,13 +199,14 @@ export class KyselyDirectoryReader implements DirectoryReadPort {
       amount_eur_cents: string | null;
       reason_code: string;
       attempts: number;
+      consecutive_failures: number;
       ops_resolution: string | null;
       dispute_status: string | null;
       last_error: string | null;
       created_at: Date;
       updated_at: Date;
     }>`
-      SELECT id, kind, status, order_id, amount_eur_cents, reason_code, attempts, ops_resolution, dispute_status, last_error, created_at, updated_at
+      SELECT id, kind, status, order_id, amount_eur_cents, reason_code, attempts, consecutive_failures, ops_resolution, dispute_status, last_error, created_at, updated_at
         FROM commerce.settlement_obligation
        WHERE (NOT ${needsHuman}
               OR status IN ('MANUAL_PAYOUT_REQUIRED', 'AWAITING_APPROVAL')
@@ -221,6 +222,7 @@ export class KyselyDirectoryReader implements DirectoryReadPort {
       amountEurCents: r.amount_eur_cents === null ? null : Number(r.amount_eur_cents),
       reasonCode: r.reason_code,
       attempts: r.attempts,
+      consecutiveFailures: r.consecutive_failures,
       opsResolution: r.ops_resolution,
       disputeStatus: r.dispute_status,
       lastError: r.last_error,

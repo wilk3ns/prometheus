@@ -131,6 +131,7 @@ export function directoryHandlers(d: DirectoryHandlerDeps): AdminHandlerPart<Dir
               amount_eur_cents: o.amountEurCents,
               reason_code: o.reasonCode,
               attempts: o.attempts,
+              consecutive_failures: o.consecutiveFailures,
               ops_resolution: o.opsResolution,
               dispute_status: o.disputeStatus,
               last_error: o.lastError,
