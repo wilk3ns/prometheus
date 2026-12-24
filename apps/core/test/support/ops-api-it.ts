@@ -1,6 +1,5 @@
 import { isCopyKey } from '@prometheus/copy';
 import { KyselyCampaignAdmin, KyselyPricingAdmin } from '../../src/modules/commerce/index.js';
-import { SALE_COPY_KEYS } from '../../src/modules/commerce/domain/campaign-policy.js';
 import type { MarginAssumptions } from '../../src/modules/commerce/domain/margin.js';
 import { execFileSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
@@ -171,7 +170,7 @@ export async function openOpsApiIt(
     vaultReader?: VaultBlobReaderPort;
     /** The cost model of the price and campaign margin proofs (default: the production assumption). */
     margin?: MarginAssumptions;
-    /** The copy gate of a campaign proposal (default: the pack plus the sale keys, which are not imported yet, so the ITs can propose a sale). */
+    /** The copy gate of a campaign proposal (default: the pack as it is, like production). */
     hasCopy?: (key: string) => boolean;
     /** The address policy of the app (default: the dev-test header rule, never required). */
     clientAddress?: ClientAddressGate;
@@ -219,7 +218,7 @@ export async function openOpsApiIt(
     growth: { experiments: new KyselyExperimentAdmin(), channelSpend: new KyselyChannelSpend() },
     pricing: new KyselyPricingAdmin(undefined, overrides.margin),
     campaigns: new KyselyCampaignAdmin({
-      hasCopy: overrides.hasCopy ?? ((key) => isCopyKey(key) || SALE_COPY_KEYS.some((k) => k === key)),
+      hasCopy: overrides.hasCopy ?? isCopyKey,
       ...(overrides.margin === undefined ? {} : { margin: overrides.margin }),
     }),
     tickets: new KyselyTicketStore(),

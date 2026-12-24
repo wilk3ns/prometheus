@@ -4,6 +4,7 @@ import { AdminCampaignsResponse, CampaignValidation } from '@prometheus/contract
 import { isCopyKey } from '@prometheus/copy';
 import { adminSql } from '@prometheus/db/testing';
 import { payloadSha256 } from '@prometheus/kernel';
+import { SALE_COPY_KEYS } from '../src/modules/commerce/domain/campaign-policy.js';
 import { auditCountOf, openRouteHarness, type Caller, type RouteHarness } from './support/admin-route-it.js';
 import { FOUNDING_BETA_ID, openSeatHeadroom } from './support/campaign-seats-it.js';
 import {
@@ -197,21 +198,26 @@ describe('[T8-P10][ADR-S-T8-10] price campaigns: propose, decide, cancel, end', 
     expect(auditCountOf('CAMPAIGN_PROPOSE', bad.id)).toBe(0);
   });
 
-  it('[guardrail: no invented copy] a campaign.sale label is refused STATE while the copy pack has no sale keys (they are imported by a later part); control: with them it is accepted', async () => {
-    expect(
-      isCopyKey('campaign.sale'),
-      'the pack has no sale copy yet: update this test with the import',
-    ).toBe(false);
-    const sale = body({ label_key: 'campaign.sale' });
-    // the production copy gate: the pack as it is
-    const packOnly = await openRouteHarness({ hasCopy: isCopyKey });
-    try {
-      expectRefused(await packOnly.post('FINANCE_ANALYST', `${base}/proposals`, sale), 409, 'STATE');
-    } finally {
-      await packOnly.close();
+  it('[guardrail: no invented copy] a campaign.sale label is accepted because the pack holds all of its texts; with any one of them missing it is refused STATE and nothing is stored', async () => {
+    const pack: Readonly<Record<string, boolean>> = Object.fromEntries(
+      SALE_COPY_KEYS.map((k) => [k, isCopyKey(k)]),
+    );
+    expect(pack).toEqual({
+      'campaign.sale': true,
+      'campaign.sale.headline': true,
+      'campaign.sale.body': true,
+    });
+    await propose({ label_key: 'campaign.sale' }); // `h` asks the pack as it is, like production
+    for (const missing of SALE_COPY_KEYS) {
+      const sale = body({ label_key: 'campaign.sale' });
+      const without = await openRouteHarness({ hasCopy: (key) => key !== missing && isCopyKey(key) });
+      try {
+        expectRefused(await without.post('FINANCE_ANALYST', `${base}/proposals`, sale), 409, 'STATE');
+      } finally {
+        await without.close();
+      }
+      expect(q(`SELECT count(*) FROM commerce.price_campaign WHERE id = '${sale.id}'`), missing).toBe('0');
     }
-    expect(q(`SELECT count(*) FROM commerce.price_campaign WHERE id = '${sale.id}'`)).toBe('0');
-    await propose();
   });
 
   it('[G8] hash parity: the SQL hash of the stored terms equals the kernel hash of the payload that is signed (null end, null cap, both present); the id-only hash too', async () => {
