@@ -33,9 +33,9 @@ describe('[T7-U1] @prometheus/copy/strings: browser-safe entry', () => {
     expect(specs).toContain('@prometheus/kernel');
   });
 
-  it('serves the same verbatim bytes as the hash-checked server entry for all 117 keys x 3 locales', () => {
+  it('serves the same verbatim bytes as the hash-checked server entry for all 138 keys x 3 locales', () => {
     const keys = Object.keys(COPY_U1.entries);
-    expect(keys).toHaveLength(117);
+    expect(keys).toHaveLength(138);
     for (const key of keys) {
       expect(isCopyKey(key)).toBe(true);
       for (const locale of LOCALES) {

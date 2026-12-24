@@ -65,7 +65,7 @@ describe('[T3-G1] packages/copy: COPY-U1 verbatim catalog', () => {
   it('knows exactly the imported keys', () => {
     expect(isCopyKey('intake.voice.qa_audio_banner')).toBe(true);
     expect(isCopyKey('intake.voice.made_up')).toBe(false);
-    expect(Object.keys(COPY_U1.entries).length).toBe(117);
+    expect(Object.keys(COPY_U1.entries).length).toBe(138);
   });
 });
 
