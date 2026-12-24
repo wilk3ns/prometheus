@@ -7,10 +7,10 @@ import { pgErrorCode } from '@prometheus/db';
 import { adminSql } from '@prometheus/db/testing';
 import type { WebAuthnVerifierPort } from '@prometheus/infra-ports';
 import { payloadSha256, sha256Hex } from '@prometheus/kernel';
-import { AdminActionRunner, type SecurityEvent } from '../src/modules/admin/index.js';
+import { AdminActionRunner, type AdminStore, type SecurityEvent } from '../src/modules/admin/index.js';
 import { testIds } from './support/ids.js';
 import { allowAllLimiter, openOpsApiIt, type OpsApiIt, type TestAdmin } from './support/ops-api-it.js';
-import { assertionOf, asMigrator, consumeIn, storeStepUp } from './support/step-up-it.js';
+import { assertionOf, asMigrator, consumeIn, passByCore, storeStepUp } from './support/step-up-it.js';
 
 /**
  * [T6 M-C2a][reviewer M-1][architect M-C2 C2 section 1][guardrails: G8 WebAuthn step-up on every ops_admin capability; RT security: a compromised ops-api
@@ -47,9 +47,13 @@ describe('[T6-M-C2a][M-1] the challenge plane: one consume path, a write-once ch
     readonly purpose?: 'LOGIN' | 'STEP_UP';
     readonly adminId?: string;
     readonly credentialIdB64u?: string;
+    /** The core has not verified these bytes (0041). */
+    readonly unverified?: true;
   }
   const rawConsume = (a: Raw) => {
     const r = a.assertion.response;
+    if ((a.purpose ?? 'STEP_UP') === 'STEP_UP' && a.unverified !== true)
+      passByCore(a.sha, a.credentialIdB64u ?? a.who.auth.credentialIdB64u, a.assertion);
     return sql<{ role: string }>`
       SELECT ops.consume_webauthn_challenge(${a.sha}::bpchar, ${a.purpose ?? 'STEP_UP'}, ${a.adminId ?? a.who.id}::uuid,
              ${Buffer.from(a.credentialIdB64u ?? a.who.auth.credentialIdB64u, 'base64url')}, ${a.count}::bigint,
@@ -392,7 +396,7 @@ describe('[T6-M-C2a][M-1] the challenge plane: one consume path, a write-once ch
     ).toBe('42501');
   });
 
-  it("[R-STEPUP-1 residual PoC] a well-formed but UNSIGNED assertion with counter + 1 is consumed: the database checks structure, not the signature (PostgreSQL has no ES256). The assertion row exists for the independent auditor (M-C3), and the real authenticator's next use is refused (its counter is no longer ahead)", async () => {
+  it('[R-STEPUP-1] a well-formed but UNSIGNED assertion with counter + 1: the database checks structure, not the signature (PostgreSQL has no ES256), so since 0041 it takes it only on the word of the core; what the core has not passed is STEP_UP_NOT_VERIFIED and consumes nothing', async () => {
     const who = await it$.admin('OPS_MANAGER');
     const stored = await storeStepUp(it$, who, 'HUMAN_TAKEOVER');
     const real = assertionOf(who, stored.challenge);
@@ -400,6 +404,14 @@ describe('[T6-M-C2a][M-1] the challenge plane: one consume path, a write-once ch
       ...real.assertion,
       response: { ...real.assertion.response, signature: randomBytes(64).toString('base64url') },
     };
+    expect(
+      await refusal(
+        rawConsume({ sha: stored.sha, who, assertion: forged, count: real.signCount, unverified: true }),
+      ),
+    ).toEqual({ code: '42501', message: 'STEP_UP_NOT_VERIFIED' });
+    expect(consumedAt(stored.sha)).toBe('NULL');
+    expect(assertionRows(stored.sha)).toBe(0);
+    // a core that had passed it by mistake: consumed, with the assertion row the auditor re-verifies (the detective control stays)
     const out = await rawConsume({ sha: stored.sha, who, assertion: forged, count: real.signCount });
     expect(out.rows[0]?.role).toBe('OPS_MANAGER');
     expect(assertionRows(stored.sha)).toBe(1);
@@ -434,12 +446,21 @@ describe('[T6-M-C2a][M-1] the challenge plane: one consume path, a write-once ch
         Promise.resolve({ verified: true, newSignCount: input.credential.signCount + 1 }),
     };
 
+    /** The core passed what was submitted; the refusal under test comes after that. */
+    const passedByCore = (): AdminStore =>
+      Object.assign(Object.create(it$.store) as AdminStore, {
+        submitStepUp: (s: Parameters<AdminStore['submitStepUp']>[0]) => {
+          passByCore(s.challengeSha256, s.credentialIdB64u, s.assertion);
+          return Promise.resolve(true);
+        },
+      });
+
     it('UV clear -> StepUpRefused (403 STEP_UP_REQUIRED), the transaction rolls back, and the events are STEP_UP_REFUSED ASSERTION_INVALID + STEP_UP_DB_TS_DISAGREE WEBAUTHN_AUTHENTICATOR_DATA_INVALID; a good assertion through the same runner passes', async () => {
       const noUv = await it$.admin('OPS_MANAGER');
       noUv.auth.userVerified = false;
       const events: SecurityEvent[] = [];
       const runner = new AdminActionRunner({
-        store: it$.store,
+        store: passedByCore(),
         verifier: acceptAll,
         rateLimit: allowAllLimiter,
         events: { record: (e) => void events.push(e) },

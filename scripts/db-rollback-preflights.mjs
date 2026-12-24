@@ -475,8 +475,9 @@ function check0040(psql, database) {
 }
 
 /**
- * 0036 and 0038: a rollback of these has nothing to refuse, and says so by name. 0036 replaces functions and adds two indexes. 0038 adds `uq_order_open_cart` (a constraint, no data) and
- * `commerce.campaign_hold_signal` (a transient abuse signal the settlement audit deletes after 7 days; no order, price or seat is decided from history).
+ * 0036, 0038 and 0041: a rollback of these has nothing to refuse, and says so by name. 0036 replaces functions and adds two indexes. 0038 adds `uq_order_open_cart` (a constraint, no data) and
+ * `commerce.campaign_hold_signal` (a transient abuse signal the settlement audit deletes after 7 days; no order, price or seat is decided from history). 0041 adds
+ * submissions and verifications that live 60 seconds at most in any decision: the evidence of a consumed step-up is `ops.admin_webauthn_assertion`, which the `down` keeps.
  */
 const nothingToRefuse = () => undefined;
 
@@ -503,6 +504,7 @@ export const PREFLIGHTS = {
   2026121900038: nothingToRefuse,
   2026122300039: check0039,
   2026122300040: check0040,
+  2026122400041: nothingToRefuse,
 };
 
 /** `undefined` when the rollback of `version` may proceed (no check registered, or the check passed). */

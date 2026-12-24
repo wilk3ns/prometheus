@@ -1,6 +1,7 @@
 import type { Database } from '@prometheus/db';
 import { sql } from 'kysely';
-import type { AssertionAuditStore, AuditReason, StoredAssertion } from '../app/assertion-auditor.js';
+import type { AssertionAuditStore, StoredAssertion } from '../app/assertion-auditor.js';
+import type { AuditReason } from '../app/assertion-proof.js';
 
 /**
  * The auditor's reads and its one write, under the `app_core` grants of 0023: SELECT on the stored assertions and on the credential's public key columns, INSERT on

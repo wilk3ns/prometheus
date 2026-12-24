@@ -99,6 +99,7 @@ export class ProfileCorrectionService {
         residenceCountry: p.residence_country,
         minorNoticeAckAt: p.minor_notice_ack_at,
         minorNoticeCopySha256: p.minor_notice_copy_sha256,
+        reason: p.reason,
       });
       if (out.kind === 'NOT_FOUND') throw new ApiError('NOT_FOUND');
       if (out.kind === 'REFUSED')

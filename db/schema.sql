@@ -380,7 +380,7 @@ CREATE FUNCTION commerce.api_enqueue_mail(p_admin_id uuid, p_challenge_sha chara
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
 BEGIN
-  PERFORM ops.assert_step_up_in_tx(p_admin_id, p_challenge_sha, 'OPS_MAIL_RESEND');
+  PERFORM ops.assert_step_up_bound(p_admin_id, p_challenge_sha, 'OPS_MAIL_RESEND', format('{"source_obligation_id":%s,"template":%s}', to_json(p_source_obligation_id::text)::text, to_json(p_template)::text));
   RETURN QUERY SELECT m.obligation_id, m.inserted FROM commerce.ops_enqueue_mail(p_source_obligation_id, p_template) m;
 END $$;
 
@@ -417,16 +417,18 @@ END $$;
 
 
 --
--- Name: api_mint_promo(uuid, character, text, text, text, bigint); Type: FUNCTION; Schema: commerce; Owner: -
+-- Name: api_mint_promo(uuid, character, text, text, text, bigint, text); Type: FUNCTION; Schema: commerce; Owner: -
 --
 
-CREATE FUNCTION commerce.api_mint_promo(p_admin_id uuid, p_challenge_sha character, p_code text, p_kind text, p_beneficiary_ref text, p_bounty_cents bigint) RETURNS text
+CREATE FUNCTION commerce.api_mint_promo(p_admin_id uuid, p_challenge_sha character, p_code text, p_kind text, p_beneficiary_ref text, p_bounty_cents bigint, p_reason text) RETURNS text
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
 DECLARE v_n integer;
 BEGIN
-  PERFORM ops.assert_step_up_in_tx(p_admin_id, p_challenge_sha, 'PROMO_MINT');
+  -- an absent bounty is an absent key of the signed payload, never a null
+  PERFORM ops.assert_step_up_bound(p_admin_id, p_challenge_sha, 'PROMO_MINT', format('{"beneficiary_ref":%s,"code":%s,"kind":%s%s,"reason":%s}',
+    to_json(p_beneficiary_ref)::text, to_json(p_code)::text, to_json(p_kind)::text, CASE WHEN p_bounty_cents IS NOT NULL THEN format(',"partner_bounty_cents":%s', p_bounty_cents) END, to_json(p_reason)::text));
   IF p_kind IS NULL OR p_kind NOT IN ('IELTS_PARTNER', 'AMBASSADOR') THEN
     RAISE EXCEPTION 'PROMO_KIND_INVALID' USING ERRCODE = '22023'; END IF;
   INSERT INTO commerce.promo_code (code, kind, beneficiary_ref, partner_bounty_cents)
@@ -486,7 +488,10 @@ CREATE FUNCTION commerce.api_resolve_obligation(p_admin_id uuid, p_challenge_sha
     AS $_$
 DECLARE v_o commerce.settlement_obligation%ROWTYPE; v_note text; v_prefix text;
 BEGIN
-  PERFORM ops.assert_step_up_in_tx(p_admin_id, p_challenge_sha, 'SETTLEMENT_RESOLVE');     -- A': live capability included
+  PERFORM ops.assert_step_up_bound(p_admin_id, p_challenge_sha, 'SETTLEMENT_RESOLVE', format(   -- A': live capability included
+    '{"action":%s,"external_ref":%s,"note_code":%s,"obligation_id":%s,"payee_verified_same_as_payer":%s,"resolution":%s,"ticket_ref":%s}',
+    to_json(p_action)::text, coalesce(to_json(p_external_ref)::text, 'null'), to_json(p_note_code)::text, to_json(p_obligation_id::text)::text, to_json(p_payee_verified)::text,
+    coalesce(to_json(p_resolution)::text, 'null'), coalesce(to_json(p_ticket_ref)::text, 'null')));
   IF p_action IS NULL OR p_action NOT IN ('CLAIM', 'ABORT_CLAIM', 'SETTLE')
      OR p_expected_updated_at IS NULL OR p_expected_attempts IS NULL OR p_note_code IS NULL
      OR (p_ticket_ref IS NOT NULL AND p_ticket_ref !~ '^OPS-[0-9]{1,8}$') THEN
@@ -496,7 +501,7 @@ BEGIN
        OR p_resolution NOT IN ('PAID_MANUALLY', 'SETTLED_VIA_CHARGEBACK', 'DISPUTE_WON_REFUND_ISSUED',
                                'UNKNOWN_ORDER_REFUNDED', 'UNKNOWN_ORDER_RETAINED') THEN
       RAISE EXCEPTION 'RESOLUTION_ARGS_INVALID' USING ERRCODE = '22023'; END IF;
-  ELSIF p_resolution IS NOT NULL OR p_external_ref IS NOT NULL OR p_ticket_ref IS NOT NULL OR p_payee_verified IS NOT NULL
+  ELSIF p_resolution IS NOT NULL OR p_external_ref IS NOT NULL OR p_ticket_ref IS NOT NULL
         OR p_note_code <> (CASE p_action WHEN 'CLAIM' THEN 'CLAIM_FOR_WIRE_EXECUTION' ELSE 'CLAIM_RELEASED_BY_OPERATOR' END) THEN   -- parenthesised: plpgsql ends an IF condition at the first THEN, including the CASE's
     RAISE EXCEPTION 'RESOLUTION_ARGS_INVALID' USING ERRCODE = '22023';
   END IF;
@@ -539,7 +544,7 @@ BEGIN
   END IF;
   INSERT INTO commerce.settlement_resolution_audit
     (obligation_id, action, operator_id, resolution, external_ref, note_code, ticket_ref, payee_verified_same_as_payer)
-  VALUES (p_obligation_id, p_action, p_admin_id::text, p_resolution, p_external_ref, p_note_code, p_ticket_ref, coalesce(p_payee_verified, false));
+  VALUES (p_obligation_id, p_action, p_admin_id::text, p_resolution, p_external_ref, p_note_code, p_ticket_ref, p_action = 'SETTLE' AND p_payee_verified);
   IF p_action = 'CLAIM' THEN
     UPDATE commerce.settlement_obligation SET ops_resolution = 'CLAIM_IN_PROGRESS', updated_at = pg_catalog.now() WHERE id = p_obligation_id;
   ELSIF p_action = 'ABORT_CLAIM' THEN
@@ -2217,7 +2222,7 @@ CREATE FUNCTION compliance.api_redact_order_pii(p_admin_id uuid, p_challenge_sha
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
 BEGIN
-  PERFORM ops.assert_step_up_in_tx(p_admin_id, p_challenge_sha, 'ORDER_PII_REDACT');
+  PERFORM ops.assert_step_up_bound(p_admin_id, p_challenge_sha, 'ORDER_PII_REDACT', format('{"order_id":%s,"reason":%s}', to_json(p_order_id::text)::text, to_json(p_reason)::text));
   RETURN compliance.redact_order_pii(p_order_id, p_reason);
 END $$;
 
@@ -2264,6 +2269,21 @@ BEGIN
     RETURN NEW;
   END IF;
   RAISE EXCEPTION 'WORM_VIOLATION' USING ERRCODE = '42501';
+END $$;
+
+
+--
+-- Name: guard_attestation_ops_insert(); Type: FUNCTION; Schema: compliance; Owner: -
+--
+
+CREATE FUNCTION compliance.guard_attestation_ops_insert() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NEW.kind IS DISTINCT FROM 'STAGE6_SUBMITTED' AND ops.session_is_ops_api() THEN
+    RAISE EXCEPTION 'ATTESTATION_KIND_FORBIDDEN' USING ERRCODE = '42501'; END IF;
+  RETURN NEW;
 END $$;
 
 
@@ -2529,7 +2549,7 @@ CREATE FUNCTION fb.fn_redact_comment(p_event_id uuid, p_admin_id uuid, p_challen
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
 BEGIN
-  PERFORM ops.assert_step_up_in_tx(p_admin_id, p_challenge_sha, 'FEEDBACK_COMMENT_REDACT');
+  PERFORM ops.assert_step_up_bound(p_admin_id, p_challenge_sha, 'FEEDBACK_COMMENT_REDACT', format('{"event_id":%s,"reason":%s}', to_json(p_event_id::text)::text, to_json(p_reason)::text));
   IF p_reason IS NULL OR pg_catalog.char_length(pg_catalog.btrim(p_reason)) < 3 THEN
     RAISE EXCEPTION 'REDACTION_REASON_TOO_SHORT' USING ERRCODE = '22023'; END IF;
   UPDATE fb.ai_feedback_event SET comment_redacted = '[REMOVED]'
@@ -2563,16 +2583,19 @@ END $_$;
 
 
 --
--- Name: api_correct_applicant_profile(uuid, character, uuid, date, character, character, timestamp with time zone, character); Type: FUNCTION; Schema: identity; Owner: -
+-- Name: api_correct_applicant_profile(uuid, character, uuid, date, character, character, text, character, text); Type: FUNCTION; Schema: identity; Owner: -
 --
 
-CREATE FUNCTION identity.api_correct_applicant_profile(p_admin_id uuid, p_challenge_sha character, p_applicant_id uuid, p_dob date, p_citizenship character, p_residence character, p_minor_ack_at timestamp with time zone, p_minor_copy_sha256 character) RETURNS void
+CREATE FUNCTION identity.api_correct_applicant_profile(p_admin_id uuid, p_challenge_sha character, p_applicant_id uuid, p_dob date, p_citizenship character, p_residence character, p_minor_ack_at text, p_minor_copy_sha256 character, p_reason text) RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
 BEGIN
-  PERFORM ops.assert_step_up_in_tx(p_admin_id, p_challenge_sha, 'PROFILE_CORRECTION');
-  PERFORM identity.ops_correct_applicant_profile(p_applicant_id, p_dob, p_citizenship, p_residence, p_minor_ack_at, p_minor_copy_sha256);
+  PERFORM ops.assert_step_up_bound(p_admin_id, p_challenge_sha, 'PROFILE_CORRECTION', format(
+    '{"applicant_id":%s,"citizenship_country":%s,"dob":%s,"minor_notice_ack_at":%s,"minor_notice_copy_sha256":%s,"reason":%s,"residence_country":%s}',
+    to_json(p_applicant_id::text)::text, to_json(p_citizenship::text)::text, to_json(to_char(p_dob, 'YYYY-MM-DD'))::text, coalesce(to_json(p_minor_ack_at)::text, 'null'),
+    coalesce(to_json(p_minor_copy_sha256::text)::text, 'null'), to_json(p_reason)::text, to_json(p_residence::text)::text));
+  PERFORM identity.ops_correct_applicant_profile(p_applicant_id, p_dob, p_citizenship, p_residence, p_minor_ack_at::timestamptz, p_minor_copy_sha256);
 END $$;
 
 
@@ -2898,6 +2921,29 @@ END $$;
 
 
 --
+-- Name: guard_outbox_ops_insert(); Type: FUNCTION; Schema: msg; Owner: -
+--
+
+CREATE FUNCTION msg.guard_outbox_ops_insert() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $_$
+DECLARE v_message text;
+BEGIN
+  IF NOT ops.session_is_ops_api() THEN RETURN NEW; END IF;
+  v_message := NEW.payload_json ->> 'conversation_message_id';
+  IF NEW.channel = 'TELEGRAM' AND NEW.purpose = 'TRANSACTIONAL' AND NEW.recipient_role = 'APPLICANT' AND NEW.template_key = 'staff.message'
+     AND NEW.recipient_override_ciphertext IS NULL AND NEW.delivery_group_key IS NULL AND NEW.order_id IS NULL AND NEW.application_id IS NULL
+     AND NEW.payload_json = jsonb_build_object('conversation_message_id', v_message) AND NEW.idempotency_key = 'staff-tg:' || v_message
+     AND v_message ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' THEN
+    PERFORM 1 FROM msg.conversation_message m WHERE m.id = v_message::uuid AND m.applicant_id = NEW.applicant_id AND m.direction = 'OUTBOUND_HUMAN';
+    IF FOUND THEN RETURN NEW; END IF;
+  END IF;
+  RAISE EXCEPTION 'OUTBOX_ROW_FORBIDDEN' USING ERRCODE = '42501';
+END $_$;
+
+
+--
 -- Name: api_reset_role_permissions(uuid, character, bigint, text); Type: FUNCTION; Schema: ops; Owner: -
 --
 
@@ -2974,6 +3020,24 @@ END $_$;
 
 
 --
+-- Name: assert_step_up_bound(uuid, character, text, text); Type: FUNCTION; Schema: ops; Owner: -
+--
+
+CREATE FUNCTION ops.assert_step_up_bound(p_admin_id uuid, p_challenge_sha character, p_action text, p_payload text) RETURNS text
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE v_role text;
+BEGIN
+  v_role := ops.assert_step_up_in_tx(p_admin_id, p_challenge_sha, p_action);
+  IF NOT EXISTS (SELECT 1 FROM ops.admin_webauthn_challenge c
+                  WHERE c.challenge_sha256 = p_challenge_sha AND c.payload_sha256 = encode(sha256(convert_to(p_payload, 'UTF8')), 'hex')) THEN
+    RAISE EXCEPTION 'STEP_UP_PAYLOAD_MISMATCH' USING ERRCODE = '42501'; END IF;
+  RETURN v_role;
+END $$;
+
+
+--
 -- Name: assert_step_up_in_tx(uuid, character, text); Type: FUNCTION; Schema: ops; Owner: -
 --
 
@@ -2991,6 +3055,18 @@ BEGIN
   IF NOT ops.role_may(v_role, p_action) THEN RAISE EXCEPTION 'CAPABILITY_NOT_GRANTED' USING ERRCODE = '42501'; END IF;
   RETURN v_role;
 END $$;
+
+
+--
+-- Name: assertion_sha256(bytea, bytea, bytea); Type: FUNCTION; Schema: ops; Owner: -
+--
+
+CREATE FUNCTION ops.assertion_sha256(p_client_data_json bytea, p_authenticator_data bytea, p_signature bytea) RETURNS character
+    LANGUAGE sql IMMUTABLE STRICT
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT encode(sha256(int4send(octet_length(p_client_data_json)) || p_client_data_json || int4send(octet_length(p_authenticator_data)) || p_authenticator_data
+                       || int4send(octet_length(p_signature)) || p_signature), 'hex')::character(64) $$;
 
 
 --
@@ -3051,6 +3127,12 @@ BEGIN
            | (pg_catalog.get_byte(p_authenticator_data, 35)::bigint << 8) | pg_catalog.get_byte(p_authenticator_data, 36)::bigint;
   IF (v_flags & 5) <> 5 OR v_count <> p_new_sign_count THEN     -- UP (0x01) and UV (0x04)
     RAISE EXCEPTION 'WEBAUTHN_AUTHENTICATOR_DATA_INVALID' USING ERRCODE = '42501'; END IF;
+  -- T8 P13b (M-2): the caller's word is not enough. The core, a login the ops-api cannot act as, has checked the signature of exactly these bytes by this credential
+  IF p_purpose = 'STEP_UP' AND NOT EXISTS (
+       SELECT 1 FROM ops.step_up_verification v
+        WHERE v.challenge_sha256 = p_challenge_sha AND v.credential_id = p_credential_id AND v.verdict = 'PASS'
+          AND v.assertion_sha256 = ops.assertion_sha256(p_client_data_json, p_authenticator_data, p_signature)) THEN
+    RAISE EXCEPTION 'STEP_UP_NOT_VERIFIED' USING ERRCODE = '42501'; END IF;
   PERFORM ops.fn_advance_credential_counter(p_credential_id, p_new_sign_count);   -- raises 42501 WEBAUTHN_COUNTER_REJECTED
   UPDATE ops.admin_webauthn_challenge SET consumed_at = pg_catalog.now() WHERE challenge_sha256 = p_challenge_sha;
   INSERT INTO ops.admin_webauthn_assertion (challenge_sha256, purpose, admin_user_id, action_type, payload_sha256, credential_id,
@@ -3135,8 +3217,11 @@ DECLARE v_role text;
 BEGIN
   IF TG_OP = 'INSERT' THEN
     NEW.granted_at := pg_catalog.now(); NEW.revoked_at := NULL;
-    v_role := ops.assert_step_up_in_tx(NEW.admin_user_id, NEW.step_up_challenge_sha256,
-      CASE NEW.target_kind WHEN 'APPLICANT_PII' THEN 'BREAK_GLASS_APPLICANT_PII' ELSE 'BREAK_GLASS_DOCUMENT' END);
+    v_role := CASE NEW.target_kind
+      WHEN 'APPLICANT_PII' THEN ops.assert_step_up_bound(NEW.admin_user_id, NEW.step_up_challenge_sha256, 'BREAK_GLASS_APPLICANT_PII',
+        format('{"applicant_id":%s,"reason":%s}', to_json(NEW.applicant_id::text)::text, to_json(NEW.reason)::text))
+      ELSE ops.assert_step_up_bound(NEW.admin_user_id, NEW.step_up_challenge_sha256, 'BREAK_GLASS_DOCUMENT',
+        format('{"document_id":%s,"reason":%s}', to_json(NEW.document_id::text)::text, to_json(NEW.reason)::text)) END;
     IF v_role NOT IN ('SUPER_ADMIN', 'OPS_MANAGER') THEN RAISE EXCEPTION 'BREAK_GLASS_ROLE' USING ERRCODE = '42501'; END IF;  -- L3
     RETURN NEW;
   END IF;
@@ -3178,6 +3263,8 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM ops.admin_webauthn_challenge c JOIN ops.admin_user u ON u.id = c.admin_user_id
                   WHERE c.admin_user_id = NEW.updated_by_admin_id AND c.purpose = 'STEP_UP' AND c.consumed_at = pg_catalog.now()
                     AND c.action_type = CASE NEW.flag_key WHEN 'crawler.paused' THEN 'CRAWLER_PAUSE_SET' ELSE 'FLAG_SET' END
+                    AND c.payload_sha256 = encode(sha256(convert_to(format('{"enabled":%s,"flag_key":%s,"reason":%s}',
+                          to_json(NEW.enabled)::text, to_json(NEW.flag_key)::text, to_json(NEW.reason)::text), 'UTF8')), 'hex')
                     AND u.status = 'ACTIVE' AND ops.role_may(u.role, c.action_type)) THEN
     RAISE EXCEPTION 'FLAG_STEP_UP_MISSING' USING ERRCODE = '42501'; END IF;
   RETURN NEW;
@@ -3211,7 +3298,8 @@ CREATE FUNCTION ops.guard_sibling_card_override() RETURNS trigger
     AS $$
 BEGIN
   NEW.created_at := pg_catalog.now();
-  PERFORM ops.assert_step_up_in_tx(NEW.admin_user_id, NEW.step_up_challenge_sha256, 'SIBLING_CARD_OVERRIDE');   -- table-driven, no floor
+  PERFORM ops.assert_step_up_bound(NEW.admin_user_id, NEW.step_up_challenge_sha256, 'SIBLING_CARD_OVERRIDE',
+    format('{"order_id":%s,"reason":%s}', to_json(NEW.order_id::text)::text, to_json(NEW.reason)::text));   -- table-driven, no floor
   RETURN NEW;
 END $$;
 
@@ -3233,6 +3321,24 @@ BEGIN
   SELECT count(DISTINCT distinct_passport_hmac) INTO v_n FROM ops.sibling_card_override
    WHERE stripe_card_fingerprint_hmac = NEW.stripe_card_fingerprint_hmac AND admission_season = NEW.admission_season;
   IF v_n >= 2 THEN RAISE EXCEPTION 'SIBLING_OVERRIDE_CAP_REACHED' USING ERRCODE = '23514'; END IF;
+  RETURN NEW;
+END $$;
+
+
+--
+-- Name: guard_step_up_submission(); Type: FUNCTION; Schema: ops; Owner: -
+--
+
+CREATE FUNCTION ops.guard_step_up_submission() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  SELECT c.action_type, c.expires_at INTO NEW.action_type, NEW.expires_at FROM ops.admin_webauthn_challenge c
+   WHERE c.challenge_sha256 = NEW.challenge_sha256 AND c.purpose = 'STEP_UP' AND c.consumed_at IS NULL AND c.expires_at > now();
+  IF NOT FOUND THEN RAISE EXCEPTION 'STEP_UP_SUBMISSION_NOT_LIVE' USING ERRCODE = '42501'; END IF;
+  NEW.assertion_sha256 := ops.assertion_sha256(NEW.client_data_json, NEW.authenticator_data, NEW.signature);
+  NEW.submitted_at := now();
   RETURN NEW;
 END $$;
 
@@ -3363,6 +3469,36 @@ CREATE FUNCTION ops.role_may(p_role text, p_capability text) RETURNS boolean
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
   SELECT coalesce((SELECT p_role = ANY (p.roles) FROM ops.role_permission p WHERE p.capability = p_capability), false) $$;
+
+
+--
+-- Name: session_is_ops_api(); Type: FUNCTION; Schema: ops; Owner: -
+--
+
+CREATE FUNCTION ops.session_is_ops_api() RETURNS boolean
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT pg_has_role(session_user, 'ops_api', 'MEMBER')
+     AND NOT EXISTS (SELECT 1 FROM pg_roles r WHERE r.rolname = session_user AND r.rolsuper) $$;
+
+
+--
+-- Name: terminate_ops_l0_holder(integer); Type: FUNCTION; Schema: ops; Owner: -
+--
+
+CREATE FUNCTION ops.terminate_ops_l0_holder(p_pid integer) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+                  WHERE l.pid = p_pid AND l.locktype = 'advisory' AND l.classid = 7401 AND l.objid = 1 AND l.objsubid = 2 AND l.granted
+                    AND l.database = (SELECT d.oid FROM pg_database d WHERE d.datname = current_database())
+                    AND a.usename = 'ops_api_server') THEN
+    RETURN false; END IF;
+  RETURN pg_terminate_backend(p_pid);
+END $$;
 
 
 --
@@ -5804,6 +5940,44 @@ CREATE TABLE ops.sibling_card_override (
 
 
 --
+-- Name: step_up_submission; Type: TABLE; Schema: ops; Owner: -
+--
+
+CREATE TABLE ops.step_up_submission (
+    challenge_sha256 character(64) NOT NULL,
+    credential_id bytea NOT NULL,
+    assertion_sha256 character(64) NOT NULL,
+    action_type text NOT NULL,
+    client_data_json bytea NOT NULL,
+    authenticator_data bytea NOT NULL,
+    signature bytea NOT NULL,
+    submitted_at timestamp with time zone NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    CONSTRAINT step_up_submission_authenticator_data_check CHECK (((octet_length(authenticator_data) >= 37) AND (octet_length(authenticator_data) <= 1024))),
+    CONSTRAINT step_up_submission_client_data_json_check CHECK (((octet_length(client_data_json) >= 32) AND (octet_length(client_data_json) <= 4096))),
+    CONSTRAINT step_up_submission_credential_id_check CHECK (((octet_length(credential_id) >= 1) AND (octet_length(credential_id) <= 1023))),
+    CONSTRAINT step_up_submission_signature_check CHECK (((octet_length(signature) >= 8) AND (octet_length(signature) <= 1024)))
+);
+
+
+--
+-- Name: step_up_verification; Type: TABLE; Schema: ops; Owner: -
+--
+
+CREATE TABLE ops.step_up_verification (
+    challenge_sha256 character(64) NOT NULL,
+    credential_id bytea NOT NULL,
+    assertion_sha256 character(64) NOT NULL,
+    verdict text NOT NULL,
+    reason_code text NOT NULL,
+    verified_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT chk_suv_reason CHECK (((verdict = 'PASS'::text) = (reason_code = 'SIGNATURE_VALID'::text))),
+    CONSTRAINT step_up_verification_reason_code_check CHECK ((reason_code ~ '^[A-Z][A-Z0-9_]{2,63}$'::text)),
+    CONSTRAINT step_up_verification_verdict_check CHECK ((verdict = ANY (ARRAY['PASS'::text, 'FAIL'::text])))
+);
+
+
+--
 -- Name: sweep_watermark; Type: TABLE; Schema: ops; Owner: -
 --
 
@@ -7928,6 +8102,22 @@ ALTER TABLE ONLY ops.sibling_card_override
 
 
 --
+-- Name: step_up_submission step_up_submission_pkey; Type: CONSTRAINT; Schema: ops; Owner: -
+--
+
+ALTER TABLE ONLY ops.step_up_submission
+    ADD CONSTRAINT step_up_submission_pkey PRIMARY KEY (challenge_sha256, credential_id, assertion_sha256);
+
+
+--
+-- Name: step_up_verification step_up_verification_pkey; Type: CONSTRAINT; Schema: ops; Owner: -
+--
+
+ALTER TABLE ONLY ops.step_up_verification
+    ADD CONSTRAINT step_up_verification_pkey PRIMARY KEY (challenge_sha256, credential_id, assertion_sha256);
+
+
+--
 -- Name: sweep_watermark sweep_watermark_pkey; Type: CONSTRAINT; Schema: ops; Owner: -
 --
 
@@ -8912,6 +9102,13 @@ CREATE INDEX ix_rpc_capability ON ops.role_permission_change USING btree (capabi
 
 
 --
+-- Name: ix_step_up_submission_expires; Type: INDEX; Schema: ops; Owner: -
+--
+
+CREATE INDEX ix_step_up_submission_expires ON ops.step_up_submission USING btree (expires_at);
+
+
+--
 -- Name: uq_instance_epoch_singleton; Type: INDEX; Schema: ops; Owner: -
 --
 
@@ -9444,6 +9641,13 @@ CREATE TRIGGER trg_so_refund_guard BEFORE INSERT OR UPDATE ON commerce.settlemen
 
 
 --
+-- Name: checkout_attestation_log trg_attestation_ops_guard; Type: TRIGGER; Schema: compliance; Owner: -
+--
+
+CREATE TRIGGER trg_attestation_ops_guard BEFORE INSERT ON compliance.checkout_attestation_log FOR EACH ROW EXECUTE FUNCTION compliance.guard_attestation_ops_insert();
+
+
+--
 -- Name: checkout_attestation_log trg_chain_attestation; Type: TRIGGER; Schema: compliance; Owner: -
 --
 
@@ -9570,6 +9774,13 @@ CREATE TRIGGER trg_human_message_guard BEFORE INSERT ON msg.conversation_message
 
 
 --
+-- Name: outbox trg_outbox_ops_guard; Type: TRIGGER; Schema: msg; Owner: -
+--
+
+CREATE TRIGGER trg_outbox_ops_guard BEFORE INSERT ON msg.outbox FOR EACH ROW EXECUTE FUNCTION msg.guard_outbox_ops_insert();
+
+
+--
 -- Name: admin_audit_log trg_admin_audit_no_mut; Type: TRIGGER; Schema: ops; Owner: -
 --
 
@@ -9679,6 +9890,34 @@ CREATE TRIGGER trg_sibling_override_cap BEFORE INSERT ON ops.sibling_card_overri
 --
 
 CREATE TRIGGER trg_sibling_override_step_up BEFORE INSERT ON ops.sibling_card_override FOR EACH ROW EXECUTE FUNCTION ops.guard_sibling_card_override();
+
+
+--
+-- Name: step_up_submission trg_sus_insert_guard; Type: TRIGGER; Schema: ops; Owner: -
+--
+
+CREATE TRIGGER trg_sus_insert_guard BEFORE INSERT ON ops.step_up_submission FOR EACH ROW EXECUTE FUNCTION ops.guard_step_up_submission();
+
+
+--
+-- Name: step_up_submission trg_sus_no_update; Type: TRIGGER; Schema: ops; Owner: -
+--
+
+CREATE TRIGGER trg_sus_no_update BEFORE UPDATE ON ops.step_up_submission FOR EACH ROW EXECUTE FUNCTION ops.forbid_audit_mutation();
+
+
+--
+-- Name: step_up_verification trg_suv_insert_guard; Type: TRIGGER; Schema: ops; Owner: -
+--
+
+CREATE TRIGGER trg_suv_insert_guard BEFORE INSERT ON ops.step_up_verification FOR EACH ROW EXECUTE FUNCTION ops.guard_assertion_verdict_insert();
+
+
+--
+-- Name: step_up_verification trg_suv_no_update; Type: TRIGGER; Schema: ops; Owner: -
+--
+
+CREATE TRIGGER trg_suv_no_update BEFORE UPDATE ON ops.step_up_verification FOR EACH ROW EXECUTE FUNCTION ops.forbid_audit_mutation();
 
 
 --
@@ -10665,6 +10904,22 @@ ALTER TABLE ONLY ops.sibling_card_override
 
 
 --
+-- Name: step_up_submission step_up_submission_challenge_sha256_fkey; Type: FK CONSTRAINT; Schema: ops; Owner: -
+--
+
+ALTER TABLE ONLY ops.step_up_submission
+    ADD CONSTRAINT step_up_submission_challenge_sha256_fkey FOREIGN KEY (challenge_sha256) REFERENCES ops.admin_webauthn_challenge(challenge_sha256) ON DELETE CASCADE;
+
+
+--
+-- Name: step_up_verification step_up_verification_challenge_sha256_credential_id_assert_fkey; Type: FK CONSTRAINT; Schema: ops; Owner: -
+--
+
+ALTER TABLE ONLY ops.step_up_verification
+    ADD CONSTRAINT step_up_verification_challenge_sha256_credential_id_assert_fkey FOREIGN KEY (challenge_sha256, credential_id, assertion_sha256) REFERENCES ops.step_up_submission(challenge_sha256, credential_id, assertion_sha256) ON DELETE CASCADE;
+
+
+--
 -- Name: system_feature_flag system_feature_flag_updated_by_admin_id_fkey; Type: FK CONSTRAINT; Schema: ops; Owner: -
 --
 
@@ -11008,11 +11263,11 @@ GRANT ALL ON FUNCTION commerce.api_lock_order(p_id uuid) TO ops_api;
 
 
 --
--- Name: FUNCTION api_mint_promo(p_admin_id uuid, p_challenge_sha character, p_code text, p_kind text, p_beneficiary_ref text, p_bounty_cents bigint); Type: ACL; Schema: commerce; Owner: -
+-- Name: FUNCTION api_mint_promo(p_admin_id uuid, p_challenge_sha character, p_code text, p_kind text, p_beneficiary_ref text, p_bounty_cents bigint, p_reason text); Type: ACL; Schema: commerce; Owner: -
 --
 
-REVOKE ALL ON FUNCTION commerce.api_mint_promo(p_admin_id uuid, p_challenge_sha character, p_code text, p_kind text, p_beneficiary_ref text, p_bounty_cents bigint) FROM PUBLIC;
-GRANT ALL ON FUNCTION commerce.api_mint_promo(p_admin_id uuid, p_challenge_sha character, p_code text, p_kind text, p_beneficiary_ref text, p_bounty_cents bigint) TO ops_api;
+REVOKE ALL ON FUNCTION commerce.api_mint_promo(p_admin_id uuid, p_challenge_sha character, p_code text, p_kind text, p_beneficiary_ref text, p_bounty_cents bigint, p_reason text) FROM PUBLIC;
+GRANT ALL ON FUNCTION commerce.api_mint_promo(p_admin_id uuid, p_challenge_sha character, p_code text, p_kind text, p_beneficiary_ref text, p_bounty_cents bigint, p_reason text) TO ops_api;
 
 
 --
@@ -11465,6 +11720,13 @@ GRANT ALL ON FUNCTION compliance.api_redact_order_pii(p_admin_id uuid, p_challen
 
 
 --
+-- Name: FUNCTION guard_attestation_ops_insert(); Type: ACL; Schema: compliance; Owner: -
+--
+
+REVOKE ALL ON FUNCTION compliance.guard_attestation_ops_insert() FROM PUBLIC;
+
+
+--
 -- Name: FUNCTION guard_erasure_ledger(); Type: ACL; Schema: compliance; Owner: -
 --
 
@@ -11550,11 +11812,11 @@ GRANT ALL ON FUNCTION identity.ack_minor_notice(p_applicant_id uuid, p_copy_sha2
 
 
 --
--- Name: FUNCTION api_correct_applicant_profile(p_admin_id uuid, p_challenge_sha character, p_applicant_id uuid, p_dob date, p_citizenship character, p_residence character, p_minor_ack_at timestamp with time zone, p_minor_copy_sha256 character); Type: ACL; Schema: identity; Owner: -
+-- Name: FUNCTION api_correct_applicant_profile(p_admin_id uuid, p_challenge_sha character, p_applicant_id uuid, p_dob date, p_citizenship character, p_residence character, p_minor_ack_at text, p_minor_copy_sha256 character, p_reason text); Type: ACL; Schema: identity; Owner: -
 --
 
-REVOKE ALL ON FUNCTION identity.api_correct_applicant_profile(p_admin_id uuid, p_challenge_sha character, p_applicant_id uuid, p_dob date, p_citizenship character, p_residence character, p_minor_ack_at timestamp with time zone, p_minor_copy_sha256 character) FROM PUBLIC;
-GRANT ALL ON FUNCTION identity.api_correct_applicant_profile(p_admin_id uuid, p_challenge_sha character, p_applicant_id uuid, p_dob date, p_citizenship character, p_residence character, p_minor_ack_at timestamp with time zone, p_minor_copy_sha256 character) TO ops_api;
+REVOKE ALL ON FUNCTION identity.api_correct_applicant_profile(p_admin_id uuid, p_challenge_sha character, p_applicant_id uuid, p_dob date, p_citizenship character, p_residence character, p_minor_ack_at text, p_minor_copy_sha256 character, p_reason text) FROM PUBLIC;
+GRANT ALL ON FUNCTION identity.api_correct_applicant_profile(p_admin_id uuid, p_challenge_sha character, p_applicant_id uuid, p_dob date, p_citizenship character, p_residence character, p_minor_ack_at text, p_minor_copy_sha256 character, p_reason text) TO ops_api;
 
 
 --
@@ -11619,6 +11881,13 @@ REVOKE ALL ON FUNCTION msg.guard_human_message() FROM PUBLIC;
 
 
 --
+-- Name: FUNCTION guard_outbox_ops_insert(); Type: ACL; Schema: msg; Owner: -
+--
+
+REVOKE ALL ON FUNCTION msg.guard_outbox_ops_insert() FROM PUBLIC;
+
+
+--
 -- Name: FUNCTION api_reset_role_permissions(p_admin_id uuid, p_challenge_sha character, p_expected_epoch bigint, p_reason text); Type: ACL; Schema: ops; Owner: -
 --
 
@@ -11635,10 +11904,26 @@ GRANT ALL ON FUNCTION ops.api_set_role_permission(p_admin_id uuid, p_challenge_s
 
 
 --
+-- Name: FUNCTION assert_step_up_bound(p_admin_id uuid, p_challenge_sha character, p_action text, p_payload text); Type: ACL; Schema: ops; Owner: -
+--
+
+REVOKE ALL ON FUNCTION ops.assert_step_up_bound(p_admin_id uuid, p_challenge_sha character, p_action text, p_payload text) FROM PUBLIC;
+
+
+--
 -- Name: FUNCTION assert_step_up_in_tx(p_admin_id uuid, p_challenge_sha character, p_action text); Type: ACL; Schema: ops; Owner: -
 --
 
 REVOKE ALL ON FUNCTION ops.assert_step_up_in_tx(p_admin_id uuid, p_challenge_sha character, p_action text) FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION assertion_sha256(p_client_data_json bytea, p_authenticator_data bytea, p_signature bytea); Type: ACL; Schema: ops; Owner: -
+--
+
+REVOKE ALL ON FUNCTION ops.assertion_sha256(p_client_data_json bytea, p_authenticator_data bytea, p_signature bytea) FROM PUBLIC;
+GRANT ALL ON FUNCTION ops.assertion_sha256(p_client_data_json bytea, p_authenticator_data bytea, p_signature bytea) TO app_core;
+GRANT ALL ON FUNCTION ops.assertion_sha256(p_client_data_json bytea, p_authenticator_data bytea, p_signature bytea) TO ops_api;
 
 
 --
@@ -11706,6 +11991,13 @@ REVOKE ALL ON FUNCTION ops.guard_sibling_override_cap() FROM PUBLIC;
 
 
 --
+-- Name: FUNCTION guard_step_up_submission(); Type: ACL; Schema: ops; Owner: -
+--
+
+REVOKE ALL ON FUNCTION ops.guard_step_up_submission() FROM PUBLIC;
+
+
+--
 -- Name: FUNCTION guard_sweep_watermark(); Type: ACL; Schema: ops; Owner: -
 --
 
@@ -11757,6 +12049,21 @@ REVOKE ALL ON FUNCTION ops.revoke_break_glass_outside(p_capability text, p_roles
 REVOKE ALL ON FUNCTION ops.role_may(p_role text, p_capability text) FROM PUBLIC;
 GRANT ALL ON FUNCTION ops.role_may(p_role text, p_capability text) TO ops_api;
 GRANT ALL ON FUNCTION ops.role_may(p_role text, p_capability text) TO wiki_writer;
+
+
+--
+-- Name: FUNCTION session_is_ops_api(); Type: ACL; Schema: ops; Owner: -
+--
+
+REVOKE ALL ON FUNCTION ops.session_is_ops_api() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION terminate_ops_l0_holder(p_pid integer); Type: ACL; Schema: ops; Owner: -
+--
+
+REVOKE ALL ON FUNCTION ops.terminate_ops_l0_holder(p_pid integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION ops.terminate_ops_l0_holder(p_pid integer) TO app_core;
 
 
 --
@@ -12941,13 +13248,6 @@ GRANT SELECT,INSERT ON TABLE commerce.stripe_event TO app_core;
 
 
 --
--- Name: TABLE applicant_vat_evidence_link; Type: ACL; Schema: compliance; Owner: -
---
-
-GRANT SELECT,INSERT ON TABLE compliance.applicant_vat_evidence_link TO app_core;
-
-
---
 -- Name: TABLE chain_head; Type: ACL; Schema: compliance; Owner: -
 --
 
@@ -13805,6 +14105,56 @@ GRANT SELECT,INSERT ON TABLE ops.sibling_card_override TO ops_api;
 
 
 --
+-- Name: TABLE step_up_submission; Type: ACL; Schema: ops; Owner: -
+--
+
+GRANT SELECT ON TABLE ops.step_up_submission TO app_core;
+
+
+--
+-- Name: COLUMN step_up_submission.challenge_sha256; Type: ACL; Schema: ops; Owner: -
+--
+
+GRANT INSERT(challenge_sha256) ON TABLE ops.step_up_submission TO ops_api;
+
+
+--
+-- Name: COLUMN step_up_submission.credential_id; Type: ACL; Schema: ops; Owner: -
+--
+
+GRANT INSERT(credential_id) ON TABLE ops.step_up_submission TO ops_api;
+
+
+--
+-- Name: COLUMN step_up_submission.client_data_json; Type: ACL; Schema: ops; Owner: -
+--
+
+GRANT INSERT(client_data_json) ON TABLE ops.step_up_submission TO ops_api;
+
+
+--
+-- Name: COLUMN step_up_submission.authenticator_data; Type: ACL; Schema: ops; Owner: -
+--
+
+GRANT INSERT(authenticator_data) ON TABLE ops.step_up_submission TO ops_api;
+
+
+--
+-- Name: COLUMN step_up_submission.signature; Type: ACL; Schema: ops; Owner: -
+--
+
+GRANT INSERT(signature) ON TABLE ops.step_up_submission TO ops_api;
+
+
+--
+-- Name: TABLE step_up_verification; Type: ACL; Schema: ops; Owner: -
+--
+
+GRANT SELECT,INSERT ON TABLE ops.step_up_verification TO app_core;
+GRANT SELECT ON TABLE ops.step_up_verification TO ops_api;
+
+
+--
 -- Name: TABLE sweep_watermark; Type: ACL; Schema: ops; Owner: -
 --
 
@@ -14423,3 +14773,4 @@ ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA wiki GRANT SELECT,INSERT,UP
 -- 2026121900038
 -- 2026122300039
 -- 2026122300040
+-- 2026122400041

@@ -1,5 +1,9 @@
-import type { WebAuthnAssertionJson, WebAuthnVerifierPort } from '@prometheus/infra-ports';
-import { challengeSha256, clientChallengeOf } from '@prometheus/kernel';
+import {
+  proveAssertion,
+  type AssertionBytes,
+  type AssertionProofDeps,
+  type AuditReason,
+} from './assertion-proof.js';
 import { incidentKey, type IncidentSinkPort } from './incident.js';
 
 /**
@@ -14,19 +18,9 @@ import { incidentKey, type IncidentSinkPort } from './incident.js';
  */
 export const AUDIT_BATCH = 50;
 
-export type AuditReason =
-  'SIGNATURE_VALID' | 'CREDENTIAL_UNKNOWN' | 'CHALLENGE_NOT_SIGNED' | 'SIGNATURE_INVALID';
-
-export interface StoredAssertion {
-  readonly challengeSha256: string;
+export interface StoredAssertion extends AssertionBytes {
   readonly purpose: string;
   readonly actionType: string | null;
-  readonly credentialId: Uint8Array;
-  readonly clientDataJson: Uint8Array;
-  readonly authenticatorData: Uint8Array;
-  readonly signature: Uint8Array;
-  /** `null` when no credential row holds this key any more. */
-  readonly publicKeyCose: Uint8Array | null;
 }
 
 export interface AssertionAuditStore {
@@ -36,20 +30,15 @@ export interface AssertionAuditStore {
   recordVerdict(challengeSha256: string, verdict: 'PASS' | 'FAIL', reason: AuditReason): Promise<boolean>;
 }
 
-export interface AssertionAuditorDeps {
+export interface AssertionAuditorDeps extends AssertionProofDeps {
   readonly store: AssertionAuditStore;
-  readonly verifier: WebAuthnVerifierPort;
   readonly incidents: IncidentSinkPort;
-  readonly rpId: string;
-  readonly origin: string;
 }
 
 export interface AuditReport {
   readonly checked: number;
   readonly failed: number;
 }
-
-const b64u = (bytes: Uint8Array): string => Buffer.from(bytes).toString('base64url');
 
 export class AssertionAuditor {
   constructor(private readonly d: AssertionAuditorDeps) {}
@@ -58,7 +47,7 @@ export class AssertionAuditor {
     const batch = await this.d.store.unaudited(AUDIT_BATCH);
     let failed = 0;
     for (const a of batch) {
-      const reason = await this.audit(a);
+      const reason = await proveAssertion(this.d, a);
       if (reason !== 'SIGNATURE_VALID') {
         failed += 1;
         await this.d.incidents.raise({
@@ -80,34 +69,5 @@ export class AssertionAuditor {
       );
     }
     return { checked: batch.length, failed };
-  }
-
-  private async audit(a: StoredAssertion): Promise<AuditReason> {
-    if (a.publicKeyCose === null) return 'CREDENTIAL_UNKNOWN';
-    const clientData = b64u(a.clientDataJson);
-    const presented = clientChallengeOf(clientData);
-    if (presented === undefined || challengeSha256(presented) !== a.challengeSha256)
-      return 'CHALLENGE_NOT_SIGNED';
-    const credentialId = b64u(a.credentialId);
-    const assertion: WebAuthnAssertionJson = {
-      id: credentialId,
-      rawId: credentialId,
-      type: 'public-key',
-      response: {
-        clientDataJSON: clientData,
-        authenticatorData: b64u(a.authenticatorData),
-        signature: b64u(a.signature),
-      },
-      clientExtensionResults: {},
-    };
-    const verdict = await this.d.verifier.verifyAuthentication({
-      assertion,
-      isExpectedChallenge: (c) => challengeSha256(c) === a.challengeSha256,
-      origin: this.d.origin,
-      rpId: this.d.rpId,
-      // the counter was advanced and checked inside the database at consumption; signCount 0 turns the library's monotonic check off
-      credential: { credentialId, publicKeyCose: a.publicKeyCose, signCount: 0 },
-    });
-    return verdict.verified ? 'SIGNATURE_VALID' : 'SIGNATURE_INVALID';
   }
 }

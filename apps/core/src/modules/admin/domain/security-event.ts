@@ -22,6 +22,8 @@ export const STEP_UP_REFUSALS = [
   'CAPABILITY_NOT_GRANTED',
   'ASSERTION_INVALID',
   'COUNTER_REJECTED',
+  /** The core did not confirm the assertion in time, or refused it: a run of these with no P0 means the core's step-up verifier is not running (T8 P13b). */
+  'NOT_VERIFIED_BY_CORE',
 ] as const;
 export type StepUpRefusal = (typeof STEP_UP_REFUSALS)[number];
 
@@ -34,6 +36,7 @@ export type ConsumeRefusal = Extract<
   | 'CAPABILITY_NOT_GRANTED'
   | 'COUNTER_REJECTED'
   | 'ASSERTION_INVALID'
+  | 'NOT_VERIFIED_BY_CORE'
 >;
 
 /** What the database refuses about an assertion the application had ACCEPTED (the DB-TS disagreement: an adapter bug or a forged request that got past the verifier). */

@@ -25,11 +25,11 @@ describe('[ENG-T8 P13] rollback preflights are total', () => {
     expect(Object.keys(PREFLIGHTS).filter((v) => !versions.has(v))).toEqual([]);
   });
 
-  it('0036 and 0038 have nothing to refuse: their check asks the database nothing', () => {
+  it('0036, 0038 and 0041 have nothing to refuse: their check asks the database nothing', () => {
     const neverAsked = (): string => {
       throw new Error('the check read the database');
     };
-    for (const version of ['2026121900036', '2026121900038'])
+    for (const version of ['2026121900036', '2026121900038', '2026122400041'])
       expect(runPreflight(neverAsked, 'db', version)).toBeUndefined();
   });
 

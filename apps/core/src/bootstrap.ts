@@ -17,6 +17,11 @@ import { wireCommerce, type CommerceWiring } from './composition/commerce.js';
 import { wireMsg, type MsgWiring } from './composition/msg.js';
 import { wireOps } from './composition/ops.js';
 import { wireScheduledJobs, type ScheduledJobs } from './composition/scheduled-jobs.js';
+import {
+  SECURITY_WATCH_CONNECTIONS,
+  wireSecurityWatch,
+  type SecurityWatch,
+} from './composition/security-watch.js';
 import type { TicketAlertDispatcher } from './modules/ops/index.js';
 import { wireVault, type VaultWiring } from './composition/vault.js';
 import { launchCoreDurable, shutdownCoreDurable } from './durable/dbos.js';
@@ -125,6 +130,8 @@ export interface CoreRuntime {
   readonly opsAlerts: Pick<TicketAlertDispatcher, 'run'>;
   /** T6 M-C3 part 2: WF-15 (CB-01 .. CB-06) and the step-up assertion auditor (both run by the 60 s sweep). */
   readonly scheduled: ScheduledJobs;
+  /** The step-up verifier and the L0 watchdog, on their own connections (T8 P13b). */
+  readonly securityWatch: SecurityWatch;
   /** Stage 6 (`/applications`) and the vault routes, handed to `buildApp`. */
   readonly stage6: Stage6Service;
   readonly corrections: CorrectionService;
@@ -347,6 +354,19 @@ export async function openCoreRuntime(
   });
   const { opsAlerts } = await wireOps({ db, adapters, log });
   const scheduled = wireScheduledJobs({ db, ids, config, adapters, incidents, log });
+  const watchDb = await connectAs('app_core', {
+    ...config.postgres,
+    password,
+    applicationName: 'core-security-watch',
+    maxConnections: SECURITY_WATCH_CONNECTIONS,
+  });
+  const securityWatch = wireSecurityWatch({
+    db: watchDb,
+    ids,
+    opsWebAuthn: config.opsWebAuthn,
+    now: () => clock.now(),
+    log,
+  });
   const noticeOutbox: NoticeOutbox = new KyselyNoticeOutbox(db, (tx, req) => msg.enqueuer.enqueueIn(tx, req));
 
   // TC-MA3B-C1: read ONCE; a restore or clone of the database never keeps another instance's cache keys
@@ -575,6 +595,7 @@ export async function openCoreRuntime(
     msg,
     opsAlerts,
     scheduled,
+    securityWatch,
     edge: adapters.edge,
     sweepJobs,
     sweep: () => runSweepJobs(sweepJobs),
@@ -583,6 +604,7 @@ export async function openCoreRuntime(
       // (`sigterm-core-drain.it.ts`). A second `stop()` here waited again for a driver that was already stopped, and once the first had been cut off it could add a whole drain to the deadline (R1 M-8).
       await shutdownCoreDurable();
       await adapters.close();
+      await watchDb.destroy();
       await db.destroy();
     },
   };

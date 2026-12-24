@@ -15,7 +15,19 @@ export interface ActionRunnerDeps {
   readonly rpId: string;
   readonly origin: string;
   readonly ipHmac: (ip: string | undefined) => string;
+  /** How long a step-up waits for the core's verification (default {@link STEP_UP_WAIT}). */
+  readonly stepUpWait?: StepUpWait;
 }
+
+export interface StepUpWait {
+  readonly timeoutMs: number;
+  readonly pollMs: number;
+}
+
+/** The core looks every 250 ms; a step-up it has not confirmed after 5 s is refused. */
+export const STEP_UP_WAIT: StepUpWait = { timeoutMs: 5_000, pollMs: 100 };
+
+const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** The post-commit hook of an action: its failure is a log line (the error NAME only), never the request's failure. */
 function runAfterCommit(hook: (() => void) | undefined): void {
@@ -97,6 +109,9 @@ export const MUTATIONS_PER_MINUTE = 30;
  * cannot be written clean (`AuditPiiError`) rolls ALL of it back: the challenge stays unconsumed only because nothing committed, the counter does
  * not move, and no half-audited change exists.
  *
+ * BEFORE that transaction, and holding neither a transaction nor a lock, the assertion is checked, handed to the core (another process, another login) and its verification awaited (T8 P13b): the
+ * database refuses to consume a step-up the core has not passed, so this process alone cannot approve anything. No answer in time is a refusal that has consumed nothing.
+ *
  * The step-up is verified from `ops.admin_credential` (SELECT); the signature is checked here, and the challenge is consumed (and the counter advanced) solely by
  * the migrator-owned `ops.consume_webauthn_challenge`, which re-checks the challenge, the credential, the live capability and the structure of the assertion
  * and keeps it write-once. This module holds no other write path to a credential or a challenge.
@@ -132,6 +147,8 @@ export class AdminActionRunner {
       assertTargetsBound(binding, stepUp.payload, ctx.pathParams);
     }
     try {
+      if (binding !== undefined && stepUp !== undefined)
+        await this.confirmedByCore(principal, resolveAction(binding, ctx.pathParams), stepUp);
       return await this.inTransaction(principal, route, ctx, stepUp, work);
     } catch (error) {
       this.recordRefusal(error, binding, ctx.pathParams);
@@ -160,6 +177,29 @@ export class AdminActionRunner {
     } catch (error) {
       this.recordRefusal(error, binding, ctx.pathParams);
       throw error;
+    }
+  }
+
+  /** Only an assertion that holds HERE is submitted, so one the core refuses is an incident and not a typing error. */
+  private async confirmedByCore(
+    principal: AdminPrincipal,
+    actionType: string,
+    stepUp: StepUpInput,
+  ): Promise<void> {
+    const { sha, credentialId } = await this.d.store.atomically((tx) =>
+      this.verifyAssertion(tx, principal, actionType, stepUp),
+    );
+    const submission = { challengeSha256: sha, credentialIdB64u: credentialId, assertion: stepUp.assertion };
+    if (!(await this.d.store.submitStepUp(submission)))
+      throw new StepUpRefusedError('CHALLENGE_UNKNOWN_OR_SPENT');
+    const { timeoutMs, pollMs } = this.d.stepUpWait ?? STEP_UP_WAIT;
+    const deadline = performance.now() + timeoutMs;
+    for (;;) {
+      const verdict = await this.d.store.stepUpVerdict(submission);
+      if (verdict === 'PASS') return;
+      if (verdict === 'FAIL' || performance.now() >= deadline)
+        throw new StepUpRefusedError('NOT_VERIFIED_BY_CORE');
+      await pause(pollMs);
     }
   }
 

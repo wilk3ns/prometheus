@@ -14,6 +14,7 @@ import {
 } from '@prometheus/db';
 import { adminSql, itConnection } from '@prometheus/db/testing';
 import { KyselyDeploymentMarker } from '@prometheus/db';
+import { sha256Hex } from '@prometheus/kernel';
 import { ADMIN_ROUTES } from '../src/modules/admin/domain/permissions.js';
 import { opsApiLoginOptions } from './support/ops-api-it.js';
 import { openRouteHarness, type RouteHarness } from './support/admin-route-it.js';
@@ -296,18 +297,25 @@ describe('[ENG-T8 P2] ops_api_server holds ops_api and nothing of app_core', () 
     });
 
     it('rulings: the same outbox message enqueued twice is one row (ON CONFLICT DO NOTHING without a target needs no SELECT)', async () => {
-      const key = `it-noinherit:${randomUUID()}`;
       const applicant = randomUUID();
+      const message = randomUUID();
+      const key = `staff-tg:${message}`;
+      q(`SET session_replication_role = replica;
+         INSERT INTO identity.applicant (id, personal_email, email_canonical_hmac, identity_anchor_hmac)
+           VALUES ('${applicant}', '${applicant}@it.example.eu', '${sha256Hex(applicant)}', '${sha256Hex(`a${applicant}`)}');
+         INSERT INTO msg.conversation_message (id, thread_id, applicant_id, channel, direction, content_scrubbed, admin_user_id, idempotency_key)
+           VALUES ('${message}', '${randomUUID()}', '${applicant}', 'WEB', 'OUTBOUND_HUMAN', 'x', '${randomUUID()}', 'it:${message}')`);
       const insert = sql`INSERT INTO msg.outbox (id, idempotency_key, applicant_id, recipient_role, channel, purpose, recipient_hmac, template_key, locale, payload_json, next_attempt_at)
-        VALUES (${randomUUID()}::uuid, ${key}, ${applicant}::uuid, 'APPLICANT', 'TELEGRAM', 'TRANSACTIONAL', ${'a'.repeat(64)}, 'staff.message', 'en', '{}'::jsonb, 'epoch'::timestamptz)
+        VALUES (${randomUUID()}::uuid, ${key}, ${applicant}::uuid, 'APPLICANT', 'TELEGRAM', 'TRANSACTIONAL', ${'a'.repeat(64)}, 'staff.message', 'en',
+                ${JSON.stringify({ conversation_message_id: message })}::jsonb, 'epoch'::timestamptz)
         ON CONFLICT DO NOTHING`;
-      const first = await refused(insert);
-      // the row's foreign keys are the fixture's business: what is proved is that the statement is not refused for a missing SELECT
-      expect(first.code === undefined || first.code === '23503', first.message).toBe(true);
-      if (first.code === undefined) {
-        expect((await refused(insert)).code).toBeUndefined();
+      try {
+        expect(await refused(insert)).toMatchObject({ code: undefined });
+        expect(await refused(insert)).toMatchObject({ code: undefined });
         expect(q(`SELECT count(*) FROM msg.outbox WHERE idempotency_key = '${key}'`)).toBe('1');
-        q(`DELETE FROM msg.outbox WHERE idempotency_key = '${key}'`);
+      } finally {
+        q(`SET session_replication_role = replica; DELETE FROM msg.outbox WHERE idempotency_key = '${key}';
+           DELETE FROM msg.conversation_message WHERE id = '${message}'; DELETE FROM identity.applicant WHERE id = '${applicant}'`);
       }
     });
   });

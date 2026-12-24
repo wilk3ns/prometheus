@@ -65,15 +65,31 @@ describe('[R1 cycle 2] production still runs every job', () => {
     });
   });
 
-  it('the production sweep job calls runtime.sweep() with no argument, and the schedule is the three jobs of the core process', async () => {
+  it('the production sweep job calls runtime.sweep() with no argument, and the schedule is the five jobs of the core process (no setting turns the last two off)', async () => {
     const sweep = vi.fn((...args: unknown[]) => Promise.resolve({ args }));
     const dispatcher = { runOnce: vi.fn(() => Promise.resolve()) };
     const drain = { drainOnce: vi.fn(() => Promise.resolve()) };
+    const securityWatch = {
+      stepUps: { run: vi.fn(() => Promise.resolve()) },
+      l0: { run: vi.fn(() => Promise.resolve()) },
+    };
     const jobs = coreJobs(
-      { sweep, msg: { dispatcher }, telemetry: { drain } } as unknown as Parameters<typeof coreJobs>[0],
+      { sweep, msg: { dispatcher }, telemetry: { drain }, securityWatch } as unknown as Parameters<
+        typeof coreJobs
+      >[0],
       { sweepIntervalMs: 60_000, outboxIntervalMs: 5_000, telemetryDrainIntervalMs: 5_000 },
     );
-    expect(jobs.map((job) => job.name)).toEqual(['sweep', 'outbox', 'telemetry-drain']);
+    expect(jobs.map((job) => `${job.name} ${String(job.intervalMs)}`)).toEqual([
+      'sweep 60000',
+      'outbox 5000',
+      'telemetry-drain 5000',
+      'step-up-verify 250',
+      'ops-l0-watchdog 5000',
+    ]);
+    await jobs[3]!.run();
+    expect(securityWatch.stepUps.run).toHaveBeenCalledTimes(1);
+    await jobs[4]!.run();
+    expect(securityWatch.l0.run).toHaveBeenCalledTimes(1);
     await jobs[0]!.run();
     expect(sweep).toHaveBeenCalledTimes(1);
     expect(sweep.mock.calls[0]).toEqual([]);

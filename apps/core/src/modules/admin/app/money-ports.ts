@@ -95,6 +95,8 @@ export interface PromoMintPort {
       readonly kind: 'IELTS_PARTNER' | 'AMBASSADOR';
       readonly beneficiaryRef: string;
       readonly partnerBountyCents: number | undefined;
+      /** The signed reason: the database recomputes the step-up payload hash from these fields. */
+      readonly reason: string;
     },
   ): Promise<{ readonly kind: 'MINTED' } | { readonly kind: 'CODE_TAKEN' }>;
 }

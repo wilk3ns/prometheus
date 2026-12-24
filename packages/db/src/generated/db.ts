@@ -1191,6 +1191,27 @@ export interface OpsSiblingCardOverride {
   stripe_card_fingerprint_hmac: string;
 }
 
+export interface OpsStepUpSubmission {
+  action_type: string;
+  assertion_sha256: string;
+  authenticator_data: Buffer;
+  challenge_sha256: string;
+  client_data_json: Buffer;
+  credential_id: Buffer;
+  expires_at: Timestamp;
+  signature: Buffer;
+  submitted_at: Timestamp;
+}
+
+export interface OpsStepUpVerification {
+  assertion_sha256: string;
+  challenge_sha256: string;
+  credential_id: Buffer;
+  reason_code: string;
+  verdict: string;
+  verified_at: Generated<Timestamp>;
+}
+
 export interface OpsSystemFeatureFlag {
   enabled: Generated<boolean>;
   flag_key: string;
@@ -1830,6 +1851,8 @@ export interface DB {
   "ops.role_permission": OpsRolePermission;
   "ops.role_permission_change": OpsRolePermissionChange;
   "ops.sibling_card_override": OpsSiblingCardOverride;
+  "ops.step_up_submission": OpsStepUpSubmission;
+  "ops.step_up_verification": OpsStepUpVerification;
   "ops.system_feature_flag": OpsSystemFeatureFlag;
   "ops.sweep_watermark": OpsSweepWatermark;
   "ops.webauthn_assertion_verdict": OpsWebauthnAssertionVerdict;

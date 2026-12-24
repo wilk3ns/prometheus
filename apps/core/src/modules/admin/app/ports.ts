@@ -72,6 +72,9 @@ export interface ConsumeInput {
   readonly assertion: WebAuthnAssertion;
 }
 
+/** One step-up assertion as the core is asked to verify it: the credential (base64url) and the assertion's own bytes. */
+export type StepUpSubmission = Pick<ConsumeInput, 'challengeSha256' | 'credentialIdB64u' | 'assertion'>;
+
 export interface AuditRow extends CleanAudit {
   readonly eventUuid: string;
   readonly adminId: string;
@@ -112,6 +115,10 @@ export interface AdminStore {
   /** Runs `work` in ONE transaction of `runTx` (the only opener): everything it does commits or rolls back together. */
   atomically<T>(work: (tx: AdminTx) => Promise<T>, isolation?: 'DEFAULT' | 'SERIALIZABLE'): Promise<T>;
   insertChallenge(row: NewChallenge): Promise<void>;
+  /** Hands the assertion to the core's verifier (`ops.step_up_submission`), committed on its own: the core cannot see an open transaction. A second submission of the same bytes is a no-op; `false` when the challenge is spent or expired. */
+  submitStepUp(submission: StepUpSubmission): Promise<boolean>;
+  /** What the core recorded about exactly these bytes, or `undefined` when it has not looked yet. */
+  stepUpVerdict(submission: StepUpSubmission): Promise<'PASS' | 'FAIL' | undefined>;
   /**
    * Deletes the challenges nobody can need any more (the `ops_api_server` login holds DELETE on exactly this table): an UNCONSUMED one an hour
    * after it expired, a CONSUMED one only after 30 days (the curator re-verifies a consumed step-up inside its 24 h inbox window, and the audit

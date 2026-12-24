@@ -23,6 +23,7 @@ import {
 import { tmpdir } from 'node:os';
 import { assertT8Campaigns } from './db-campaigns.mjs';
 import { assertT8P13Definers } from './db-p13-definers.mjs';
+import { TERMINATE_FN, assertT8P13bStepUp } from './db-p13b-step-up.mjs';
 import { assertMayRollBack0034, runPreflight } from './db-rollback-preflights.mjs';
 import { REPO_ROOT, adminUrl, applyLocalDefaults, required } from './env.mjs';
 
@@ -456,7 +457,7 @@ function assertT6Roles(db) {
 /** The four underlying ops_admin functions the api_* wrappers delegate to (and which ops_api must never reach directly). */
 const WRAPPED = [
   [
-    'identity.api_correct_applicant_profile(uuid,char,uuid,date,char,char,timestamptz,char)',
+    'identity.api_correct_applicant_profile(uuid,char,uuid,date,char,char,text,char,text)',
     'identity.ops_correct_applicant_profile(uuid,date,char,char,timestamptz,char)',
   ],
   ['compliance.api_redact_order_pii(uuid,char,uuid,text)', 'compliance.redact_order_pii(uuid,text)'],
@@ -639,7 +640,7 @@ function assertMc3ManualResolution(db) {
       `SELECT p.prosecdef AND pg_get_userbyid(p.proowner) = 'migrator' AND p.proconfig @> ARRAY['search_path=pg_catalog, pg_temp']
               AND has_function_privilege('ops_api', p.oid, 'EXECUTE') AND NOT has_function_privilege('public', p.oid, 'EXECUTE')
               AND NOT has_function_privilege('wiki_writer', p.oid, 'EXECUTE') AND NOT has_function_privilege('telemetry_writer', p.oid, 'EXECUTE')
-         FROM pg_proc p WHERE p.oid = 'commerce.api_mint_promo(uuid, char, text, text, text, bigint)'::regprocedure`,
+         FROM pg_proc p WHERE p.oid = 'commerce.api_mint_promo(uuid, char, text, text, text, bigint, text)'::regprocedure`,
     ) !== 't'
   )
     fail(
@@ -1183,9 +1184,11 @@ if (command === 'migrate' || command === 'reset-local') {
     assertT8Art9(scratch);
     assertT8Campaigns((statement) => psql(scratch, statement));
     assertT8P13Definers((statement) => psql(scratch, statement));
+    assertT8P13bStepUp((statement) => psql(scratch, statement));
     const first = dumpSchema(scratch);
     // each of the newest migrations in turn: its down alone must leave EXACTLY the schema of the migrations before it (compared with a database migrated only that far)
     for (const [label, before, previous] of [
+      ['0041', '2026122400041', '0040'],
       ['0040', '2026122300040', '0039'],
       ['0039', '2026122300039', '0038'],
       ['0038', '2026121900038', '0037'],
@@ -1239,7 +1242,7 @@ if (command === 'migrate' || command === 'reset-local') {
       throw new Error(
         'the 0017 down did not restore commerce.credit_before_insert_guard / identity.snapshot_quota_tombstone_before_delete byte-for-byte',
       );
-    for (let i = 24; i < migrationCount(); i += 1) rollbackOne(scratch); // 0040, 0039, 0038, 0037, 0036, 0035, 0034, 0033, 0032, 0031, 0030, 0029, 0028, 0027, 0026, 0025, 0024, 0023, 0022, 0021, 0020, 0019, 0018 and 0017 are already down
+    for (let i = 25; i < migrationCount(); i += 1) rollbackOne(scratch); // 0041, 0040, 0039, 0038, 0037, 0036, 0035, 0034, 0033, 0032, 0031, 0030, 0029, 0028, 0027, 0026, 0025, 0024, 0023, 0022, 0021, 0020, 0019, 0018 and 0017 are already down
     const leftover = psql(
       scratch,
       `SELECT count(*) FROM pg_namespace WHERE nspname IN (${APP_SCHEMAS_SQL}, 'dbos_core') AND nspname <> 'public'`,
@@ -1268,10 +1271,10 @@ if (command === 'migrate' || command === 'reset-local') {
     if (unpinned !== '0')
       throw new Error(`${unpinned} app function(s) without a pinned pg_catalog-first search_path`);
     // ENG-T5 §2.1 / A6: every SECURITY DEFINER function is owned by the NON-superuser `migrator` (never by the dbmate
-    // superuser, never by a runtime role), and no runtime / ops role is a member of it.
+    // superuser, never by a runtime role), and no runtime / ops role is a member of it. The one exception is the watchdog's function, whose owner assertT8P13bStepUp pins.
     const foreignDefiners = psql(
       scratch,
-      `SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace JOIN pg_roles r ON r.oid = p.proowner WHERE n.nspname IN (${APP_SCHEMAS_SQL}) AND p.prosecdef AND (r.rolname <> 'migrator' OR r.rolsuper OR r.rolbypassrls)`,
+      `SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace JOIN pg_roles r ON r.oid = p.proowner WHERE n.nspname IN (${APP_SCHEMAS_SQL}) AND p.prosecdef AND p.oid <> to_regprocedure('${TERMINATE_FN}') AND (r.rolname <> 'migrator' OR r.rolsuper OR r.rolbypassrls)`,
     );
     if (foreignDefiners !== '0')
       throw new Error(

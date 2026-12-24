@@ -9,12 +9,13 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ADMIN_ROLES, type AdminRole } from '@prometheus/contracts';
 import { recordRouteSuccess } from './route-success.js';
-import { connectAsMigratorCli, connectAsOpsApi, type Database } from '@prometheus/db';
+import { connectAs, connectAsMigratorCli, connectAsOpsApi, type Database } from '@prometheus/db';
 import { itConnection } from '@prometheus/db/testing';
 import { SoftAuthenticator } from '@prometheus/infra-adapters/testing';
 import { SimpleWebAuthnVerifier } from '@prometheus/infra-adapters/webauthn';
 import type { RateLimitPort, WebAuthnRequestOptions } from '@prometheus/infra-ports';
 import { createUuidV7Generator, systemClock } from '@prometheus/kernel';
+import { startBackgroundJobs } from '@prometheus/serve';
 import {
   auditIpHmac,
   composeIntelligence,
@@ -51,6 +52,7 @@ import type { PaymentPort, VaultBlobReaderPort } from '@prometheus/infra-ports';
 import { HmacRecipientHasher, KyselyThreadTakeover } from '../../src/modules/msg/index.js';
 import { KyselyBreakerClear, KyselyChannelSpend } from '../../src/modules/econ/index.js';
 import { KyselyExperimentAdmin } from '../../src/modules/tel/index.js';
+import { wireSecurityWatch } from '../../src/composition/security-watch.js';
 import { TicketIncidentSink } from '../../src/modules/ops/index.js';
 
 const REPO = fileURLToPath(new URL('../../../../', import.meta.url));
@@ -173,6 +175,8 @@ export async function openOpsApiIt(
     hasCopy?: (key: string) => boolean;
     /** The address policy of the app (default: the dev-test header rule, never required). */
     clientAddress?: ClientAddressGate;
+    /** The core is down: nobody verifies a submitted step-up (T8 P13b). */
+    withoutCore?: true;
   } = {},
 ): Promise<OpsApiIt> {
   execFileSync(process.execPath, [`${REPO}scripts/db.mjs`, 'dev-roles'], { env: process.env, stdio: 'pipe' });
@@ -261,6 +265,29 @@ export async function openOpsApiIt(
     origin: ORIGIN,
   });
 
+  // the other half of every step-up (0041): the core's verifier, as its own login, looking a little more often than in production
+  const coreDb = await connectAs('app_core', conn);
+  const securityWatch = wireSecurityWatch({
+    db: coreDb,
+    ids,
+    opsWebAuthn: { rpId: RP_ID, origin: ORIGIN },
+    now: () => new Date(),
+    log: () => undefined,
+  });
+  const core = startBackgroundJobs(
+    overrides.withoutCore === true
+      ? []
+      : [
+          {
+            name: 'step-up-verify',
+            intervalMs: 20,
+            run: () => securityWatch.stepUps.run(),
+            onError: (error) => console.error('step-up-verify', error),
+          },
+        ],
+    () => undefined,
+  );
+
   const request: OpsApiIt['request'] = async (method, path, init = {}) => {
     const res = await built.fetch(
       new Request(`http://ops.test${path}`, {
@@ -326,6 +353,8 @@ export async function openOpsApiIt(
       };
     },
     async close() {
+      await core.stop();
+      await coreDb.destroy();
       await db.destroy();
       await provisioning.destroy();
     },

@@ -170,8 +170,10 @@ export interface ProfileCorrectionPort {
       readonly dob: string;
       readonly citizenshipCountry: string;
       readonly residenceCountry: string;
+      /** The signed text, unparsed: the database recomputes the step-up payload hash from these fields. */
       readonly minorNoticeAckAt: string | null;
       readonly minorNoticeCopySha256: string | null;
+      readonly reason: string;
     },
   ): Promise<ProfileCorrectionOutcome>;
 }

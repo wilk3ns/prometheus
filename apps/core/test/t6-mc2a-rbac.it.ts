@@ -18,6 +18,7 @@ import {
   asMigrator,
   attemptRolePermission,
   inStepUpTx,
+  passByCore,
   restoreRolePermissions,
   setRolePermission,
   storeStepUp,
@@ -199,6 +200,7 @@ describe('[T6-M-C2a][RBAC] the permission table, its locks and what rides on it'
       });
       const { assertionOf } = await import('./support/step-up-it.js');
       const made = assertionOf(ops, stored.challenge);
+      passByCore(stored.sha, ops.auth.credentialIdB64u, made.assertion);
       const r = made.assertion.response;
       // one statement, one transaction: widen the table (as the migrator, past its CHECKs), consume as OPS_MANAGER, call the definer; the error rolls it all back
       expect(() =>
@@ -444,7 +446,11 @@ describe('[T6-M-C2a][RBAC] the permission table, its locks and what rides on it'
 
     it('CONTROL: SUPER_ADMIN with a FLAG_SET challenge consumed in the transaction toggles it; a WF-15 style write by a migrator definer needs no challenge', async () => {
       const was = state();
-      await inStepUpTx(it$, founder, 'FLAG_SET', (tx) => write(founder).execute(toKysely(tx.scope)));
+      await inStepUpTx(it$, founder, 'FLAG_SET', (tx) => write(founder).execute(toKysely(tx.scope)), {
+        enabled: was !== 'true',
+        flag_key: FLAG,
+        reason: 'it flag write',
+      });
       expect(state()).toBe(was === 'true' ? 'false' : 'true');
       try {
         asMigrator(
@@ -466,14 +472,21 @@ describe('[T6-M-C2a][RBAC] the permission table, its locks and what rides on it'
       asMigrator(RESET);
       try {
         const ops = await it$.admin('OPS_MANAGER');
+        const signed = { enabled: true, flag_key: 'crawler.paused', reason: 'it pause' };
         const toggle = (by: TestAdmin) =>
           sql`UPDATE ops.system_feature_flag SET enabled = true, source = 'ADMIN', updated_by_admin_id = ${by.id}::uuid, reason = 'it pause', updated_at = now() WHERE flag_key = 'crawler.paused'`;
         expect(
           await refusal(
-            inStepUpTx(it$, founder, 'FLAG_SET', (tx) => toggle(founder).execute(toKysely(tx.scope))),
+            inStepUpTx(it$, founder, 'FLAG_SET', (tx) => toggle(founder).execute(toKysely(tx.scope)), signed),
           ),
         ).toEqual({ code: '42501', message: 'FLAG_STEP_UP_MISSING' });
-        await inStepUpTx(it$, ops, 'CRAWLER_PAUSE_SET', (tx) => toggle(ops).execute(toKysely(tx.scope)));
+        await inStepUpTx(
+          it$,
+          ops,
+          'CRAWLER_PAUSE_SET',
+          (tx) => toggle(ops).execute(toKysely(tx.scope)),
+          signed,
+        );
         expect(
           adminSql(
             "SELECT enabled::text || ':' || updated_by_admin_id FROM ops.system_feature_flag WHERE flag_key = 'crawler.paused'",
@@ -502,6 +515,9 @@ describe('[T6-M-C2a][RBAC] the permission table, its locks and what rides on it'
   // ---- F-B: grant / override rows are bound to an in-transaction step-up --------------------------------------------------------
 
   describe('[F-B] break-glass grants and sibling overrides', () => {
+    const GRANT_REASON = 'documents unreadable, phone call with the student';
+    /** What an admin signs for that grant (0041). */
+    const signedFor = (applicantId: string) => ({ applicant_id: applicantId, reason: GRANT_REASON });
     const grant = (
       who: TestAdmin,
       applicantId: string,
@@ -509,19 +525,25 @@ describe('[T6-M-C2a][RBAC] the permission table, its locks and what rides on it'
       over: { granted?: string; ttl?: string } = {},
     ) =>
       sql`INSERT INTO ops.break_glass_grant (id, admin_user_id, target_kind, applicant_id, reason, step_up_challenge_sha256, granted_at, expires_at)
-          VALUES (${randomUUID()}::uuid, ${who.id}::uuid, 'APPLICANT_PII', ${applicantId}::uuid, 'documents unreadable, phone call with the student', ${sha}::bpchar,
+          VALUES (${randomUUID()}::uuid, ${who.id}::uuid, 'APPLICANT_PII', ${applicantId}::uuid, ${GRANT_REASON}, ${sha}::bpchar,
                   ${over.granted === undefined ? sql`now()` : sql.raw(over.granted)}, now() + ${sql.raw(`interval '${over.ttl ?? '120 seconds'}'`)})`;
 
     it('CONTROL: an insert with the step-up consumed IN the transaction succeeds; a supplied granted_at is overwritten with now(); the grant can be revoked ONCE and never revived', async () => {
       const ops = await it$.admin('OPS_MANAGER');
       const target = applicant();
       let sha = '';
-      await inStepUpTx(it$, ops, 'BREAK_GLASS_APPLICANT_PII', (tx, s) => {
-        sha = s.sha;
-        return grant(ops, target, s.sha, { granted: "now() - interval '1 hour'" }).execute(
-          toKysely(tx.scope),
-        );
-      });
+      await inStepUpTx(
+        it$,
+        ops,
+        'BREAK_GLASS_APPLICANT_PII',
+        (tx, s) => {
+          sha = s.sha;
+          return grant(ops, target, s.sha, { granted: "now() - interval '1 hour'" }).execute(
+            toKysely(tx.scope),
+          );
+        },
+        signedFor(target),
+      );
       expect(
         Number(
           adminSql(
@@ -583,8 +605,12 @@ describe('[T6-M-C2a][RBAC] the permission table, its locks and what rides on it'
     it('the TTL is bound to the database clock: a grant for 4 s is live, and gone 4.5 s later (never backdated); more than 300 s is refused by the table CHECK', async () => {
       const ops = await it$.admin('OPS_MANAGER');
       const target = applicant();
-      await inStepUpTx(it$, ops, 'BREAK_GLASS_APPLICANT_PII', (tx, s) =>
-        grant(ops, target, s.sha, { ttl: '4 seconds' }).execute(toKysely(tx.scope)),
+      await inStepUpTx(
+        it$,
+        ops,
+        'BREAK_GLASS_APPLICANT_PII',
+        (tx, s) => grant(ops, target, s.sha, { ttl: '4 seconds' }).execute(toKysely(tx.scope)),
+        signedFor(target),
       );
       const live = (): string =>
         adminSql(
@@ -596,8 +622,12 @@ describe('[T6-M-C2a][RBAC] the permission table, its locks and what rides on it'
       expect(
         (
           await refusal(
-            inStepUpTx(it$, ops, 'BREAK_GLASS_APPLICANT_PII', (tx, s) =>
-              grant(ops, target, s.sha, { ttl: '400 seconds' }).execute(toKysely(tx.scope)),
+            inStepUpTx(
+              it$,
+              ops,
+              'BREAK_GLASS_APPLICANT_PII',
+              (tx, s) => grant(ops, target, s.sha, { ttl: '400 seconds' }).execute(toKysely(tx.scope)),
+              signedFor(target),
             ),
           )
         ).code,
@@ -607,9 +637,10 @@ describe('[T6-M-C2a][RBAC] the permission table, its locks and what rides on it'
     it('L3 is hard-coded in the trigger too: even if the table (the CHECK dropped, inside a rolled-back statement) granted BREAK_GLASS_APPLICANT_PII to STUDENT_SUPPORT, the grant is BREAK_GLASS_ROLE', async () => {
       const support = await it$.admin('STUDENT_SUPPORT');
       const target = applicant();
-      const stored = await storeStepUp(it$, support, 'BREAK_GLASS_APPLICANT_PII');
+      const stored = await storeStepUp(it$, support, 'BREAK_GLASS_APPLICANT_PII', signedFor(target));
       const { assertionOf } = await import('./support/step-up-it.js');
       const made = assertionOf(support, stored.challenge);
+      passByCore(stored.sha, support.auth.credentialIdB64u, made.assertion);
       const r = made.assertion.response;
       const hex = (b64: string): string =>
         `decode('${Buffer.from(b64, 'base64url').toString('hex')}', 'hex')`;
@@ -629,12 +660,22 @@ describe('[T6-M-C2a][RBAC] the permission table, its locks and what rides on it'
     it('[IT 8] narrowing break-glass revokes the LIVE grant of a role that lost it (revoke_break_glass_outside); a grant of a role that kept it stays', async () => {
       const ops = await it$.admin('OPS_MANAGER');
       const target = applicant();
-      await inStepUpTx(it$, ops, 'BREAK_GLASS_APPLICANT_PII', (tx, s) =>
-        grant(ops, target, s.sha).execute(toKysely(tx.scope)),
+      await inStepUpTx(
+        it$,
+        ops,
+        'BREAK_GLASS_APPLICANT_PII',
+        (tx, s) => grant(ops, target, s.sha).execute(toKysely(tx.scope)),
+        signedFor(target),
       );
-      await inStepUpTx(it$, founder, 'BREAK_GLASS_APPLICANT_PII', async (tx, s) => {
-        await grant(founder, target, s.sha).execute(toKysely(tx.scope));
-      });
+      await inStepUpTx(
+        it$,
+        founder,
+        'BREAK_GLASS_APPLICANT_PII',
+        async (tx, s) => {
+          await grant(founder, target, s.sha).execute(toKysely(tx.scope));
+        },
+        signedFor(target),
+      );
       const live = (id: string): string =>
         adminSql(
           `SELECT count(*) FROM ops.break_glass_grant WHERE applicant_id = '${target}' AND admin_user_id = '${id}' AND revoked_at IS NULL`,
@@ -671,8 +712,12 @@ describe('[T6-M-C2a][RBAC] the permission table, its locks and what rides on it'
           inStepUpTx(it$, ops, 'HUMAN_TAKEOVER', (tx, s) => insert(s.sha).execute(toKysely(tx.scope))),
         ),
       ).toEqual({ code: '42501', message: 'STEP_UP_NOT_CONSUMED_IN_TX' });
-      await inStepUpTx(it$, ops, 'SIBLING_CARD_OVERRIDE', (tx, s) =>
-        insert(s.sha).execute(toKysely(tx.scope)),
+      await inStepUpTx(
+        it$,
+        ops,
+        'SIBLING_CARD_OVERRIDE',
+        (tx, s) => insert(s.sha).execute(toKysely(tx.scope)),
+        { order_id: o, reason: 'two siblings pay with the same family card' },
       );
       expect(
         Number(

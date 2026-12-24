@@ -59,6 +59,10 @@ export function incidentKey(
 export function incidentKey(kind: 'wiki-discrepancy-lock', cb04DedupeKey: string): IncidentKey;
 export function incidentKey(kind: 'cb04-paid-flag', specNodeKey: string): IncidentKey;
 export function incidentKey(kind: 'stepup-assertion-fail', challengeSha256Prefix: string): IncidentKey;
+/** One open ticket for all refused submissions: whoever can submit one can submit thousands. */
+export function incidentKey(kind: 'stepup-submission-fail', source: 'ops-api'): IncidentKey;
+export function incidentKey(kind: 'ops-l0-terminated', session: string): IncidentKey;
+export function incidentKey(kind: 'ops-l0-hogged', login: 'ops_api_server'): IncidentKey;
 export function incidentKey(kind: 'admin-refusal-spike', securityEventKind: string): IncidentKey;
 export function incidentKey(kind: 'scanner-signatures', level: 'P1' | 'P2'): IncidentKey;
 export function incidentKey(kind: 'experiment-halted', experimentKey: string): IncidentKey;
@@ -418,7 +422,10 @@ export type Incident =
       };
     }
   | {
-      /** The auditor re-verified a stored admin assertion and its signature does not hold (R-STEPUP-1): a compromised ops-api login or a database writer. */
+      /**
+       * A login that is not the ops-api's checked an admin assertion and its signature does not hold (R-STEPUP-1): a stored one (the auditor) or one submitted for a step-up (the verifier, which
+       * refused it: nothing happened). A compromised ops-api login or a database writer.
+       */
       readonly priority: 'P0';
       readonly category: 'STEP_UP_ASSERTION_INVALID';
       readonly dedupeKey: IncidentKey;
@@ -428,6 +435,23 @@ export type Incident =
         readonly actionType: string | null;
         readonly reason: string;
       };
+    }
+  | {
+      /** The core ended a session of the ops-api that had held the commerce mutex (L0) for 20 s: no checkout could settle meanwhile (ADR L0 watchdog). */
+      readonly priority: 'P1';
+      readonly category: 'OPS_L0_HOLDER_TERMINATED';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: { readonly pid: number; readonly samples: number };
+    }
+  | {
+      /**
+       * The ops-api login held the commerce mutex in at least half the samples of five minutes: ending sessions is not enough, someone keeps opening them. Runbook:
+       * `ALTER ROLE ops_api_server NOLOGIN`, then end its sessions.
+       */
+      readonly priority: 'P0';
+      readonly category: 'OPS_L0_HOGGED';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: { readonly heldSamples: number; readonly windowSamples: number };
     }
   | {
       /** The malware scanner's signature database is older than 3 days (P2) or 7 days (P1): the updater cannot reach its mirror, or stopped (T8 P6-4). Documents are still scanned, with the old database. */

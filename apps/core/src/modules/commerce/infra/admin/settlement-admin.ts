@@ -199,9 +199,9 @@ export class KyselySettlementAdmin {
       sql`SELECT commerce.api_resolve_obligation(
           ${input.adminId}::uuid, ${input.challengeSha256}::bpchar, ${input.obligationId}::uuid, ${input.action},
           ${snap.updatedAtText}::timestamptz, ${snap.attempts}::integer,
-          ${input.resolution}, ${input.externalRef}, ${input.noteCode}, ${input.ticketRef}, ${
-            input.action === 'SETTLE' ? input.payeeVerifiedSameAsPayer : null
-          })`.execute(trx),
+          ${input.resolution}, ${input.externalRef}, ${input.noteCode}, ${input.ticketRef}, ${input.payeeVerifiedSameAsPayer})`.execute(
+        trx,
+      ),
     );
     if (refused !== undefined) return refused;
 

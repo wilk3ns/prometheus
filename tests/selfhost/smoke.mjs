@@ -293,7 +293,7 @@ function jobs() {
       .map((e) => e.job)
       .sort();
   const want = {
-    core: ['outbox', 'sweep', 'telemetry-drain'],
+    core: ['ops-l0-watchdog', 'outbox', 'step-up-verify', 'sweep', 'telemetry-drain'],
     'ops-api': ['admin-challenge-purge', 'curator-rejection-watch'],
   };
   for (const [service, expected] of Object.entries(want))

@@ -113,9 +113,9 @@ describe('[R3 M-4] ops_api_server role-level timeouts', () => {
     expect(r.next).toBe('NO_ERROR');
   }, 30_000);
 
-  // KNOWN RESIDUAL (R3 M-4, for the architect): `transaction_timeout` cannot be a role setting (`assertNoSessionTransactionTimeout` refuses it), so a session that keeps issuing
-  // statements never goes idle and keeps L0. This test pins today's behaviour; it flips (the session is killed) if the architect rules a role-level transaction_timeout for this login.
-  it('KNOWN RESIDUAL: a session that keeps issuing statements keeps L0 (nothing bounds the transaction as a whole)', async () => {
+  // R3 M-4, ruled (ARCHITECT-D1-L0-RULING): `transaction_timeout` cannot be a role setting (`assertNoSessionTransactionTimeout` refuses it), so a session that keeps issuing
+  // statements never goes idle and keeps L0. This test pins what the role settings alone do; what ends such a session is the core's L0 watchdog (`t8-p13b-l0-watchdog.it.ts`).
+  it('the role settings alone do not end a session that keeps issuing statements: it keeps L0 (nothing in them bounds the transaction as a whole)', async () => {
     await withSuperuserSessions(1, async ([other]) => {
       if (other === undefined) throw new Error('no session');
       await withRawLogin(OPS, async (s) => {

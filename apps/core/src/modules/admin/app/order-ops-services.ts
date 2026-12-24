@@ -101,6 +101,7 @@ export class PromoMintService {
         kind: p.kind,
         beneficiaryRef: p.beneficiary_ref,
         partnerBountyCents: p.partner_bounty_cents,
+        reason: p.reason,
       }),
     );
   }

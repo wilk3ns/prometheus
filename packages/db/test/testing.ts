@@ -15,3 +15,4 @@ export {
 export * from './pg-fault-support.js';
 export { ensureOriginRule, type OriginRuleSeed } from './origin-rule.js';
 export { withRawLogin, withSuperuserSessions, type RawSession, type SuperuserSession } from './raw-login.js';
+export { corePassedStepUpSql, type AssertionRow } from './step-up-sql.js';

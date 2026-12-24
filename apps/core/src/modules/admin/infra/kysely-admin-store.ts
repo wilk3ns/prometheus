@@ -19,6 +19,7 @@ import type {
   ConsumeResult,
   CredentialRow,
   NewChallenge,
+  StepUpSubmission,
   StoredChallenge,
 } from '../app/ports.js';
 import type { CapabilityRow } from '../domain/capabilities.js';
@@ -53,6 +54,31 @@ export class KyselyAdminStore implements AdminStore {
       INSERT INTO ops.admin_webauthn_challenge (challenge_sha256, admin_user_id, purpose, action_type, payload_sha256, expires_at)
       VALUES (${row.challengeSha256}, ${row.adminId}::uuid, ${row.purpose}, ${row.actionType}, ${row.payloadSha256},
               now() + make_interval(secs => ${row.ttlSeconds}))`.execute(this.db);
+  }
+
+  async submitStepUp(s: StepUpSubmission): Promise<boolean> {
+    const { response } = s.assertion;
+    try {
+      await sql`
+        INSERT INTO ops.step_up_submission (challenge_sha256, credential_id, client_data_json, authenticator_data, signature)
+        VALUES (${s.challengeSha256}, ${bytea(s.credentialIdB64u)}, ${bytea(response.clientDataJSON)}, ${bytea(response.authenticatorData)}, ${bytea(response.signature)})
+        ON CONFLICT DO NOTHING`.execute(this.db);
+      return true;
+    } catch (error) {
+      if (error instanceof Error && error.message === 'STEP_UP_SUBMISSION_NOT_LIVE') return false;
+      throw error;
+    }
+  }
+
+  async stepUpVerdict(s: StepUpSubmission): Promise<'PASS' | 'FAIL' | undefined> {
+    const { response } = s.assertion;
+    const { rows } = await sql<{ verdict: 'PASS' | 'FAIL' }>`
+      SELECT verdict FROM ops.step_up_verification
+       WHERE challenge_sha256 = ${s.challengeSha256} AND credential_id = ${bytea(s.credentialIdB64u)}
+         AND assertion_sha256 = ops.assertion_sha256(${bytea(response.clientDataJSON)}, ${bytea(response.authenticatorData)}, ${bytea(response.signature)})`.execute(
+      this.db,
+    );
+    return rows[0]?.verdict;
   }
 
   async purgeStaleChallenges(): Promise<number> {
@@ -250,6 +276,8 @@ function refusalOf(code: string | undefined, message: string): ConsumeResult {
       return { consumed: false, refusal: 'CREDENTIAL_NOT_USABLE' };
     case 'STEP_UP_CAPABILITY_NOT_GRANTED':
       return { consumed: false, refusal: 'CAPABILITY_NOT_GRANTED' };
+    case 'STEP_UP_NOT_VERIFIED':
+      return { consumed: false, refusal: 'NOT_VERIFIED_BY_CORE' };
     case 'WEBAUTHN_COUNTER_REJECTED':
       return { consumed: false, refusal: 'COUNTER_REJECTED' };
     default:
