@@ -16,6 +16,10 @@ import { asMigrator } from './support/ops-staging.js';
  */
 vi.setConfig({ testTimeout: 300_000 });
 
+/** A season no other test of this file (or of another: they use this century's) has bound a target to; a drawn one sometimes met the targets of an earlier test. */
+let seasonYear = 3200;
+const freshSeason = (term: 'FALL' | 'SPRING'): string => `${(seasonYear += 1)}-${term}`;
+
 describe('[T6-M-C2b] crawl-run executor', () => {
   let db: Database;
   let store: KyselyCrawlRunStore;
@@ -245,7 +249,7 @@ describe('[T6-M-C2b] crawl-run executor', () => {
       for (let i = 0; i < n; i += 1) {
         if (kind === 'CRAWL_TARGET') ids.push(queue({ key: target() }));
         else {
-          const season = `20${40 + Math.floor(Math.random() * 59)}-FALL`;
+          const season = freshSeason('FALL');
           seasons.push(season);
           target({ season });
           ids.push(queue({ kind, season }));
@@ -289,7 +293,7 @@ describe('[T6-M-C2b] crawl-run executor', () => {
   });
 
   describe('SEASONAL_BUILD from the database (zero CLI flags)', () => {
-    const season = `20${60 + Math.floor(Math.random() * 39)}-SPRING`;
+    const season = freshSeason('SPRING');
     const bulk = (n: number, s: string): void => {
       seasons.push(s);
       adminSql(
@@ -322,7 +326,7 @@ describe('[T6-M-C2b] crawl-run executor', () => {
     });
 
     it('[G8] crawler.paused between targets halts the season build to PAUSED with the targets it finished; no baseline is started', async () => {
-      const s = `20${20 + Math.floor(Math.random() * 39)}-FALL`;
+      const s = freshSeason('FALL');
       bulk(5, s);
       const id = queue({ kind: 'SEASONAL_BUILD', season: s });
       const work = new ScriptedWork();
@@ -342,7 +346,7 @@ describe('[T6-M-C2b] crawl-run executor', () => {
     });
 
     it('a season with no bound target FAILS with NO_BOUND_TARGETS (a model never picks a node)', async () => {
-      const s = `20${20 + Math.floor(Math.random() * 39)}-SPRING`;
+      const s = freshSeason('SPRING');
       const id = queue({ kind: 'SEASONAL_BUILD', season: s });
       await executor(new ScriptedWork()).tick();
       expect(row(id)).toBe('FAILED:NO_BOUND_TARGETS:true:true');
@@ -533,7 +537,7 @@ describe('[T6-M-C2b] crawl-run executor', () => {
     ] as const)(
       'a baseline that the gate stopped (%s) ends the run as %s and keeps the targets it finished; CONTROL: not stopped it SUCCEEDS',
       async (halt, expected) => {
-        const s = `20${20 + Math.floor(Math.random() * 79)}-FALL`;
+        const s = freshSeason('FALL');
         seasons.push(s);
         adminSql(
           `INSERT INTO wiki.crawl_target (id, target_key, country_iso2, layer_hint, seed_urls_json, max_depth, max_pages, bound_layer, bound_node_key, season)
@@ -557,7 +561,7 @@ describe('[T6-M-C2b] crawl-run executor', () => {
     );
 
     it('[M-C3 P2] a baseline build writes what its extractions cost into crawl_run.cost_usd_micros (a seasonal build: the sum of its targets; a single BASELINE_EXTRACT: its one target; a halted build: what it spent before the halt)', async () => {
-      const s = `31${10 + Math.floor(Math.random() * 89)}-FALL`; // a range no other test draws from
+      const s = freshSeason('FALL');
       seasons.push(s);
       adminSql(
         `INSERT INTO wiki.crawl_target (id, target_key, country_iso2, layer_hint, seed_urls_json, max_depth, max_pages, bound_layer, bound_node_key, season)
@@ -587,7 +591,7 @@ describe('[T6-M-C2b] crawl-run executor', () => {
     });
 
     it('scale_pause raised while the targets are crawled stops a SEASONAL_BUILD before its baseline starts (FAILED / SCALE_PAUSED, the crawled targets counted); CONTROL: without it the baseline starts', async () => {
-      const s = `20${20 + Math.floor(Math.random() * 79)}-SPRING`;
+      const s = freshSeason('SPRING');
       seasons.push(s);
       adminSql(
         `INSERT INTO wiki.crawl_target (id, target_key, country_iso2, layer_hint, seed_urls_json, max_depth, max_pages, bound_layer, bound_node_key, season)

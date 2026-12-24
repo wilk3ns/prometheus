@@ -2,13 +2,12 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { ConfigError, loadAiConfig, loadOpsApiConfig, type VendorMode } from '@prometheus/config';
 import { loadCoreConfig } from '@prometheus/config/dev';
 import { KyselyDeploymentMarker, connectAs } from '@prometheus/db';
-import { adminSqlOn, itConnection } from '@prometheus/db/testing';
+import { adminSqlOn, createScratchDatabase, itConnection } from '@prometheus/db/testing';
 import { FileSecretsAdapter } from '@prometheus/infra-adapters/local';
 import { openDevRuntime } from '../src/composition/dev.js';
 import { openOpsApi } from '../src/composition/ops-api.js';
 import { deploymentMarkerCheck } from '@prometheus/boot';
 import { opsApiLoginOptions } from './support/ops-api-it.js';
-import { createScratchDatabase } from './support/scratch-db.js';
 
 /**
  * [P5b-2 H-1][A1 H-2][P4/P5 s2] the two-way deployment marker through the REAL runtimes. `openCoreRuntime` (via the dev composition) and `openOpsApi` are opened over migrated scratch

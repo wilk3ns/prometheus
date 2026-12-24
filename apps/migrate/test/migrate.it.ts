@@ -10,7 +10,7 @@ import {
   type Database,
   type SqlSession,
 } from '@prometheus/db';
-import { itConnection } from '@prometheus/db/testing';
+import { createScratchDatabase, itConnection } from '@prometheus/db/testing';
 import { adminUrl } from '../../../scripts/env.mjs';
 import { setRehearsalMarker } from '../src/marker.js';
 import {
@@ -42,10 +42,10 @@ const PASSWORDS: LoginPasswords = {
 
 const url = new URL(adminUrl(db));
 /** A plain (non-TLS) session to the throwaway cluster: the probe Postgres has no certificate. */
-const options = (user: string, password: string) => ({
+const options = (user: string, password: string, database = db) => ({
   host: url.hostname,
   port: Number(url.port),
-  database: db,
+  database,
   user,
   password,
   sslmode: 'disable' as const,
@@ -71,7 +71,12 @@ describe.skipIf(!probe)('[P5b item 1] migrate steps on a real database (throwawa
   });
 
   it('the marker: false on a fresh database, set once by migrate, then read as true through KyselyDeploymentMarker (the reader the entries use)', async () => {
-    const reader: Database = await connectAs('app_core', itConnection('app_core'));
+    // a database of its own: the marker never goes back, and the other files read the shared one as a database that was never rehearsed
+    const database = createScratchDatabase('prometheus_migrate_marker_it');
+    const admin = await openSession(
+      options(decodeURIComponent(url.username), decodeURIComponent(url.password), database),
+    );
+    const reader: Database = await connectAs('app_core', { ...itConnection('app_core'), database });
     try {
       const marker = new KyselyDeploymentMarker(reader);
       expect(await marker.rehearsalEver()).toBe(false);
@@ -87,6 +92,7 @@ describe.skipIf(!probe)('[P5b item 1] migrate steps on a real database (throwawa
       await expect(admin.query('UPDATE ops.deployment_marker SET rehearsal_ever = false')).rejects.toThrow();
     } finally {
       await reader.destroy();
+      await admin.end();
     }
   });
 
