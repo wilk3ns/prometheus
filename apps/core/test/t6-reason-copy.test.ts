@@ -33,7 +33,7 @@ describe('[T6-M-A1] CLASS_MISMATCH -> doc.issue.wrong_document_class', () => {
 
 /** [TC-25 R-3] every document reason is bound to a COPY-U1 key XOR listed as pending copy; the Tier A text is the imported verbatim string. */
 describe('[T6-M-A1b][R-3] document reason copy coverage', () => {
-  it('every DocumentReasonCode is in exactly one of COPY_KEY_OF_REASON and UNBOUND_PENDING_COPY', () => {
+  it('every DocumentReasonCode is in exactly one of the bound reasons and UNBOUND_PENDING_COPY', () => {
     for (const code of DocumentReasonCode.options)
       expect(isCopyBoundReason(code) !== UNBOUND_PENDING_COPY.has(code), code).toBe(true);
     for (const code of UNBOUND_PENDING_COPY)

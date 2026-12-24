@@ -12,6 +12,11 @@
       "types": "./dist/strings.d.ts",
       "default": "./dist/strings.js"
     },
+    "./document-reasons": {
+      "@prometheus/source": "./src/document-reasons.ts",
+      "types": "./dist/document-reasons.d.ts",
+      "default": "./dist/document-reasons.js"
+    },
     ".": {
       "@prometheus/source": "./src/index.ts",
       "types": "./dist/index.d.ts",

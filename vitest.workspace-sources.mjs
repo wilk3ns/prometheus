@@ -31,6 +31,7 @@ export const workspaceSources = {
       '@prometheus/infra-adapters/webauthn': src('./packages/infra-adapters/webauthn/index.ts'),
       '@prometheus/infra-adapters/sandbox': src('./packages/infra-adapters/sandbox/index.ts'),
       '@prometheus/infra-adapters/s3-vault': src('./packages/infra-adapters/s3-vault/index.ts'),
+      '@prometheus/copy/document-reasons': src('./packages/copy/src/document-reasons.ts'),
       '@prometheus/copy': src('./packages/copy/src/index.ts'),
       '@prometheus/runtime-config': src('./packages/runtime-config/src/index.ts'),
       '@prometheus/secrets-file': src('./packages/secrets-file/src/index.ts'),
