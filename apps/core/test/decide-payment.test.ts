@@ -35,7 +35,7 @@ const input = (i: Partial<DecideInput> = {}): DecideInput => ({
   lateFundingPossible: true,
   lateHoldsPossible: true,
   lateSeatPossible: true,
-  minorReattestPending: false,
+  minorWithoutGuardian: false,
   ...i,
 });
 
@@ -140,9 +140,9 @@ describe('[T4-G5][T4-G6] decidePayment (pure, rules 0..13)', () => {
   });
 
   it('[T8 M-10] 9b: an order opened without a guardian for a buyer who has since become a minor is refused, late or not; one paid by credits alone is cancelled', () => {
-    const minorReattestPending = true;
+    const minorWithoutGuardian = true;
     for (const status of ['PENDING_PAYMENT', 'PENDING_PARENT', 'CANCELLED'])
-      expect(decidePayment(input({ order: order({ status }), minorReattestPending }))).toEqual({
+      expect(decidePayment(input({ order: order({ status }), minorWithoutGuardian }))).toEqual({
         kind: 'FAIL',
         reason: 'MINOR_REATTEST',
         evidence: { cardCountry: 'AZ' },
@@ -152,15 +152,15 @@ describe('[T4-G5][T4-G6] decidePayment (pure, rules 0..13)', () => {
         input({
           facts: undefined,
           order: order({ grossCents: 0n, providerPaymentIntentId: null }),
-          minorReattestPending,
+          minorWithoutGuardian,
         }),
       ),
     ).toEqual({ kind: 'CANCEL_STALE_ZERO', reason: 'MINOR_REATTEST' });
     // a paid order is not touched, and a mismatched charge keeps its own reason
-    expect(decidePayment(input({ order: order({ status: 'PAID' }), minorReattestPending }))).toMatchObject({
+    expect(decidePayment(input({ order: order({ status: 'PAID' }), minorWithoutGuardian }))).toMatchObject({
       kind: 'DONE',
     });
-    expect(decidePayment(input({ facts: facts({ amountCents: 1n }), minorReattestPending }))).toMatchObject({
+    expect(decidePayment(input({ facts: facts({ amountCents: 1n }), minorWithoutGuardian }))).toMatchObject({
       reason: 'MISMATCH',
     });
   });

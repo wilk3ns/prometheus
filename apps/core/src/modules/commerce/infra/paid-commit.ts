@@ -46,7 +46,7 @@ import {
   seasonPromoRootsIn,
 } from './credit-ledger.js';
 import { lockScope } from './lock-scope.js';
-import { minorReackPendingIn } from './minor-reack.js';
+import { buyerIsMinorIn } from './minor-reack.js';
 import { cancelOpenOrderIn } from './order-cancel.js';
 import { insertHoldsIn, readHoldsIn } from './order-holds.js';
 import { baselineReaderIn } from './material-baseline.js';
@@ -110,6 +110,7 @@ export interface PaidCommitDeps {
   /** R4 / R5: a payment-integrity refund is an approval request first (FO-T6-1). */
   readonly approvals: RefundApprovalStore;
   readonly hashSignal: SignalHasher;
+  readonly isMinor: (dob: string, nowUtc: Date) => boolean;
   readonly config: CommerceConfig;
   readonly log: (event: Record<string, unknown>) => void;
 }
@@ -186,11 +187,13 @@ export class PaidCommitter {
           applicantId: order.applicantId,
           campaignId: order.campaign?.id ?? null,
         })),
-      minorReattestPending:
+      minorWithoutGuardian:
         order !== undefined &&
         !order.requiresGuardian &&
         order.applicantId !== null &&
-        (await minorReackPendingIn(trx, order.applicantId)),
+        (await buyerIsMinorIn(trx, order.applicantId, (dob) =>
+          this.deps.isMinor(dob, this.deps.clock.now()),
+        )),
     });
     let swap: SwapWork | undefined;
     let decision = decided;

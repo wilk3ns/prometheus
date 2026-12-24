@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { L0_ACQUIRE_SQL, pgErrorCode, toKysely } from '@prometheus/db';
+import { withSuperuserSessions } from '@prometheus/db/testing';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type * as MinorReack from '../src/modules/commerce/infra/minor-reack.js';
 import { KyselyOrderStore } from '../src/modules/commerce/infra/kysely-order-store.js';
@@ -9,16 +10,21 @@ import { auditText, openRouteHarness, type RouteHarness } from './support/admin-
 import { openSeatHeadroom, seatsTakenNow, FOUNDING_BETA_ID } from './support/campaign-seats-it.js';
 import { adminSql, attestations, commerceIt, seedCatalog, type Catalog } from './support/commerce-it.js';
 import { PASS, call, minorAck, openHarness, type Harness, type Session } from './support/core-it.js';
+import { as, functionBefore } from './support/session-as.js';
 import { inStepUpTx } from './support/step-up-it.js';
 
-/** Failing control: the paid commit without rule 9b. */
-const off = vi.hoisted(() => ({ paidRule: false }));
+/** Failing controls: the paid commit without rule 9b, and with the rule as it was before gate R5 (the notice still unanswered). */
+const rule9b = vi.hoisted(() => ({ is: 'REAL' as 'REAL' | 'OFF' | 'NOTICE_PENDING' }));
 vi.mock('../src/modules/commerce/infra/minor-reack.js', async (importOriginal) => {
   const real = await importOriginal<typeof MinorReack>();
   return {
     ...real,
-    minorReackPendingIn: (...a: Parameters<typeof real.minorReackPendingIn>) =>
-      off.paidRule ? Promise.resolve(false) : real.minorReackPendingIn(...a),
+    buyerIsMinorIn: (...a: Parameters<typeof real.buyerIsMinorIn>) =>
+      rule9b.is === 'OFF'
+        ? Promise.resolve(false)
+        : rule9b.is === 'NOTICE_PENDING'
+          ? real.minorReackPendingIn(a[0], a[1])
+          : real.buyerIsMinorIn(...a),
   };
 });
 
@@ -280,11 +286,38 @@ describe('[T8-P13][M-10][S-3] a profile correction that makes the student a mino
     const o = await c.placeOrder(s, [cat.t2, cat.t3]);
     c.fake().confirm(o.intentId, { outcome: 'succeeded' });
     await correct(s, MINOR_DOB);
-    off.paidRule = true;
+    rule9b.is = 'OFF';
     try {
       expect(await c.payStatus(o.intentId)).toBe('PAID');
     } finally {
-      off.paidRule = false;
+      rule9b.is = 'REAL';
+    }
+  });
+
+  it('[R5][ARCHITECT M-1] a student who answers the notice before the payment lands still has no guardian: the order FAILS with a refund; FAILING CONTROL: judged by the pending notice it is PAID', async () => {
+    const inFlight = async (tag: string) => {
+      const s = await buyer(tag);
+      const o = await c.placeOrder(s, [cat.t2, cat.t3]);
+      expect((await c.orderRow(o.orderId)).requires_guardian).toBe(false);
+      c.fake().confirm(o.intentId, { outcome: 'succeeded' });
+      await correct(s, MINOR_DOB);
+      expect((await ack(s)).status).toBe(200);
+      expect((await applicant(s)).minor_reack_required_at).toBeNull();
+      return o;
+    };
+    const o = await inFlight('acked');
+    expect(await c.payStatus(o.intentId)).toBe('FAILED');
+    expect((await c.orderRow(o.orderId)).paid_at).toBeNull();
+    expect((await c.obligations(o.orderId)).map((x) => `${x.kind}/${x.status}/${x.reason_code}`)).toContain(
+      'FULL_REFUND/AWAITING_APPROVAL/MINOR_REATTEST',
+    );
+
+    const control = await inFlight('acked-control');
+    rule9b.is = 'NOTICE_PENDING';
+    try {
+      expect(await c.payStatus(control.intentId)).toBe('PAID');
+    } finally {
+      rule9b.is = 'REAL';
     }
   });
 
@@ -421,19 +454,81 @@ describe('[T8-P13][M-10][S-3] a profile correction that makes the student a mino
       ).toBe('23514');
     });
 
-    it('the ops-api may enqueue a CLOSE_ORDER for MINOR_REATTEST and for no other reason', async () => {
+    it('[R5-H1] the ops-api login enqueues a CLOSE_ORDER only as the correction does: under its own key, PENDING, bare, for an open order without a guardian of the student this transaction corrected', async () => {
       const s = await buyer('guard');
       const o = await c.placeOrder(s, [cat.t2, cat.t3]);
-      const insert = (reason: string) =>
-        sql`INSERT INTO commerce.settlement_obligation (id, dedupe_key, kind, order_id, reason_code)
-          VALUES (${randomUUID()}::uuid, ${`p13:${randomUUID()}`}, 'CLOSE_ORDER', ${o.orderId}::uuid, ${reason})`.execute(
-          ops.it$.db,
-        );
-      expect(await code(insert('CART_EDIT'))).toBe('42501');
-      expect(await code(insert('MINOR_REATTEST'))).toBeUndefined();
-      adminSql(
-        `DELETE FROM commerce.settlement_obligation WHERE order_id = '${o.orderId}' AND dedupe_key LIKE 'p13:%'`,
-      );
+      const paid = await c.placeOrder(await buyer('guard-paid'), [cat.t2, cat.t3]);
+      expect(await c.payStatus(paid.intentId)).toBe('PAID');
+      const good = {
+        dedupe_key: `close:${o.orderId}`,
+        kind: 'CLOSE_ORDER',
+        order_id: o.orderId,
+        order_item_id: null as string | null,
+        payment_intent_id: null as string | null,
+        amount_eur_cents: null as string | null,
+        reason_code: 'MINOR_REATTEST',
+        status: 'PENDING',
+      };
+      const insert = (over: Partial<typeof good> = {}): string => {
+        const row = { ...good, ...over };
+        return `INSERT INTO commerce.settlement_obligation (id, ${Object.keys(row).join(', ')}) VALUES (gen_random_uuid(), ${Object.values(
+          row,
+        )
+          .map((v) => (v === null ? 'NULL' : `'${v}'`))
+          .join(', ')})`;
+      };
+      /** The student (of the paid order too) corrected by this very transaction. */
+      const corrected = `UPDATE identity.applicant SET minor_notice_ack_at = NULL, minor_notice_copy_sha256 = NULL, minor_reack_required_at = now()
+         WHERE id IN (SELECT applicant_id FROM commerce."order" WHERE id IN ('${o.orderId}', '${paid.orderId}'))`;
+      const REFUSED = '42501 OBLIGATION_ROW_FORBIDDEN';
+      const old = functionBefore('2026122400042', 'commerce.guard_so_ops_insert');
+      await withSuperuserSessions(1, async ([session]) => {
+        if (session === undefined) throw new Error('no session');
+        const ops = (statement: string, over: { rows?: string; setup?: string } = {}) =>
+          as(session, 'ops_api_server', statement, { rows: corrected, ...over });
+        expect(await ops(insert())).toBe('ACCEPTED');
+        const refused: ReadonlyArray<[string, string, string?]> = [
+          ['the buyer was not corrected', insert(), 'SELECT 1'],
+          [
+            'corrected by an earlier transaction',
+            insert(),
+            corrected.replace('now()', `now() - interval '1 second'`),
+          ],
+          [
+            'the order asks for a guardian',
+            insert(),
+            `${corrected}; UPDATE commerce."order" SET requires_guardian = true WHERE id = '${o.orderId}'`,
+          ],
+          [
+            'the order is closed',
+            insert(),
+            `${corrected}; UPDATE commerce."order" SET status = 'CANCELLED' WHERE id = '${o.orderId}'`,
+          ],
+          ['the order is paid', insert({ order_id: paid.orderId, dedupe_key: `close:${paid.orderId}` })],
+          ['the key of another order', insert({ dedupe_key: `close:${randomUUID()}` })],
+          ['the key of a receipt', insert({ dedupe_key: `mail:receipt:${o.orderId}` })],
+          ...['SUCCEEDED', 'VENDOR_PENDING', 'MANUAL_PAYOUT_REQUIRED'].map((status): [string, string] => [
+            `already ${status}`,
+            insert({ status }),
+          ]),
+          ['an amount', insert({ amount_eur_cents: '100' })],
+          ['a PaymentIntent', insert({ payment_intent_id: o.intentId })],
+          ['an order item', insert({ order_item_id: randomUUID() })],
+        ];
+        for (const [what, statement, rows] of refused) {
+          const over = rows === undefined ? {} : { rows };
+          expect(await ops(statement, over), what).toBe(REFUSED);
+          // FAILING CONTROL: the guard of 0040 lets every one of them past; what is left then is the table's own foreign key
+          expect(await ops(statement, { ...over, setup: old }), what).not.toContain('42501');
+          expect(await as(session, 'app_core', statement, { rows: rows ?? corrected }), what).not.toContain(
+            '42501',
+          );
+        }
+        expect(await ops(insert({ reason_code: 'CART_EDIT' }))).toBe('42501 OBLIGATION_KIND_FORBIDDEN');
+      });
+      // and over the real login, with nothing corrected
+      expect(await code(sql.raw(insert()).execute(ops.it$.db))).toBe('42501');
+      expect(await c.obligations(o.orderId)).toEqual([]);
     });
   });
 });

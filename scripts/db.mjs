@@ -24,6 +24,7 @@ import { tmpdir } from 'node:os';
 import { assertT8Campaigns } from './db-campaigns.mjs';
 import { assertT8P13Definers } from './db-p13-definers.mjs';
 import { TERMINATE_FN, assertT8P13bStepUp } from './db-p13b-step-up.mjs';
+import { assertT8R5Fences } from './db-r5-fences.mjs';
 import { assertMayRollBack0034, runPreflight } from './db-rollback-preflights.mjs';
 import { REPO_ROOT, adminUrl, applyLocalDefaults, required } from './env.mjs';
 
@@ -1185,9 +1186,11 @@ if (command === 'migrate' || command === 'reset-local') {
     assertT8Campaigns((statement) => psql(scratch, statement));
     assertT8P13Definers((statement) => psql(scratch, statement));
     assertT8P13bStepUp((statement) => psql(scratch, statement));
+    assertT8R5Fences((statement) => psql(scratch, statement));
     const first = dumpSchema(scratch);
     // each of the newest migrations in turn: its down alone must leave EXACTLY the schema of the migrations before it (compared with a database migrated only that far)
     for (const [label, before, previous] of [
+      ['0042', '2026122400042', '0041'],
       ['0041', '2026122400041', '0040'],
       ['0040', '2026122300040', '0039'],
       ['0039', '2026122300039', '0038'],
@@ -1242,7 +1245,7 @@ if (command === 'migrate' || command === 'reset-local') {
       throw new Error(
         'the 0017 down did not restore commerce.credit_before_insert_guard / identity.snapshot_quota_tombstone_before_delete byte-for-byte',
       );
-    for (let i = 25; i < migrationCount(); i += 1) rollbackOne(scratch); // 0041, 0040, 0039, 0038, 0037, 0036, 0035, 0034, 0033, 0032, 0031, 0030, 0029, 0028, 0027, 0026, 0025, 0024, 0023, 0022, 0021, 0020, 0019, 0018 and 0017 are already down
+    for (let i = 26; i < migrationCount(); i += 1) rollbackOne(scratch); // 0042, 0041, 0040, 0039, 0038, 0037, 0036, 0035, 0034, 0033, 0032, 0031, 0030, 0029, 0028, 0027, 0026, 0025, 0024, 0023, 0022, 0021, 0020, 0019, 0018 and 0017 are already down
     const leftover = psql(
       scratch,
       `SELECT count(*) FROM pg_namespace WHERE nspname IN (${APP_SCHEMAS_SQL}, 'dbos_core') AND nspname <> 'public'`,

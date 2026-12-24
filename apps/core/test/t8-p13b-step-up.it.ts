@@ -348,7 +348,77 @@ describe('[ENG-T8 P13b][M-2] the database refuses a step-up the core has not ver
     });
   });
 
-  it('an unspent challenge takes its submission and its verification with it when it is purged', async () => {
+  /** How many rows of the challenge, its submission and its verification are left. */
+  const leftOf = (sha: string): string =>
+    adminSql(
+      `SELECT concat_ws('/', (SELECT count(*) FROM ops.admin_webauthn_challenge WHERE challenge_sha256 = '${sha}'), (SELECT count(*) FROM ops.step_up_submission WHERE challenge_sha256 = '${sha}'),
+              (SELECT count(*) FROM ops.step_up_verification WHERE challenge_sha256 = '${sha}'))`,
+    );
+  const age = (sha: string, by: string): string =>
+    adminSql(
+      `SET LOCAL session_replication_role = replica; UPDATE ops.step_up_submission SET expires_at = now() - interval '${by}' WHERE challenge_sha256 = '${sha}'`,
+    );
+
+  it('[R5][ARCHITECT M-2] a refused step-up survives the ops-api login deleting its challenge; the login cannot delete the evidence itself, and the core purges it after 30 days, not before', async () => {
+    const forged = await forgedStepUp();
+    await submit(forged.sha, forged.bytes);
+    await watch.stepUps.run();
+    await sql`DELETE FROM ops.admin_webauthn_challenge WHERE challenge_sha256 = ${forged.sha}`.execute(
+      it$.db,
+    );
+    expect(leftOf(forged.sha)).toBe('0/1/1');
+    expect(verdicts(forged.sha)).toBe('FAIL|SIGNATURE_INVALID');
+    for (const table of ['step_up_submission', 'step_up_verification'])
+      expect(await refusalOf(sql.raw(`DELETE FROM ops.${table}`).execute(it$.db)), table).toMatchObject({
+        code: '42501',
+      });
+    expect(await refusalOf(sql`SELECT ops.purge_step_up_submissions()`.execute(it$.db))).toMatchObject({
+      code: '42501',
+    });
+    age(forged.sha, '29 days 23 hours');
+    await watch.stepUps.purge();
+    expect(leftOf(forged.sha)).toBe('0/1/1');
+    age(forged.sha, '30 days 1 minute');
+    expect((await watch.stepUps.purge()).stepUpsPurged).toBeGreaterThanOrEqual(1);
+    expect(leftOf(forged.sha)).toBe('0/0/0');
+  });
+
+  it('[R5] a submission whose challenge is deleted before the core has looked is still judged and paged', async () => {
+    const forged = await forgedStepUp();
+    await submit(forged.sha, forged.bytes);
+    await sql`DELETE FROM ops.admin_webauthn_challenge WHERE challenge_sha256 = ${forged.sha}`.execute(
+      it$.db,
+    );
+    expect(await watch.stepUps.run()).toEqual({ passed: 0, failed: 1 });
+    expect(verdicts(forged.sha)).toBe('FAIL|SIGNATURE_INVALID');
+  });
+
+  it('[R5] FAILING CONTROL: with the foreign key of 0041 back, the same DELETE takes the verdict and the bytes with it', async () => {
+    const forged = await forgedStepUp();
+    await submit(forged.sha, forged.bytes);
+    await watch.stepUps.run();
+    await withSuperuserSessions(1, async ([s]) => {
+      if (s === undefined) throw new Error('no session');
+      await s.query('BEGIN');
+      try {
+        await s.query(
+          `ALTER TABLE ops.step_up_submission ADD CONSTRAINT it_0041_fk FOREIGN KEY (challenge_sha256) REFERENCES ops.admin_webauthn_challenge (challenge_sha256) ON DELETE CASCADE NOT VALID`,
+        );
+        await s.query('SET LOCAL SESSION AUTHORIZATION ops_api_server');
+        await s.query(`DELETE FROM ops.admin_webauthn_challenge WHERE challenge_sha256 = '${forged.sha}'`);
+        await s.query('RESET SESSION AUTHORIZATION');
+        const [left] = await s.query<{ v: string }>(
+          `SELECT (SELECT count(*) FROM ops.step_up_submission WHERE challenge_sha256 = '${forged.sha}') || '/' || (SELECT count(*) FROM ops.step_up_verification WHERE challenge_sha256 = '${forged.sha}') AS v`,
+        );
+        expect(left?.v).toBe('0/0');
+      } finally {
+        await s.query('ROLLBACK');
+      }
+    });
+    expect(leftOf(forged.sha)).toBe('1/1/1');
+  });
+
+  it('an unspent challenge is purged by the ops-api; its submission and its verification stay for the core', async () => {
     const { stored, bytes } = await signedStepUp();
     await submit(stored.sha, bytes);
     await watch.stepUps.run();
@@ -356,12 +426,7 @@ describe('[ENG-T8 P13b][M-2] the database refuses a step-up the core has not ver
       `SET LOCAL session_replication_role = replica; UPDATE ops.admin_webauthn_challenge SET created_at = now() - interval '121 minutes', expires_at = now() - interval '2 hours' WHERE challenge_sha256 = '${stored.sha}'`,
     );
     await it$.store.purgeStaleChallenges();
-    expect(
-      adminSql(
-        `SELECT (SELECT count(*) FROM ops.admin_webauthn_challenge WHERE challenge_sha256 = '${stored.sha}') + (SELECT count(*) FROM ops.step_up_submission WHERE challenge_sha256 = '${stored.sha}')
-              + (SELECT count(*) FROM ops.step_up_verification WHERE challenge_sha256 = '${stored.sha}')`,
-      ),
-    ).toBe('0');
+    expect(leftOf(stored.sha)).toBe('0/1/1');
   });
 
   it('an assertion for another origin is not a step-up: the core fails it', async () => {

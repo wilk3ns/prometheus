@@ -44,10 +44,10 @@ export interface DecideInput {
    */
   readonly lateSeatPossible: boolean;
   /**
-   * Rule 9b (ENG-T8 M-10): the order was opened without a guardian and an ops correction has since made its buyer a minor who still owes the minor notice an answer. Always false for an order that asked
-   * for a guardian.
+   * Rule 9b (ENG-T8 M-10): the order was opened without a guardian and its buyer is a minor now, by the date of birth: an ops correction said so since. Whether the student has answered the minor notice
+   * meanwhile does not matter, the order still has no guardian. Always false for an order that asked for one.
    */
-  readonly minorReattestPending: boolean;
+  readonly minorWithoutGuardian: boolean;
 }
 
 export type FailReason =
@@ -140,7 +140,7 @@ export function decidePayment(i: DecideInput): Decision {
   // 9
   if (order.applicantId === null) return { kind: 'FAIL', reason: 'APPLICANT_ERASED', evidence };
   // 9b: before any rule that could grant the order, late or not
-  if (i.minorReattestPending) return refuseGrant(order, 'MINOR_REATTEST', evidence);
+  if (i.minorWithoutGuardian) return refuseGrant(order, 'MINOR_REATTEST', evidence);
   // 11 / 12: the window closed before the payment landed
   if (order.status === 'CANCELLED') {
     if (!i.lateFundingPossible) return { kind: 'FAIL', reason: 'LATE_UNFUNDED', evidence };

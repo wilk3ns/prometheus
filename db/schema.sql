@@ -247,6 +247,31 @@ END $$;
 
 
 --
+-- Name: guard_checklist_item_ops(); Type: FUNCTION; Schema: apps; Owner: -
+--
+
+CREATE FUNCTION apps.guard_checklist_item_ops() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NOT ops.session_is_ops_api() THEN RETURN NEW; END IF;
+  IF TG_OP = 'UPDATE' THEN
+    IF OLD.is_mandatory AND NOT NEW.is_mandatory THEN RAISE EXCEPTION 'CHECKLIST_MANDATORY_ONLY_ADDED' USING ERRCODE = '42501'; END IF;
+    RETURN NEW;
+  END IF;
+  IF NOT EXISTS (
+       SELECT 1 FROM apps.application p JOIN identity.applicant a ON a.id = p.applicant_id JOIN apps.compiled_blueprint b ON b.id = p.compiled_blueprint_id
+        WHERE p.id = NEW.application_id AND a.minor_reack_required_at = now()
+          AND (EXISTS (SELECT 1 FROM jsonb_array_elements(b.payload_json -> 'documents') d
+                        WHERE d ->> 'requirement_code' = NEW.requirement_code AND (d ->> 'is_mandatory')::boolean = NEW.is_mandatory)
+               OR (NEW.is_mandatory AND EXISTS (SELECT 1 FROM jsonb_array_elements(b.payload_json -> 'minor_consents') c WHERE c ->> 'code' = NEW.requirement_code)))) THEN
+    RAISE EXCEPTION 'CHECKLIST_ITEM_FORBIDDEN' USING ERRCODE = '42501'; END IF;
+  RETURN NEW;
+END $$;
+
+
+--
 -- Name: guard_due_timer_ops_insert(); Type: FUNCTION; Schema: apps; Owner: -
 --
 
@@ -1827,18 +1852,29 @@ END $$;
 --
 
 CREATE FUNCTION commerce.guard_so_ops_insert() RETURNS trigger
-    LANGUAGE plpgsql
+    LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
 BEGIN
-  IF pg_catalog.pg_has_role(session_user, 'ops_api', 'MEMBER')
-     AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.rolname = session_user AND r.rolsuper) THEN   -- a superuser login is the operator's, not the ops-api's
-    IF NOT (NEW.kind = 'PARTIAL_REFUND'
-            OR (NEW.kind = 'CLOSE_ORDER' AND NEW.reason_code = 'MINOR_REATTEST')
-            OR (NEW.kind = 'SEND_RECEIPT' AND NEW.reason_code IN ('FAILED_REFUND', 'MANUAL_PAYOUT'))) THEN
-      RAISE EXCEPTION 'OBLIGATION_KIND_FORBIDDEN' USING ERRCODE = '42501'; END IF;
-  END IF;
-  RETURN NEW;
+  IF NOT ops.session_is_ops_api() THEN RETURN NEW; END IF;
+  CASE
+    WHEN NEW.kind = 'PARTIAL_REFUND' THEN      -- a manual refund; commerce.guard_refund_obligation ties the rest of the row to its request
+      IF NEW.dedupe_key = 'refund:ops:' || NEW.refund_approval_request_id AND NEW.status = 'AWAITING_APPROVAL' THEN RETURN NEW; END IF;
+    WHEN NEW.kind = 'CLOSE_ORDER' AND NEW.reason_code = 'MINOR_REATTEST' THEN
+      -- minor_reack_required_at = now(): only the payload-bound profile correction writes that column, so it says "corrected by this transaction"
+      IF NEW.dedupe_key = 'close:' || NEW.order_id AND NEW.status = 'PENDING' AND NEW.amount_eur_cents IS NULL AND NEW.payment_intent_id IS NULL
+         AND NEW.order_item_id IS NULL AND NEW.refund_approval_request_id IS NULL
+         AND EXISTS (SELECT 1 FROM commerce."order" o JOIN identity.applicant a ON a.id = o.applicant_id
+                      WHERE o.id = NEW.order_id AND o.status IN ('PENDING_PAYMENT', 'PENDING_PARENT') AND NOT o.requires_guardian
+                        AND a.minor_reack_required_at = now()) THEN RETURN NEW; END IF;
+    WHEN NEW.kind = 'SEND_RECEIPT' AND NEW.reason_code IN ('FAILED_REFUND', 'MANUAL_PAYOUT') THEN      -- the mail about ONE obligation, named by the key
+      IF NEW.status = 'PENDING' AND NEW.amount_eur_cents IS NULL AND NEW.order_item_id IS NULL AND NEW.refund_approval_request_id IS NULL
+         AND EXISTS (SELECT 1 FROM commerce.settlement_obligation s
+                      WHERE NEW.dedupe_key = CASE NEW.reason_code WHEN 'FAILED_REFUND' THEN 'mail:failed-refund:' ELSE 'mail:manual:' END || s.id
+                        AND s.order_id IS NOT DISTINCT FROM NEW.order_id AND s.payment_intent_id IS NOT DISTINCT FROM NEW.payment_intent_id) THEN RETURN NEW; END IF;
+    ELSE RAISE EXCEPTION 'OBLIGATION_KIND_FORBIDDEN' USING ERRCODE = '42501';
+  END CASE;
+  RAISE EXCEPTION 'OBLIGATION_ROW_FORBIDDEN' USING ERRCODE = '42501';
 END $$;
 
 
@@ -3447,6 +3483,22 @@ BEGIN
      OR (pg_catalog.to_jsonb(NEW) - 'consumed_at') IS DISTINCT FROM (pg_catalog.to_jsonb(OLD) - 'consumed_at') THEN
     RAISE EXCEPTION 'CHALLENGE_CONSUME_INVALID' USING ERRCODE = '42501'; END IF;
   RETURN NEW;
+END $$;
+
+
+--
+-- Name: purge_step_up_submissions(); Type: FUNCTION; Schema: ops; Owner: -
+--
+
+CREATE FUNCTION ops.purge_step_up_submissions() RETURNS integer
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE v_n integer;
+BEGIN
+  DELETE FROM ops.step_up_submission WHERE expires_at < now() - interval '30 days';   -- its verification goes with it
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  RETURN v_n;
 END $$;
 
 
@@ -9513,6 +9565,13 @@ CREATE TRIGGER trg_application_zz_clock_updated_at BEFORE UPDATE ON apps.applica
 
 
 --
+-- Name: checklist_item trg_checklist_item_ops_guard; Type: TRIGGER; Schema: apps; Owner: -
+--
+
+CREATE TRIGGER trg_checklist_item_ops_guard BEFORE INSERT OR UPDATE OF is_mandatory ON apps.checklist_item FOR EACH ROW EXECUTE FUNCTION apps.guard_checklist_item_ops();
+
+
+--
 -- Name: due_timer trg_due_timer_ops_guard; Type: TRIGGER; Schema: apps; Owner: -
 --
 
@@ -10979,14 +11038,6 @@ ALTER TABLE ONLY ops.sibling_card_override
 
 
 --
--- Name: step_up_submission step_up_submission_challenge_sha256_fkey; Type: FK CONSTRAINT; Schema: ops; Owner: -
---
-
-ALTER TABLE ONLY ops.step_up_submission
-    ADD CONSTRAINT step_up_submission_challenge_sha256_fkey FOREIGN KEY (challenge_sha256) REFERENCES ops.admin_webauthn_challenge(challenge_sha256) ON DELETE CASCADE;
-
-
---
 -- Name: step_up_verification step_up_verification_challenge_sha256_credential_id_assert_fkey; Type: FK CONSTRAINT; Schema: ops; Owner: -
 --
 
@@ -11270,6 +11321,13 @@ GRANT ALL ON FUNCTION apps.api_minor_slot_group(p_admin_id uuid, p_challenge_sha
 --
 
 REVOKE ALL ON FUNCTION apps.close_corrections_on_application_exit() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION guard_checklist_item_ops(); Type: ACL; Schema: apps; Owner: -
+--
+
+REVOKE ALL ON FUNCTION apps.guard_checklist_item_ops() FROM PUBLIC;
 
 
 --
@@ -12098,6 +12156,14 @@ REVOKE ALL ON FUNCTION ops.guard_sweep_watermark() FROM PUBLIC;
 --
 
 REVOKE ALL ON FUNCTION ops.guard_webauthn_challenge() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION purge_step_up_submissions(); Type: ACL; Schema: ops; Owner: -
+--
+
+REVOKE ALL ON FUNCTION ops.purge_step_up_submissions() FROM PUBLIC;
+GRANT ALL ON FUNCTION ops.purge_step_up_submissions() TO app_core;
 
 
 --
@@ -14863,3 +14929,4 @@ ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA wiki GRANT SELECT,INSERT,UP
 -- 2026122300039
 -- 2026122300040
 -- 2026122400041
+-- 2026122400042

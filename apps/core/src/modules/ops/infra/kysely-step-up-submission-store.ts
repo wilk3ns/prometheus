@@ -42,4 +42,9 @@ export class KyselyStepUpSubmissionStore implements StepUpSubmissionStore {
       VALUES (${s.challengeSha256}, ${s.credentialId}, ops.assertion_sha256(${s.clientDataJson}, ${s.authenticatorData}, ${s.signature}), ${verdict}, ${reason})
       ON CONFLICT DO NOTHING`.execute(this.db);
   }
+
+  async purge(): Promise<number> {
+    const { rows } = await sql<{ n: number }>`SELECT ops.purge_step_up_submissions() AS n`.execute(this.db);
+    return rows[0]?.n ?? 0;
+  }
 }

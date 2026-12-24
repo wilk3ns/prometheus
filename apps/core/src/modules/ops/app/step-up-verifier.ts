@@ -27,6 +27,8 @@ export interface StepUpSubmissionStore {
   pending(limit: number): Promise<readonly SubmittedStepUp[]>;
   /** Append-only, keyed by challenge, credential and the digest of the bytes of `submitted`; a second record of the same submission is a no-op (two core processes may both see it). */
   record(submitted: SubmittedStepUp, verdict: 'PASS' | 'FAIL', reason: AuditReason): Promise<void>;
+  /** Deletes the submissions, with their verifications, whose minute was over more than 30 days ago (`ops.purge_step_up_submissions`, 0042). */
+  purge(): Promise<number>;
 }
 
 export interface StepUpVerifierDeps extends AssertionProofDeps {
@@ -60,5 +62,10 @@ export class StepUpVerifier {
       await this.d.store.record(s, reason === 'SIGNATURE_VALID' ? 'PASS' : 'FAIL', reason);
     }
     return { passed, failed };
+  }
+
+  /** Nobody else deletes them: a refused step-up stays as evidence even when the ops-api login deletes its challenge. */
+  async purge(): Promise<{ readonly stepUpsPurged: number }> {
+    return { stepUpsPurged: await this.d.store.purge() };
   }
 }

@@ -22,6 +22,7 @@ export const SWEEP_JOB_NAMES = [
   'opsAlerts',
   'breakers',
   'assertionAudit',
+  'stepUpPurge',
   'scannerSignatures',
   'telemetryUpkeep',
   'feedbackUpkeep',

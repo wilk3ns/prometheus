@@ -540,6 +540,8 @@ export async function openCoreRuntime(
     // T6 M-C3 P2: WF-15 breakers (claimed cluster-wide for 5 minutes) and the independent re-verification of every stored admin assertion (R-STEPUP-1)
     breakers: () => scheduled.breakers.run(),
     assertionAudit: () => scheduled.assertionAudit.run(),
+    // T8 gate R5 (migration 0042): what a step-up submitted, and the core's verdict on it, is kept 30 days
+    stepUpPurge: () => securityWatch.stepUps.purge(),
     // T8 P6-4: the age of the malware signatures (P2 after 3 days, P1 after 7)
     scannerSignatures: () => scheduled.signatures.run(),
     // T6 M-B2: monthly `tel` partitions ahead, the 90 d / 180 d purge, the Observatory views REFRESH CONCURRENTLY (each throttled cluster-wide)

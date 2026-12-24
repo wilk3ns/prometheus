@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { connectAsOpsApi, pgErrorCode, type Database } from '@prometheus/db';
-import { adminSql, withSuperuserSessions, type SuperuserSession } from '@prometheus/db/testing';
+import { connectAsOpsApi, type Database } from '@prometheus/db';
+import { adminSql, withSuperuserSessions } from '@prometheus/db/testing';
 import { sha256Hex } from '@prometheus/kernel';
 import { TIMER_KINDS, type TimerKind } from '../src/modules/apps/app/due-timers.js';
 import { openRouteHarness, type RouteHarness } from './support/admin-route-it.js';
@@ -11,6 +11,7 @@ import { fileClock, retireStateSince } from './support/it-isolation.js';
 import { M3Fixtures } from './support/m3-fixtures.js';
 import { hex64 } from './support/money-fixtures.js';
 import { opsApiLoginOptions } from './support/ops-api-it.js';
+import { as } from './support/session-as.js';
 
 /**
  * [ENG-T8 P13b, reviewer R3 M-5][ARCHITECT-R3-STEPUP-RULING][migration 0041] What the ops-api's login may insert into the evidence log, the outbox and the timers, and
@@ -30,26 +31,6 @@ const OF_AN_APPLICATION: readonly TimerKind[] = [
 
 const applicantRowOf = (id: string): string =>
   `INSERT INTO identity.applicant (id, personal_email, email_canonical_hmac, identity_anchor_hmac) VALUES ('${id}', '${id}@it.example.eu', '${sha256Hex(id)}', '${sha256Hex(`a${id}`)}')`;
-
-/** The server's answer to `statement` as `login` (the column `v` it returns, else 'ACCEPTED'), over `rows` that no trigger and no foreign key saw; `setup` is DDL of a control. Rolled back. */
-async function as(
-  s: SuperuserSession,
-  login: string,
-  statement: string,
-  over: { rows?: string; setup?: string } = {},
-): Promise<string> {
-  await s.query('BEGIN');
-  try {
-    await s.query(
-      `SET LOCAL session_replication_role = replica; ${over.rows ?? 'SELECT 1'}; SET LOCAL session_replication_role = origin; ${over.setup ?? 'SELECT 1'}; SET LOCAL SESSION AUTHORIZATION ${login}`,
-    );
-    return (await s.query<{ v?: string }>(statement))[0]?.v ?? 'ACCEPTED';
-  } catch (error) {
-    return `${pgErrorCode(error) ?? 'NO_SQLSTATE'} ${error instanceof Error ? error.message : String(error)}`;
-  } finally {
-    await s.query('ROLLBACK');
-  }
-}
 
 describe('[ENG-T8 P13b][M-5] the insert fences of the ops-api login', () => {
   let opsDb: Database;

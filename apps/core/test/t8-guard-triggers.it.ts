@@ -107,7 +107,7 @@ describe('[ENG-T8] commerce.guard_so_ops_insert: trg_so_ops_insert_guard', () =>
       };
       expect(await refused(row('DISPUTE', 'X'))).toMatch(/OBLIGATION_KIND_FORBIDDEN/);
       expect(await refused(row('SEND_RECEIPT', 'PAID'))).toMatch(/OBLIGATION_KIND_FORBIDDEN/);
-      // an allowed pair passes the guard (the row then meets its own constraints, which is not the guard's business)
+      // an allowed pair gets past the kind; which row of that kind is allowed is `t8-r5-ops-fences.it.ts` (0042)
       expect(await refused(row('SEND_RECEIPT', 'MANUAL_PAYOUT'))).not.toMatch(/OBLIGATION_KIND_FORBIDDEN/);
     });
   });

@@ -6,7 +6,7 @@ import { PREFLIGHTS, runPreflight } from '../../../scripts/db-rollback-preflight
 
 /**
  * [ENG-T8 P13] The migration registry, without a database: every migration from 0034 on answers the rollback preflight by name (a migration with nothing to protect says so explicitly), and the
- * shipped migrations 0017-0038 are byte-frozen (0001-0016 are pinned in `rollback-preflight.it.ts`).
+ * shipped migrations 0017-0041 are byte-frozen (0001-0016 are pinned in `rollback-preflight.it.ts`).
  */
 const DIR = fileURLToPath(new URL('../../../db/migrations/', import.meta.url));
 const FILES = readdirSync(DIR)
@@ -40,20 +40,20 @@ describe('[ENG-T8 P13] rollback preflights are total', () => {
 });
 
 describe('[ENG-T8 P13] shipped migrations are frozen', () => {
-  it('0017-0038 are byte-frozen: one sha256 per file (a failure names the edited file)', () => {
+  it('0017-0041 are byte-frozen: one sha256 per file (a failure names the edited file)', () => {
     const actual = Object.fromEntries(
-      FILES.filter((f) => versionOf(f) >= '2026120800017' && versionOf(f) <= '2026121900038').map((f) => [
+      FILES.filter((f) => versionOf(f) >= '2026120800017' && versionOf(f) <= '2026122400041').map((f) => [
         f,
         createHash('sha256')
           .update(readFileSync(`${DIR}${f}`, 'utf8').replaceAll('\r\n', '\n'))
           .digest('hex'),
       ]),
     );
-    expect(actual).toEqual(FROZEN_0017_0038);
+    expect(actual).toEqual(FROZEN_0017_0041);
   });
 });
 
-const FROZEN_0017_0038: Readonly<Record<string, string>> = {
+const FROZEN_0017_0041: Readonly<Record<string, string>> = {
   '2026120800017_t6_msg_ops_tel_fb.sql': 'd3e40b62c420dd7146ab55da9478fa938a9946d755c411aa99dce47477d7e39e',
   '2026120800018_t6_refund_approval_and_corrections.sql':
     'fd5307a21bd75bff027f104aff6f6e4cf29436edbb15ca75bd16b1d5034ce2ed',
@@ -87,4 +87,8 @@ const FROZEN_0017_0038: Readonly<Record<string, string>> = {
   '2026121900037_t8_campaign_decisions.sql':
     'b726c1707382946aba734acf0ef33aea4f3b7c7e5ea7d771423100576160a772',
   '2026121900038_t8_campaign_holds.sql': 'ddc3556e4119717c17e2ce3dad070450e2c517691678d262e0fd67df1b440c9a',
+  '2026122300039_t8_experiment_halt.sql': '4630375521d1af7db09d486f807feb86e393000c0a668b2e30dfa5b8db47d9fd',
+  '2026122300040_t8_minor_correction.sql': '777ed8768e39d06971c52f0029c1c369579d22cd9877dc985072cc2615cd29de',
+  '2026122400041_t8_step_up_verification.sql':
+    'c2a30a17bbc71408d2b1131a22c8919b199fbdc8348dc5113c333debd5e94f5f',
 };
