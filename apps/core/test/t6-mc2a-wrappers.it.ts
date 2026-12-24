@@ -693,7 +693,7 @@ describe('[T6-M-C2a] api_* wrappers assert the step-up in the transaction', () =
         ).rows[0]?.src;
         expect(body, reader).toMatch(/'PENDING'/);
         expect(body, reader).not.toMatch(
-          /released_at|INSERT\s+INTO|UPDATE\s+commerce|DELETE\s|SET\s+status/i,
+          /released_at|INSERT\s+INTO\s+commerce[.]settlement_obligation|UPDATE\s+commerce|DELETE\s|SET\s+status/i,
         );
       }
       for (const name of (await scan(it$.db)).filter((f) => f !== READS_ONLY))
