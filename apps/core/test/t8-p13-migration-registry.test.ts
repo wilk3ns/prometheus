@@ -6,7 +6,7 @@ import { PREFLIGHTS, runPreflight } from '../../../scripts/db-rollback-preflight
 
 /**
  * [ENG-T8 P13] The migration registry, without a database: every migration from 0034 on answers the rollback preflight by name (a migration with nothing to protect says so explicitly), and the
- * shipped migrations 0017-0041 are byte-frozen (0001-0016 are pinned in `rollback-preflight.it.ts`).
+ * shipped migrations 0017-0043 are byte-frozen (0001-0016 are pinned in `rollback-preflight.it.ts`).
  */
 const DIR = fileURLToPath(new URL('../../../db/migrations/', import.meta.url));
 const FILES = readdirSync(DIR)
@@ -40,20 +40,20 @@ describe('[ENG-T8 P13] rollback preflights are total', () => {
 });
 
 describe('[ENG-T8 P13] shipped migrations are frozen', () => {
-  it('0017-0041 are byte-frozen: one sha256 per file (a failure names the edited file)', () => {
+  it('0017-0043 are byte-frozen: one sha256 per file (a failure names the edited file)', () => {
     const actual = Object.fromEntries(
-      FILES.filter((f) => versionOf(f) >= '2026120800017' && versionOf(f) <= '2026122400041').map((f) => [
+      FILES.filter((f) => versionOf(f) >= '2026120800017' && versionOf(f) <= '2026122400043').map((f) => [
         f,
         createHash('sha256')
           .update(readFileSync(`${DIR}${f}`, 'utf8').replaceAll('\r\n', '\n'))
           .digest('hex'),
       ]),
     );
-    expect(actual).toEqual(FROZEN_0017_0041);
+    expect(actual).toEqual(FROZEN_0017_0043);
   });
 });
 
-const FROZEN_0017_0041: Readonly<Record<string, string>> = {
+const FROZEN_0017_0043: Readonly<Record<string, string>> = {
   '2026120800017_t6_msg_ops_tel_fb.sql': 'd3e40b62c420dd7146ab55da9478fa938a9946d755c411aa99dce47477d7e39e',
   '2026120800018_t6_refund_approval_and_corrections.sql':
     'fd5307a21bd75bff027f104aff6f6e4cf29436edbb15ca75bd16b1d5034ce2ed',
@@ -91,4 +91,7 @@ const FROZEN_0017_0041: Readonly<Record<string, string>> = {
   '2026122300040_t8_minor_correction.sql': '777ed8768e39d06971c52f0029c1c369579d22cd9877dc985072cc2615cd29de',
   '2026122400041_t8_step_up_verification.sql':
     'c2a30a17bbc71408d2b1131a22c8919b199fbdc8348dc5113c333debd5e94f5f',
+  '2026122400042_t8_r5_ops_fences.sql': 'b2c52765d72dcf876bd6c282b431bba77f4002818a967a3a22ae03f46aa7f8fe',
+  '2026122400043_t8_r5_takeover_mail_fences.sql':
+    '485f4d688c3b6593bfeec759f72b9e4152c1a4baf07c2bb2e5cfdd950ff83a8f',
 };

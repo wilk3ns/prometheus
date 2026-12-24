@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { withSuperuserSessions } from '@prometheus/db/testing';
-import { payloadSha256, sha256Hex } from '@prometheus/kernel';
+import { sha256Hex } from '@prometheus/kernel';
 import { describe, expect, it } from 'vitest';
 import { OPS_KEY_PREFIX } from '../src/modules/msg/index.js';
+import { adminRow as adminRowOf, consumedStepUp, insertInto, lit } from './support/ops-fence-rows.js';
 import { as, functionBefore } from './support/session-as.js';
 
 /**
@@ -10,22 +11,14 @@ import { as, functionBefore } from './support/session-as.js';
  * `msg.conversation_*`, is what its own routes write. The CLOSE_ORDER half is in `t8-p13-minor-correction.it.ts`, beside the real correction; the honest rows over the real routes are there, in
  * `t6-mc3-p3-money.it.ts` (mail resend), `t6-mc3-p3-settle-sibling.it.ts` (the mail of a SETTLE), `t6-refund-approval.it.ts` (refunds) and `t6-mc1-ops-api.it.ts` (takeover).
  */
-const lit = (v: string | boolean | null): string =>
-  v === null ? 'NULL' : typeof v === 'boolean' ? String(v) : `'${v.replaceAll("'", "''")}'`;
-const insertInto = (table: string, row: Readonly<Record<string, string | boolean | null>>): string =>
-  `INSERT INTO ${table} (id, ${Object.keys(row).join(', ')}) VALUES (gen_random_uuid(), ${Object.values(row).map(lit).join(', ')})`;
-
-/** The consumed step-up of an active admin, as `ops.consume_webauthn_challenge` leaves it: in this transaction unless `over` says otherwise. */
+/** The consumed step-up of an active admin: in this transaction unless `over` says otherwise. */
 const ADMIN = randomUUID();
-const adminRow = (status = 'ACTIVE'): string =>
-  `INSERT INTO ops.admin_user (id, email, display_name, role, status) VALUES ('${ADMIN}', '${ADMIN}@it.example.eu', 'IT', 'SUPER_ADMIN', '${status}')`;
+const adminRow = (status = 'ACTIVE'): string => adminRowOf(ADMIN, { status });
 const consumed = (
   action: string,
   payload: Record<string, unknown>,
   over: { consumedAt?: string; sha?: string } = {},
-): string =>
-  `INSERT INTO ops.admin_webauthn_challenge (challenge_sha256, admin_user_id, purpose, action_type, payload_sha256, expires_at, consumed_at)
-     VALUES ('${over.sha ?? sha256Hex(randomUUID())}', '${ADMIN}', 'STEP_UP', '${action}', '${payloadSha256(payload)}', now() + interval '60 seconds', ${over.consumedAt ?? 'now()'})`;
+): string => consumedStepUp(ADMIN, action, payload, over);
 
 describe('[ENG-T8][R5-H1][C2-H1] trg_so_ops_insert_guard: the mails and the refunds of the ops-api login', () => {
   const REFUSED = '42501 OBLIGATION_ROW_FORBIDDEN';

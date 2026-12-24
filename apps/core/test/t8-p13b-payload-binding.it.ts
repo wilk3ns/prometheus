@@ -51,14 +51,18 @@ const overrideInsert = (adminId: string, sha: string, order: string, row = BUYER
   `INSERT INTO ops.sibling_card_override (id, stripe_card_fingerprint_hmac, admission_season, distinct_passport_hmac, order_id, admin_user_id, reason, step_up_challenge_sha256)
      VALUES (gen_random_uuid(), '${row.card}', '${row.season}', '${row.passport}', '${order}', '${adminId}', ${lit(REASON)}, '${sha}')`;
 
-/** Consumers of a step-up that do NOT rebuild the payload themselves, and why that is safe. Each reason is tested below. */
+/** Consumers of a step-up that do NOT rebuild the payload themselves, and why that is safe. Each reason is tested below; the two fences of 0044 in `t8-ops-write-surface.it.ts`. */
 const EXCEPTIONS: Readonly<Record<string, string>> = {
   'apps.api_mark_snapshots_minor(uuid,character,uuid)':
     'acts only on an applicant whose minor_reack_required_at is this transaction: only the payload-bound correction sets it',
   'apps.api_minor_slot_group(uuid,character,uuid,uuid,text,jsonb)': 'the same mark',
   'commerce.api_revoke_links_of_orders(uuid,character,uuid[])': 'the same mark',
+  'apps.guard_curator_request_ops()':
+    'adds a transaction to a request that carries its own proof: the wiki-curator verifies the stored assertion against the stored payload',
   'commerce.api_release_held_credit(uuid,character,uuid,uuid)':
     'needs the override row of the same order, admin, challenge and transaction, and that row is payload-bound',
+  'ops.guard_audit_ops_insert()':
+    'a record, not an action: it names a challenge this transaction consumed, and what was signed is the retained assertion',
 };
 
 /** The parts every consumer is made of, and the challenge plane itself. */

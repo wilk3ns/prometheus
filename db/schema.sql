@@ -247,6 +247,48 @@ END $$;
 
 
 --
+-- Name: guard_application_ops(); Type: FUNCTION; Schema: apps; Owner: -
+--
+
+CREATE FUNCTION apps.guard_application_ops() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE v_changed text[]; v_open boolean;
+BEGIN
+  IF NOT ops.session_is_ops_api() THEN RETURN NEW; END IF;
+  -- a SUBMITTED row is not even touched: updated_at = now() on it is what 4 reads as "submitted by this transaction"
+  IF OLD.status = 'SUBMITTED' AND NEW.updated_at IS DISTINCT FROM OLD.updated_at THEN
+    RAISE EXCEPTION 'APPLICATION_TRANSITION_FORBIDDEN' USING ERRCODE = '42501'; END IF;
+  v_changed := ARRAY(SELECT f FROM unnest(ARRAY['status', 'submitted_at', 'swap_locked_at', 'external_application_ref', 'receipt_document_id', 'eligibility_verdict', 'blueprint_attempt',
+                                                'resolve_requested_at', 'next_portal_reminder_at']) f WHERE to_jsonb(NEW) -> f IS DISTINCT FROM to_jsonb(OLD) -> f);
+  IF v_changed = '{}' THEN RETURN NEW; END IF;    -- a row lock, updated_at, the snapshot of a corrected minor
+  -- countOpenMandatoryIn (checklist-store.ts)
+  v_open := EXISTS (SELECT 1 FROM apps.checklist_item i
+                     WHERE i.application_id = NEW.id AND i.is_mandatory AND i.phase = 'SUBMISSION' AND i.status NOT IN ('VALIDATED', 'WAIVED'));
+  -- the readiness follows the checklist (syncReadinessIn)
+  IF v_changed <@ ARRAY['status']
+     AND ((OLD.status = 'COLLECTING_DOCS' AND NEW.status = 'READY_TO_SUBMIT' AND NOT v_open)
+          OR (OLD.status = 'READY_TO_SUBMIT' AND NEW.status = 'COLLECTING_DOCS' AND v_open AND OLD.swap_locked_at IS NULL)) THEN RETURN NEW; END IF;
+  -- an operator records the submission of a student who generated the pack
+  IF v_changed <@ ARRAY['status', 'submitted_at', 'external_application_ref', 'receipt_document_id']
+     AND OLD.status IN ('READY_TO_SUBMIT', 'COLLECTING_DOCS') AND NEW.status = 'SUBMITTED' AND OLD.swap_locked_at IS NOT NULL AND OLD.submitted_at IS NULL
+     AND NEW.submitted_at BETWEEN now() - interval '10 minutes' AND now() + interval '10 minutes'    -- the application's clock
+     AND NEW.receipt_document_id IS NULL AND NOT v_open THEN RETURN NEW; END IF;
+  -- its portal check-in
+  IF v_changed <@ ARRAY['next_portal_reminder_at'] AND NEW.status = 'SUBMITTED' AND NEW.next_portal_reminder_at > now() THEN RETURN NEW; END IF;
+  -- an application the pipeline could not resolve is closed
+  IF v_changed <@ ARRAY['status', 'eligibility_verdict'] AND OLD.status = 'OPS_REVIEW_REQ' AND NEW.status = 'CANCELLED_INELIGIBLE' AND NEW.eligibility_verdict = 'INELIGIBLE' THEN RETURN NEW; END IF;
+  -- or resolved again, once its run is dead (RE_RESOLVE_STUCK_AFTER_MS, re-resolve.ts)
+  IF v_changed <@ ARRAY['status', 'blueprint_attempt', 'resolve_requested_at'] AND NEW.status = 'PAID_RESOLVING_REQ'
+     AND NEW.blueprint_attempt = OLD.blueprint_attempt + 1 AND NEW.resolve_requested_at = now()
+     AND (OLD.status = 'OPS_REVIEW_REQ'
+          OR (OLD.status = 'PAID_RESOLVING_REQ' AND coalesce(OLD.resolve_requested_at, OLD.created_at) <= now() - interval '40 minutes')) THEN RETURN NEW; END IF;
+  RAISE EXCEPTION 'APPLICATION_TRANSITION_FORBIDDEN' USING ERRCODE = '42501';
+END $$;
+
+
+--
 -- Name: guard_checklist_item_ops(); Type: FUNCTION; Schema: apps; Owner: -
 --
 
@@ -254,15 +296,43 @@ CREATE FUNCTION apps.guard_checklist_item_ops() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
+DECLARE v_app apps.application%ROWTYPE; v_same_link boolean; v_same_waiver boolean;
 BEGIN
   IF NOT ops.session_is_ops_api() THEN RETURN NEW; END IF;
   IF TG_OP = 'UPDATE' THEN
-    IF NEW.is_mandatory IS NOT DISTINCT FROM OLD.is_mandatory THEN RETURN NEW; END IF;
-    IF OLD.is_mandatory THEN RAISE EXCEPTION 'CHECKLIST_MANDATORY_ONLY_ADDED' USING ERRCODE = '42501'; END IF;
-    IF NOT EXISTS (SELECT 1 FROM apps.application p JOIN identity.applicant a ON a.id = p.applicant_id
-                    WHERE p.id = NEW.application_id AND a.minor_reack_required_at = now()) THEN
-      RAISE EXCEPTION 'CHECKLIST_ITEM_FORBIDDEN' USING ERRCODE = '42501'; END IF;
-    RETURN NEW;
+    IF NEW.is_mandatory IS DISTINCT FROM OLD.is_mandatory THEN
+      IF OLD.is_mandatory THEN RAISE EXCEPTION 'CHECKLIST_MANDATORY_ONLY_ADDED' USING ERRCODE = '42501'; END IF;
+      IF NOT EXISTS (SELECT 1 FROM apps.application p JOIN identity.applicant a ON a.id = p.applicant_id
+                      WHERE p.id = NEW.application_id AND a.minor_reack_required_at = now()) THEN
+        RAISE EXCEPTION 'CHECKLIST_ITEM_FORBIDDEN' USING ERRCODE = '42501'; END IF;
+    END IF;
+    v_same_link := NEW.linked_document_id IS NOT DISTINCT FROM OLD.linked_document_id;
+    v_same_waiver := (NEW.waiver_reason, NEW.waived_by_admin_id, NEW.waived_at) IS NOT DISTINCT FROM (OLD.waiver_reason, OLD.waived_by_admin_id, OLD.waived_at);
+    IF NEW.status = OLD.status AND v_same_link AND v_same_waiver THEN RETURN NEW; END IF;
+    SELECT * INTO v_app FROM apps.application a WHERE a.id = NEW.application_id;
+    -- a person waives an open item of an open application
+    IF OLD.status IN ('MISSING', 'NEEDS_REVISION') AND NEW.status = 'WAIVED' AND NEW.waived_at = now() AND v_same_link
+       AND v_app.status IN ('COLLECTING_DOCS', 'READY_TO_SUBMIT')
+       AND EXISTS (SELECT 1 FROM ops.admin_user u WHERE u.id = NEW.waived_by_admin_id AND u.status = 'ACTIVE' AND ops.role_may(u.role, 'APPLICATION_OPS_WORK')) THEN RETURN NEW; END IF;
+    -- everything else is an effect of a document override: only vault.api_override_document writes ops_override = APPROVED, and updated_at = now() says "in this transaction"
+    IF v_app.swap_locked_at IS NULL THEN
+      -- the approved document is linked to the items of its own slot (domain/linkability.ts)
+      IF NEW.linked_document_id IS NOT NULL AND NEW.status IN ('VALIDATED', 'NEEDS_REVISION') AND OLD.status <> 'WAIVED' AND v_same_waiver
+         AND v_app.status IN ('COLLECTING_DOCS', 'READY_TO_SUBMIT')
+         AND EXISTS (SELECT 1 FROM vault.document d WHERE d.id = NEW.linked_document_id AND d.slot_group_id = NEW.slot_group_id AND d.applicant_id = v_app.applicant_id
+                        AND d.validation_status = 'VALIDATED' AND d.updated_at = now() AND d.report_json ->> 'ops_override' = 'APPROVED') THEN RETURN NEW; END IF;
+      -- the translation of the prior degree is waived, or its waiver taken back (domain/translation-waiver.ts; the codes are TRANSLATION_OF_PRIOR_DEGREE_CODES)
+      IF NEW.requirement_code = 'OFFICIAL_TRANSLATION_DEGREE_TRANSCRIPT' AND v_same_link
+         AND v_app.status IN ('PAID_RESOLVING_REQ', 'OPS_REVIEW_REQ', 'COLLECTING_DOCS', 'READY_TO_SUBMIT')
+         AND ((OLD.status IN ('MISSING', 'NEEDS_REVISION') AND NEW.status = 'WAIVED' AND NEW.waived_by_admin_id IS NULL
+               AND NEW.waiver_reason = 'INSTRUCTION_LANGUAGE_ACCEPTED' AND NEW.waived_at = now())
+              OR (OLD.status = 'WAIVED' AND OLD.waived_by_admin_id IS NULL AND OLD.waiver_reason = 'INSTRUCTION_LANGUAGE_ACCEPTED'
+                  AND NEW.status = CASE WHEN OLD.linked_document_id IS NULL THEN 'MISSING' ELSE 'NEEDS_REVISION' END
+                  AND NEW.waiver_reason IS NULL AND NEW.waived_by_admin_id IS NULL AND NEW.waived_at IS NULL))
+         AND EXISTS (SELECT 1 FROM vault.document d WHERE d.applicant_id = v_app.applicant_id
+                        AND d.validation_status = 'VALIDATED' AND d.updated_at = now() AND d.report_json ->> 'ops_override' = 'APPROVED') THEN RETURN NEW; END IF;
+    END IF;
+    RAISE EXCEPTION 'CHECKLIST_ITEM_FORBIDDEN' USING ERRCODE = '42501';
   END IF;
   IF NOT EXISTS (
        SELECT 1 FROM apps.application p JOIN identity.applicant a ON a.id = p.applicant_id JOIN apps.compiled_blueprint b ON b.id = p.compiled_blueprint_id
@@ -272,6 +342,41 @@ BEGIN
                OR (NEW.is_mandatory AND EXISTS (SELECT 1 FROM jsonb_array_elements(b.payload_json -> 'minor_consents') c WHERE c ->> 'code' = NEW.requirement_code)))) THEN
     RAISE EXCEPTION 'CHECKLIST_ITEM_FORBIDDEN' USING ERRCODE = '42501'; END IF;
   RETURN NEW;
+END $$;
+
+
+--
+-- Name: guard_correction_request_ops(); Type: FUNCTION; Schema: apps; Owner: -
+--
+
+CREATE FUNCTION apps.guard_correction_request_ops() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NOT ops.session_is_ops_api() THEN RETURN NEW; END IF;
+  IF OLD.status = 'OPEN' AND NEW.status = 'VERIFIED' AND NEW.resolved_at = now() AND OLD.expires_at > now()
+     AND EXISTS (SELECT 1 FROM vault.document d JOIN apps.checklist_item i ON i.slot_group_id = d.slot_group_id JOIN apps.application a ON a.id = i.application_id AND a.applicant_id = d.applicant_id
+                  WHERE d.id = NEW.replacement_document_id AND i.id = OLD.checklist_item_id AND d.created_at > OLD.created_at
+                    AND d.validation_status = 'VALIDATED' AND d.updated_at = now() AND d.report_json ->> 'ops_override' = 'APPROVED') THEN RETURN NEW; END IF;
+  RAISE EXCEPTION 'CORRECTION_REQUEST_FORBIDDEN' USING ERRCODE = '42501';
+END $$;
+
+
+--
+-- Name: guard_curator_request_ops(); Type: FUNCTION; Schema: apps; Owner: -
+--
+
+CREATE FUNCTION apps.guard_curator_request_ops() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NOT ops.session_is_ops_api() THEN RETURN NEW; END IF;
+  IF NEW.source = 'BACKOFFICE'
+     AND EXISTS (SELECT 1 FROM ops.admin_webauthn_challenge c
+                  WHERE c.challenge_sha256 = NEW.step_up_challenge_sha256 AND c.admin_user_id = NEW.requested_by_admin_id AND c.consumed_at = now()) THEN RETURN NEW; END IF;
+  RAISE EXCEPTION 'CURATOR_REQUEST_FORBIDDEN' USING ERRCODE = '42501';
 END $$;
 
 
@@ -1892,7 +1997,7 @@ BEGIN
         IF FOUND AND (
              EXISTS (SELECT 1 FROM ops.admin_webauthn_challenge c JOIN ops.admin_user u ON u.id = c.admin_user_id
                       WHERE c.purpose = 'STEP_UP' AND c.action_type = 'OPS_MAIL_RESEND' AND c.consumed_at = now()
-                        AND u.status = 'ACTIVE'
+                        AND u.status = 'ACTIVE' AND ops.role_may(u.role, 'OPS_MAIL_RESEND')
                         AND c.payload_sha256 = encode(sha256(convert_to(format('{"source_obligation_id":%s,"template":%s}',
                               to_json(v_src::text)::text, to_json(v_template)::text), 'UTF8')), 'hex'))
              OR (v_template = 'failed-refund' AND EXISTS (SELECT 1 FROM commerce.settlement_resolution_audit r
@@ -2397,9 +2502,14 @@ CREATE FUNCTION compliance.guard_attestation_ops_insert() RETURNS trigger
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
 BEGIN
-  IF NEW.kind IS DISTINCT FROM 'STAGE6_SUBMITTED' AND ops.session_is_ops_api() THEN
-    RAISE EXCEPTION 'ATTESTATION_KIND_FORBIDDEN' USING ERRCODE = '42501'; END IF;
-  RETURN NEW;
+  IF NOT ops.session_is_ops_api() THEN RETURN NEW; END IF;
+  IF NEW.kind IS DISTINCT FROM 'STAGE6_SUBMITTED' THEN RAISE EXCEPTION 'ATTESTATION_KIND_FORBIDDEN' USING ERRCODE = '42501'; END IF;
+  IF (CASE WHEN jsonb_typeof(NEW.items_json) = 'array' THEN jsonb_array_length(NEW.items_json) = 1 END)
+     AND NEW.cardholder_email IS NULL AND NEW.guardian_name IS NULL AND NEW.guardian_email IS NULL AND NEW.vos_55_email_delivered_at IS NULL
+     AND EXISTS (SELECT 1 FROM apps.application a
+                  WHERE a.id::text = NEW.items_json -> 0 ->> 'application_id' AND a.order_id = NEW.order_id
+                    AND a.status = 'SUBMITTED' AND a.updated_at = now() AND a.submitted_at = NEW.signed_at_utc) THEN RETURN NEW; END IF;
+  RAISE EXCEPTION 'ATTESTATION_ROW_FORBIDDEN' USING ERRCODE = '42501';
 END $$;
 
 
@@ -3370,6 +3480,23 @@ END $$;
 
 
 --
+-- Name: guard_audit_ops_insert(); Type: FUNCTION; Schema: ops; Owner: -
+--
+
+CREATE FUNCTION ops.guard_audit_ops_insert() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NOT ops.session_is_ops_api() THEN RETURN NEW; END IF;
+  IF NEW.step_up_challenge_sha256 IS NULL
+     OR EXISTS (SELECT 1 FROM ops.admin_webauthn_challenge c
+                 WHERE c.challenge_sha256 = NEW.step_up_challenge_sha256 AND c.admin_user_id = NEW.admin_user_id AND c.consumed_at = now()) THEN RETURN NEW; END IF;
+  RAISE EXCEPTION 'AUDIT_ROW_FORBIDDEN' USING ERRCODE = '42501';
+END $$;
+
+
+--
 -- Name: guard_break_glass_grant(); Type: FUNCTION; Schema: ops; Owner: -
 --
 
@@ -3533,6 +3660,29 @@ BEGIN
   NEW.last_success_at := pg_catalog.now();                                      -- + chk_sw_order => watermark_at <= now()
   NEW.last_completed_at := CASE WHEN NEW.cursor_at IS NULL THEN pg_catalog.now() ELSE OLD.last_completed_at END;
   RETURN NEW;
+END $$;
+
+
+--
+-- Name: guard_ticket_ops_update(); Type: FUNCTION; Schema: ops; Owner: -
+--
+
+CREATE FUNCTION ops.guard_ticket_ops_update() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NOT ops.session_is_ops_api() THEN RETURN NEW; END IF;
+  IF (NEW.status, NEW.assignee_admin_id, NEW.resolution_note, NEW.resolved_by_admin_id, NEW.resolved_at)
+     IS NOT DISTINCT FROM (OLD.status, OLD.assignee_admin_id, OLD.resolution_note, OLD.resolved_by_admin_id, OLD.resolved_at) THEN RETURN NEW; END IF;    -- another raise of the same ticket
+  IF OLD.status = 'OPEN' AND NEW.status = 'IN_PROGRESS'
+     AND (NEW.resolution_note, NEW.resolved_by_admin_id, NEW.resolved_at) IS NOT DISTINCT FROM (OLD.resolution_note, OLD.resolved_by_admin_id, OLD.resolved_at)
+     AND EXISTS (SELECT 1 FROM ops.admin_user u WHERE u.id = NEW.assignee_admin_id AND u.status = 'ACTIVE') THEN RETURN NEW; END IF;
+  IF OLD.status IN ('OPEN', 'IN_PROGRESS') AND NEW.status IN ('RESOLVED', 'DISMISSED') AND NEW.resolved_at = now() AND NEW.resolution_note IS NOT NULL
+     AND NEW.assignee_admin_id IS NOT DISTINCT FROM OLD.assignee_admin_id
+     AND (EXISTS (SELECT 1 FROM ops.admin_user u WHERE u.id = NEW.resolved_by_admin_id AND u.status = 'ACTIVE')
+          OR (NEW.resolved_by_admin_id IS NULL AND OLD.auto_resolvable AND NEW.status = 'RESOLVED')) THEN RETURN NEW; END IF;    -- the second is ops.ticket_auto_resolve
+  RAISE EXCEPTION 'TICKET_TRANSITION_FORBIDDEN' USING ERRCODE = '42501';
 END $$;
 
 
@@ -9633,6 +9783,13 @@ CREATE TRIGGER trg_application_closed_at BEFORE UPDATE OF status ON apps.applica
 
 
 --
+-- Name: application trg_application_ops_guard; Type: TRIGGER; Schema: apps; Owner: -
+--
+
+CREATE TRIGGER trg_application_ops_guard BEFORE UPDATE ON apps.application FOR EACH ROW EXECUTE FUNCTION apps.guard_application_ops();
+
+
+--
 -- Name: application trg_application_zz_clock_updated_at; Type: TRIGGER; Schema: apps; Owner: -
 --
 
@@ -9643,7 +9800,14 @@ CREATE TRIGGER trg_application_zz_clock_updated_at BEFORE UPDATE ON apps.applica
 -- Name: checklist_item trg_checklist_item_ops_guard; Type: TRIGGER; Schema: apps; Owner: -
 --
 
-CREATE TRIGGER trg_checklist_item_ops_guard BEFORE INSERT OR UPDATE OF is_mandatory ON apps.checklist_item FOR EACH ROW EXECUTE FUNCTION apps.guard_checklist_item_ops();
+CREATE TRIGGER trg_checklist_item_ops_guard BEFORE INSERT OR UPDATE ON apps.checklist_item FOR EACH ROW EXECUTE FUNCTION apps.guard_checklist_item_ops();
+
+
+--
+-- Name: document_correction_request trg_dcr_ops_guard; Type: TRIGGER; Schema: apps; Owner: -
+--
+
+CREATE TRIGGER trg_dcr_ops_guard BEFORE UPDATE ON apps.document_correction_request FOR EACH ROW EXECUTE FUNCTION apps.guard_correction_request_ops();
 
 
 --
@@ -9658,6 +9822,13 @@ CREATE TRIGGER trg_due_timer_ops_guard BEFORE INSERT ON apps.due_timer FOR EACH 
 --
 
 CREATE TRIGGER trg_due_timer_ops_update_guard BEFORE UPDATE ON apps.due_timer FOR EACH ROW EXECUTE FUNCTION apps.guard_due_timer_ops_update();
+
+
+--
+-- Name: wiki_curator_request trg_wcr_ops_guard; Type: TRIGGER; Schema: apps; Owner: -
+--
+
+CREATE TRIGGER trg_wcr_ops_guard BEFORE INSERT ON apps.wiki_curator_request FOR EACH ROW EXECUTE FUNCTION apps.guard_curator_request_ops();
 
 
 --
@@ -10011,6 +10182,13 @@ CREATE TRIGGER trg_admin_audit_no_trunc BEFORE TRUNCATE ON ops.admin_audit_log F
 
 
 --
+-- Name: admin_audit_log trg_admin_audit_ops_guard; Type: TRIGGER; Schema: ops; Owner: -
+--
+
+CREATE TRIGGER trg_admin_audit_ops_guard BEFORE INSERT ON ops.admin_audit_log FOR EACH ROW EXECUTE FUNCTION ops.guard_audit_ops_insert();
+
+
+--
 -- Name: admin_webauthn_assertion trg_awa_no_mut; Type: TRIGGER; Schema: ops; Owner: -
 --
 
@@ -10141,6 +10319,13 @@ CREATE TRIGGER trg_suv_no_update BEFORE UPDATE ON ops.step_up_verification FOR E
 --
 
 CREATE TRIGGER trg_sweep_watermark_guard BEFORE UPDATE ON ops.sweep_watermark FOR EACH ROW EXECUTE FUNCTION ops.guard_sweep_watermark();
+
+
+--
+-- Name: discrepancy_ticket trg_ticket_ops_guard; Type: TRIGGER; Schema: ops; Owner: -
+--
+
+CREATE TRIGGER trg_ticket_ops_guard BEFORE UPDATE ON ops.discrepancy_ticket FOR EACH ROW EXECUTE FUNCTION ops.guard_ticket_ops_update();
 
 
 --
@@ -11406,10 +11591,31 @@ REVOKE ALL ON FUNCTION apps.close_corrections_on_application_exit() FROM PUBLIC;
 
 
 --
+-- Name: FUNCTION guard_application_ops(); Type: ACL; Schema: apps; Owner: -
+--
+
+REVOKE ALL ON FUNCTION apps.guard_application_ops() FROM PUBLIC;
+
+
+--
 -- Name: FUNCTION guard_checklist_item_ops(); Type: ACL; Schema: apps; Owner: -
 --
 
 REVOKE ALL ON FUNCTION apps.guard_checklist_item_ops() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION guard_correction_request_ops(); Type: ACL; Schema: apps; Owner: -
+--
+
+REVOKE ALL ON FUNCTION apps.guard_correction_request_ops() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION guard_curator_request_ops(); Type: ACL; Schema: apps; Owner: -
+--
+
+REVOKE ALL ON FUNCTION apps.guard_curator_request_ops() FROM PUBLIC;
 
 
 --
@@ -12207,6 +12413,13 @@ REVOKE ALL ON FUNCTION ops.guard_assertion_verdict_insert() FROM PUBLIC;
 
 
 --
+-- Name: FUNCTION guard_audit_ops_insert(); Type: ACL; Schema: ops; Owner: -
+--
+
+REVOKE ALL ON FUNCTION ops.guard_audit_ops_insert() FROM PUBLIC;
+
+
+--
 -- Name: FUNCTION guard_break_glass_grant(); Type: ACL; Schema: ops; Owner: -
 --
 
@@ -12246,6 +12459,13 @@ REVOKE ALL ON FUNCTION ops.guard_step_up_submission() FROM PUBLIC;
 --
 
 REVOKE ALL ON FUNCTION ops.guard_sweep_watermark() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION guard_ticket_ops_update(); Type: ACL; Schema: ops; Owner: -
+--
+
+REVOKE ALL ON FUNCTION ops.guard_ticket_ops_update() FROM PUBLIC;
 
 
 --
@@ -14016,7 +14236,84 @@ GRANT UPDATE(consumed_at) ON TABLE msg.vault_upload_deeplink TO app_core;
 -- Name: TABLE admin_audit_log; Type: ACL; Schema: ops; Owner: -
 --
 
-GRANT SELECT,INSERT ON TABLE ops.admin_audit_log TO ops_api;
+GRANT SELECT ON TABLE ops.admin_audit_log TO ops_api;
+
+
+--
+-- Name: COLUMN admin_audit_log.event_uuid; Type: ACL; Schema: ops; Owner: -
+--
+
+GRANT INSERT(event_uuid) ON TABLE ops.admin_audit_log TO ops_api;
+
+
+--
+-- Name: COLUMN admin_audit_log.admin_user_id; Type: ACL; Schema: ops; Owner: -
+--
+
+GRANT INSERT(admin_user_id) ON TABLE ops.admin_audit_log TO ops_api;
+
+
+--
+-- Name: COLUMN admin_audit_log.admin_role; Type: ACL; Schema: ops; Owner: -
+--
+
+GRANT INSERT(admin_role) ON TABLE ops.admin_audit_log TO ops_api;
+
+
+--
+-- Name: COLUMN admin_audit_log.action; Type: ACL; Schema: ops; Owner: -
+--
+
+GRANT INSERT(action) ON TABLE ops.admin_audit_log TO ops_api;
+
+
+--
+-- Name: COLUMN admin_audit_log.target_type; Type: ACL; Schema: ops; Owner: -
+--
+
+GRANT INSERT(target_type) ON TABLE ops.admin_audit_log TO ops_api;
+
+
+--
+-- Name: COLUMN admin_audit_log.target_id; Type: ACL; Schema: ops; Owner: -
+--
+
+GRANT INSERT(target_id) ON TABLE ops.admin_audit_log TO ops_api;
+
+
+--
+-- Name: COLUMN admin_audit_log.before_json; Type: ACL; Schema: ops; Owner: -
+--
+
+GRANT INSERT(before_json) ON TABLE ops.admin_audit_log TO ops_api;
+
+
+--
+-- Name: COLUMN admin_audit_log.after_json; Type: ACL; Schema: ops; Owner: -
+--
+
+GRANT INSERT(after_json) ON TABLE ops.admin_audit_log TO ops_api;
+
+
+--
+-- Name: COLUMN admin_audit_log.reason; Type: ACL; Schema: ops; Owner: -
+--
+
+GRANT INSERT(reason) ON TABLE ops.admin_audit_log TO ops_api;
+
+
+--
+-- Name: COLUMN admin_audit_log.step_up_challenge_sha256; Type: ACL; Schema: ops; Owner: -
+--
+
+GRANT INSERT(step_up_challenge_sha256) ON TABLE ops.admin_audit_log TO ops_api;
+
+
+--
+-- Name: COLUMN admin_audit_log.ip_hmac; Type: ACL; Schema: ops; Owner: -
+--
+
+GRANT INSERT(ip_hmac) ON TABLE ops.admin_audit_log TO ops_api;
 
 
 --
@@ -15000,3 +15297,4 @@ ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA wiki GRANT SELECT,INSERT,UP
 -- 2026122400041
 -- 2026122400042
 -- 2026122400043
+-- 2026122400044

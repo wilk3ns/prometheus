@@ -1,5 +1,5 @@
 /**
- * The checks of `db.mjs verify` for migrations 0042 and 0043 (T8 gate R5): the fences of the ops-api login, who purges what a step-up left behind, and the one way to a human takeover. `query(sql)`
+ * The checks of `db.mjs verify` for migrations 0042 to 0044 (T8 gate R5 and what followed it): the fences of the ops-api login, who purges what a step-up left behind, and the one way to a human takeover. `query(sql)`
  * answers one statement as psql's unaligned, tuple-only text.
  */
 const PURGE_FN = 'ops.purge_step_up_submissions()';
@@ -8,6 +8,12 @@ const DEFINERS = [
   'commerce.guard_so_ops_insert()',
   'apps.guard_checklist_item_ops()',
   'msg.guard_message_ops_insert()',
+  'apps.guard_application_ops()',
+  'apps.guard_correction_request_ops()',
+  'apps.guard_curator_request_ops()',
+  'compliance.guard_attestation_ops_insert()',
+  'ops.guard_audit_ops_insert()',
+  'ops.guard_ticket_ops_update()',
   PURGE_FN,
   TAKEOVER_FN,
 ];
@@ -48,5 +54,5 @@ const FACTS = [
 
 export function assertT8R5Fences(query) {
   for (const [what, sql] of FACTS)
-    if (query(sql).trim() !== 't') throw new Error(`0042/0043 assertion failed: ${what}`);
+    if (query(sql).trim() !== 't') throw new Error(`0042-0044 assertion failed: ${what}`);
 }
