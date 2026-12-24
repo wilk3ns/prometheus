@@ -30,6 +30,7 @@ export default defineConfig({
           name: 'unit',
           include: [
             '{packages,apps}/**/test/**/*.test.ts',
+            'tests/e2e/fitness/**/*.test.ts',
             'tests/e2e-web/fitness/**/*.test.ts',
             'deploy/selfhost/test/**/*.test.ts',
           ],

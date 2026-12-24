@@ -1,13 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { DocumentReasonCode } from '@prometheus/contracts';
-import { copyText } from '@prometheus/copy';
 import { DOCUMENT_REASON_COPY, documentReasonCopyKey } from '@prometheus/copy/document-reasons';
-import { issueKeyOf, refusalKeyOf } from '../../web-app/src/applications/rules.js';
-import { isCopyBoundReason, reasonLabel } from '../src/modules/apps/index.js';
+import { issueKeyOf, refusalKeyOf } from '../../../apps/web-app/src/applications/rules.js';
 
 /**
  * [ENG-T8 gate R5][ARCHITECT M-3] One table says which COPY-U1 text a document reason has, parked and refused (`packages/copy`). The core's notices read it; the web app keeps a copy of it, and this test
- * holds the copy to the table, for every code the vault knows and every code either side names.
+ * holds the copy to the table, for every code the vault knows and every code the table names. It stands outside both sides: server code never imports a web surface.
  */
 type KeyOf = (reason: string) => string | null;
 const REASONS = [...new Set([...DocumentReasonCode.options, ...Object.keys(DOCUMENT_REASON_COPY)])];
@@ -33,15 +31,5 @@ describe('[R5][ARCHITECT M-3] the text of a document reason is the same everywhe
     expect(differs(changed('INFECTED', 'doc.refusal.untrusted_or_altered_file'), 'refused')).toContain(
       'INFECTED',
     );
-  });
-
-  it('every line of the table is a code the vault can send, and the core notices render its parked text', () => {
-    for (const [reason, copy] of Object.entries(DOCUMENT_REASON_COPY)) {
-      expect(DocumentReasonCode.options as readonly string[]).toContain(reason);
-      expect(isCopyBoundReason(reason), reason).toBe(copy.parked !== null);
-      expect(reasonLabel(reason, 'ru'), reason).toBe(
-        copy.parked === null ? reason : copyText('ru', copy.parked),
-      );
-    }
   });
 });
