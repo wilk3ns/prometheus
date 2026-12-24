@@ -441,7 +441,7 @@ export type Incident =
       readonly priority: 'P1';
       readonly category: 'OPS_L0_HOLDER_TERMINATED';
       readonly dedupeKey: IncidentKey;
-      readonly summary: { readonly pid: number; readonly samples: number };
+      readonly summary: { readonly pid: number; readonly samples: number; readonly transactions: number };
     }
   | {
       /**

@@ -114,7 +114,7 @@ describe('[D-1] the L0 watchdog', () => {
       raised,
       ended,
       fail: (v: boolean) => void (failing = v),
-      /** `n` looks, `everyMs` apart, at sessions that hold L0 in one and the same `transaction`. */
+      /** `n` looks, `everyMs` apart, at sessions that hold L0, each found in `transaction`. */
       async looks(
         n: number,
         pids: readonly number[],
@@ -142,13 +142,19 @@ describe('[D-1] the L0 watchdog', () => {
     expect(h.raised.map((i) => `${i.priority} ${i.category}`)).toEqual(['P1 OPS_L0_HOLDER_TERMINATED']);
   });
 
-  it('[R5-L1] a session that takes L0 in one transaction after another is never ended, however many looks find it; FAILING CONTROL: judged by its pid alone (one name for every transaction) it is', async () => {
+  it('[C2-H2] the session is judged, not its transaction: found in another transaction at each of five looks over 20 s it is ended, at four of them it is not', async () => {
     const h = harness();
-    for (let i = 0; i < 20; i += 1) await h.looks(1, [7], `3/${i}`);
+    for (let i = 0; i < L0_HELD_SAMPLES - 1; i += 1) await h.looks(1, [7], `3/${i}`);
     expect(h.ended).toEqual([]);
-    const control = harness();
-    for (let i = 0; i < 20; i += 1) await control.looks(1, [7], 'pid only');
-    expect(control.ended[0]).toBe(7);
+    await h.looks(1, [7], '3/4');
+    expect(h.ended).toEqual([7]);
+    expect(h.raised.map((i) => i.summary)).toEqual([{ pid: 7, samples: 5, transactions: 5 }]);
+  });
+
+  it('the page counts the DIFFERENT transactions: a session-level holder is idle (the same name) at most looks', async () => {
+    const h = harness();
+    for (const transaction of ['3/0', '3/14', '3/0', '3/15', '3/0']) await h.looks(1, [7], transaction);
+    expect(h.raised.map((i) => i.summary)).toEqual([{ pid: 7, samples: 5, transactions: 3 }]);
   });
 
   it('[R5 L-2] five looks closer together than 20 s end nothing; the look that completes the 20 s does', async () => {
@@ -160,13 +166,20 @@ describe('[D-1] the L0 watchdog', () => {
     expect(h.ended).toEqual([7]);
   });
 
-  it('[R5 L-3] two core replicas that end the same holder raise ONE page: the key is the session and its transaction, not the time', async () => {
-    const [a, b] = [harness(), harness()];
+  it('[R5 L-3] two core replicas that end the same holder in the same minute raise ONE page; the pid handed out again later is another one', async () => {
+    const [a, b, later] = [harness(), harness(), harness()];
     await a.looks(L0_HELD_SAMPLES, [7]);
     await b.looks(1, []);
     await b.looks(L0_HELD_SAMPLES, [7]);
-    expect(a.raised.map((i) => i.dedupeKey)).toEqual(['ops-l0-terminated:7:3/14']);
-    expect(b.raised.map((i) => i.dedupeKey)).toEqual(a.raised.map((i) => i.dedupeKey));
+    await later.looks(60_000 / L0_WATCHDOG_INTERVAL_MS, []);
+    await later.looks(L0_HELD_SAMPLES, [7]);
+    const minute = Date.parse('2026-12-24T00:00:00Z') / 60_000;
+    const keys = [a, b, later].map((h) => h.raised.map((i) => i.dedupeKey));
+    expect(keys).toEqual([
+      [`ops-l0-terminated:7:${minute}`],
+      [`ops-l0-terminated:7:${minute}`],
+      [`ops-l0-terminated:7:${minute + 1}`],
+    ]);
   });
 
   it('a session that let go between the look and the act is neither counted nor paged', async () => {

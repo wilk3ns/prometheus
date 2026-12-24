@@ -5,13 +5,19 @@ import { createUuidV7Generator, systemClock } from '@prometheus/kernel';
 import { startBackgroundJobs } from '@prometheus/serve';
 import { sql } from 'kysely';
 import { wireSecurityWatch, type SecurityWatch } from '../src/composition/security-watch.js';
-import { L0_HELD_SAMPLES, L0_WATCHDOG_INTERVAL_MS } from '../src/modules/ops/index.js';
+import {
+  KyselyOpsL0Holders,
+  L0_HELD_SAMPLES,
+  L0_WATCHDOG_INTERVAL_MS,
+  OpsL0Watchdog,
+  type IncidentSinkPort,
+} from '../src/modules/ops/index.js';
 import { fileClock, retireStateSince } from './support/it-isolation.js';
 import { opsApiLoginOptions } from './support/ops-api-it.js';
 
 /**
  * [ENG-T8 P13b, reviewer D-1][ARCHITECT-D1-L0-RULING][migration 0041] A session of the ops-api that keeps the commerce mutex (L0) is ended by the core. The holder is the REAL `ops_api_server` login that
- * has set its own bounds to 0, the watchdog is the real one on the real `app_core` login. One test runs on the production clock; the others look by hand, because the rule counts looks.
+ * has set its own bounds to 0, the watchdog is the real one on the real `app_core` login. Two tests run on the production clock; the others look by hand, because the rule counts looks.
  */
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 const UNBOUND = `SET statement_timeout = 0; SET lock_timeout = 0; SET idle_in_transaction_session_timeout = 0`;
@@ -152,16 +158,105 @@ describe('[ENG-T8 P13b][D-1] the L0 watchdog', () => {
     expect(pages()).toHaveLength(before);
   });
 
-  it('[R5-L1] an honest pooled session that is found holding L0 at every look, each time in another transaction, is never ended', async () => {
+  it('[C2-H2] on the production clock: a session-level lock whose session keeps running statements, one a second or one after the other, is ended within 30 s, and a waiting checkout goes on; FAILING CONTROL: judged by session and transaction (as before) the busy one is still there after 30 s', async () => {
+    /** Idle at nearly every look, where the server names no transaction (`<backend>/0`): the old rule ended this one too. */
+    const oneASecond = 'SELECT 1';
+    /** In a transaction at every look, and never in the same one. */
+    const oneAfterTheOther = 'SELECT pg_sleep(1)';
+    /** The watch as it was: a holder is a session IN a transaction, so another transaction is another holder. */
+    const byTransaction = (): SecurityWatch['l0'] => {
+      const sessions = new KyselyOpsL0Holders(appDb);
+      const aliases = new Map<string, number>();
+      return new OpsL0Watchdog({
+        sessions: {
+          holders: async () =>
+            (await sessions.holders()).map(({ pid, transaction }) => {
+              const key = `${pid}:${transaction}`;
+              const alias = aliases.get(key) ?? aliases.size + 1;
+              aliases.set(key, alias);
+              return { pid: alias, transaction };
+            }),
+          terminate: (alias) =>
+            sessions.terminate(Number([...aliases].find(([, a]) => a === alias)?.[0].split(':')[0])),
+        },
+        incidents: { raise: () => Promise.resolve() } as unknown as IncidentSinkPort,
+        now: () => new Date(),
+        log: () => undefined,
+      });
+    };
+    /** When the holder was ended (`undefined`: not within `forMs`), and how long a checkout waited. */
+    const hold = (
+      watch: SecurityWatch['l0'],
+      statement: string,
+      forMs: number,
+    ): Promise<{ pid: number; endedAfterMs: number | undefined; checkoutAfterMs: number }> =>
+      withRawLogin(OPS, async (s) => {
+        await s.query(UNBOUND);
+        await s.query('SELECT pg_advisory_lock(7401, 1)');
+        const pid = await pidOf(s);
+        const started = Date.now();
+        const checkout = withRawLogin(APP, async (waiting) => {
+          await waiting.query(UNBOUND);
+          await waiting.query(TAKE);
+          return Date.now() - started;
+        });
+        const jobs = startBackgroundJobs(
+          [
+            {
+              name: 'ops-l0-watchdog',
+              intervalMs: L0_WATCHDOG_INTERVAL_MS,
+              run: () => watch.run(),
+              onError: (error) => console.error(error),
+            },
+          ],
+          () => undefined,
+        );
+        let endedAfterMs: number | undefined;
+        try {
+          while (endedAfterMs === undefined && Date.now() - started < forMs) {
+            const ran = await s.query(statement).then(
+              () => true,
+              () => false,
+            );
+            if (!ran) endedAfterMs = Date.now() - started;
+            else if (statement === oneASecond) await sleep(1_000);
+          }
+        } finally {
+          await jobs.stop();
+          if (endedAfterMs === undefined) await s.query('SELECT pg_advisory_unlock(7401, 1)');
+        }
+        return { pid, endedAfterMs, checkoutAfterMs: await checkout };
+      });
+
+    for (const statement of [oneASecond, oneAfterTheOther]) {
+      const held = await hold(newWatch(false), statement, 35_000);
+      expect(held.endedAfterMs, statement).toBeGreaterThan(19_000);
+      expect(held.endedAfterMs, statement).toBeLessThan(30_000);
+      expect(held.checkoutAfterMs, statement).toBeLessThan(30_000);
+      expect(pages().filter((p) => p === `P1 ${held.pid}`)).toHaveLength(1);
+    }
+    const control = await hold(byTransaction(), oneAfterTheOther, 30_000);
+    expect(control.endedAfterMs).toBeUndefined();
+    expect(control.checkoutAfterMs).toBeGreaterThan(29_000);
+  }, 150_000);
+
+  it('[R5-L1, accepted] an honest pooled session that is found holding L0 at five looks in a row, each time in another transaction, is ended too, and the page says how many transactions it was', async () => {
     const watch = newWatch();
     await withRawLogin(OPS, async (s) => {
-      for (let transaction = 0; transaction < L0_HELD_SAMPLES * 2; transaction += 1) {
+      const pid = await pidOf(s);
+      for (let look = 1; look <= L0_HELD_SAMPLES; look += 1) {
         await s.query('BEGIN');
         await s.query(TAKE);
-        expect(await watch.run()).toEqual({ holders: 1, terminated: 0 });
-        await s.query('COMMIT');
+        const last = look === L0_HELD_SAMPLES;
+        expect(await watch.run()).toEqual({ holders: 1, terminated: last ? 1 : 0 });
+        if (!last) await s.query('COMMIT');
       }
-      expect(await alive(s)).toBe(true);
+      expect(await alive(s)).toBe(false);
+      expect(
+        adminSql(
+          `SELECT (summary_struct ->> 'samples') || '|' || (summary_struct ->> 'transactions') FROM ops.discrepancy_ticket WHERE category = 'OPS_L0_HOLDER_TERMINATED' AND created_at >= '${clock}' AND summary_struct ->> 'pid' = '${pid}'`,
+        ),
+      ).toBe(`${L0_HELD_SAMPLES}|${L0_HELD_SAMPLES}`);
     });
   });
 
