@@ -12,17 +12,6 @@ export function coreJobs(
   runtime: Pick<CoreRuntime, 'sweep' | 'msg' | 'telemetry' | 'securityWatch'>,
   config: Pick<CoreConfig, 'sweepIntervalMs' | 'outboxIntervalMs' | 'telemetryDrainIntervalMs'>,
 ): readonly BackgroundJob[] {
-  const failed =
-    (event: string, severity?: string) =>
-    (error: unknown): void =>
-      console.error(
-        JSON.stringify({
-          service: 'core',
-          event,
-          ...(severity === undefined ? {} : { severity }),
-          error: error instanceof Error ? error.name : 'unknown',
-        }),
-      );
   return [
     {
       name: 'sweep',
@@ -45,19 +34,51 @@ export function coreJobs(
       run: () => runtime.telemetry.drain.drainOnce(),
       onError: failed('TELEMETRY_DRAIN_FAILED', 'P3'),
     },
-    {
+    loggedOnChange('STEP_UP_VERIFY', {
       name: 'step-up-verify',
       intervalMs: STEP_UP_VERIFY_INTERVAL_MS,
       run: () => runtime.securityWatch.stepUps.run(),
-      onError: failed('STEP_UP_VERIFY_FAILED', 'P1'),
-    },
-    {
+    }),
+    loggedOnChange('OPS_L0_WATCHDOG', {
       name: 'ops-l0-watchdog',
       intervalMs: L0_WATCHDOG_INTERVAL_MS,
       run: () => runtime.securityWatch.l0.run(),
-      onError: failed('OPS_L0_WATCHDOG_FAILED', 'P1'),
-    },
+    }),
   ];
+}
+
+const failed =
+  (event: string, severity?: string) =>
+  (error: unknown): void =>
+    console.error(
+      JSON.stringify({
+        service: 'core',
+        event,
+        ...(severity === undefined ? {} : { severity }),
+        error: nameOf(error),
+      }),
+    );
+const nameOf = (error: unknown): string => (error instanceof Error ? error.name : 'unknown');
+
+/** A job too frequent to log every failure: `<event>_FAILED` (P1) when it starts failing or fails differently, `<event>_RECOVERED` when it works again. */
+function loggedOnChange(event: string, job: Omit<BackgroundJob, 'onError'>): BackgroundJob {
+  const log = failed(`${event}_FAILED`, 'P1');
+  let failing: string | undefined;
+  return {
+    ...job,
+    run: async () => {
+      const result = await job.run();
+      if (failing !== undefined)
+        console.log(JSON.stringify({ service: 'core', event: `${event}_RECOVERED` }));
+      failing = undefined;
+      return result;
+    },
+    onError: (error) => {
+      if (failing === nameOf(error)) return;
+      failing = nameOf(error);
+      log(error);
+    },
+  };
 }
 
 /**

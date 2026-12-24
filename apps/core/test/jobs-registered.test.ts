@@ -95,6 +95,46 @@ describe('[R1 cycle 2] production still runs every job', () => {
     expect(sweep.mock.calls[0]).toEqual([]);
   });
 
+  it('[R5 L-5] a security job that keeps failing logs one P1 line, another only when it fails differently, and one when it works again', async () => {
+    const run = vi.fn(() => Promise.resolve());
+    const jobs = coreJobs(
+      { securityWatch: { stepUps: { run }, l0: { run } } } as unknown as Parameters<typeof coreJobs>[0],
+      { sweepIntervalMs: 60_000, outboxIntervalMs: 5_000, telemetryDrainIntervalMs: 5_000 },
+    );
+    const lines: string[] = [];
+    const collect = (line: string): void => void lines.push(line);
+    const spies = [
+      vi.spyOn(console, 'error').mockImplementation(collect),
+      vi.spyOn(console, 'log').mockImplementation(collect),
+    ];
+    /** One tick, as the schedule of `@prometheus/serve` makes it. */
+    const tick = async (job: (typeof jobs)[number], failure?: Error): Promise<void> => {
+      if (failure !== undefined) run.mockRejectedValueOnce(failure);
+      await job.run().catch((error: unknown) => job.onError(error));
+    };
+    try {
+      for (const [name, event] of [
+        ['step-up-verify', 'STEP_UP_VERIFY'],
+        ['ops-l0-watchdog', 'OPS_L0_WATCHDOG'],
+      ] as const) {
+        const job = jobs.find((j) => j.name === name);
+        if (job === undefined) throw new Error(`no job ${name}`);
+        lines.length = 0;
+        await tick(job);
+        for (let i = 0; i < 4; i += 1) await tick(job, new Error('db down'));
+        await tick(job, new TypeError('another'));
+        for (let i = 0; i < 2; i += 1) await tick(job);
+        expect(lines.map((line) => JSON.parse(line) as unknown)).toEqual([
+          { service: 'core', event: `${event}_FAILED`, severity: 'P1', error: 'Error' },
+          { service: 'core', event: `${event}_FAILED`, severity: 'P1', error: 'TypeError' },
+          { service: 'core', event: `${event}_RECOVERED` },
+        ]);
+      }
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+  });
+
   it('the job table of the sweep is exactly SWEEP_JOB_NAMES (the table is `satisfies SweepJobTable`: a job added or dropped without the list fails to compile)', () => {
     const source = read('bootstrap.ts');
     const table = source.slice(

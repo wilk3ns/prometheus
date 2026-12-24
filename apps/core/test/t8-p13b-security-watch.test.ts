@@ -2,12 +2,15 @@ import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import type { WebAuthnVerifierPort } from '@prometheus/infra-ports';
 import {
+  L0_HELD_MS,
   L0_HELD_SAMPLES,
+  L0_WATCHDOG_INTERVAL_MS,
   L0_WINDOW_SAMPLES,
   OpsL0Watchdog,
   StepUpVerifier,
   type Incident,
   type IncidentSinkPort,
+  type OpsL0Holder,
   type SubmittedStepUp,
 } from '../src/modules/ops/index.js';
 
@@ -45,6 +48,7 @@ describe('[M-2] the step-up verifier', () => {
             recorded.push(`${verdict}|${reason}`);
             return Promise.resolve();
           },
+          purge: () => Promise.resolve(0),
         },
         verifier: {
           verifyAuthentication: () =>
@@ -94,7 +98,8 @@ describe('[D-1] the L0 watchdog', () => {
   function harness(ends: (pid: number) => boolean = () => true) {
     const raised: Incident[] = [];
     const ended: number[] = [];
-    let held: readonly number[] = [];
+    let held: readonly OpsL0Holder[] = [];
+    let nowMs = Date.parse('2026-12-24T00:00:00Z');
     let failing = false;
     const watch = new OpsL0Watchdog({
       sessions: {
@@ -102,16 +107,25 @@ describe('[D-1] the L0 watchdog', () => {
         terminate: (pid) => (ended.push(pid), Promise.resolve(ends(pid))),
       },
       incidents: sinkOf(raised),
-      now: () => new Date('2026-12-24T00:00:00Z'),
+      now: () => new Date(nowMs),
       log: () => undefined,
     });
     return {
       raised,
       ended,
       fail: (v: boolean) => void (failing = v),
-      async looks(n: number, pids: readonly number[]) {
-        held = pids;
-        for (let i = 0; i < n; i += 1) await watch.run();
+      /** `n` looks, `everyMs` apart, at sessions that hold L0 in one and the same `transaction`. */
+      async looks(
+        n: number,
+        pids: readonly number[],
+        transaction = '3/14',
+        everyMs = L0_WATCHDOG_INTERVAL_MS,
+      ) {
+        held = pids.map((pid) => ({ pid, transaction }));
+        for (let i = 0; i < n; i += 1) {
+          nowMs += everyMs;
+          await watch.run();
+        }
       },
       watch,
     };
@@ -126,6 +140,33 @@ describe('[D-1] the L0 watchdog', () => {
     await h.looks(1, [7]);
     expect(h.ended).toEqual([7]);
     expect(h.raised.map((i) => `${i.priority} ${i.category}`)).toEqual(['P1 OPS_L0_HOLDER_TERMINATED']);
+  });
+
+  it('[R5-L1] a session that takes L0 in one transaction after another is never ended, however many looks find it; FAILING CONTROL: judged by its pid alone (one name for every transaction) it is', async () => {
+    const h = harness();
+    for (let i = 0; i < 20; i += 1) await h.looks(1, [7], `3/${i}`);
+    expect(h.ended).toEqual([]);
+    const control = harness();
+    for (let i = 0; i < 20; i += 1) await control.looks(1, [7], 'pid only');
+    expect(control.ended[0]).toBe(7);
+  });
+
+  it('[R5 L-2] five looks closer together than 20 s end nothing; the look that completes the 20 s does', async () => {
+    const h = harness();
+    await h.looks(1, [7]);
+    await h.looks(L0_HELD_SAMPLES - 1, [7], '3/14', L0_HELD_MS / 4 - 1);
+    expect(h.ended).toEqual([]);
+    await h.looks(1, [7], '3/14', 4);
+    expect(h.ended).toEqual([7]);
+  });
+
+  it('[R5 L-3] two core replicas that end the same holder raise ONE page: the key is the session and its transaction, not the time', async () => {
+    const [a, b] = [harness(), harness()];
+    await a.looks(L0_HELD_SAMPLES, [7]);
+    await b.looks(1, []);
+    await b.looks(L0_HELD_SAMPLES, [7]);
+    expect(a.raised.map((i) => i.dedupeKey)).toEqual(['ops-l0-terminated:7:3/14']);
+    expect(b.raised.map((i) => i.dedupeKey)).toEqual(a.raised.map((i) => i.dedupeKey));
   });
 
   it('a session that let go between the look and the act is neither counted nor paged', async () => {

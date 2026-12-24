@@ -66,10 +66,12 @@ export {
 } from './app/step-up-verifier.js';
 export { KyselyStepUpSubmissionStore } from './infra/kysely-step-up-submission-store.js';
 export {
+  L0_HELD_MS,
   L0_HELD_SAMPLES,
   L0_WATCHDOG_INTERVAL_MS,
   L0_WINDOW_SAMPLES,
   OpsL0Watchdog,
+  type OpsL0Holder,
   type OpsL0Holders,
 } from './app/l0-watchdog.js';
 export { KyselyOpsL0Holders } from './infra/kysely-ops-l0-holders.js';

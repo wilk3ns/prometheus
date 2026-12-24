@@ -24,14 +24,18 @@ describe('[ENG-T8 P13b][D-1] the L0 watchdog', () => {
   const OPS = { user, password: password ?? '' };
   const APP = { user: 'app_core', password: itConnection('app_core').password ?? '' };
 
-  const newWatch = (): SecurityWatch['l0'] =>
-    wireSecurityWatch({
+  /** `byHand`: every look believes it comes 5 s after the one before (a look reads the clock once). */
+  const newWatch = (byHand = true): SecurityWatch['l0'] => {
+    let looked = 0;
+    return wireSecurityWatch({
       db: appDb,
       ids: createUuidV7Generator(systemClock),
       opsWebAuthn: { rpId: 'ops.it.example.eu', origin: 'https://ops.it.example.eu' },
-      now: () => new Date(),
+      now: () =>
+        byHand ? new Date(Date.UTC(2026, 11, 24) + (looked += 1) * L0_WATCHDOG_INTERVAL_MS) : new Date(),
       log: () => undefined,
     }).l0;
+  };
   const pages = (): string[] =>
     adminSql(
       `SELECT priority || ' ' || (summary_struct ->> 'pid') FROM ops.discrepancy_ticket WHERE category = 'OPS_L0_HOLDER_TERMINATED' AND created_at >= '${clock}' ORDER BY created_at`,
@@ -62,7 +66,7 @@ describe('[ENG-T8 P13b][D-1] the L0 watchdog', () => {
   });
 
   it('on the production clock: a session that unset its bounds and keeps issuing statements is ended after 20 s of looks, a checkout that was waiting goes on, and ONE P1 names the session', async () => {
-    const watch = newWatch();
+    const watch = newWatch(false);
     await withRawLogin(OPS, async (s) => {
       await s.query(UNBOUND);
       await s.query('BEGIN');
@@ -146,6 +150,19 @@ describe('[ENG-T8 P13b][D-1] the L0 watchdog', () => {
       expect(await alive(s)).toBe(true);
     });
     expect(pages()).toHaveLength(before);
+  });
+
+  it('[R5-L1] an honest pooled session that is found holding L0 at every look, each time in another transaction, is never ended', async () => {
+    const watch = newWatch();
+    await withRawLogin(OPS, async (s) => {
+      for (let transaction = 0; transaction < L0_HELD_SAMPLES * 2; transaction += 1) {
+        await s.query('BEGIN');
+        await s.query(TAKE);
+        expect(await watch.run()).toEqual({ holders: 1, terminated: 0 });
+        await s.query('COMMIT');
+      }
+      expect(await alive(s)).toBe(true);
+    });
   });
 
   it('a holder that is not the ops-api login is never counted nor ended, by the watchdog or by the definer itself', async () => {
