@@ -109,6 +109,10 @@ export const SETTLEMENT_NOTE_CODES = [
   'CHARGEBACK_LOSS_ACCEPTED',
   'DUPLICATE_OR_TEST_UNKNOWN_ORDER',
 ] as const;
+/** An open obligation no operator has claimed: only the server knows whether it is waiting after a failure (`NOT_IN_BACKOFF`). */
+export const canRetryNow = (o: ObligationRow): boolean =>
+  (o.status === 'PENDING' || o.status === 'VENDOR_PENDING') && o.ops_resolution === null;
+
 export const TICKET_REF_SHAPE = /^OPS-[0-9]{1,8}$/;
 
 export const CHANNEL_SHAPE = /^[a-z][a-z0-9_]*$/;

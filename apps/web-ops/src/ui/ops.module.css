@@ -278,3 +278,29 @@
 .codeTitle {
   overflow-wrap: anywhere;
 }
+
+/* a halted experiment: why, and the figures of the rule */
+.halt {
+  display: grid;
+  gap: 6px;
+  color: var(--color-ink-primary);
+  font-size: 0.8125rem;
+}
+
+.halt p,
+.halt dl {
+  margin: 0;
+}
+
+.halt dl > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--color-ink-secondary);
+  font-size: 0.75rem;
+}
+
+.halt dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}

@@ -104,6 +104,14 @@ export function ticketMoves(t: Ticket, me: string, canWork: boolean): readonly T
   return mineOrFree ? ['resolve', 'dismiss'] : [];
 }
 
+/** What the newer categories ask of the operator, in words (the rest speak through their code and summary). */
+export const CATEGORY_TEXT: Readonly<Record<string, string>> = {
+  EXPERIMENT_HALTED:
+    'A safety rule stopped a running experiment and everyone sees the control. The figures are below and in Module 8; a halt is final.',
+  MINOR_CORRECTION_PAID_ORDER:
+    'A profile correction made this student a minor, and this paid order was bought without a guardian. The order was kept; decide on it in Module 6.',
+};
+
 /** The deadline column's words and tone: days left to the official university deadline (docs/08 M1: "prominently"). */
 export function deadlineCell(daysLeft: number | null): {
   readonly text: string;

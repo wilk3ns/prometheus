@@ -24,6 +24,7 @@ import {
   CAMPAIGN_REASONS,
   CAMPAIGN_VIOLATION_TEXT,
   CAMPAIGN_WARNING_TEXT,
+  campaignEnd,
   campaignMessage,
   CAMPAIGNS_KEY,
   campaignsQuery,
@@ -271,13 +272,7 @@ export function Campaigns() {
                     <td class="mono">{measured(c.percent)}%</td>
                     <td class="mono">
                       {utc(c.starts_at)}
-                      <span class="hook-sub">
-                        planned end: {c.ends_at === null ? 'none' : utc(c.ends_at)}
-                      </span>
-                      {/* the answer carries no instant for an "End now": the audit log has it */}
-                      {c.status === 'ENDED' ? (
-                        <span class="hook-sub">stopped by a SUPER_ADMIN (time: Audit Log)</span>
-                      ) : null}
+                      <EndLine campaign={c} me={myId} />
                     </td>
                     <td class="mono">{seatsOf(c)}</td>
                     <td class="mono">
@@ -319,6 +314,21 @@ const Kpi = ({ label, children }: { readonly label: string; readonly children: C
     <div class="drawer-kpi-val mono">{children}</div>
   </div>
 );
+
+/** History: the end that happened (with who closed it), and the planned one when that was another instant. */
+function EndLine({ campaign: c, me }: { readonly campaign: AdminCampaign; readonly me: string }) {
+  const end = campaignEnd(c);
+  const planned = c.ends_at === null ? 'none' : utc(c.ends_at);
+  return (
+    <>
+      <span class="hook-sub" data-testid="campaign-end">
+        {end.label}: {end.at === null ? 'none' : utc(end.at)}
+        {end.at !== null && c.closed_by_admin_id !== null ? ` · ${who(c.closed_by_admin_id, me)}` : ''}
+      </span>
+      {end.at === c.ends_at ? null : <span class="hook-sub">planned end: {planned}</span>}
+    </>
+  );
+}
 
 /** A closed proposal says how it was closed (withdrawn, rejected, cancelled). */
 function PhasePill({ campaign: c }: { readonly campaign: AdminCampaign }) {
@@ -481,7 +491,6 @@ function ProposalForm() {
             id="campaignLabel"
             class="filter-select"
             value={label}
-            aria-describedby={label === 'campaign.sale' ? 'campaignLabelNote' : undefined}
             onChange={(e) => setLabel(e.currentTarget.value as CampaignLabelKey | '')}
           >
             <option value="">Choose a label…</option>
@@ -491,11 +500,6 @@ function ProposalForm() {
               </option>
             ))}
           </select>
-          {label === 'campaign.sale' ? (
-            <p class="slab-hint" id="campaignLabelNote">
-              The server refuses this label until its approved texts are imported in az, ru and en.
-            </p>
-          ) : null}
         </Field>
         {text('campaignPercent', 'DISCOUNT (WHOLE %)', percent, setPercent, percentError, true)}
         {text('campaignCap', 'SEAT CAP (EMPTY = NONE)', cap, setCap, capError, true)}
@@ -575,7 +579,7 @@ function ProposeModal({
       kicker="AUDIT-LOGGED · CAMPAIGN_PROPOSE"
       title="Propose this campaign"
       confirmLabel="Propose →"
-      explain={(error) => campaignMessage(error, label)}
+      explain={campaignMessage}
       run={(key) =>
         write(() =>
           api.post<{ id: string; status: 'PROPOSED'; created: boolean }>(

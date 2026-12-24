@@ -179,7 +179,38 @@ const BY_REASON: Readonly<Record<string, OpsMessage>> = {
     title: 'No sanitised copy',
     body: 'The document kept no sanitised copy, so it cannot be approved.',
   },
+  // retry-now (ENG-T8 P13): only an open, unclaimed obligation that is waiting out a backoff
+  NOT_IN_BACKOFF: {
+    title: 'Nothing to retry',
+    body: 'This obligation is not waiting after a failure: the system is already working on it, or its next attempt is due.',
+  },
+  NOT_OPEN: { title: 'No longer open', body: 'This obligation is no longer open. Reload the list.' },
+  ALREADY_CLAIMED: {
+    title: 'Claimed by an operator',
+    body: 'An operator claimed this obligation for a manual payout, so the system does not retry it. Release the claim first.',
+  },
+  // observatory experiments: both ends are final (ENG-T8 ADR-S-T8-13)
+  EXPERIMENT_HALTED: {
+    title: 'Halted automatically',
+    body: 'A safety rule stopped this experiment and everyone sees the control. A halt is final: start a new experiment under a new key.',
+  },
+  EXPERIMENT_STOPPED: {
+    title: 'Already stopped',
+    body: 'A stopped experiment is final: start a new experiment under a new key.',
+  },
   // break-glass, Art. 9 (lock L3)
+  ART9_ROLE_FORBIDDEN: {
+    title: 'Art. 9 lock',
+    body: 'A health document is decided by SUPER_ADMIN and OPS_MANAGER only (lock L3).',
+  },
+  ART9_BREAK_GLASS_REQUIRED: {
+    title: 'Open the document first',
+    body: 'A health document is decided under a live 5-minute break-glass grant on it. Open it with a reason, then decide.',
+  },
+  ART9_CONSENT_NOT_ACTIVE: {
+    title: 'No active consent',
+    body: 'The student has withdrawn the Art. 9 consent for this document, so it can no longer be decided.',
+  },
   ART9_MEDICAL_LOCK: {
     title: 'Art. 9 lock',
     body: 'Health documents are for SUPER_ADMIN and OPS_MANAGER only (lock L3).',
@@ -244,8 +275,8 @@ const BY_CODE: Readonly<Record<string, OpsMessage>> = {
     body: 'Your 5-minute grant on this record has ended or was never opened. Open it again with a reason.',
   },
   STEP_UP_REQUIRED: {
-    title: 'Passkey confirmation required',
-    body: 'The server needs a fresh passkey confirmation of this exact action. Sign it again.',
+    title: 'Passkey not confirmed, try again',
+    body: 'The server did not get a valid passkey confirmation of this exact action in time. Nothing was changed and nothing you entered is lost: sign again.',
   },
 };
 

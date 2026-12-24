@@ -10,6 +10,7 @@ import { Drawer } from '../../ui/overlays';
 import { OpsProblem } from '../../ui/problem';
 import { Loading, Note, NotMeasured, TableScroll } from '../../ui/states';
 import {
+  CATEGORY_TEXT,
   NOTE_CODE,
   TICKET_PRIORITIES,
   TICKET_STATUSES,
@@ -382,6 +383,11 @@ function TicketDetail({
           <div class="drawer-kpi-val mono">{int(t.roll_count)}</div>
         </div>
       </div>
+      {CATEGORY_TEXT[t.category] === undefined ? null : (
+        <p class="slab-hint" data-testid="ticket-what">
+          {CATEGORY_TEXT[t.category]}
+        </p>
+      )}
       <TableScroll label="Ticket facts">
         <table class="swiss-table swiss-table--compact">
           <caption class={styles.srOnly}>Ticket facts</caption>

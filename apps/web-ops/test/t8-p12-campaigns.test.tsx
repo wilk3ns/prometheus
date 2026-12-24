@@ -1,7 +1,7 @@
 // ADR-S-T8-04: the page's /runtime-config.js, installed before any module under test reads it
 import './runtime';
 import {
-  CAMPAIGN_LABEL_KEYS,
+  CAMPAIGN_PROPOSABLE_LABEL_KEYS,
   CAMPAIGN_REFUSALS,
   CAMPAIGN_VIOLATIONS,
   CAMPAIGN_WARNINGS,
@@ -208,10 +208,10 @@ const listReads = (calls: Call[]) => calls.filter((c) => c.path === LIST && c.me
 const buttons = () =>
   screen.queryAllByRole('button').map((b) => b.getAttribute('aria-label') ?? b.textContent);
 
-async function fillProposal(label = 'campaign.founding_beta') {
+async function fillProposal() {
   await screen.findByText('Propose a Campaign');
   fireEvent.input(screen.getByLabelText(/^CODE/), { target: { value: 'may_push' } });
-  fireEvent.change(screen.getByLabelText(/^LABEL/), { target: { value: label } });
+  fireEvent.change(screen.getByLabelText(/^LABEL/), { target: { value: 'campaign.sale' } });
   fireEvent.input(screen.getByLabelText(/^DISCOUNT/), { target: { value: '20' } });
   fireEvent.input(screen.getByLabelText(/^STARTS AT/), { target: { value: '2027-05-01T09:00' } });
   fireEvent.input(screen.getByLabelText(/^ENDS AT/), { target: { value: '2027-05-20T09:00' } });
@@ -221,7 +221,7 @@ const proposeButton = () => screen.getByRole<HTMLButtonElement>('button', { name
 
 describe('the mirrors of the contract', () => {
   it('labels, reasons, violations, warnings and refusals are exactly the contract’s', () => {
-    expect([...CAMPAIGN_LABELS]).toEqual([...CAMPAIGN_LABEL_KEYS]);
+    expect([...CAMPAIGN_LABELS]).toEqual([...CAMPAIGN_PROPOSABLE_LABEL_KEYS]);
     expect([...CAMPAIGN_REASONS]).toEqual(CampaignReasonCode.options);
     expect(Object.keys(CAMPAIGN_VIOLATION_TEXT).sort()).toEqual([...CAMPAIGN_VIOLATIONS].sort());
     expect(Object.keys(CAMPAIGN_WARNING_TEXT).sort()).toEqual([...CAMPAIGN_WARNINGS].sort());
@@ -287,6 +287,21 @@ describe('who sees what', () => {
 });
 
 describe('figures', () => {
+  it('the history shows the end that happened: closed_at when ended or cancelled, else the planned end', async () => {
+    const closed = { closed_at: '2027-03-05T10:00:00.000Z', closed_by_admin_id: OTHER };
+    open('OPS_MANAGER', ['CAMPAIGN_READ'], undefined, [
+      { ...PROPOSED, id: id(6), code: 'STOPPED', status: 'ENDED', phase: 'ENDED', ...closed },
+      { ...PROPOSED, id: id(7), code: 'CALLED_OFF', status: 'CANCELLED', phase: 'CLOSED', ...closed },
+      { ...PROPOSED, id: id(8), code: 'RAN_OUT', status: 'SCHEDULED', phase: 'ENDED' },
+    ]);
+    const table = await screen.findByTestId('campaign-history');
+    const cell = (n: number) => table.querySelector(`[data-campaign="${id(n)}"]`)?.textContent ?? '';
+    expect(cell(6)).toMatch(/ended: 2027-03-05 10:00.*a0000000/);
+    expect(cell(6)).toMatch(/planned end: 2027-03-15 00:00/);
+    expect(cell(7)).toMatch(/cancelled: 2027-03-05 10:00/);
+    expect(cell(8)).toMatch(/ended: 2027-03-15 00:00/);
+    expect(cell(8)).not.toContain('planned end');
+  });
   it('a figure the answer does not carry is "not measured", never a zero (control: a real 0 is 0)', async () => {
     const { seats_taken: _gone, ...without } = RUNNING;
     open('OPS_MANAGER', ['CAMPAIGN_READ'], undefined, [without, { ...PAST, seat_cap: 20 }]);
@@ -333,7 +348,7 @@ describe('the proposal form', () => {
     expect(CampaignProposalInput.parse(sent?.body)).toMatchObject({
       ...(asked as object),
       code: 'MAY_PUSH',
-      label_key: 'campaign.founding_beta',
+      label_key: 'campaign.sale',
       reason_code: 'DEADLINE_PUSH',
     });
     expect(sent?.key).toBeTruthy();
@@ -367,19 +382,22 @@ describe('the proposal form', () => {
     expect(calls.some((c) => c.path.endsWith('/validate'))).toBe(false);
   });
 
-  it('campaign.sale stays a real option: it is sent, and the refusal says the texts are missing', async () => {
-    const calls = open('FINANCE_ANALYST', FINANCE, (path) =>
-      path.endsWith('/validate') ? Response.json(OK_CHECK) : refused(409, 'STATE_CONFLICT', 'STATE'),
+  it('the Founding Beta is not offered; its refusal on the propose route (422 violation) is worded', async () => {
+    open('FINANCE_ANALYST', FINANCE, (path) =>
+      path.endsWith('/validate')
+        ? Response.json(OK_CHECK)
+        : refused(422, 'VALIDATION_FAILED', 'BETA_TERMS_FIXED', 'violations'),
     );
-    await fillProposal('campaign.sale');
-    expect(document.getElementById('campaignLabelNote')?.textContent).toContain('az, ru and en');
+    await fillProposal();
+    expect(
+      [...screen.getByLabelText<HTMLSelectElement>(/^LABEL/).options].map((o) => o.value).filter(Boolean),
+    ).toEqual(['campaign.sale']);
     await screen.findByTestId('campaign-ok');
     fireEvent.click(proposeButton());
     fireEvent.click(await screen.findByRole('button', { name: 'Propose →' }));
-    expect(await screen.findByText(/The sale copy is not ready/)).toBeTruthy();
-    expect(calls.find((c) => c.path.endsWith('/proposals'))?.body).toMatchObject({
-      label_key: 'campaign.sale',
-    });
+    expect((await screen.findByTestId('problem')).textContent).toContain(
+      CAMPAIGN_VIOLATION_TEXT.BETA_TERMS_FIXED,
+    );
   });
 });
 

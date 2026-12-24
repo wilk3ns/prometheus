@@ -67,11 +67,17 @@ export interface Experiment {
   readonly experiment_key: string;
   readonly slot_key: string;
   readonly variants: readonly string[];
-  readonly status: 'DRAFT' | 'RUNNING' | 'STOPPED';
+  /** `HALTED`: stopped by the server's own safety rules (ENG-T8 ADR-S-T8-13), as final as `STOPPED`. */
+  readonly status: 'DRAFT' | 'RUNNING' | 'STOPPED' | 'HALTED';
   readonly traffic_pct: number;
   readonly created_at: string;
   readonly started_at: string | null;
   readonly stopped_at: string | null;
+  /** Absent on an older ops-api. */
+  readonly halted_at?: string | null;
+  readonly halt_reason?: 'SRM' | 'ABANDONMENT' | 'BREAKER' | null;
+  /** Counts and thresholds of the rule that halted it; never a subject. */
+  readonly halt_stats?: Readonly<Record<string, number | string | readonly string[]>> | null;
 }
 
 export interface FeedbackEvent {

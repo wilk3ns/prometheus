@@ -30,7 +30,8 @@ export const CAMPAIGN_REASONS = [
   'RECOVERY',
   'CORRECTION',
 ] as const;
-export const CAMPAIGN_LABELS = ['campaign.founding_beta', 'campaign.sale'] as const;
+/** What a proposal may be labelled: never the Founding Beta, whose terms and row are fixed (`CAMPAIGN_PROPOSABLE_LABEL_KEYS`). */
+export const CAMPAIGN_LABELS = ['campaign.sale'] as const;
 export const CAMPAIGN_CODE_SHAPE = /^[A-Z][A-Z0-9_]{2,31}$/;
 export const SEAT_CAP_MAX = 100_000;
 /** The catalogue a proposal is for: the Beta list is frozen (BETA_TERMS_FIXED). */
@@ -44,7 +45,8 @@ export const CAMPAIGN_VIOLATION_TEXT: Readonly<Record<CampaignViolation, string>
   WINDOW_ORDER: 'The end must be after the start.',
   OVERLAP: 'Another campaign already occupies part of this period: only one runs at a time.',
   EFFECTIVE_TOO_SOON: 'The start must be in the future.',
-  BETA_TERMS_FIXED: 'The Founding Beta terms are fixed; a new campaign is for the Option C list.',
+  BETA_TERMS_FIXED:
+    'The Founding Beta terms are fixed (30%, 50 seats): a new campaign is a sale on the Option C list and never carries the Founding Beta label.',
 };
 
 /** Advice, shown to the proposer and again to the approver; it never blocks. */
@@ -81,23 +83,16 @@ export const BY_CAMPAIGN_CODE: Readonly<Record<CampaignRefusal, OpsMessage>> = {
   MARGIN_FLOOR: MARGIN_FLOOR_MESSAGE,
   BETA_TERMS_FIXED: {
     title: 'Founding Beta terms are fixed',
-    body: 'The Founding Beta (30%, 50 seats) cannot be changed, cancelled or replaced; it can only be ended.',
+    body: 'The Founding Beta (30%, 50 seats) cannot be changed, cancelled, replaced or proposed again; it can only be ended. Reject this proposal, or propose a sale.',
   },
   NOT_FOUND: { title: 'No such campaign', body: 'No campaign has this id. The list has been reloaded.' },
 };
 
-/** `campaign.sale` is refused with STATE while its copy is not imported in all three languages (`SALE_COPY_KEYS`). */
-const SALE_COPY_MISSING: OpsMessage = {
-  title: 'The sale copy is not ready',
-  body: 'The server accepts a campaign.sale proposal only once its approved texts exist in az, ru and en. Nothing was stored.',
-};
-
 /** The words for a campaign route's refusal; `null` leaves it to the back-office's general table. */
-export function campaignMessage(error: unknown, proposing?: CampaignLabelKey): OpsMessage | null {
+export function campaignMessage(error: unknown): OpsMessage | null {
   if (!(error instanceof ApiProblemError)) return null;
   const fields = failureView(error).field_errors ?? [];
   const refusal = fields.find((f) => f.path === 'refusal')?.message;
-  if (refusal === 'STATE' && proposing === 'campaign.sale') return SALE_COPY_MISSING;
   if (refusal !== undefined && Object.hasOwn(BY_CAMPAIGN_CODE, refusal))
     return BY_CAMPAIGN_CODE[refusal as CampaignRefusal];
   const broken = fields
@@ -111,6 +106,17 @@ export function campaignMessage(error: unknown, proposing?: CampaignLabelKey): O
   if (isMarginBreach(error)) return MARGIN_FLOOR_MESSAGE;
   // a malformed id is a 404 without a refusal entry
   return error.problem.status === 404 ? BY_CAMPAIGN_CODE.NOT_FOUND : null;
+}
+
+/** When a campaign stops or stopped, and in which words: the instant it was closed once it is, else the planned end. */
+export function campaignEnd(c: Pick<AdminCampaign, 'status' | 'phase' | 'ends_at' | 'closed_at'>): {
+  readonly label: string;
+  readonly at: string | null;
+} {
+  // a campaign past its end keeps the status SCHEDULED (phase ENDED) and has no closing act
+  if (c.closed_at === null || c.phase === 'ACTIVE' || c.phase === 'UPCOMING')
+    return { label: c.phase === 'ENDED' ? 'ended' : 'planned end', at: c.ends_at };
+  return { label: c.status === 'ENDED' ? 'ended' : c.status.toLowerCase(), at: c.closed_at };
 }
 
 export const CAMPAIGNS_KEY = ['m6', 'campaigns'] as const;

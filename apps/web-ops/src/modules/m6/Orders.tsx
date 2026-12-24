@@ -253,13 +253,20 @@ export function Orders() {
   );
 }
 
+/** A close reason as the server names it; the one whose name does not say what happened is explained. */
+const closeReason = (code: string): string =>
+  code === 'MINOR_REATTEST' ? 'MINOR_REATTEST: a profile correction made the student a minor' : code;
+
 /** The server's order (C-12), shown before any action on it: what the operator is about to act on. */
 function OrderCard({ order }: { readonly order: AdminOrder }) {
   const refunded = order.items.reduce((sum, item) => sum + item.refunded_eur_cents, 0);
   const facts: readonly (readonly [string, string])[] = [
     ['Reference', order.order_ref],
     ['Order id', order.id],
-    ['Status', order.close_reason === null ? order.status : `${order.status} (${order.close_reason})`],
+    [
+      'Status',
+      order.close_reason === null ? order.status : `${order.status} (${closeReason(order.close_reason)})`,
+    ],
     [
       'Kind',
       order.paid_by_role === null ? order.order_kind : `${order.order_kind} · paid by ${order.paid_by_role}`,

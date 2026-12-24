@@ -33,21 +33,18 @@ import {
   replyDraft,
   sentReplyDraft,
 } from './data';
+import { OrdersTab } from './orders';
 import { DocumentDrawer, OpenDocumentModal } from './documents';
 import { HIDDEN_IDENTITY, armReveal, useRevealBox } from './reveal-box';
 
-type Tab = 'profile' | 'applications' | 'documents' | 'conversation';
+type Tab = 'profile' | 'applications' | 'documents' | 'orders' | 'conversation';
 const TABS: readonly { readonly id: Tab; readonly label: string }[] = [
   { id: 'profile', label: 'Profile & Matches' },
   { id: 'applications', label: 'Applications' },
   { id: 'documents', label: 'Documents' },
+  { id: 'orders', label: 'Orders' },
   { id: 'conversation', label: 'Conversation' },
 ];
-/** docs/08 Module 3 tabs the ops-api serves nothing for yet (CONTRACT_GAP): shown in place, disabled. */
-const GAP_TABS: readonly { readonly label: string; readonly note: string }[] = [
-  { label: 'Orders', note: 'Not available yet: the 360 view carries no order of the student.' },
-];
-
 export const APP_TONE: Readonly<Record<string, string>> = {
   PAID_RESOLVING_REQ: 'cobalt',
   OPS_REVIEW_REQ: 'crimson',
@@ -214,11 +211,6 @@ export function Student360({ applicantId }: { readonly applicantId: string }) {
                   {t.label}
                 </button>
               ))}
-              {GAP_TABS.map((t) => (
-                <button key={t.label} type="button" class="inner-tab" disabled title={t.note}>
-                  {t.label}
-                </button>
-              ))}
             </div>
             {tab === 'profile' ? (
               <ProfileTab data={data} />
@@ -238,6 +230,8 @@ export function Student360({ applicantId }: { readonly applicantId: string }) {
                 onOpen={(d) => openDoc.show(d)}
                 onOverride={(d) => override.show(d)}
               />
+            ) : tab === 'orders' ? (
+              <OrdersTab applicantId={applicantId} />
             ) : (
               <ConversationTab
                 data={data}
