@@ -722,15 +722,26 @@ COMMERCE: lock 3 s; every class: idle 5 s), so no legitimate route is cut earlie
 the L0 advisory lock `(7401, 1)` that every checkout waits on, and a session that goes quiet while holding it is now killed by the server after 5 s, which releases L0
 (`apps/core/test/ops-api-role-timeouts.it.ts`, with a control login without the bounds that keeps L0).
 
-These bounds stop STUCK CODE only. A compromised login can `SET` them to 0 for its own session, so they are not a defence against an attacker (ARCHITECT-D1-L0-RULING.md); that is the job of the core watchdog planned in P13b (0041).
+These bounds stop STUCK CODE only. A compromised login can `SET` them to 0 for its own session, so they are not a defence against an attacker (ARCHITECT-D1-L0-RULING.md); that is the job of the core's L0 watchdog (T8 P13b, below).
 
 Not set, on purpose: `transaction_timeout`. `connectAs*` refuses a login whose session value is not `0` (`assertNoSessionTransactionTimeout`; a running timer cannot be shortened by
-`SET LOCAL` on PG17). So a session that keeps issuing statements keeps L0 for as long as it does. The IT pins that as a KNOWN RESIDUAL; closing it needs an architect ruling
-(ruled: no role-level value; a core watchdog on `pg_locks` in P13b).
+`SET LOCAL` on PG17). So a session that keeps issuing statements keeps L0 for as long as it does. The IT pins that; what ends such a session is the core's
+L0 watchdog (T8 P13b, below), not a role setting.
 
 What T8 P5 must do in production provisioning: apply the same three `ALTER ROLE <ops-api login> SET ...` statements to the production ops-api login (roles are cluster-wide, so they are
 provisioned with the roles, not by a migration), and run `ops-api-role-timeouts.it.ts`-equivalent verification (`SELECT rolconfig FROM pg_roles WHERE rolname = '<login>'`) as a deploy gate.
 Role changes are cluster-wide: test them on a `prometheus-probe-*` stack, never the shared one.
+
+## T8 P13b: migration 0041 (the core verifies every step-up; the L0 watchdog)
+
+- **A step-up needs the core.** The ops-api checks the assertion, submits it (`ops.step_up_submission`) and waits up to 5 s; the core's job `step-up-verify` (every 250 ms, as `app_core`) checks the signature again and records PASS or FAIL (`ops.step_up_verification`); `ops.consume_webauthn_challenge` refuses a STEP_UP without a PASS for exactly those bytes. With the core stopped, sign-in and reads work and every step-up action answers 403 `STEP_UP_REQUIRED` with the security event `NOT_VERIFIED_BY_CORE`; nothing is consumed. Local use of the back office therefore needs both processes, on the same `OPS_ORIGIN`.
+- **A submission that fails is a P0** (`STEP_UP_ASSERTION_INVALID`, one open ticket): the ops-api checks an assertion before it submits it, so an honest one never fails in the core.
+- **Rollout order: migration 0041, then the new core, then the new ops-api.** From the migration until both are up, step-up actions fail closed (403, nothing consumed). Everything else works. There is no switch that lets an unverified step-up through. Rolling the application back without the migration leaves step-up actions refused; roll back 0041 too to restore them.
+- **Every consumer of a step-up is bound to the signed payload** (`ops.assert_step_up_bound(admin, challenge, action, canonical JSON)`). A new definer that takes a step-up uses it and gets a row in `apps/core/test/t8-p13b-payload-binding.it.ts`, which compares its table with the catalog and fails by name on a function it does not know.
+- **Insert fences.** The ops-api login inserts only `STAGE6_SUBMITTED` into `compliance.checkout_attestation_log`, and only the Telegram push of a stored staff message into `msg.outbox`. `apps.due_timer` has no fence yet (the ruled list would refuse the sibling-hold release; with the architect).
+- **The L0 watchdog** (`ops-l0-watchdog`, core, every 5 s): a session of `ops_api_server` that holds the commerce mutex (7401, 1) at five looks in a row (20 s) is ended through `ops.terminate_ops_l0_holder`, with a P1 `OPS_L0_HOLDER_TERMINATED` each time. If the login held L0 in half the looks of five minutes it is a P0 `OPS_L0_HOGGED`: run `ALTER ROLE ops_api_server NOLOGIN`, then end its sessions.
+- **New cluster-wide role `ops_l0_watchdog`** (NOLOGIN, member of `pg_signal_backend` only, owns that one function). Migration 0041 creates it, so the migrating login must be allowed to grant `pg_signal_backend` (a superuser is). The down drops the function and leaves the role.
+- **Tests:** `t8-p13b-step-up.it.ts`, `t8-p13b-payload-binding.it.ts`, `t8-p13b-fences.it.ts`, `t8-p13b-l0-watchdog.it.ts` (about 90 s, on the production clock), `t8-p13b-security-watch.test.ts`. In the other ops ITs `openOpsApiIt()` runs the real verifier; `withoutCore: true` leaves it out.
 
 ## T8 P4: production entries, images, `/readyz`, drain, `prod-image-check`
 
@@ -907,7 +918,7 @@ Tests: `pnpm exec vitest run --project unit deploy/selfhost` (rules, no daemon);
 - **C.** The sweep job filter is not in `CoreRuntimeOptions`: `CoreRuntime.sweepJobs` is the table, `sweep()` is `runSweepJobs(sweepJobs)`, and the harness filters a copy in test code. Both core entries log `SWEEP_JOBS_REGISTERED` with the count (`SWEEP_JOB_NAMES`, `apps/core/src/serve/sweep-jobs.ts`); `smoke:selfhost` compares it.
 - **D.** The edge deletes `Upgrade` and `Connection` from every request (`connectionLines`). Keep-alive between the edge and the upstreams is the transport's own and unchanged (the image test compares the upstream source port of two requests).
 - **E.** The global-state guard also covers `ops.role_permission` (a capability whose roles are not its defaults), `it-global-setup.mjs` asserts that the reset database starts the run with no departure, the WF-15 fixture deletes its rows, and `[IT 3]` of `t6-mc2a-rbac.it.ts` prints the rows it compared when it fails.
-- **F.** `startBackgroundJobs(jobs, log)` logs `JOB_STARTED` per job (ops-api: `admin-challenge-purge`, `curator-rejection-watch`; core: `sweep`, `outbox`, `telemetry-drain`); the smoke checks them. `stopJobsThenClose` ends the dev ops entry: a rejecting `schedule.stop()` is logged and `runtime.close()` still runs.
+- **F.** `startBackgroundJobs(jobs, log)` logs `JOB_STARTED` per job (ops-api: `admin-challenge-purge`, `curator-rejection-watch`; core: `sweep`, `outbox`, `telemetry-drain`, and since P13b `step-up-verify` and `ops-l0-watchdog`); the smoke checks them. `stopJobsThenClose` ends the dev ops entry: a rejecting `schedule.stop()` is logged and `runtime.close()` still runs.
 - **G.** `sweepOrphanSandboxes` removes `prometheus-dc-sandbox-*` folders older than a day (links unlinked first, real directories only); the sandbox of `depcruise-rules.test.ts` is made on first use. `IMAGES_OUTDATED` is one sentence naming the roles, plus the command; no hash is printed.
 - **Image tests with other object names.** `EDGE_IMAGE_PROBE_PREFIX` and `WEB_SSR_IMAGE_PROBE_PREFIX` change the prefix of the throwaway Docker objects (defaults unchanged).
 
