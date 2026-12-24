@@ -351,6 +351,84 @@ describe('[ENG-T8 P13b][M-5] the insert fences of the ops-api login', () => {
         expect(retried.status, JSON.stringify(retried.body)).toBe(200);
         expect(q(`SELECT run_at <= now() FROM apps.due_timer WHERE dedupe_key = '${key}'`)).toBe('t');
       });
+
+      it('[R5][ARCHITECT M-6] a refund that a second admin approves, a mail that is sent again and a minor correction each arm the drive of their obligation', async () => {
+        const armed = (obligationId: string): void =>
+          expect(timer(`drive:${obligationId}`)).toMatch(
+            new RegExp(`^COMMERCE_DRIVE\\|${obligationId}\\|\\{\\}\\|.*\\|live$`),
+          );
+        const obligationOf = (order: string, kind: string): string =>
+          q(`SELECT id FROM commerce.settlement_obligation WHERE order_id = '${order}' AND kind = '${kind}'`);
+
+        const refunded = fx.order();
+        const requestId = randomUUID();
+        const amount = 20_000;
+        const asked = await h.signed(
+          'OPS_MANAGER',
+          'POST',
+          `${base}/orders/${refunded}/refund`,
+          'MANUAL_REFUND_REQUEST',
+          {
+            request_id: requestId,
+            order_id: refunded,
+            amount_eur_cents: amount,
+            reason_code: 'TECH_FAILURE_VOICE_OR_VAULT',
+          },
+        );
+        expect(asked.status, JSON.stringify(asked.body)).toBe(201);
+        const refund = obligationOf(refunded, 'PARTIAL_REFUND');
+        expect(timer(`drive:${refund}`)).toBe('');
+        const second = await h.another('SUPER_ADMIN');
+        const approved = await h.signed(
+          second,
+          'POST',
+          `${base}/refund-requests/${requestId}/approve`,
+          'REFUND_APPROVE',
+          {
+            request_id: requestId,
+            group_key: q(`SELECT group_key FROM commerce.refund_approval_request WHERE id = '${requestId}'`),
+            amount_eur_cents: amount,
+          },
+        );
+        expect([approved.status, approved.body['newly_approved']], JSON.stringify(approved.body)).toEqual([
+          200, 1,
+        ]);
+        armed(refund);
+
+        const { obligationId } = fx.manualPayout();
+        const mailed = await h.signed(
+          'OPS_MANAGER',
+          'POST',
+          `${base}/settlement-obligations/${obligationId}/mail-resend`,
+          'OPS_MAIL_RESEND',
+          { source_obligation_id: obligationId, template: 'manual' },
+        );
+        expect([mailed.status, mailed.body['enqueued']], JSON.stringify(mailed.body)).toEqual([200, true]);
+        armed(String(mailed.body['obligation_id']));
+
+        const student = fx.student();
+        q(
+          `UPDATE identity.applicant SET profile_completed_at = now(), status = 'ACTIVE_APPLICANT', minor_notice_ack_at = NULL, minor_notice_copy_sha256 = NULL WHERE id = '${student.id}'`,
+        );
+        const open = fx.order({ status: 'PENDING_PAYMENT', applicantId: student.id });
+        const corrected = await h.signed(
+          'OPS_MANAGER',
+          'POST',
+          `${base}/applicants/${student.id}/profile-correction`,
+          'PROFILE_CORRECTION',
+          {
+            applicant_id: student.id,
+            dob: `${String(new Date().getUTCFullYear() - 16)}-01-15`,
+            citizenship_country: 'AZ',
+            residence_country: 'AZ',
+            minor_notice_ack_at: null,
+            minor_notice_copy_sha256: null,
+            reason: 'the passport shows another birth date than the one typed at sign-up',
+          },
+        );
+        expect(corrected.status, JSON.stringify(corrected.body)).toBe(200);
+        armed(obligationOf(open, 'CLOSE_ORDER'));
+      });
     });
 
     /** The rows the direct inserts are judged against. `root` was superseded by `head`, which expires later; `rootB` is another person's credit. */
