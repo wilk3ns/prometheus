@@ -5,7 +5,6 @@
 // catalogue. What it may never say: a seat count, a "was" price or a strikethrough, or a figure the server did not send.
 import type { CampaignLabelKey, PublicCampaign } from '@prometheus/contracts';
 import type { UiLocale } from '@prometheus/ui-tokens/locale';
-import { date } from '../wiki/format';
 
 const LABEL_KEYS: readonly CampaignLabelKey[] = ['campaign.founding_beta', 'campaign.sale'];
 const FIELDS = ['code', 'label_key', 'percent', 'ends_at', 'seat_limited'];
@@ -41,8 +40,10 @@ export function isPublicCampaign(value: unknown): value is PublicCampaign {
  * doubles the full stop of the sentence.
  */
 export function lastDay(locale: UiLocale, endsAt: string): string {
-  const day = new Date(Date.parse(endsAt) - 1).toISOString().slice(0, 10);
-  return locale === 'en' ? date(locale, day) : day.split('-').reverse().join('.');
+  const day = new Date(Date.parse(endsAt) - 1);
+  return locale === 'en'
+    ? new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium', timeZone: 'UTC' }).format(day)
+    : day.toISOString().slice(0, 10).split('-').reverse().join('.');
 }
 
 /** A line of the card: its text for the campaign, or null when the campaign has no such line. */

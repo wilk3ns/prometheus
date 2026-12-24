@@ -1,6 +1,6 @@
 import type { PublicCampaign } from '@prometheus/contracts';
 import { apiPath, createApiClient, type ApiClient } from '@prometheus/api-client';
-import { applyCampaignCard, isPublicCampaign } from '../campaign/campaign';
+import { applyCampaignCard, isPublicCampaign } from '../campaign/campaign.ts';
 
 /**
  * ENG-T7 M-A item 1 / founder directive 2026-12-14 ("prices shown must come from the server"): the landing's price figures, in the

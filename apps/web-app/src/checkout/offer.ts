@@ -1,4 +1,7 @@
 import type { CampaignLabelKey, CartQuoteResponse } from '@prometheus/contracts';
+import { renderCopyString } from '@prometheus/copy/strings';
+import { locale } from '../locale';
+import { regulated } from '../regulated';
 
 /**
  * ADR-S-T7-23b: which offer the SERVER applied to a quote, read from its `campaign` (a campaign is applied iff `campaign !== null`: its
@@ -20,14 +23,17 @@ export function quoteOffer(q: QuoteOfferFields): QuoteOffer {
   return { kind: 'none' };
 }
 
-/**
- * The words for a campaign: the Founding Beta keeps its existing (studio, pending) label; a campaign with no marketing label yet
- * (`campaign.sale`: none in marketing/04) is said by its server percent alone, never with invented words (UPSTREAM: marketing label).
- */
-export function campaignWords(
-  offer: Extract<QuoteOffer, { kind: 'campaign' }>,
-  betaLabel: string,
-): { readonly text: string; readonly pending: 'offer-founding-beta' | 'offer-campaign' } {
-  if (offer.labelKey === 'campaign.founding_beta') return { text: betaLabel, pending: 'offer-founding-beta' };
-  return { text: `−${String(offer.percent)}%`, pending: 'offer-campaign' };
-}
+type Campaign = Extract<QuoteOffer, { kind: 'campaign' }>;
+
+/** A campaign as a short label: its COPY-U1 name and the server's percent. */
+export const campaignLabel = (offer: Campaign): string =>
+  `${regulated(offer.labelKey)} −${String(offer.percent)}%`;
+
+/** The ledger's words for a campaign discount: COPY-U1 `campaign.quote.applied_note` (which also says it does not stack). */
+export const campaignNote = (offer: Campaign): string =>
+  renderCopyString(
+    locale.value,
+    'campaign.quote.applied_note',
+    { label: regulated(offer.labelKey), pct: offer.percent },
+    { escape: 'none' },
+  );

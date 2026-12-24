@@ -113,7 +113,7 @@ describe('display helpers over server values', () => {
   });
 
   it('ADR-S-T7-23b: a campaign is applied iff campaign !== null; its words come from label_key and percent, never a seat count', async () => {
-    const { campaignWords, quoteOffer } = await import('../src/checkout/offer');
+    const { campaignLabel, campaignNote, quoteOffer } = await import('../src/checkout/offer');
     const sale = {
       code: 'SPRING_27',
       label_key: 'campaign.sale' as const,
@@ -141,19 +141,19 @@ describe('display helpers over server values', () => {
     expect(quoteOffer({ tier1_kind: 'BUNDLE_10', campaign: null })).toEqual({ kind: 'bundle', pct: 10 });
     expect(quoteOffer({ tier1_kind: 'BUNDLE_15', campaign: null })).toEqual({ kind: 'bundle', pct: 15 });
     expect(quoteOffer({ tier1_kind: 'NONE', campaign: null })).toEqual({ kind: 'none' });
-    // the words: the Founding Beta keeps its label; a sale has no marketing label yet, so only its server percent
-    expect(
-      campaignWords({ kind: 'campaign', labelKey: 'campaign.founding_beta', percent: 30 }, 'FOUNDING BETA'),
-    ).toEqual({
-      text: 'FOUNDING BETA',
-      pending: 'offer-founding-beta',
-    });
-    expect(
-      campaignWords({ kind: 'campaign', labelKey: 'campaign.sale', percent: 20 }, 'FOUNDING BETA'),
-    ).toEqual({
-      text: '−20%',
-      pending: 'offer-campaign',
-    });
+    // the words are COPY-U1's name of the campaign and the server's percent, in the language shown
+    const { setLocale } = await import('../src/locale');
+    const betaOffer = { kind: 'campaign', labelKey: 'campaign.founding_beta', percent: 30 } as const;
+    const saleOffer = { kind: 'campaign', labelKey: 'campaign.sale', percent: 20 } as const;
+    setLocale('en');
+    expect(campaignLabel(betaOffer)).toBe('Founding Beta −30%');
+    expect(campaignLabel(saleOffer)).toBe('Seasonal Offer −20%');
+    expect(campaignNote(saleOffer)).toBe(
+      'Seasonal Offer (−20%) applied to initial order; does not stack with bundle discounts or promo codes.',
+    );
+    setLocale('ru');
+    expect(campaignLabel(saleOffer)).toBe('Сезонное предложение −20%');
+    setLocale('en');
   });
 
   it('review F-3: a discount line always carries its offer words; a discount with no named offer is not drawn with an empty label (controls: campaign and bundle lines)', async () => {
@@ -189,7 +189,7 @@ describe('display helpers over server values', () => {
       ends_at: null,
       seat_limited: false,
     };
-    expect(line({ tier1_kind: 'CAMPAIGN', campaign: sale })).toBe('−20%');
+    expect(line({ tier1_kind: 'CAMPAIGN', campaign: sale })).toContain('Seasonal Offer (−20%)');
     expect(line({ tier1_kind: 'BUNDLE_10', campaign: null })).toContain('10%');
     // no named offer: no money line with an empty label
     expect(line({ tier1_kind: 'NONE', campaign: null })).toBeNull();

@@ -530,7 +530,7 @@ describe('rendered workspace', () => {
     expect(health.container.querySelector<HTMLInputElement>('input[data-consent]')?.checked).toBe(false);
   });
 
-  it("a rejected document survives a reload: the server's latest_document shows its verdict and COPY-U1 issue text", async () => {
+  it("a rejected document survives a reload: the server's latest_document shows its verdict and COPY-U1 refusal text", async () => {
     const view = await renderView(
       application(
         [
@@ -550,7 +550,7 @@ describe('rendered workspace', () => {
       ),
     );
     expect(view.container.querySelector('.app-issue.is-crimson')?.textContent).toContain(
-      copyString('en', 'doc.issue.unreadable_or_low_resolution'),
+      copyString('en', 'doc.refusal.illegible_or_cropped'),
     );
   });
 

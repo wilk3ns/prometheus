@@ -131,9 +131,8 @@ export async function expectLedger(page: Page, quote: Quote): Promise<void> {
   if (quote.campaign !== null) {
     const offerLine = page.getByTestId('ledger-offer-line');
     await expect(offerLine).toContainText(`-${eur(quote.tier1_discount_eur_cents)}`);
-    if (quote.campaign.label_key === 'campaign.founding_beta')
-      await expect(offerLine.locator('[data-copy-pending="offer-founding-beta"]')).not.toHaveText('');
-    else await expect(offerLine).toContainText(`−${String(quote.campaign.percent)}%`);
+    await expect(offerLine).toContainText(`(−${String(quote.campaign.percent)}%)`);
+    await expect(offerLine.locator('[data-copy-pending]')).toHaveCount(0);
     expect(quote.tier1_discount_eur_cents).toBe(
       Math.round((quote.list_subtotal_eur_cents * quote.campaign.percent) / 100),
     );

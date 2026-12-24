@@ -6,6 +6,7 @@ import { ConsentRow } from '../checkout/ConsentRow';
 import { onForget } from '../forget';
 import { vaultUploadOrigin } from '../config';
 import { safeHttpsHref, storageHref } from '../links';
+import { applicationsKey } from '../data';
 import { locale } from '../locale';
 import { longDate } from '../matches/format';
 import { STUDIO_COPY } from '../portal/studio-copy';
@@ -41,7 +42,6 @@ import '../portal/mb5.css';
  */
 
 const owner = (): string => session.account.value?.applicantId ?? 'anonymous';
-const APPS = (): readonly unknown[] => [owner(), 'applications'];
 const FLAGS: readonly CorrectionFlagCode[] = [
   'ILLEGIBLE',
   'EXPIRED',
@@ -145,7 +145,7 @@ function Ready(props: { readonly app: Application; readonly onSwap: (() => void)
           setPack(answer);
           setNow(Date.now());
           // the lock is the server's: the card re-reads it (the swap button goes away)
-          void queryClient.invalidateQueries({ queryKey: APPS() });
+          void queryClient.invalidateQueries({ queryKey: applicationsKey() });
         },
         (failure: unknown) => setError(problemLine(failure, copy.failed)),
       )
@@ -170,12 +170,12 @@ function Ready(props: { readonly app: Application; readonly onSwap: (() => void)
       ref === '' ? { confirmation } : { confirmation, external_application_ref: ref },
       keyFor(`${app.id}:submitted`),
     ).then(
-      () => void queryClient.invalidateQueries({ queryKey: APPS() }),
+      () => void queryClient.invalidateQueries({ queryKey: applicationsKey() }),
       (failure: unknown) => {
         setError(problemLine(failure, copy.failed));
         setMarking(false);
         // N-AG: a lost 2xx may have recorded the submission: re-read, so the server's SUBMITTED shows instead of a later key conflict
-        void queryClient.invalidateQueries({ queryKey: APPS() });
+        void queryClient.invalidateQueries({ queryKey: applicationsKey() });
       },
     );
   };
@@ -343,7 +343,7 @@ function Submitted(props: { readonly app: Application }) {
       .then(() => {
         setMuting(false);
         setAsking(null);
-        return queryClient.invalidateQueries({ queryKey: APPS() });
+        return queryClient.invalidateQueries({ queryKey: applicationsKey() });
       })
       .catch((failure: unknown) => setError(problemLine(failure, copy.failed)))
       .finally(() => setBusy(false));
@@ -366,9 +366,11 @@ function Submitted(props: { readonly app: Application }) {
       ) : (
         <>
           {/* portal check-ins (WF reminders) and the COPY-U1 mute prompt: its answers report the outcome or just mute */}
-          <p data-copy-pending="mb5-state">
-            {app.portal_reminders_enabled ? copy.stage.remindersOn : copy.stage.remindersOff}
-          </p>
+          {app.portal_reminders_enabled ? (
+            <p data-copy-pending="mb5-state">{copy.stage.remindersOn}</p>
+          ) : (
+            <p role="status">{regulated('msg.portal_mute.confirmed')}</p>
+          )}
           {app.portal_reminders_enabled && !muting && (
             <div class="stage-actions">
               <button
@@ -505,7 +507,7 @@ function Corrections(props: { readonly app: Application }) {
   const refresh = (): Promise<unknown> =>
     Promise.all([
       queryClient.invalidateQueries({ queryKey: [owner(), 'corrections', app.id] }),
-      queryClient.invalidateQueries({ queryKey: APPS() }),
+      queryClient.invalidateQueries({ queryKey: applicationsKey() }),
     ]);
   const run = (act: () => Promise<unknown>): void => {
     if (busy) return;

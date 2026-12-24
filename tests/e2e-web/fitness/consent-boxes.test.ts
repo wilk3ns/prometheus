@@ -27,8 +27,15 @@ const HELPERS: Readonly<Record<string, string>> = {
   'apps/web-app/src/applications/checklist.ts': 'apps/web-app/src/applications/ApplicationsView.tsx',
   'apps/web-app/src/applications/stage-api.ts': 'apps/web-app/src/applications/Stage.tsx',
 };
-/** Hash senders with no box, by design: the AI-disclosure acknowledgement of the intake (shown, not ticked; legal/01 Art. 50). */
-const NO_BOX: ReadonlySet<string> = new Set(['apps/web-app/src/intake/api.ts']);
+/**
+ * Hash senders with no box, by design (a notice is shown and acknowledged, nothing is consented to): the AI disclosure of the intake
+ * (legal/01 Art. 50) and the minor notice, at the Profile Gate and when a correction makes it owed (ENG-T8 M-10).
+ */
+const NO_BOX: ReadonlySet<string> = new Set([
+  'apps/web-app/src/intake/api.ts',
+  'apps/web-app/src/gate/binding.ts',
+  'apps/web-app/src/portal/MinorReack.tsx',
+]);
 
 type Sources = ReadonlyMap<string, string>;
 

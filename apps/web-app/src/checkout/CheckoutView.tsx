@@ -11,7 +11,7 @@ import { onForget, sessionEpoch, stillCurrent } from '../forget';
 import { paymentUi } from '../adapters/payment';
 import { ageOn } from '../age';
 import { payOrigin, siteOrigin } from '../config';
-import { profileQuery } from '../data';
+import { profileQuery, recheckAccount } from '../data';
 import { m } from '../i18n';
 import { locale } from '../locale';
 import {
@@ -47,7 +47,7 @@ import { attestationsFor, ConsentRow } from './ConsentRow';
 import { CHECKOUT_COPY } from './copy';
 import { createWithRetry, CreateStopped, HumanCheckUnavailable } from './create-attempt';
 import { DeclineModal } from './DeclineModal';
-import { campaignWords, quoteOffer } from './offer';
+import { campaignLabel, campaignNote, quoteOffer } from './offer';
 import '../portal/mb5.css';
 
 /**
@@ -368,6 +368,7 @@ export function CheckoutView() {
     gcTime: 0,
     refetchOnWindowFocus: false,
   });
+  useEffect(() => recheckAccount(queryClient, quote.error), [queryClient, quote.error]);
   const q = quote.data;
   const refusalText = quote.error === null ? null : failureText(failureView(quote.error));
   const purchaseLine = quote.error === null ? null : purchaseRefusal(quote.error, shown);
@@ -729,17 +730,13 @@ function OfferPill(props: { readonly quote: CartQuote | undefined }) {
   const mock = m.value;
   const offer = props.quote === undefined ? { kind: 'none' as const } : quoteOffer(props.quote);
   if (offer.kind === 'none') return <span class="bundle-pill-mono" id="checkoutBundlePill" hidden />;
-  if (offer.kind === 'campaign') {
-    const words = campaignWords(offer, MATCHES_COPY[locale.value].betaCampaign);
-    return (
-      <span class="bundle-pill-mono" id="checkoutBundlePill" data-copy-pending={words.pending}>
-        {words.text}
-      </span>
-    );
-  }
   return (
     <span class="bundle-pill-mono" id="checkoutBundlePill">
-      {offer.kind === 'bundle' && offer.pct === 15 ? mock['cart.bundle15'] : mock['cart.bundle10']}
+      {offer.kind === 'campaign'
+        ? campaignLabel(offer)
+        : offer.pct === 15
+          ? mock['cart.bundle15']
+          : mock['cart.bundle10']}
     </span>
   );
 }
@@ -750,7 +747,6 @@ export function Ledger(props: { readonly quote: CartQuote }) {
   const copy = CHECKOUT_COPY[locale.value];
   const q = props.quote;
   const offer = quoteOffer(q);
-  const campaign = offer.kind === 'campaign' ? campaignWords(offer, copy.betaCampaign) : null;
   const minus = (cents: number): string => `-${eur(cents)}`;
   return (
     <div class="ledger-recessed" id="checkoutFeeLedger">
@@ -762,11 +758,7 @@ export function Ledger(props: { readonly quote: CartQuote }) {
           with an empty label (the totals below are the server's in any case) */}
       {q.tier1_discount_eur_cents > 0 && offer.kind !== 'none' && (
         <div class="ledger-line" data-testid="ledger-offer-line">
-          {offer.kind === 'bundle' ? (
-            <span>{copy.bundleDiscount(offer.pct)}</span>
-          ) : (
-            <span data-copy-pending={campaign?.pending}>{campaign?.text}</span>
-          )}
+          <span>{offer.kind === 'bundle' ? copy.bundleDiscount(offer.pct) : campaignNote(offer)}</span>
           <strong class="mono-num">{minus(q.tier1_discount_eur_cents)}</strong>
         </div>
       )}
@@ -929,6 +921,7 @@ export function SelfPay(props: {
   readonly onPaymentInProgress?: () => void;
   readonly recoverOrder?: () => Promise<boolean>;
 }) {
+  const queryClient = useQueryClient();
   const mock = m.value;
   const shown = locale.value;
   const copy = CHECKOUT_COPY[shown];
@@ -1182,6 +1175,7 @@ export function SelfPay(props: {
       }
       // the retry of a create whose answer was lost carries a fresh token, so the server cannot replay it: the order it made is resumed
       if (isCode(error, 'IDEMPOTENCY_KEY_REUSED') && (await props.recoverOrder?.()) === true) return;
+      recheckAccount(queryClient, error);
       setPurchase(purchaseRefusal(error, shown));
       setFailure(failureView(error));
     }
@@ -1411,6 +1405,7 @@ export function ParentPath(props: {
   readonly onPaymentInProgress: () => void;
   readonly recoverOrder: () => Promise<boolean>;
 }) {
+  const queryClient = useQueryClient();
   const mock = m.value;
   const shown = locale.value;
   const copy = CHECKOUT_COPY[shown];
@@ -1441,6 +1436,7 @@ export function ParentPath(props: {
       props.onRequote(why);
       return;
     }
+    recheckAccount(queryClient, error);
     failureRaw.current = error;
     setFailure(error instanceof HumanCheckUnavailable ? UNVERIFIED : failureView(error));
   };

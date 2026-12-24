@@ -1,6 +1,6 @@
-import { apiPath } from '@prometheus/api-client';
+import { ApiProblemError, apiPath } from '@prometheus/api-client';
 import type { ConsentDescriptor, MeView, ProfileCompletionForm, ProfileView } from '@prometheus/contracts';
-import { queryOptions } from '@tanstack/preact-query';
+import { queryOptions, type QueryClient } from '@tanstack/preact-query';
 import type { Locale } from './locale';
 import { session } from './session/app-session';
 
@@ -26,6 +26,9 @@ const owner = (): string => session.account.value?.applicantId ?? 'anonymous';
 /** No account, no request: a screen still mounted for the moment after a sign-out must not ask (and 401) under the anonymous key. */
 const signedIn = (): boolean => session.account.value !== null;
 
+/** `GET /applications`: the list the Applications view shows and every write to a checklist invalidates. */
+export const applicationsKey = (): readonly unknown[] => [owner(), 'applications'];
+
 export const completionQuery = (shown: Locale) =>
   queryOptions({
     queryKey: [owner(), 'completion', shown] as const,
@@ -41,6 +44,15 @@ export const meQuery = () =>
     enabled: signedIn(),
     queryFn: ({ signal }) => session.api.get<MeView>(apiPath`/api/v1/me`, { signal }),
   });
+
+/**
+ * ENG-T8 M-10: PROFILE_COMPLETION_REQUIRED from a quote or an order of a completed profile means an ops correction made the student a minor
+ * since the account was read. `GET /me` says so, and the shell then asks for the acknowledgement.
+ */
+export function recheckAccount(queryClient: QueryClient, error: unknown): void {
+  if (error instanceof ApiProblemError && error.code === 'PROFILE_COMPLETION_REQUIRED')
+    void queryClient.invalidateQueries({ queryKey: meQuery().queryKey });
+}
 
 export const profileQuery = () =>
   queryOptions({

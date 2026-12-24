@@ -14,6 +14,7 @@ import { STUDIO_COPY } from '../portal/studio-copy';
 import { failureText } from '../regulated';
 import { session } from '../session/app-session';
 import type { Application } from './api';
+import { applicationsKey, recheckAccount } from '../data';
 import { quoteSwapDelta, requestSwap, type SwapAnswer } from './stage-api';
 import '../portal/mb5.css';
 
@@ -67,7 +68,7 @@ export function SwapModal(props: {
   const titleId = `swap-${props.app.id}-title`;
 
   const refresh = (): void => {
-    void queryClient.invalidateQueries({ queryKey: [owner(), 'applications'] });
+    void queryClient.invalidateQueries({ queryKey: applicationsKey() });
     void queryClient.invalidateQueries({ queryKey: [owner(), 'credits'] });
     void queryClient.invalidateQueries({ queryKey: MATCHES_KEY });
   };
@@ -99,6 +100,7 @@ export function SwapModal(props: {
         setPhase({ kind: 'pay', delta: answer.delta_eur_cents, quote });
       })
       .catch((failure: unknown) => {
+        recheckAccount(queryClient, failure);
         const text = failureText(failureView(failure));
         setError(text === null ? copy.failed : `${text.title}. ${text.body}`);
         setPhase({ kind: 'pick' });
