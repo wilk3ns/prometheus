@@ -1,10 +1,22 @@
 import { randomUUID } from 'node:crypto';
 import type { AdminRole } from '@prometheus/contracts';
 import { payloadSha256 } from '@prometheus/kernel';
-import { ROOT, adminQuery, check, expectStatus, log, run, sleep, step, waitFor } from './smoke-kit.js';
+import {
+  CoreProcess,
+  ROOT,
+  adminQuery,
+  check,
+  expectStatus,
+  log,
+  run,
+  sleep,
+  step,
+  waitFor,
+} from './smoke-kit.js';
 import { enrollAdmins, loginAdmins, stepUpAs, type SmokeAdmin } from './smoke-admins.js';
 import { OpsApiProcess, opsApi } from './smoke-ops.js';
 
+const CORE = `${ROOT}apps/core/dist/server.js`;
 const CURATOR_CLI = `${ROOT}apps/wiki-curator/dist/cli.js`;
 const FIXTURE_ORIGIN = process.env['FIXTURE_SITES_ORIGIN'] ?? 'http://localhost:8088';
 const FIXTURE_HOST = new URL(FIXTURE_ORIGIN).hostname;
@@ -16,8 +28,8 @@ const BOUND_NODE = 'wut:bsc-cs-networks:2027-FALL';
 const SEASON = '2027-FALL';
 
 /**
- * s8 (M-C2b, architect RBAC-CONFIGURABLE section 4 `8a`-`8e`, option-B memo section 4 G8 and G9): the founder-facing controls over two real processes (the
- * ops-api and the wiki-curator's `serve-requests`) and the real database. Part one is the permission table (`8a`-`8e`); part two is the crawler chain of G9 (an
+ * s8 (M-C2b, architect RBAC-CONFIGURABLE section 4 `8a`-`8e`, option-B memo section 4 G8 and G9): the founder-facing controls over three real processes (the
+ * ops-api, the core, which confirms every step-up and pages a refused request, and the wiki-curator's `serve-requests`) and the real database. Part one is the permission table (`8a`-`8e`); part two is the crawler chain of G9 (an
  * allow-list host, a bound crawl target, a CRAWL_ONLY run with stored snapshots, the `crawler.paused` kill switch, a DB-driven SEASONAL_BUILD) and the
  * tampered-request controls (a changed payload is a REJECTED_STEP_UP and exactly one P1).
  */
@@ -26,6 +38,7 @@ export async function stageS8(): Promise<void> {
   const admins = enrolled.admins;
   const startedAt = adminQuery('SELECT now()');
   const ops = await OpsApiProcess.start(FIXTURE_ENV);
+  let core: CoreProcess | undefined;
   const restore: string[] = [];
   // what the host row looked like before s8 (smoke:t1 may have seeded it): `active,allow_subdomains,notes`, empty when absent
   const originalHost = adminQuery(
@@ -88,10 +101,15 @@ export async function stageS8(): Promise<void> {
         check(admins.size === 5, 'all five roles are enrolled');
       },
     );
-    await step('s8.1 start the ops-api (fixture exemption on) and log all five roles in', async () => {
-      await ops.waitHealthy(30_000);
-      await loginAdmins(admins);
-    });
+    await step(
+      's8.1 start the core and the ops-api (fixture exemption on) and log all five roles in',
+      async () => {
+        core = await CoreProcess.start(CORE, '1000');
+        await core.waitHealthy(60_000);
+        await ops.waitHealthy(30_000);
+        await loginAdmins(admins);
+      },
+    );
 
     // ---- 8a-8e: the permission table -------------------------------------------------------------------------------------------------------------------
     await step(
@@ -451,7 +469,7 @@ export async function stageS8(): Promise<void> {
             sql(`SELECT count(*) FROM wiki.curator_request_outcome WHERE request_id = '${id}'`) === '1',
             'exactly one outcome row',
           );
-        // the ops-api's rejection watch (60 s) raises exactly one P1 per rejected request, through the alert throttle's sink
+        // the core's rejection watch (a job of its sweep) raises exactly one P1 per rejected request, through the alert throttle's sink
         await waitFor('one P1 per tampered request', 150_000, () =>
           [i, ii, rehomed].every((id) => tickets(id) === 1) ? true : undefined,
         );
@@ -516,6 +534,7 @@ export async function stageS8(): Promise<void> {
       log(`s8 cleanup: ${error instanceof Error ? error.message : String(error)}`);
     }
     ops.stop();
+    core?.stop();
     enrolled.cleanup();
     await sleep(300);
   }
