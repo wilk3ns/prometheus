@@ -95,44 +95,75 @@ describe('[R1 cycle 2] production still runs every job', () => {
     expect(sweep.mock.calls[0]).toEqual([]);
   });
 
-  it('[R5 L-5] a security job that keeps failing logs one P1 line, another only when it fails differently, and one when it works again', async () => {
-    const run = vi.fn(() => Promise.resolve());
-    const jobs = coreJobs(
-      { securityWatch: { stepUps: { run }, l0: { run } } } as unknown as Parameters<typeof coreJobs>[0],
-      { sweepIntervalMs: 60_000, outboxIntervalMs: 5_000, telemetryDrainIntervalMs: 5_000 },
-    );
-    const lines: string[] = [];
-    const collect = (line: string): void => void lines.push(line);
-    const spies = [
-      vi.spyOn(console, 'error').mockImplementation(collect),
-      vi.spyOn(console, 'log').mockImplementation(collect),
-    ];
-    /** One tick, as the schedule of `@prometheus/serve` makes it. */
-    const tick = async (job: (typeof jobs)[number], failure?: Error): Promise<void> => {
-      if (failure !== undefined) run.mockRejectedValueOnce(failure);
-      await job.run().catch((error: unknown) => job.onError(error));
-    };
-    try {
-      for (const [name, event] of [
-        ['step-up-verify', 'STEP_UP_VERIFY'],
-        ['ops-l0-watchdog', 'OPS_L0_WATCHDOG'],
-      ] as const) {
-        const job = jobs.find((j) => j.name === name);
-        if (job === undefined) throw new Error(`no job ${name}`);
-        lines.length = 0;
-        await tick(job);
-        for (let i = 0; i < 4; i += 1) await tick(job, new Error('db down'));
-        await tick(job, new TypeError('another'));
-        for (let i = 0; i < 2; i += 1) await tick(job);
+  describe('a security job that fails', () => {
+    /** The two jobs over one scripted `run`, and the lines they log; a tick is what the schedule of `@prometheus/serve` makes of it. */
+    async function withSecurityJobs(
+      work: (event: string, tick: (failure?: Error) => Promise<void>, lines: string[]) => Promise<void>,
+    ): Promise<void> {
+      const run = vi.fn(() => Promise.resolve());
+      const jobs = coreJobs(
+        { securityWatch: { stepUps: { run }, l0: { run } } } as unknown as Parameters<typeof coreJobs>[0],
+        { sweepIntervalMs: 60_000, outboxIntervalMs: 5_000, telemetryDrainIntervalMs: 5_000 },
+      );
+      const lines: string[] = [];
+      const collect = (line: string): void => void lines.push(line);
+      const spies = [
+        vi.spyOn(console, 'error').mockImplementation(collect),
+        vi.spyOn(console, 'log').mockImplementation(collect),
+      ];
+      try {
+        for (const [name, event] of [
+          ['step-up-verify', 'STEP_UP_VERIFY'],
+          ['ops-l0-watchdog', 'OPS_L0_WATCHDOG'],
+        ] as const) {
+          const job = jobs.find((j) => j.name === name);
+          if (job === undefined) throw new Error(`no job ${name}`);
+          lines.length = 0;
+          const tick = async (failure?: Error): Promise<void> => {
+            if (failure !== undefined) run.mockRejectedValueOnce(failure);
+            await job.run().catch((error: unknown) => job.onError(error));
+          };
+          await work(event, tick, lines);
+        }
+      } finally {
+        for (const spy of spies) spy.mockRestore();
+      }
+    }
+
+    it('[R5 L-5] logs one P1 line, another when it fails differently, and one when it works again', async () => {
+      await withSecurityJobs(async (event, tick, lines) => {
+        await tick();
+        for (let i = 0; i < 4; i += 1) await tick(new Error('db down'));
+        await tick(new TypeError('another'));
+        for (let i = 0; i < 2; i += 1) await tick();
         expect(lines.map((line) => JSON.parse(line) as unknown)).toEqual([
           { service: 'core', event: `${event}_FAILED`, severity: 'P1', error: 'Error' },
           { service: 'core', event: `${event}_FAILED`, severity: 'P1', error: 'TypeError' },
           { service: 'core', event: `${event}_RECOVERED` },
         ]);
+      });
+    });
+
+    it('[C2-L2] says so again every 5 minutes: 11 minutes of failures are three lines, not one and not one for each tick', async () => {
+      vi.useFakeTimers();
+      try {
+        await withSecurityJobs(async (event, tick, lines) => {
+          const everyMs = 5_000;
+          for (let ms = 0; ms <= 11 * 60_000; ms += everyMs) {
+            await tick(new Error('db down'));
+            vi.advanceTimersByTime(everyMs);
+          }
+          expect(lines.map((line) => (JSON.parse(line) as { event: string }).event)).toEqual(
+            Array.from({ length: 3 }, () => `${event}_FAILED`),
+          );
+          await tick();
+          await tick(new Error('db down'));
+          expect(lines, 'a failure after a recovery is a new one').toHaveLength(5);
+        });
+      } finally {
+        vi.useRealTimers();
       }
-    } finally {
-      for (const spy of spies) spy.mockRestore();
-    }
+    });
   });
 
   it('the job table of the sweep is exactly SWEEP_JOB_NAMES (the table is `satisfies SweepJobTable`: a job added or dropped without the list fails to compile)', () => {

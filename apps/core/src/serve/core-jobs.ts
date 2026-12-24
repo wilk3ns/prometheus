@@ -60,10 +60,13 @@ const failed =
     );
 const nameOf = (error: unknown): string => (error instanceof Error ? error.name : 'unknown');
 
-/** A job too frequent to log every failure: `<event>_FAILED` (P1) when it starts failing or fails differently, `<event>_RECOVERED` when it works again. */
+/** How long a job of {@link loggedOnChange} that keeps failing stays silent after a line. */
+const STILL_FAILING_MS = 5 * 60_000;
+
+/** A job too frequent to log every failure: `<event>_FAILED` (P1) when it starts failing or fails differently, again every 5 minutes while it fails, `<event>_RECOVERED` when it works again. */
 function loggedOnChange(event: string, job: Omit<BackgroundJob, 'onError'>): BackgroundJob {
   const log = failed(`${event}_FAILED`, 'P1');
-  let failing: string | undefined;
+  let failing: { readonly name: string; readonly loggedAtMs: number } | undefined;
   return {
     ...job,
     run: async () => {
@@ -74,8 +77,10 @@ function loggedOnChange(event: string, job: Omit<BackgroundJob, 'onError'>): Bac
       return result;
     },
     onError: (error) => {
-      if (failing === nameOf(error)) return;
-      failing = nameOf(error);
+      const name = nameOf(error);
+      const nowMs = performance.now();
+      if (failing?.name === name && nowMs - failing.loggedAtMs < STILL_FAILING_MS) return;
+      failing = { name, loggedAtMs: nowMs };
       log(error);
     },
   };
