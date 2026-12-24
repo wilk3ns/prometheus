@@ -38,9 +38,9 @@ const FACTS = [
     `SELECT NOT has_table_privilege('app_core', 'compliance.applicant_vat_evidence_link', 'SELECT,INSERT,UPDATE,DELETE')`,
   ],
   [
-    'the six fences of the ops-api login are there and enabled',
+    'the eleven fences of the ops-api login are there and enabled',
     `SELECT string_agg(tgrelid::regclass::text || '.' || tgname, ',' ORDER BY tgname) =
-            'compliance.checkout_attestation_log.trg_attestation_ops_guard,apps.checklist_item.trg_checklist_item_ops_guard,apps.due_timer.trg_due_timer_ops_guard,apps.due_timer.trg_due_timer_ops_update_guard,msg.conversation_message.trg_message_ops_guard,msg.outbox.trg_outbox_ops_guard'
+            'ops.admin_audit_log.trg_admin_audit_ops_guard,apps.application.trg_application_ops_guard,compliance.checkout_attestation_log.trg_attestation_ops_guard,apps.checklist_item.trg_checklist_item_ops_guard,apps.document_correction_request.trg_dcr_ops_guard,apps.due_timer.trg_due_timer_ops_guard,apps.due_timer.trg_due_timer_ops_update_guard,msg.conversation_message.trg_message_ops_guard,msg.outbox.trg_outbox_ops_guard,ops.discrepancy_ticket.trg_ticket_ops_guard,apps.wiki_curator_request.trg_wcr_ops_guard'
        FROM pg_trigger WHERE tgname ~ '_ops_(update_)?guard$' AND tgenabled = 'O'`,
   ],
   [
