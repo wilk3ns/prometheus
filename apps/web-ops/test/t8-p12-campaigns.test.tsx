@@ -211,7 +211,6 @@ const buttons = () =>
 async function fillProposal() {
   await screen.findByText('Propose a Campaign');
   fireEvent.input(screen.getByLabelText(/^CODE/), { target: { value: 'may_push' } });
-  fireEvent.change(screen.getByLabelText(/^LABEL/), { target: { value: 'campaign.sale' } });
   fireEvent.input(screen.getByLabelText(/^DISCOUNT/), { target: { value: '20' } });
   fireEvent.input(screen.getByLabelText(/^STARTS AT/), { target: { value: '2027-05-01T09:00' } });
   fireEvent.input(screen.getByLabelText(/^ENDS AT/), { target: { value: '2027-05-20T09:00' } });
@@ -389,9 +388,9 @@ describe('the proposal form', () => {
         : refused(422, 'VALIDATION_FAILED', 'BETA_TERMS_FIXED', 'violations'),
     );
     await fillProposal();
-    expect(
-      [...screen.getByLabelText<HTMLSelectElement>(/^LABEL/).options].map((o) => o.value).filter(Boolean),
-    ).toEqual(['campaign.sale']);
+    expect([...screen.getByLabelText<HTMLSelectElement>(/^LABEL/).options].map((o) => o.value)).toEqual([
+      'campaign.sale',
+    ]);
     await screen.findByTestId('campaign-ok');
     fireEvent.click(proposeButton());
     fireEvent.click(await screen.findByRole('button', { name: 'Propose →' }));

@@ -63,5 +63,7 @@ export default defineConfig({
     { name: 'ops-mc5-journey', testMatch: /ops-mc5\.spec\.ts$/ },
     // T8 P12: the Campaigns tab on the ops-mc4-journey stack. Its own run (smoke-t7.ts order): it needs one of the Beta's 50 seats free, then ends the Beta
     { name: 'campaigns-journey', testMatch: /campaigns\.spec\.ts$/ },
+    // T8 P14: the Art. 9 withdrawal, the re-asked minor notice and the P13 back-office surfaces, on the ops-mc4-journey stack
+    { name: 'p14-journey', testMatch: /p14\.spec\.ts$/ },
   ],
 });

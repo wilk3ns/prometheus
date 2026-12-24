@@ -362,12 +362,21 @@
 }
 
 .art9-withdraw {
+  flex-shrink: 1;
+  padding: 0;
   text-align: left;
   white-space: normal;
 }
 
+/* the same sentence as the dialog's button: two lines at 390 px */
+.modal-actions-row > .settings-danger-confirm {
+  height: auto;
+  min-height: 44px;
+  padding-block: 10px;
+}
+
 .essay-disclosure {
-  margin: 0;
+  margin: 0 0 16px;
 }
 
 /* the owed minor notice (portal/MinorReack.tsx) */
@@ -376,8 +385,15 @@
   flex-direction: column;
   align-items: flex-start;
   gap: 16px;
+  padding: 20px;
 }
 
-.minor-reack > p {
+.minor-reack > p,
+.minor-reack > .forgiving-helper {
   margin: 0;
+}
+
+/* focused by the page when it appears; it is no control */
+#minorReackTitle:focus {
+  outline: none;
 }

@@ -32,14 +32,12 @@ async function openTab(page: Page): Promise<void> {
 }
 interface Terms {
   readonly code: string;
-  readonly label?: 'campaign.founding_beta' | 'campaign.sale';
   readonly percent: string;
   readonly from: number;
   readonly to: number;
 }
 async function fillForm(page: Page, t: Terms): Promise<void> {
   await page.getByLabel(/^CODE/).fill(t.code);
-  await page.getByLabel(/^LABEL/).selectOption(t.label ?? 'campaign.founding_beta');
   await page.getByLabel(/^DISCOUNT/).fill(t.percent);
   await page.getByLabel(/^STARTS AT/).fill(inHours(t.from));
   await page.getByLabel(/^ENDS AT/).fill(inHours(t.to));
@@ -107,6 +105,11 @@ test.describe('the student side', () => {
     await admin.getByRole('button', { name: /^Sign with passkey/ }).click();
     await expect(admin.getByTestId('campaign-none')).toBeVisible();
     await expect(row(admin, 'campaign-history', 'FOUNDING_BETA')).toContainText('ENDED');
+    // the instant the campaign really ended (`closed_at`), not a planned end: the Beta has none
+    await expect(row(admin, 'campaign-history', 'FOUNDING_BETA').getByTestId('campaign-end')).toHaveText(
+      new RegExp(`^ended: ${new Date().toISOString().slice(0, 7)}`),
+    );
+    await expect(row(admin, 'campaign-history', 'FOUNDING_BETA')).toContainText('planned end: none');
     await context.close();
 
     expectHttpError(409, '/api/v1/orders');
@@ -162,12 +165,13 @@ test.describe('the decisions', () => {
     await expect(row(page, 'campaign-history', code('FIN_B'))).toContainText('WITHDRAWN');
     await closed(page);
 
-    // the sale label is a real option; the server refuses it until its copy exists, and the dialog says exactly that
-    expectHttpError(409, '/api/v1/admin/pricing/campaigns/proposals');
-    await send(page, { code: code('SALE'), label: 'campaign.sale', percent: '20', from: 72, to: 120 });
-    await expect(page.getByTestId('problem')).toContainText('The sale copy is not ready');
-    await page.screenshot({ path: `${SHOTS}/sale-refused.png` });
-    await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+    // the sale is the only campaign a person can propose (COPY-U1 v1.7 words it); the Founding Beta's terms are fixed, so it is no option
+    expect(
+      await page
+        .getByLabel(/^LABEL/)
+        .locator('option')
+        .evaluateAll((options) => options.map((o) => (o as HTMLOptionElement).value)),
+    ).toEqual(['campaign.sale']);
     await page.getByRole('button', { name: 'Sign out' }).click();
     await expect(page.getByRole('button', { name: 'Sign in with passkey →' })).toBeVisible();
     await dropFinance();
@@ -201,6 +205,10 @@ test.describe('the decisions', () => {
     await page.screenshot({ path: `${SHOTS}/queue-scheduled.png`, fullPage: true });
     await decide(page, `Cancel… ${code('LATER')}`);
     await expect(row(page, 'campaign-history', code('LATER'))).toContainText('CANCELLED');
+    await expect(row(page, 'campaign-history', code('LATER')).getByTestId('campaign-end')).toHaveText(
+      /^cancelled: \d{4}-.+ · You$/,
+    );
+    await expect(row(page, 'campaign-history', code('LATER'))).toContainText(/planned end: \d{4}-/);
     await gates(page, axe);
     await page.screenshot({ path: `${SHOTS}/history.png`, fullPage: true });
   });

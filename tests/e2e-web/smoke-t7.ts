@@ -38,7 +38,7 @@ if (process.env['PROMETHEUS_VAULT_DIR'] === undefined)
   throw new Error('smoke:t7 needs PROMETHEUS_VAULT_DIR (catalogue + mockups)');
 
 const STUDENT = ['checkout-journey', 'intake-journey', 'matches-journey', 'pay-journey'];
-const AFTER_BETA = ['applications-journey', 'mb5-journey', 'stage6-counselor-journey'];
+const AFTER_BETA = ['applications-journey', 'mb5-journey', 'stage6-counselor-journey', 'p14-journey'];
 const OPS = ['ops-journey', 'ops-mc4-journey', 'ops-mc5-journey'];
 
 const children: ChildProcess[] = [];

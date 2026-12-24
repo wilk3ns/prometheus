@@ -44,7 +44,7 @@ export function seedStudentWithId(): { readonly email: string; readonly applican
   return { email, applicantId };
 }
 
-async function otpFor(email: string, after: number): Promise<string> {
+export async function otpFor(email: string, after: number): Promise<string> {
   for (let i = 0; i < 100; i += 1) {
     const found = (await (
       await fetch(`${MAILPIT}/api/v1/search?query=${encodeURIComponent(`to:"${email}"`)}`)

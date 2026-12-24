@@ -9,6 +9,10 @@
 // G5 smoke #6: `wiki-quarantine <program id>` QUARANTINEs every season spec of one catalogue programme (the state the recorded wiki API was
 // taken in, support/wiki-api-record.ts) and prints the depths it replaced as JSON; `wiki-restore '<that JSON>'` puts them back. smoke:t7
 // brackets the live-core wiki specs with the two, so the journeys after them match against the catalogue exactly as seeded.
+// T8 P14: `stuck-obligation <order id>` gives a paid journey order an open obligation in backoff (three failures, next attempt in an hour), the
+// state a fixed fault leaves behind, and prints its id: ops then asks for the retry. `halt-experiment <journey_* key>` starts an experiment
+// and halts it through WF-15's own definer.
+import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { adminUrl, applyLocalDefaults } from '../../../scripts/env.mjs';
 import { assertLocalScratch } from './local-scratch.ts';
@@ -46,13 +50,14 @@ if (
   subject === undefined ||
   !(
     (action === 'pause-deletion' && /^journey\.[a-z0-9.-]+@example\.test$/.test(subject)) ||
-    ((action === 'ready-to-submit' || action === 'ops-review') && UUID.test(subject)) ||
+    (['ready-to-submit', 'ops-review', 'stuck-obligation'].includes(action ?? '') && UUID.test(subject)) ||
+    (action === 'halt-experiment' && /^journey_[a-z0-9_]{1,50}$/.test(subject)) ||
     (action === 'wiki-quarantine' && /^[a-z0-9]+:[a-z0-9-]+$/.test(subject)) ||
     (action === 'wiki-restore' && specDepths(subject) !== undefined)
   )
 )
   throw new Error(
-    'usage: scratch-db.ts <prometheus_<scratch>_it> pause-deletion <journey.*@example.test> | ready-to-submit <application id> | ops-review <application id> | wiki-quarantine <program id> | wiki-restore <json> (scratch databases only)',
+    'usage: scratch-db.ts <prometheus_<scratch>_it> pause-deletion <journey.*@example.test> | ready-to-submit <application id> | ops-review <application id> | stuck-obligation <order id> | halt-experiment <journey_*> | wiki-quarantine <program id> | wiki-restore <json> (scratch databases only)',
   );
 
 applyLocalDefaults();
@@ -107,6 +112,47 @@ try {
     }
     await client.query('COMMIT', []);
     console.log('restored');
+  } else if (action === 'stuck-obligation') {
+    const id = randomUUID();
+    await client.query('BEGIN', []);
+    const res = await client.query(
+      `INSERT INTO commerce.settlement_obligation (id, dedupe_key, kind, order_id, reason_code, attempts, consecutive_failures, last_error)
+       SELECT $1::uuid, 'journey:' || $1::text, 'CLOSE_ORDER', o.id, 'PAYMENT_WINDOW_EXPIRED', 3, 3, 'JOURNEY_FAULT'
+         FROM commerce."order" o JOIN identity.applicant p ON p.id = o.applicant_id
+        WHERE o.id = $2 AND o.status = 'PAID' AND p.personal_email LIKE 'apps.%@example.test'`,
+      [id, subject],
+    );
+    if (res.rowCount !== 1) {
+      await client.query('ROLLBACK', []);
+      throw new Error(`no paid journey order ${subject}`);
+    }
+    await client.query(
+      `INSERT INTO apps.due_timer (id, kind, dedupe_key, target_id, payload_json, run_at)
+       VALUES ($1, 'COMMERCE_DRIVE', 'drive:' || $2::text, $2::uuid, '{}', now() + interval '1 hour')`,
+      [randomUUID(), id],
+    );
+    await client.query('COMMIT', []);
+    console.log(id);
+  } else if (action === 'halt-experiment') {
+    await client.query(
+      `INSERT INTO tel.product_experiment (experiment_key, slot_key, variants_json, status, traffic_pct, created_by_admin_id, started_at)
+       SELECT $1, 'landing.journey_halt', '["control","b"]', 'RUNNING', 10, u.id, now() FROM ops.admin_user u LIMIT 1`,
+      [subject],
+    );
+    const res = await client.query('SELECT tel.experiment_auto_halt($1, $2, $3) AS halted', [
+      subject,
+      'ABANDONMENT',
+      JSON.stringify({
+        variant: 'b',
+        matured: 410,
+        abandoned: 143,
+        control_matured: 402,
+        control_abandoned: 98,
+        excess_points: 10.5,
+      }),
+    ]);
+    if (res.rows[0]?.['halted'] !== true) throw new Error(`${subject} was not halted`);
+    console.log('halted');
   } else if (action === 'ops-review') {
     // G5 smoke (ops re-resolve): one journey application in OPS_REVIEW_REQ, the state in which ops is offered the re-resolve (as a stuck
     // resolution leaves it); only for an application of a journey-seeded student

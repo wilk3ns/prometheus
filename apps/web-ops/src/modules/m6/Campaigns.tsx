@@ -396,7 +396,7 @@ interface Proposal {
 function ProposalForm() {
   const dialog = useDialogSubject<Proposal>();
   const [code, setCode] = useState('');
-  const [label, setLabel] = useState<CampaignLabelKey | ''>('');
+  const [label, setLabel] = useState<CampaignLabelKey>('campaign.sale');
   const [reason, setReason] = useState<CampaignReasonCode | ''>('');
   const [percent, setPercent] = useState('');
   const [start, setStart] = useState('');
@@ -434,12 +434,7 @@ function ProposalForm() {
   const validation = useQuery(validateCampaignQuery(asked));
   const current = terms !== null && JSON.stringify(asked) === JSON.stringify(terms);
   const proposal: Proposal | null =
-    current &&
-    validation.data?.violations.length === 0 &&
-    code !== '' &&
-    codeError === null &&
-    label !== '' &&
-    reason !== ''
+    current && validation.data?.violations.length === 0 && code !== '' && codeError === null && reason !== ''
       ? { terms, code, label, reason }
       : null;
 
@@ -491,9 +486,8 @@ function ProposalForm() {
             id="campaignLabel"
             class="filter-select"
             value={label}
-            onChange={(e) => setLabel(e.currentTarget.value as CampaignLabelKey | '')}
+            onChange={(e) => setLabel(e.currentTarget.value as CampaignLabelKey)}
           >
-            <option value="">Choose a label…</option>
             {CAMPAIGN_LABELS.map((l) => (
               <option key={l} value={l}>
                 {l}
