@@ -3326,6 +3326,11 @@ a.mobile-pill-btn {
   }
 }
 
+/* the campaign's approved note is a sentence: at 390 px it must not break the amount beside it after its minus */
+.ledger-line > strong {
+  white-space: nowrap;
+}
+
 /* mockup defect fix (M-B3 checkout, as on pay.): a `1fr` track's minimum is the input's intrinsic width, so the card fields push the payment
    card past a 390 px viewport; the fields shrink with their column */
 .card-fields-grid > .field-group,
