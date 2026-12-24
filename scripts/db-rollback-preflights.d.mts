@@ -21,5 +21,10 @@ export declare function runPreflight(
   database: string,
   version: string,
 ): { code: string; detail: string } | undefined;
+export declare function rollbackNotice(
+  psql: (database: string, sql: string) => string,
+  database: string,
+  version: string,
+): string | undefined;
 export declare function mayRollBack0034(env?: Readonly<Record<string, string | undefined>>): boolean;
 export declare function assertMayRollBack0034(env?: Readonly<Record<string, string | undefined>>): void;

@@ -76,3 +76,5 @@ export {
 } from './app/l0-watchdog.js';
 export { KyselyOpsL0Holders } from './infra/kysely-ops-l0-holders.js';
 export { KyselyAssertionAuditStore } from './infra/kysely-assertion-audit-store.js';
+export { CuratorRejectionWatch, type RejectedRequestSource } from './app/curator-rejection-watch.js';
+export { KyselyRejectedRequestSource } from './infra/kysely-rejected-request-source.js';

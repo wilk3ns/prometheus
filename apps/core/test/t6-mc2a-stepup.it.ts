@@ -309,13 +309,17 @@ describe('[T6-M-C2a][M-1] the challenge plane: one consume path, a write-once ch
     expect(consumedAt(stored.sha)).toBe('NULL');
   });
 
-  it('FAILING CONTROL: DELETE of the consumed challenge row (the 30-day purge), re-INSERT of the same hash and a second consume is 23505 on the assertion key (replay after a purge); the counter does not move', async () => {
+  it('FAILING CONTROL: purging the consumed challenge row (after its 30 days, not before), re-INSERT of the same hash and a second consume is 23505 on the assertion key (replay after a purge); the counter does not move', async () => {
     const who = await it$.admin('OPS_MANAGER');
     const stored = await storeStepUp(it$, who, 'HUMAN_TAKEOVER');
     expect((await it$.store.atomically((tx) => consumeIn(tx, who, stored))).consumed).toBe(true);
-    await sql`DELETE FROM ops.admin_webauthn_challenge WHERE challenge_sha256 = ${stored.sha}`.execute(
-      it$.db,
+    const purge = () =>
+      sql`DELETE FROM ops.admin_webauthn_challenge WHERE challenge_sha256 = ${stored.sha}`.execute(it$.db);
+    expect(await refusal(purge())).toMatchObject({ code: '42501', message: 'CHALLENGE_DELETE_FORBIDDEN' });
+    adminSql(
+      `SET LOCAL session_replication_role = replica; UPDATE ops.admin_webauthn_challenge SET consumed_at = now() - interval '31 days' WHERE challenge_sha256 = '${stored.sha}'`,
     );
+    await purge();
     await it$.store.insertChallenge({
       challengeSha256: stored.sha,
       adminId: who.id,

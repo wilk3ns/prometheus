@@ -39,9 +39,6 @@ import {
 import {
   CHALLENGE_PURGE_INTERVAL_MS,
   ChallengePurgeJob,
-  CuratorRejectionWatch,
-  REJECTION_WATCH_INTERVAL_MS,
-  KyselyRejectedRequestSource,
   assertCapabilityCatalogue,
   Es256OpsSessionTokens,
   KyselyAdminStore,
@@ -83,7 +80,7 @@ export interface OpsApiRuntime extends BuiltOpsApp {
   /** The readiness probe of the process's Valkey connection. */
   readonly valkey: { ping(): Promise<void> };
   /**
-   * The recurring jobs of this process (the spent-challenge purge, the curator rejection watch). The ENTRY starts them (`startManagedServer({ jobs })`, or `startBackgroundJobs` in the dev
+   * The recurring jobs of this process (the spent-challenge purge). The ENTRY starts them (`startManagedServer({ jobs })`, or `startBackgroundJobs` in the dev
    * entry), exactly as `coreJobs` is the core entry's; opening the runtime starts no clock, so an integration harness that opens it is not written to by a timer.
    */
   readonly jobs: readonly BackgroundJob[];
@@ -311,7 +308,6 @@ export async function openOpsApi(
   await assertCapabilityCatalogue(store); // the database seed must be the code's catalogue, else the service does not start
   const incidents = new TicketIncidentSink(db, ids);
   const purge = new ChallengePurgeJob(store, logLine);
-  const rejectionWatch = new CuratorRejectionWatch(new KyselyRejectedRequestSource(db), incidents, logLine);
   const jobs: readonly BackgroundJob[] = [
     {
       name: 'admin-challenge-purge',
@@ -321,17 +317,6 @@ export async function openOpsApi(
         logLine({
           event: 'ADMIN_CHALLENGE_PURGE_FAILED',
           severity: 'P3',
-          error: error instanceof Error ? error.name : 'unknown',
-        }),
-    },
-    {
-      name: 'curator-rejection-watch',
-      intervalMs: REJECTION_WATCH_INTERVAL_MS,
-      run: () => rejectionWatch.tick(),
-      onError: (error) =>
-        logLine({
-          event: 'WIKI_REJECTION_WATCH_FAILED',
-          severity: 'P2',
           error: error instanceof Error ? error.name : 'unknown',
         }),
     },

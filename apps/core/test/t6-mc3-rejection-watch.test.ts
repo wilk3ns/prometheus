@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { CuratorRejectionWatch } from '../src/modules/admin/app/curator-rejection-watch.js';
-import type { RejectedRequestSource } from '../src/modules/admin/app/ops-ports.js';
-import type { Incident, IncidentSinkPort } from '../src/modules/ops/index.js';
+import {
+  CuratorRejectionWatch,
+  type Incident,
+  type IncidentSinkPort,
+  type RejectedRequestSource,
+} from '../src/modules/ops/index.js';
 
 /**
  * [T6-M-C3][review MC2B-C3 N-6][guardrails: CB-04 refund-signal quarantine is paged P0; signals are never head-of-line blocked by a lower-priority source] one failing source or

@@ -26,7 +26,7 @@ import { assertOpsWriteSurface } from './db-ops-write-surface.mjs';
 import { assertT8P13Definers } from './db-p13-definers.mjs';
 import { TERMINATE_FN, assertT8P13bStepUp } from './db-p13b-step-up.mjs';
 import { assertT8R5Fences } from './db-r5-fences.mjs';
-import { assertMayRollBack0034, runPreflight } from './db-rollback-preflights.mjs';
+import { assertMayRollBack0034, rollbackNotice, runPreflight } from './db-rollback-preflights.mjs';
 import { REPO_ROOT, adminUrl, applyLocalDefaults, required } from './env.mjs';
 
 applyLocalDefaults();
@@ -209,10 +209,12 @@ function latestVersion(db) {
   return v === '' ? undefined : v;
 }
 
-/** Runs the registered preflight of `version`; throws its refusal (code + counts, no data) so no rollback starts. */
+/** Runs the registered preflight of `version`; throws its refusal (code + counts, no data) so no rollback starts, and prints what an allowed one drops. */
 function assertRollbackAllowed(db, version) {
   const refusal = version === undefined ? undefined : runPreflight(psql, db, version);
   if (refusal !== undefined) throw new Error(`${refusal.code}: ${refusal.detail}`);
+  const notice = version === undefined ? undefined : rollbackNotice(psql, db, version);
+  if (notice !== undefined) console.warn(`NOTICE ${notice}`);
 }
 
 const V0034 = '2026121900034';
@@ -1192,6 +1194,7 @@ if (command === 'migrate' || command === 'reset-local') {
     const first = dumpSchema(scratch);
     // each of the newest migrations in turn: its down alone must leave EXACTLY the schema of the migrations before it (compared with a database migrated only that far)
     for (const [label, before, previous] of [
+      ['0045', '2026122400045', '0044'],
       ['0044', '2026122400044', '0043'],
       ['0043', '2026122400043', '0042'],
       ['0042', '2026122400042', '0041'],
@@ -1249,7 +1252,7 @@ if (command === 'migrate' || command === 'reset-local') {
       throw new Error(
         'the 0017 down did not restore commerce.credit_before_insert_guard / identity.snapshot_quota_tombstone_before_delete byte-for-byte',
       );
-    for (let i = 28; i < migrationCount(); i += 1) rollbackOne(scratch); // 0044, 0043, 0042, 0041, 0040, 0039, 0038, 0037, 0036, 0035, 0034, 0033, 0032, 0031, 0030, 0029, 0028, 0027, 0026, 0025, 0024, 0023, 0022, 0021, 0020, 0019, 0018 and 0017 are already down
+    for (let i = 29; i < migrationCount(); i += 1) rollbackOne(scratch); // 0045, 0044, 0043, 0042, 0041, 0040, 0039, 0038, 0037, 0036, 0035, 0034, 0033, 0032, 0031, 0030, 0029, 0028, 0027, 0026, 0025, 0024, 0023, 0022, 0021, 0020, 0019, 0018 and 0017 are already down
     const leftover = psql(
       scratch,
       `SELECT count(*) FROM pg_namespace WHERE nspname IN (${APP_SCHEMAS_SQL}, 'dbos_core') AND nspname <> 'public'`,

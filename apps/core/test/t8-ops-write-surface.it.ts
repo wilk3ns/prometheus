@@ -561,12 +561,20 @@ describe('[ENG-T8][0044-3] trg_dcr_ops_guard: a correction the university asked 
 describe('[ENG-T8][0044-4] trg_attestation_ops_guard: the evidence of a submission', () => {
   const at = (over: Readonly<Record<string, string>> = {}): string =>
     applicationRow({ status: `'SUBMITTED'`, submitted_at: 'now()', updated_at: 'now()', ...over });
+  /** What the writer of Stage 6 records (kysely-stage6-store.ts). */
+  const EVIDENCE = JSON.stringify({
+    application_id: APP,
+    confirmation_copy_key: 'it',
+    confirmation_text_sha256: 'it',
+    external_application_ref_digest: 'it',
+    snapshot_digest: 'it',
+  });
   const attest = (over: Readonly<Record<string, string>> = {}): string =>
     `${rowOf('compliance.checkout_attestation_log', {
       id: 'gen_random_uuid()',
       order_id: `'${ORDER}'`,
       kind: `'STAGE6_SUBMITTED'`,
-      items_json: `'[{"application_id":"${APP}"}]'`,
+      items_json: `'[${EVIDENCE}]'`,
       locale: `'en'`,
       signed_at_utc: 'now()',
       field_digests_json: `'{}'`,
@@ -574,7 +582,6 @@ describe('[ENG-T8][0044-4] trg_attestation_ops_guard: the evidence of a submissi
     })} RETURNING '${WRITTEN}' AS v`;
   it('test 6: only beside the submission this transaction recorded; FAILING CONTROL: the guard before 0044 takes every one of these for any order', async () => {
     const before = functionBefore('2026122400044', 'compliance.guard_attestation_ops_insert');
-    const item = `{"application_id":"${APP}"}`;
     const forged: Readonly<Record<string, readonly [string, string]>> = {
       'submitted by an earlier transaction': [
         at({ submitted_at: AGO, updated_at: AGO }),
@@ -585,9 +592,9 @@ describe('[ENG-T8][0044-4] trg_attestation_ops_guard: the evidence of a submissi
       'no application': ['SELECT 1', attest()],
       'another time': [at(), attest({ signed_at_utc: AGO })],
       'no item': [at(), attest({ items_json: `'[]'` })],
-      'two items': [at(), attest({ items_json: `'[${item},${item}]'` })],
-      'items that are no list': [at(), attest({ items_json: `'${item}'` })],
-      'an id that is no id': [at(), attest({ items_json: `'[{"application_id":"x"}]'` })],
+      'two items': [at(), attest({ items_json: `'[${EVIDENCE},${EVIDENCE}]'` })],
+      'items that are no list': [at(), attest({ items_json: `'${EVIDENCE}'` })],
+      'an id that is no id': [at(), attest({ items_json: `'[${EVIDENCE.replace(APP, 'x')}]'` })],
       ...Object.fromEntries(
         ['cardholder_email', 'guardian_name', 'guardian_email'].map((c) => [
           `a ${c}`,

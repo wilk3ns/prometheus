@@ -184,6 +184,8 @@ describe('[R1 cycle 2] production still runs every job', () => {
     const composition = read('composition/ops-api.ts');
     expect(composition).not.toMatch(/\.start\(|setInterval/);
     expect(composition).toMatch(/name: 'admin-challenge-purge'/);
-    expect(composition).toMatch(/name: 'curator-rejection-watch'/);
+    // it pages "a compromised ops-api": since 0045 the core's sweep runs it, never the process it is about
+    expect(composition).not.toMatch(/curator-rejection-watch|CuratorRejectionWatch/);
+    expect(SWEEP_JOB_NAMES).toContain('curatorRejections');
   });
 });

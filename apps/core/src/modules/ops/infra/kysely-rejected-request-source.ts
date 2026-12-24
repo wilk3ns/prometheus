@@ -1,9 +1,9 @@
 import type { Database } from '@prometheus/db';
 import { WIKI_APPLY_ERROR_DETAIL, WIKI_REJECTIONS_WITHOUT_TICKET } from '@prometheus/contracts';
 import { sql } from 'kysely';
-import type { RejectedRequestSource } from '../app/ops-ports.js';
+import type { RejectedRequestSource } from '../app/curator-rejection-watch.js';
 
-/** How far back the watch looks: a rejection older than this was already seen by every tick of a healthy ops-api. */
+/** How far back the watch looks: a rejection older than this was already seen by every tick of a healthy core. */
 const LOOKBACK = '7 days';
 
 /**
@@ -12,7 +12,10 @@ const LOOKBACK = '7 days';
  */
 const URGENT_RERAISE_AFTER = '24 hours';
 
-/** `wiki.curator_request_outcome` (SELECT, ops_api) against `ops.discrepancy_ticket` (SELECT, inherited app_core): a rejection whose key never had a ticket. */
+/**
+ * `wiki.curator_request_outcome`, `apps.wiki_curator_request` and `ops.discrepancy_ticket` (SELECT, app_core): a rejection whose key never had a ticket. A ticket the ops-api raised does not
+ * count (`raised_by_ops`): it would silence the page about itself. The raise that follows takes it over (`ops.raise_ticket`). Run as the ops-api's login this would raise again on every tick.
+ */
 export class KyselyRejectedRequestSource implements RejectedRequestSource {
   constructor(private readonly db: Database) {}
 
@@ -22,7 +25,7 @@ export class KyselyRejectedRequestSource implements RejectedRequestSource {
        WHERE o.outcome = 'REJECTED_STEP_UP'
          AND coalesce(o.detail_code, '') <> ALL (${[...WIKI_REJECTIONS_WITHOUT_TICKET]}::text[])
          AND o.decided_at > now() - ${LOOKBACK}::interval
-         AND NOT EXISTS (SELECT 1 FROM ops.discrepancy_ticket t WHERE t.dedupe_key = 'wiki-step-up-rejected:' || o.request_id::text)
+         AND NOT EXISTS (SELECT 1 FROM ops.discrepancy_ticket t WHERE t.dedupe_key = 'wiki-step-up-rejected:' || o.request_id::text AND NOT t.raised_by_ops)
        ORDER BY o.decided_at, o.request_id LIMIT ${limit}`.execute(this.db);
     return rows.rows.map((r) => ({ requestId: r.request_id, detail: r.detail_code ?? 'UNSPECIFIED' }));
   }
@@ -32,7 +35,7 @@ export class KyselyRejectedRequestSource implements RejectedRequestSource {
       SELECT o.request_id, r.kind FROM wiki.curator_request_outcome o JOIN apps.wiki_curator_request r ON r.id = o.request_id
        WHERE o.outcome = 'REJECTED_INVALID' AND o.detail_code = ${WIKI_APPLY_ERROR_DETAIL}
          AND o.decided_at > now() - ${LOOKBACK}::interval
-         AND NOT EXISTS (SELECT 1 FROM ops.discrepancy_ticket t WHERE t.dedupe_key = 'wiki-apply-error:' || o.request_id::text)
+         AND NOT EXISTS (SELECT 1 FROM ops.discrepancy_ticket t WHERE t.dedupe_key = 'wiki-apply-error:' || o.request_id::text AND NOT t.raised_by_ops)
        ORDER BY o.decided_at, o.request_id LIMIT ${limit}`.execute(this.db);
     return rows.rows.map((r) => ({ requestId: r.request_id, kind: r.kind }));
   }
@@ -44,7 +47,7 @@ export class KyselyRejectedRequestSource implements RejectedRequestSource {
          AND r.created_at < now() - make_interval(mins => ${olderThanMinutes}::int)
          AND NOT EXISTS (SELECT 1 FROM wiki.curator_request_outcome o WHERE o.request_id = r.id)
          AND NOT EXISTS (SELECT 1 FROM ops.discrepancy_ticket t
-                          WHERE t.dedupe_key = 'wiki-urgent-quarantine-stuck:' || r.id::text
+                          WHERE t.dedupe_key = 'wiki-urgent-quarantine-stuck:' || r.id::text AND NOT t.raised_by_ops
                             AND (t.status IN ('OPEN', 'IN_PROGRESS') OR t.created_at > now() - ${URGENT_RERAISE_AFTER}::interval))
        ORDER BY r.created_at, r.id LIMIT ${limit}`.execute(this.db);
     return rows.rows.map((r) => ({ requestId: r.id, source: r.source }));

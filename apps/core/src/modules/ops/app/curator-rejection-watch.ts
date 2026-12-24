@@ -1,14 +1,26 @@
 import { URGENT_QUARANTINE_STUCK_AFTER_MINUTES } from '@prometheus/contracts';
-import { incidentKey, type IncidentSinkPort } from '../../ops/index.js';
-import type { RejectedRequestSource } from './ops-ports.js';
+import { incidentKey, type IncidentSinkPort } from './incident.js';
 
-/** How often the ops-api looks for new step-up rejections of the curator. */
-export const REJECTION_WATCH_INTERVAL_MS = 60_000;
+/** The curator outcomes that call for a P1 and have none yet (the curator writes the outcome; the core raises the ticket). */
+export interface RejectedRequestSource {
+  unticketed(limit: number): Promise<ReadonlyArray<{ readonly requestId: string; readonly detail: string }>>;
+  /** Requests the curator closed as `APPLY_ERROR` that never had a ticket. */
+  applyErrors(limit: number): Promise<ReadonlyArray<{ readonly requestId: string; readonly kind: string }>>;
+  /**
+   * Urgent quarantines with no outcome after `olderThanMinutes` and no open ticket, none raised in the last 24 hours (N-8: a resolved ticket is re-raised once per 24 h while the request is still unapplied).
+   * A ticket the ops-api raised counts nowhere here.
+   */
+  stuckUrgent(
+    limit: number,
+    olderThanMinutes: number,
+  ): Promise<ReadonlyArray<{ readonly requestId: string; readonly source: string }>>;
+}
 
 /**
  * Turns a curator rejection that means "the proof does not hold" into a P1 ticket (architect C1 section 5.2: a failed step-up check is a P1). The wiki-curator
- * never writes tickets (it imports contracts and kernel only, and holds no grant on `ops.discrepancy_ticket`): its immutable outcome row IS the signal, and this
- * job, which runs where the ticket grants are, reads it. One ticket per request, ever: the source skips a request that has had a ticket in any status.
+ * never writes tickets (it imports contracts and kernel only, and holds no grant on `ops.discrepancy_ticket`): its immutable outcome row IS the signal. The job runs in the core's sweep
+ * and not in the ops-api (T8, migration 0045): the ticket says "a compromised ops-api", which would not raise it. It lives in the ops module for the reason of `AssertionAuditor`.
+ * One ticket per request, ever: the source skips a request that has had a ticket of the core in any status.
  */
 export class CuratorRejectionWatch {
   constructor(

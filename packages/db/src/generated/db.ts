@@ -1138,7 +1138,9 @@ export interface OpsDiscrepancyTicket {
   dedupe_key: string;
   id: string;
   official_deadline_at: Timestamp | null;
+  ops_moved_unpaged_at: Timestamp | null;
   priority: string;
+  raised_by_ops: Generated<boolean>;
   resolution_note: string | null;
   resolved_at: Timestamp | null;
   resolved_by_admin_id: string | null;

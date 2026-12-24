@@ -1,5 +1,5 @@
 {
-  "about": "What the ops-api login may write or execute, and why that is safe. Enforced by `pnpm db:verify` (scripts/db-ops-write-surface.mjs): a new grant fails until it has an entry here. `guard` is the BEFORE trigger that judges the write, or for a function the text in its body that proves its evidence; `accepted` rests on the architect ruling it names; `pending` waits for one and is printed as a warning.",
+  "about": "What the ops-api login may write or execute, and why that is safe. Enforced by `pnpm db:verify` (scripts/db-ops-write-surface.mjs): a new grant fails until it has an entry here, and so does a second role of the login. `table` is a table or `schema <name>`; `privilege` is anything but SELECT. `guard` is the BEFORE trigger that judges the write, or for a function the text in its body (comments do not count) that proves its evidence; `accepted` rests on the architect ruling it names.",
   "grants": [
     {
       "table": "apps.application",
@@ -184,7 +184,8 @@
       "table": "ops.admin_session",
       "privilege": "UPDATE",
       "columns": ["last_seen_at"],
-      "pending": "the idle clock of a session: a stamp the ruling does not name"
+      "accepted": "the ops-api is the session authority (it may insert sessions and set revoked_at); the idle clock adds no power",
+      "ruling": "ARCHITECT-0045-RULING question A"
     },
     {
       "table": "ops.admin_session",
@@ -204,7 +205,7 @@
       "table": "ops.admin_webauthn_challenge",
       "privilege": "DELETE",
       "columns": ["*"],
-      "pending": "the purge of old challenges: the guard of the table does not fire on DELETE, and the ruling does not name it"
+      "guard": "trg_webauthn_challenge_delete_guard"
     },
     {
       "table": "ops.admin_webauthn_challenge",
@@ -270,6 +271,14 @@
       "ruling": "ARCHITECT-OPS-WRITE-SURFACE-0044 section 3"
     }
   ],
+  "sequences": [
+    {
+      "sequence": "ops.admin_audit_log_id_seq",
+      "privilege": "USAGE",
+      "accepted": "the default of admin_audit_log.id needs it; nextval only, no setval; the sequence is bigint with no maximum, so it cannot be exhausted; gaps in the ids prove nothing",
+      "ruling": "ARCHITECT-0045-STOP-RULING (a)"
+    }
+  ],
   "functions": [
     {
       "function": "apps.api_mark_snapshots_minor(uuid,character,uuid)",
@@ -281,11 +290,13 @@
     },
     {
       "function": "commerce.active_campaign()",
-      "pending": "computes or reads, writes nothing"
+      "accepted": "computes or reads with the login's own privileges, writes nothing",
+      "ruling": "ARCHITECT-0045-RULING question A"
     },
     {
       "function": "commerce.active_price_set(text)",
-      "pending": "computes or reads, writes nothing"
+      "accepted": "computes or reads with the login's own privileges, writes nothing",
+      "ruling": "ARCHITECT-0045-RULING question A"
     },
     {
       "function": "commerce.api_enqueue_mail(uuid,character,uuid,text)",
@@ -293,11 +304,13 @@
     },
     {
       "function": "commerce.api_lock_applicant(uuid)",
-      "pending": "locks one row and answers whether it exists"
+      "accepted": "refuses without L0 (`assert_l0_held`); holding locks is a power of any login with UPDATE grants, bounded by the lock watchdog",
+      "ruling": "ARCHITECT-0045-RULING question A"
     },
     {
       "function": "commerce.api_lock_order(uuid)",
-      "pending": "locks one row and answers whether it exists"
+      "accepted": "refuses without L0 (`assert_l0_held`); holding locks is a power of any login with UPDATE grants, bounded by the lock watchdog",
+      "ruling": "ARCHITECT-0045-RULING question A"
     },
     {
       "function": "commerce.api_mint_promo(uuid,character,text,text,text,bigint,text)",
@@ -329,7 +342,8 @@
     },
     {
       "function": "commerce.api_unlock_dispute_swap(uuid,uuid)",
-      "pending": "asks for an active admin whose role may, not for a step-up"
+      "accepted": "session route by the matrix; acts only on `won` disputes and refuses while any dispute of the lineage is open; moves no money",
+      "ruling": "ARCHITECT-0045-RULING question A"
     },
     {
       "function": "commerce.approve_refund_request(uuid,uuid,character)",
@@ -349,19 +363,23 @@
     },
     {
       "function": "commerce.campaign_id_payload_sha(uuid)",
-      "pending": "computes or reads, writes nothing"
+      "accepted": "computes or reads with the login's own privileges, writes nothing",
+      "ruling": "ARCHITECT-0045-RULING question A"
     },
     {
       "function": "commerce.campaign_payload_sha(uuid,text,integer,timestamp with time zone,timestamp with time zone,integer)",
-      "pending": "computes or reads, writes nothing"
+      "accepted": "computes or reads with the login's own privileges, writes nothing",
+      "ruling": "ARCHITECT-0045-RULING question A"
     },
     {
       "function": "commerce.campaign_period(timestamp with time zone,timestamp with time zone,timestamp with time zone)",
-      "pending": "computes or reads, writes nothing"
+      "accepted": "computes or reads with the login's own privileges, writes nothing",
+      "ruling": "ARCHITECT-0045-RULING question A"
     },
     {
       "function": "commerce.campaign_propose(uuid,uuid,text,text,text,integer,timestamp with time zone,timestamp with time zone,integer,text)",
-      "pending": "asks for an active admin whose role may, not for a step-up"
+      "accepted": "writes a PROPOSED row only; approval recomputes the hash from the stored row and needs a passkey; the login cannot update the row",
+      "ruling": "ARCHITECT-0045-RULING question A"
     },
     {
       "function": "commerce.campaign_reject(uuid,character,uuid)",
@@ -369,19 +387,23 @@
     },
     {
       "function": "commerce.campaign_seats_taken(uuid)",
-      "pending": "computes or reads, writes nothing"
+      "accepted": "computes or reads with the login's own privileges, writes nothing",
+      "ruling": "ARCHITECT-0045-RULING question A"
     },
     {
       "function": "commerce.campaign_withdraw(uuid,uuid)",
-      "pending": "asks for an active admin whose role may, not for a step-up"
+      "accepted": "ends a PROPOSED row; the price in force does not change",
+      "ruling": "ARCHITECT-0045-RULING question A"
     },
     {
       "function": "commerce.lock_refund_request(uuid)",
-      "pending": "locks one refund request and answers its terms"
+      "accepted": "called by the invoker trigger `commerce.guard_refund_obligation` on the login's own refund insert; locks one row",
+      "ruling": "ARCHITECT-0045-RULING question A"
     },
     {
       "function": "commerce.manual_refund_self_approve_ceiling(text)",
-      "pending": "computes or reads, writes nothing"
+      "accepted": "computes or reads with the login's own privileges, writes nothing",
+      "ruling": "ARCHITECT-0045-RULING question A"
     },
     {
       "function": "commerce.price_set_approve(uuid,character,uuid)",
@@ -393,23 +415,28 @@
     },
     {
       "function": "commerce.price_set_id_payload_sha(uuid)",
-      "pending": "computes or reads, writes nothing"
+      "accepted": "computes or reads with the login's own privileges, writes nothing",
+      "ruling": "ARCHITECT-0045-RULING question A"
     },
     {
       "function": "commerce.price_set_payload_sha(uuid,bigint,bigint,bigint,timestamp with time zone)",
-      "pending": "computes or reads, writes nothing"
+      "accepted": "computes or reads with the login's own privileges, writes nothing",
+      "ruling": "ARCHITECT-0045-RULING question A"
     },
     {
       "function": "commerce.price_set_propose(uuid,uuid,bigint,bigint,bigint,timestamp with time zone,text)",
-      "pending": "asks for an active admin whose role may, not for a step-up"
+      "accepted": "writes a PROPOSED row only; approval recomputes the hash from the stored row and needs a passkey; the login cannot update the row",
+      "ruling": "ARCHITECT-0045-RULING question A"
     },
     {
       "function": "commerce.price_set_reject(uuid,uuid)",
-      "pending": "asks for an active admin whose role may, not for a step-up"
+      "accepted": "ends a PROPOSED row; the price in force does not change",
+      "ruling": "ARCHITECT-0045-RULING question A"
     },
     {
       "function": "commerce.price_set_withdraw(uuid,uuid)",
-      "pending": "asks for an active admin whose role may, not for a step-up"
+      "accepted": "ends a PROPOSED row; the price in force does not change",
+      "ruling": "ARCHITECT-0045-RULING question A"
     },
     {
       "function": "compliance.api_redact_order_pii(uuid,character,uuid,text)",
@@ -429,11 +456,13 @@
     },
     {
       "function": "identity.api_find_applicant_by_email_hmac(text)",
-      "pending": "answers the applicant of an e-mail HMAC the caller must already know"
+      "accepted": "the login already reads `personal_email` of every applicant and needs the HMAC key to ask; no oracle beyond its SELECT",
+      "ruling": "ARCHITECT-0045-RULING question A"
     },
     {
       "function": "identity.eu27()",
-      "pending": "computes or reads, writes nothing"
+      "accepted": "computes or reads with the login's own privileges, writes nothing",
+      "ruling": "ARCHITECT-0045-RULING question A"
     },
     {
       "function": "msg.api_set_takeover(uuid,character,uuid,uuid,boolean,text,text)",
@@ -449,11 +478,13 @@
     },
     {
       "function": "ops.assertion_sha256(bytea,bytea,bytea)",
-      "pending": "computes or reads, writes nothing"
+      "accepted": "computes or reads with the login's own privileges, writes nothing",
+      "ruling": "ARCHITECT-0045-RULING question A"
     },
     {
       "function": "ops.canon_roles(text[])",
-      "pending": "computes or reads, writes nothing"
+      "accepted": "computes or reads with the login's own privileges, writes nothing",
+      "ruling": "ARCHITECT-0045-RULING question A"
     },
     {
       "function": "ops.consume_webauthn_challenge(character,text,uuid,bytea,bigint,bytea,bytea,bytea)",
@@ -461,15 +492,17 @@
     },
     {
       "function": "ops.raise_ticket(uuid,text,text,text,uuid,uuid,text,timestamp with time zone,jsonb,boolean)",
-      "pending": "opens any ticket, or counts one more raise of an open one; no evidence is asked"
+      "guard": "raised_by_ops"
     },
     {
       "function": "ops.role_may(text,text)",
-      "pending": "computes or reads, writes nothing"
+      "accepted": "computes or reads with the login's own privileges, writes nothing",
+      "ruling": "ARCHITECT-0045-RULING question A"
     },
     {
       "function": "ops.ticket_auto_resolve(text,text)",
-      "pending": "resolves any open auto_resolvable ticket by its dedupe key; no evidence is asked"
+      "accepted": "closes only auto_resolvable tickets, a power the login holds by column grant; since 0045 the page of a core-raised ticket does not depend on its status",
+      "ruling": "ARCHITECT-0045-RULING question A"
     },
     {
       "function": "vault.api_override_document(uuid,character,uuid,text,text)",

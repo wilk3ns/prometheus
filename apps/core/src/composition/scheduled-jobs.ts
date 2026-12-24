@@ -14,7 +14,9 @@ import {
 } from '../modules/econ/index.js';
 import {
   AssertionAuditor,
+  CuratorRejectionWatch,
   KyselyAssertionAuditStore,
+  KyselyRejectedRequestSource,
   SignatureWatch,
   TicketIncidentSink,
   type IncidentSinkPort,
@@ -27,6 +29,8 @@ export interface ScheduledJobs {
   readonly breakers: Wf15;
   /** R-STEPUP-1: re-verifies every stored admin assertion outside the ops-api. */
   readonly assertionAudit: AssertionAuditor;
+  /** The curator outcomes that mean a compromised ops-api, a request it could not apply, a stuck urgent quarantine: each one page. */
+  readonly curatorRejections: CuratorRejectionWatch;
   /** T8 P6-4: the age of the malware signatures (P2 after 3 days, P1 after 7); does nothing without a scanner. */
   readonly signatures: SignatureWatch;
 }
@@ -74,5 +78,10 @@ export function wireScheduledJobs(deps: {
       rpId: deps.config.opsWebAuthn.rpId,
       origin: deps.config.opsWebAuthn.origin,
     }),
+    curatorRejections: new CuratorRejectionWatch(
+      new KyselyRejectedRequestSource(deps.db),
+      deps.incidents,
+      deps.log,
+    ),
   };
 }

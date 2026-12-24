@@ -13,7 +13,7 @@ describe('[R1 cycle 2] a file that names WF-15 and the assertion auditor gets th
 
   beforeAll(async () => {
     restore = trippingRows();
-    h = await openHarness({}, undefined, { sweepJobs: ['breakers', 'assertionAudit'] });
+    h = await openHarness({}, undefined, { sweepJobs: ['breakers', 'assertionAudit', 'curatorRejections'] });
   });
 
   afterAll(async () => {

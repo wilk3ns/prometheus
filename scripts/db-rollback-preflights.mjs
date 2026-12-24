@@ -490,10 +490,10 @@ function check0042(psql, database) {
 }
 
 /**
- * 0036, 0038, 0041, 0043 and 0044: a rollback of these has nothing to refuse, and says so by name. 0036 replaces functions and adds two indexes. 0038 adds `uq_order_open_cart` (a constraint, no data) and
+ * 0036, 0038, 0041, 0043, 0044 and 0045: a rollback of these has nothing to refuse, and says so by name. 0036 replaces functions and adds two indexes. 0038 adds `uq_order_open_cart` (a constraint, no data) and
  * `commerce.campaign_hold_signal` (a transient abuse signal the settlement audit deletes after 7 days; no order, price or seat is decided from history). 0041 adds
  * submissions and verifications that live 60 seconds at most in any decision: the evidence of a consumed step-up is `ops.admin_webauthn_assertion`, which the `down` keeps. 0043 adds one
- * function and tighter fences, and no data; 0044 fences only.
+ * function and tighter fences, and no data; 0044 fences only. 0045 adds fences and two columns that only say who raised a ticket and until when a page is owed: roll the core back first, its query names them.
  */
 const nothingToRefuse = () => undefined;
 
@@ -524,12 +524,23 @@ export const PREFLIGHTS = {
   2026122400042: check0042,
   2026122400043: nothingToRefuse,
   2026122400044: nothingToRefuse,
+  2026122400045: nothingToRefuse,
 };
 
 /** `undefined` when the rollback of `version` may proceed (no check registered, or the check passed). */
 export function runPreflight(psql, database, version) {
   const check = PREFLIGHTS[version];
   return check === undefined ? undefined : check(psql, database);
+}
+
+/** The pages still owed for a ticket the ops-api moved: the older core never sends them (the 0045 down counts the same rows). */
+const OWED_PAGES_0045_SQL = `SELECT count(*) FROM ops.discrepancy_ticket t
+  WHERE t.tg_alert_sent_at IS NULL AND t.priority IN ('P0', 'P1') AND t.status <> 'OPEN' AND t.ops_moved_unpaged_at > now() - interval '24 hours'`;
+
+/** What a rollback that may proceed takes with it, for the operator to read before it runs; `undefined` when nothing needs saying. It refuses nothing: that is `runPreflight`. */
+export function rollbackNotice(psql, database, version) {
+  if (version !== '2026122400045') return undefined;
+  return `0045 down drops ${Number(psql(database, OWED_PAGES_0045_SQL))} owed pages`;
 }
 
 /**

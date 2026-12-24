@@ -276,7 +276,7 @@ BEGIN
      AND NEW.submitted_at BETWEEN now() - interval '10 minutes' AND now() + interval '10 minutes'    -- the application's clock
      AND NEW.receipt_document_id IS NULL AND NOT v_open THEN RETURN NEW; END IF;
   -- its portal check-in
-  IF v_changed <@ ARRAY['next_portal_reminder_at'] AND NEW.status = 'SUBMITTED' AND NEW.next_portal_reminder_at > now() THEN RETURN NEW; END IF;
+  IF v_changed <@ ARRAY['next_portal_reminder_at'] AND NEW.status = 'SUBMITTED' AND NEW.next_portal_reminder_at > now() AND NEW.next_portal_reminder_at <= now() + interval '8 days' THEN RETURN NEW; END IF;
   -- an application the pipeline could not resolve is closed
   IF v_changed <@ ARRAY['status', 'eligibility_verdict'] AND OLD.status = 'OPS_REVIEW_REQ' AND NEW.status = 'CANCELLED_INELIGIBLE' AND NEW.eligibility_verdict = 'INELIGIBLE' THEN RETURN NEW; END IF;
   -- or resolved again, once its run is dead (RE_RESOLVE_STUCK_AFTER_MS, re-resolve.ts)
@@ -2501,14 +2501,20 @@ CREATE FUNCTION compliance.guard_attestation_ops_insert() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
+DECLARE v_item jsonb; v_keys CONSTANT text[] := ARRAY['application_id', 'confirmation_copy_key', 'confirmation_text_sha256', 'external_application_ref_digest', 'snapshot_digest'];
 BEGIN
   IF NOT ops.session_is_ops_api() THEN RETURN NEW; END IF;
   IF NEW.kind IS DISTINCT FROM 'STAGE6_SUBMITTED' THEN RAISE EXCEPTION 'ATTESTATION_KIND_FORBIDDEN' USING ERRCODE = '42501'; END IF;
-  IF (CASE WHEN jsonb_typeof(NEW.items_json) = 'array' THEN jsonb_array_length(NEW.items_json) = 1 END)
+  IF (CASE WHEN jsonb_typeof(NEW.items_json) = 'array' THEN jsonb_array_length(NEW.items_json) = 1 END) THEN v_item := NEW.items_json -> 0; END IF;
+  IF (CASE WHEN jsonb_typeof(v_item) = 'object' THEN v_item ?& v_keys AND v_item - v_keys = '{}' END)
      AND NEW.cardholder_email IS NULL AND NEW.guardian_name IS NULL AND NEW.guardian_email IS NULL AND NEW.vos_55_email_delivered_at IS NULL
+     AND NEW.redacted_at IS NULL AND NEW.redaction_reason IS NULL
      AND EXISTS (SELECT 1 FROM apps.application a
-                  WHERE a.id::text = NEW.items_json -> 0 ->> 'application_id' AND a.order_id = NEW.order_id
-                    AND a.status = 'SUBMITTED' AND a.updated_at = now() AND a.submitted_at = NEW.signed_at_utc) THEN RETURN NEW; END IF;
+                  WHERE a.id::text = v_item ->> 'application_id' AND a.order_id = NEW.order_id
+                    AND a.status = 'SUBMITTED' AND a.updated_at = now() AND a.submitted_at = NEW.signed_at_utc)
+     AND NOT EXISTS (SELECT 1 FROM compliance.checkout_attestation_log l
+                      WHERE l.order_id = NEW.order_id AND l.kind = 'STAGE6_SUBMITTED' AND l.signed_at_utc = NEW.signed_at_utc
+                        AND l.items_json -> 0 ->> 'application_id' = v_item ->> 'application_id') THEN RETURN NEW; END IF;
   RAISE EXCEPTION 'ATTESTATION_ROW_FORBIDDEN' USING ERRCODE = '42501';
 END $$;
 
@@ -3675,13 +3681,17 @@ BEGIN
   IF NOT ops.session_is_ops_api() THEN RETURN NEW; END IF;
   IF (NEW.status, NEW.assignee_admin_id, NEW.resolution_note, NEW.resolved_by_admin_id, NEW.resolved_at)
      IS NOT DISTINCT FROM (OLD.status, OLD.assignee_admin_id, OLD.resolution_note, OLD.resolved_by_admin_id, OLD.resolved_at) THEN RETURN NEW; END IF;    -- another raise of the same ticket
-  IF OLD.status = 'OPEN' AND NEW.status = 'IN_PROGRESS'
-     AND (NEW.resolution_note, NEW.resolved_by_admin_id, NEW.resolved_at) IS NOT DISTINCT FROM (OLD.resolution_note, OLD.resolved_by_admin_id, OLD.resolved_at)
-     AND EXISTS (SELECT 1 FROM ops.admin_user u WHERE u.id = NEW.assignee_admin_id AND u.status = 'ACTIVE') THEN RETURN NEW; END IF;
-  IF OLD.status IN ('OPEN', 'IN_PROGRESS') AND NEW.status IN ('RESOLVED', 'DISMISSED') AND NEW.resolved_at = now() AND NEW.resolution_note IS NOT NULL
-     AND NEW.assignee_admin_id IS NOT DISTINCT FROM OLD.assignee_admin_id
-     AND (EXISTS (SELECT 1 FROM ops.admin_user u WHERE u.id = NEW.resolved_by_admin_id AND u.status = 'ACTIVE')
-          OR (NEW.resolved_by_admin_id IS NULL AND OLD.auto_resolvable AND NEW.status = 'RESOLVED')) THEN RETURN NEW; END IF;    -- the second is ops.ticket_auto_resolve
+  IF (OLD.status = 'OPEN' AND NEW.status = 'IN_PROGRESS'
+      AND (NEW.resolution_note, NEW.resolved_by_admin_id, NEW.resolved_at) IS NOT DISTINCT FROM (OLD.resolution_note, OLD.resolved_by_admin_id, OLD.resolved_at)
+      AND EXISTS (SELECT 1 FROM ops.admin_user u WHERE u.id = NEW.assignee_admin_id AND u.status = 'ACTIVE'))
+     OR (OLD.status IN ('OPEN', 'IN_PROGRESS') AND NEW.status IN ('RESOLVED', 'DISMISSED') AND NEW.resolved_at = now() AND NEW.resolution_note IS NOT NULL
+         AND NEW.assignee_admin_id IS NOT DISTINCT FROM OLD.assignee_admin_id
+         AND (EXISTS (SELECT 1 FROM ops.admin_user u WHERE u.id = NEW.resolved_by_admin_id AND u.status = 'ACTIVE')
+              OR (NEW.resolved_by_admin_id IS NULL AND OLD.auto_resolvable AND NEW.status = 'RESOLVED'))) THEN    -- the last is ops.ticket_auto_resolve
+    -- its own tickets are not stamped: closing one hides nothing that not raising it would not
+    IF NOT OLD.raised_by_ops AND OLD.priority IN ('P0', 'P1') AND OLD.tg_alert_sent_at IS NULL AND OLD.status = 'OPEN' THEN NEW.ops_moved_unpaged_at := now(); END IF;
+    RETURN NEW;
+  END IF;
   RAISE EXCEPTION 'TICKET_TRANSITION_FORBIDDEN' USING ERRCODE = '42501';
 END $$;
 
@@ -3712,6 +3722,21 @@ END $$;
 
 
 --
+-- Name: guard_webauthn_challenge_delete(); Type: FUNCTION; Schema: ops; Owner: -
+--
+
+CREATE FUNCTION ops.guard_webauthn_challenge_delete() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NOT ops.session_is_ops_api() THEN RETURN OLD; END IF;
+  IF (OLD.consumed_at IS NULL AND OLD.expires_at < now() - interval '1 hour') OR OLD.consumed_at < now() - interval '30 days' THEN RETURN OLD; END IF;
+  RAISE EXCEPTION 'CHALLENGE_DELETE_FORBIDDEN' USING ERRCODE = '42501';
+END $$;
+
+
+--
 -- Name: purge_step_up_submissions(); Type: FUNCTION; Schema: ops; Owner: -
 --
 
@@ -3735,15 +3760,24 @@ CREATE FUNCTION ops.raise_ticket(p_id uuid, p_priority text, p_category text, p_
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'ops', 'pg_temp'
     AS $$
-DECLARE v_id uuid;
+DECLARE v_id uuid; v_ops boolean := ops.session_is_ops_api();
 BEGIN
-  INSERT INTO ops.discrepancy_ticket (id, priority, category, dedupe_key, applicant_id, application_id, wiki_node_id,
-                                      official_deadline_at, summary_struct, auto_resolvable)
+  INSERT INTO ops.discrepancy_ticket AS t (id, priority, category, dedupe_key, applicant_id, application_id, wiki_node_id,
+                                           official_deadline_at, summary_struct, auto_resolvable, raised_by_ops)
   VALUES (p_id, p_priority, p_category, p_dedupe_key, p_applicant_id, p_application_id, p_wiki_node_id,
-          p_official_deadline_at, p_summary, coalesce(p_auto_resolvable, false))
+          p_official_deadline_at, p_summary, coalesce(p_auto_resolvable, false), v_ops)
   ON CONFLICT (dedupe_key) WHERE status IN ('OPEN','IN_PROGRESS')
-  DO UPDATE SET tg_digest_roll_count = ops.discrepancy_ticket.tg_digest_roll_count + 1, updated_at = now()
-  RETURNING id INTO v_id;
+  DO UPDATE SET tg_digest_roll_count = t.tg_digest_roll_count + 1, updated_at = now() WHERE v_ops OR NOT t.raised_by_ops
+  RETURNING t.id INTO v_id;
+  IF v_id IS NULL THEN
+    -- the open ticket is the ops-api's and the caller is not: it becomes the caller's, unpaged and unclaimed. The statement above holds its row lock.
+    UPDATE ops.discrepancy_ticket t
+       SET priority = p_priority, category = p_category, summary_struct = p_summary, applicant_id = p_applicant_id, application_id = p_application_id, wiki_node_id = p_wiki_node_id,
+           official_deadline_at = p_official_deadline_at, auto_resolvable = coalesce(p_auto_resolvable, false),
+           status = 'OPEN', assignee_admin_id = NULL, tg_alert_sent_at = NULL, ops_moved_unpaged_at = NULL, raised_by_ops = false, tg_digest_roll_count = 1, updated_at = now()
+     WHERE t.dedupe_key = p_dedupe_key AND t.status IN ('OPEN','IN_PROGRESS') AND t.raised_by_ops
+    RETURNING t.id INTO v_id;
+  END IF;
   RETURN v_id;
 END $$;
 
@@ -3758,7 +3792,7 @@ CREATE FUNCTION ops.raise_ticket_once(p_id uuid, p_priority text, p_category tex
     AS $$
 BEGIN
   PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('ticket-once:' || p_dedupe_key, 0));
-  IF EXISTS (SELECT 1 FROM ops.discrepancy_ticket t WHERE t.dedupe_key = p_dedupe_key) THEN RETURN NULL; END IF;
+  IF EXISTS (SELECT 1 FROM ops.discrepancy_ticket t WHERE t.dedupe_key = p_dedupe_key AND NOT t.raised_by_ops) THEN RETURN NULL; END IF;
   RETURN ops.raise_ticket(p_id, p_priority, p_category, p_dedupe_key, NULL, NULL, NULL, NULL, p_summary, false);
 END $$;
 
@@ -6169,6 +6203,8 @@ CREATE TABLE ops.discrepancy_ticket (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     auto_resolvable boolean DEFAULT false NOT NULL,
+    raised_by_ops boolean DEFAULT false NOT NULL,
+    ops_moved_unpaged_at timestamp with time zone,
     CONSTRAINT chk_ticket_resolved_shape CHECK (((status = ANY (ARRAY['RESOLVED'::text, 'DISMISSED'::text])) = (resolved_at IS NOT NULL))),
     CONSTRAINT discrepancy_ticket_category_check CHECK ((category ~ '^[A-Z][A-Z0-9_]{2,63}$'::text)),
     CONSTRAINT discrepancy_ticket_dedupe_key_check CHECK ((char_length(dedupe_key) <= 200)),
@@ -10329,6 +10365,13 @@ CREATE TRIGGER trg_ticket_ops_guard BEFORE UPDATE ON ops.discrepancy_ticket FOR 
 
 
 --
+-- Name: admin_webauthn_challenge trg_webauthn_challenge_delete_guard; Type: TRIGGER; Schema: ops; Owner: -
+--
+
+CREATE TRIGGER trg_webauthn_challenge_delete_guard BEFORE DELETE ON ops.admin_webauthn_challenge FOR EACH ROW EXECUTE FUNCTION ops.guard_webauthn_challenge_delete();
+
+
+--
 -- Name: admin_webauthn_challenge trg_webauthn_challenge_guard; Type: TRIGGER; Schema: ops; Owner: -
 --
 
@@ -12473,6 +12516,13 @@ REVOKE ALL ON FUNCTION ops.guard_ticket_ops_update() FROM PUBLIC;
 --
 
 REVOKE ALL ON FUNCTION ops.guard_webauthn_challenge() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION guard_webauthn_challenge_delete(); Type: ACL; Schema: ops; Owner: -
+--
+
+REVOKE ALL ON FUNCTION ops.guard_webauthn_challenge_delete() FROM PUBLIC;
 
 
 --
@@ -15298,3 +15348,4 @@ ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA wiki GRANT SELECT,INSERT,UP
 -- 2026122400042
 -- 2026122400043
 -- 2026122400044
+-- 2026122400045

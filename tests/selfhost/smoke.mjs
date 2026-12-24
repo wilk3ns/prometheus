@@ -294,7 +294,7 @@ function jobs() {
       .sort();
   const want = {
     core: ['ops-l0-watchdog', 'outbox', 'step-up-verify', 'sweep', 'telemetry-drain'],
-    'ops-api': ['admin-challenge-purge', 'curator-rejection-watch'],
+    'ops-api': ['admin-challenge-purge'],
   };
   for (const [service, expected] of Object.entries(want))
     check(

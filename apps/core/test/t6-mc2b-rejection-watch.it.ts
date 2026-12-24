@@ -1,17 +1,20 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createUuidV7Generator, systemClock } from '@prometheus/kernel';
-import { adminSql } from '@prometheus/db/testing';
-import { CuratorRejectionWatch, KyselyRejectedRequestSource } from '../src/modules/admin/index.js';
-import { TicketIncidentSink } from '../src/modules/ops/index.js';
-import { openOpsApiIt, type OpsApiIt } from './support/ops-api-it.js';
+import { connectAs, type Database } from '@prometheus/db';
+import { adminSql, itConnection } from '@prometheus/db/testing';
+import {
+  CuratorRejectionWatch,
+  KyselyRejectedRequestSource,
+  TicketIncidentSink,
+} from '../src/modules/ops/index.js';
 
 /**
  * [T6-M-C2b][architect C1 section 5.2, MC2B-PART2 R1][guardrails: ADR-020 step-up] a curator outcome that says the proof does not hold becomes exactly one P1 ticket,
- * raised where the ticket grants are (the ops-api); a request that merely expired, an applied one and a stale one raise none.
+ * raised by the core (T8, migration 0045); a request that merely expired, an applied one and a stale one raise none.
  */
 describe('[T6-M-C2b][R1] the curator rejection watch', () => {
-  let it$: OpsApiIt;
+  let db: Database;
   const ids: string[] = [];
   const outcome = (kind: string, detail: string | null): string => {
     const id = randomUUID();
@@ -29,7 +32,7 @@ describe('[T6-M-C2b][R1] the curator rejection watch', () => {
     );
 
   beforeAll(async () => {
-    it$ = await openOpsApiIt();
+    db = await connectAs('app_core', itConnection('app_core'));
   });
   afterAll(async () => {
     const list = ids.map((id) => `'${id}'`).join(', ');
@@ -37,13 +40,13 @@ describe('[T6-M-C2b][R1] the curator rejection watch', () => {
       adminSql(
         `DELETE FROM ops.discrepancy_ticket WHERE split_part(dedupe_key, ':', 2) IN (${list}) AND split_part(dedupe_key, ':', 1) IN ('wiki-step-up-rejected', 'wiki-apply-error', 'wiki-urgent-quarantine-stuck')`,
       );
-    await it$?.close();
+    await db?.destroy();
   });
 
   it('raises one P1 per tampered-proof rejection, never again (even after the ticket is resolved), and none for expiry, applied or stale outcomes', async () => {
     const watch = new CuratorRejectionWatch(
-      new KyselyRejectedRequestSource(it$.db),
-      new TicketIncidentSink(it$.db, createUuidV7Generator(systemClock)),
+      new KyselyRejectedRequestSource(db),
+      new TicketIncidentSink(db, createUuidV7Generator(systemClock)),
       () => undefined,
     );
     await watch.tick(); // drain what earlier files left
@@ -60,6 +63,11 @@ describe('[T6-M-C2b][R1] the curator rejection watch', () => {
         `SELECT priority || ' ' || category FROM ops.discrepancy_ticket WHERE dedupe_key = 'wiki-step-up-rejected:${tampered}'`,
       ),
     ).toBe('P1 WIKI_STEP_UP_REJECTED');
+    expect(
+      adminSql(
+        `SELECT bool_or(raised_by_ops) FROM ops.discrepancy_ticket WHERE dedupe_key IN ('wiki-step-up-rejected:${tampered}', 'wiki-step-up-rejected:${rehomed}')`,
+      ),
+    ).toBe('f');
     adminSql(
       `UPDATE ops.discrepancy_ticket SET status = 'RESOLVED', resolved_at = now() WHERE dedupe_key = 'wiki-step-up-rejected:${tampered}'`,
     );
@@ -97,8 +105,8 @@ describe('[T6-M-C2b][R1] the curator rejection watch', () => {
       );
     const watch = (): CuratorRejectionWatch =>
       new CuratorRejectionWatch(
-        new KyselyRejectedRequestSource(it$.db),
-        new TicketIncidentSink(it$.db, createUuidV7Generator(systemClock)),
+        new KyselyRejectedRequestSource(db),
+        new TicketIncidentSink(db, createUuidV7Generator(systemClock)),
         () => undefined,
       );
 

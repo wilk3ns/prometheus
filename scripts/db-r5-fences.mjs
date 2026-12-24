@@ -1,5 +1,5 @@
 /**
- * The checks of `db.mjs verify` for migrations 0042 to 0044 (T8 gate R5 and what followed it): the fences of the ops-api login, who purges what a step-up left behind, and the one way to a human takeover. `query(sql)`
+ * The checks of `db.mjs verify` for migrations 0042 to 0045 (T8 gate R5 and what followed it): the fences of the ops-api login, who purges what a step-up left behind, and the one way to a human takeover. `query(sql)`
  * answers one statement as psql's unaligned, tuple-only text.
  */
 const PURGE_FN = 'ops.purge_step_up_submissions()';
@@ -14,6 +14,7 @@ const DEFINERS = [
   'compliance.guard_attestation_ops_insert()',
   'ops.guard_audit_ops_insert()',
   'ops.guard_ticket_ops_update()',
+  'ops.guard_webauthn_challenge_delete()',
   PURGE_FN,
   TAKEOVER_FN,
 ];
@@ -50,9 +51,19 @@ const FACTS = [
         AND (SELECT string_agg(a.attname, ',') FROM pg_attribute a WHERE a.attrelid = 'msg.conversation_thread'::regclass AND a.attnum > 0 AND NOT a.attisdropped
               AND has_column_privilege('ops_api_server', a.attrelid, a.attnum, 'UPDATE')) = 'last_message_at'`,
   ],
+  [
+    'the ops-api login does not write who raised a ticket, when it was moved unpaged or when it was paged',
+    `SELECT NOT has_table_privilege('ops_api_server', 'ops.discrepancy_ticket', 'INSERT,UPDATE,DELETE')
+        AND NOT has_column_privilege('ops_api_server', 'ops.discrepancy_ticket', 'raised_by_ops', 'UPDATE') AND NOT has_column_privilege('ops_api_server', 'ops.discrepancy_ticket', 'ops_moved_unpaged_at', 'UPDATE')
+        AND NOT has_column_privilege('ops_api_server', 'ops.discrepancy_ticket', 'tg_alert_sent_at', 'UPDATE')`,
+  ],
+  [
+    'the core reads what its rejection watch asks for',
+    `SELECT has_table_privilege('app_core', 'wiki.curator_request_outcome', 'SELECT') AND has_table_privilege('app_core', 'apps.wiki_curator_request', 'SELECT') AND has_table_privilege('app_core', 'ops.discrepancy_ticket', 'SELECT')`,
+  ],
 ];
 
 export function assertT8R5Fences(query) {
   for (const [what, sql] of FACTS)
-    if (query(sql).trim() !== 't') throw new Error(`0042-0044 assertion failed: ${what}`);
+    if (query(sql).trim() !== 't') throw new Error(`0042-0045 assertion failed: ${what}`);
 }
