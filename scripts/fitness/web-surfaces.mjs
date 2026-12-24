@@ -13,6 +13,8 @@
 //                     The second exemption (ADR-S-T7-24 fallback) is the three persistence functions (persist / read / clear) of the
 //                     `loglevel` copy livekit-client inlines: apps/web-app only, only in a chunk that also holds the LiveKit host,
 //                     each signature at most once. The signatures are loglevel's persist / read / clear and livekit's cookieStore feature check (existence only).
+//                     The third exemption is prose: the privacy notice (legal/03 §2, verbatim) says these APIs are never used and names
+//                     two of them. Only on the three privacy pages, only as a rendered code span, each name at most once.
 //                     The CDN rule has the one matching exemption: the ElevenLabs SDK's libsamplerate fallback URL (exact, with its version), same conditions.
 //                     The runtime proof that nothing is stored is the voice runtime guard.
 //   livekit-setloglevel  a call to `setLogLevel`, ANY import of livekit-client or loglevel (incl. subpaths, static or dynamic) in apps/web-app/src, or an import of @elevenlabs/* outside
@@ -89,6 +91,12 @@ const VOICE_STORAGE_SIGNATURES = [
   ),
 ];
 
+/** The privacy notice's own sentence about client storage, as the page renders its code spans (never a script). */
+const PRIVACY_PAGE = /^apps\/web-public\/dist\/client\/(?:az|ru|en)\/privacy\/index\.html$/;
+const PRIVACY_STORAGE_NAMES = ['localStorage', 'sessionStorage'].map(
+  (api) => `<span data-mono>${api}</span>`,
+);
+
 /** @returns {{ text: string, ok: boolean }} `text` without the allowed vendor storage code; `ok` false when an exemption was used more than once */
 function stripAllowedStorage(file, text) {
   const spa = file.startsWith('apps/web-app/') || file.startsWith('apps/web-ops/');
@@ -99,6 +107,11 @@ function stripAllowedStorage(file, text) {
     if ((text.match(TANSTACK_SCROLL_PROBE) ?? []).length > 1) ok = false;
     out = out.replace(TANSTACK_SCROLL_PROBE, '');
   }
+  if (PRIVACY_PAGE.test(file))
+    for (const name of PRIVACY_STORAGE_NAMES) {
+      if (out.split(name).length > 2) ok = false;
+      out = out.replaceAll(name, '');
+    }
   if (file.startsWith('apps/web-app/') && text.includes(LIVEKIT_HOST)) {
     for (const signature of VOICE_STORAGE_SIGNATURES) {
       if ((text.match(signature) ?? []).length > 1) ok = false;

@@ -97,7 +97,7 @@ test.describe('locale routing', () => {
     await group.getByRole('link', { name: 'RU', exact: true }).click();
     await expect(page).toHaveURL(url(PORT.public, '/ru/refund-policy/'));
     await expect(page.locator('html')).toHaveAttribute('lang', 'ru');
-    await expect(page.locator('h1')).toHaveText('Политика возврата');
+    await expect(page.locator('h1')).toHaveText('Политика возврата и замены программ');
   });
 
   test('header anchors reach the landing sections from another page', async ({ page }) => {

@@ -296,12 +296,8 @@ async function landingWithQuotes(page: Page, path = '/en/'): Promise<Record<stri
 }
 
 /** The server's offer of a cart: a campaign is applied iff `campaign !== null` (ADR-S-T7-23b). */
-const offerOfQuote = (q: LandingQuote): 'beta' | 'campaign' | 'none' =>
-  q.campaign === null
-    ? 'none'
-    : q.campaign.label_key === 'campaign.founding_beta' && q.campaign.percent === 30
-      ? 'beta'
-      : 'campaign';
+const offerOfQuote = (q: LandingQuote): 'beta' | 'sale' | 'none' =>
+  q.campaign === null ? 'none' : q.campaign.label_key === 'campaign.sale' ? 'sale' : 'beta';
 
 test('landing price slots come from GET /public/price-quote through the apex edge (same origin, three carts): every figure is the server quote, whatever the database has sold', async ({
   page,
@@ -315,13 +311,14 @@ test('landing price slots come from GET /public/price-quote through the apex edg
     q.lines.find((l) => l.pricing_tier === tier)?.unit_price_eur_cents ?? -1;
   const offers = [offerOfQuote(units), offerOfQuote(bundle), offerOfQuote(pair)];
   const beta = offers.every((o) => o === 'beta');
+  const sale = offers.every((o) => o === 'sale');
   const smartBundle = bundle.tier1_kind === 'BUNDLE_10' && offers.every((o) => o === 'none');
   const figures = await page
     .locator('[data-price]')
     .evaluateAll((all) =>
       all.map((el) => [el.getAttribute('data-price'), el.textContent, el.getAttribute('data-price-source')]),
     );
-  if (beta || smartBundle) {
+  if (beta || sale || smartBundle) {
     // an offer the page can word: every figure is rewritten from the server's answer, all at once
     expect(Object.fromEntries(figures.map(([slot, text]) => [slot, text]))).toEqual({
       'unit:T1': eurText(unit(units, 'T1')),
@@ -334,9 +331,13 @@ test('landing price slots come from GET /public/price-quote through the apex edg
     });
     await expect(page.locator('[data-price][data-price-source="server"]')).toHaveCount(7);
     await expect(page.locator('[data-offer][data-price-source="server"]')).toHaveCount(7);
-    await expect(page.locator('[data-offer="c2Title"]')).toHaveText(beta ? 'Founding Beta' : 'Smart Bundle');
+    await expect(page.locator('[data-offer="c2Title"]')).toHaveText(
+      beta ? 'Founding Beta' : sale ? copyString('en', 'campaign.sale') : 'Smart Bundle',
+    );
+    // the campaign card (COPY-U1) follows the same answer: shown for a campaign, hidden without one
+    await expect(page.locator('[data-campaign-card]')).toBeVisible({ visible: bundle.campaign !== null });
   } else {
-    // an offer the landing has no wording for (a sale campaign, a mixed answer): nothing is rewritten, never two catalogues on one page
+    // answers that do not agree on one offer: nothing is rewritten, never two catalogues on one page
     await expect(page.locator('[data-price-source="server"]')).toHaveCount(0);
   }
   // GET /api/v1/public/campaign carries no seat count, and none is drawn anywhere on the landing (seats left / places / мест / yer)
@@ -361,7 +362,7 @@ test('landing price slots come from GET /public/price-quote through the apex edg
   expect(await page.locator('body').innerText(), '/en/').not.toMatch(SEAT_COUNT);
   for (const path of ['/', '/ru/', '/az/']) {
     await landingWithQuotes(page, path);
-    if (beta || smartBundle)
+    if (beta || sale || smartBundle)
       await expect(page.locator('[data-price][data-price-source="server"]')).toHaveCount(7);
     expect(await page.locator('body').innerText(), path).not.toMatch(SEAT_COUNT);
   }
@@ -400,7 +401,7 @@ test('fresh database (the Founding Beta seats unsold): the landing shows the Fou
     'unit:T3': '€85',
   });
   await expect(page.locator('[data-offer="c2Title"]')).toHaveText('Founding Beta');
-  await expect(page.locator('[data-offer="c2R3"]')).toHaveText('30% Founding Beta discount');
+  await expect(page.locator('[data-offer="c2R3"]')).toHaveText('Founding Beta −30%');
   // R4a c2 H-2: no figure of another catalogue anywhere in the DOCUMENT (text and the hero's dual-field attributes)
   const html = await page.content();
   for (const stale of ['€49', '€72', '€95', '€215', '€144']) expect(html, stale).not.toContain(stale);

@@ -12,6 +12,7 @@ import DocumentHead from '../../components/DocumentHead.astro';
 import { APP_ORIGIN } from '../../config';
 import { UI } from '../../content/ui';
 import { CAMPUS_PHOTO, EUROPE_PHOTO, HERO_PHOTO, uniLogo } from '../../mockup/assets';
+import CampaignCard from '../../campaign/CampaignCard.astro';
 import Beacon from '../../mockup/Beacon.astro';
 import { landingChat, landingDemo, landingText } from '../../mockup/content';
 import { DEMO_RAIL_TITLE } from '../../mockup/founder-copy';
@@ -88,7 +89,7 @@ const stepIndexes = [0, 1, 2, 3] as const;
  * ruling FO-T6-1 does not grant (legal), and the proof band's sample testimonials and outcomes (marketing). UPSTREAM 2026-12-14 (R3a).
  * R3b c2 NIT-B: each marker is bound to its copy SLOT (the id below travels with the text it marks), never to a position in a list.
  */
-// R4a M-4: every price slot is release-pending until finance/marketing confirm the pricing copy. Founder decision 2026-12-16: the site
+// R4a M-4: the price figures and the labels COPY-U1 does not word are release-pending until finance/marketing confirm them. Founder decision 2026-12-16: the site
 // launches on the Founding Beta catalogue; the prerendered figures and offer labels are the recorded beta quotes (scripts/prices.ts
 // SEED_BETA_QUOTES), and the client rewrites them, all or nothing, from what the server actually prices.
 const COPY_PENDING = { refund: 'refund', testimonials: 'testimonials', pricing: 'pricing' } as const;
@@ -103,8 +104,8 @@ assertSeedFresh(new Date(), process.env['PUBLIC_OFFER_FALLBACK']);
 const seedPrices = priceTexts(SEED_BETA_QUOTES);
 const figure = (slot: string): string => seedPrices.figures[slot] ?? '';
 const betaLabels = offerLabels(locale, 'FOUNDING_BETA');
+const saleLabels = offerLabels(locale, 'SALE');
 const bundleLabels = offerLabels(locale, 'BUNDLE_10');
-/** An offer label: the prerendered Founding Beta text plus both templates the price script picks from. */
 /** R4a c2 H-2: a running text that names a product price: prerendered from the recorded quote, rewritten from the server's answer. */
 const priced = (text: string) => {
   const tpl = priceTemplate(text);
@@ -115,9 +116,15 @@ const priced = (text: string) => {
         attrs: { 'data-price-tpl': tpl, 'data-copy-pending': COPY_PENDING.pricing },
       };
 };
+/** An offer label: the prerendered Founding Beta text plus every template the price script picks from. */
 const offer = (key: keyof OfferLabels) => ({
   text: fillOffer(betaLabels[key], seedPrices.values) ?? '',
-  attrs: { 'data-offer': key, 'data-offer-beta': betaLabels[key], 'data-offer-bundle': bundleLabels[key] },
+  attrs: {
+    'data-offer': key,
+    'data-offer-beta': betaLabels[key],
+    'data-offer-sale': saleLabels[key],
+    'data-offer-bundle': bundleLabels[key],
+  },
 });
 
 const control = [
@@ -715,7 +722,7 @@ const faqs = [
             <span class="pricing-line-1">{t.pricing.line1}</span>
             <span class="pricing-line-2">{t.pricing.line2}</span>
           </h2>
-          <p class="pricing-sub" {...offer('sub').attrs} data-copy-pending={COPY_PENDING.pricing}>{offer('sub').text}</p>
+          <p class="pricing-sub" {...offer('sub').attrs}>{offer('sub').text}</p>
 
           <div class="pricing-cluster" id="pricingCluster">
             <article class="price-card price-card-left">
@@ -767,7 +774,7 @@ const faqs = [
                     <span class="mini-beacon" aria-hidden="true">
                       <Beacon size={18} />
                     </span>
-                    <h3 class="price-bundle-title" {...offer('c2Title').attrs} data-copy-pending={COPY_PENDING.pricing}>{offer('c2Title').text}</h3>
+                    <h3 class="price-bundle-title" {...offer('c2Title').attrs}>{offer('c2Title').text}</h3>
                   </div>
                   <span class="price-pill-mint">{t.pricing.c2Badge}</span>
                 </div>
@@ -790,7 +797,7 @@ const faqs = [
                     <strong data-price="pair:list" data-copy-pending={COPY_PENDING.pricing}>{figure('pair:list')}</strong>
                   </div>
                   <div class="price-row is-discount">
-                    <span {...offer('c2R3').attrs} data-copy-pending={COPY_PENDING.pricing}>{offer('c2R3').text}</span>
+                    <span {...offer('c2R3').attrs}>{offer('c2R3').text}</span>
                     <strong data-price="bundle:discount" data-copy-pending={COPY_PENDING.pricing}>{figure('bundle:discount')}</strong>
                   </div>
                 </div>
@@ -869,6 +876,8 @@ const faqs = [
               </div>
             </article>
           </div>
+
+          <CampaignCard locale={locale} />
 
           <p class="pricing-footnote" {...offer('footnote').attrs} data-copy-pending={COPY_PENDING.pricing}>{offer('footnote').text}</p>
         </div>
