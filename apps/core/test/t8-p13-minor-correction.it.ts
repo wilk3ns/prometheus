@@ -13,9 +13,10 @@ import { adminSql, attestations, commerceIt, seedCatalog, type Catalog } from '.
 import { PASS, call, minorAck, openHarness, type Harness, type Session } from './support/core-it.js';
 import { as, functionBefore } from './support/session-as.js';
 import { inStepUpTx } from './support/step-up-it.js';
+import { submitConfirmation } from './support/submit-confirmation.js';
 
 /** Failing controls: the paid commit without rule 9b, and with the rule as it was before gate R5 (the notice still unanswered). */
-const rule9b = vi.hoisted(() => ({ is: 'REAL' as 'REAL' | 'OFF' | 'NOTICE_PENDING' }));
+const rule9b = vi.hoisted(() => ({ is: 'REAL' }));
 vi.mock('../src/modules/commerce/infra/minor-reack.js', async (importOriginal) => {
   const real = await importOriginal<typeof MinorReack>();
   return {
@@ -320,6 +321,45 @@ describe('[T8-P13][M-10][S-3] a profile correction that makes the student a mino
     } finally {
       rule9b.is = 'REAL';
     }
+  });
+
+  it('[R5][ARCHITECT M-4] a locked READY application is not signed off once the student is a minor: the new mandatory items stop the student and the back office; CONTROL: the same two calls submit one of a student who stayed an adult', async () => {
+    const submit = async (tag: string, corrected: boolean) => {
+      const s = await buyer(tag);
+      const paid = await c.placeOrder(s, [cat.t1, cat.t3]);
+      expect(await c.payStatus(paid.intentId)).toBe('PAID');
+      const id = await resolve(s);
+      adminSql(`UPDATE apps.application SET swap_locked_at = now() WHERE id = '${id}'`); // the pack was downloaded
+      const status = () => adminSql(`SELECT status FROM apps.application WHERE id = '${id}'`);
+      expect(status()).toBe('READY_TO_SUBMIT');
+      if (corrected) await correct(s, MINOR_DOB);
+      const student = async () => {
+        const r = await call(h, 'POST', `/api/v1/applications/${id}/mark-submitted`, {
+          token: s.accessToken,
+          idem: true,
+          body: { confirmation: submitConfirmation() },
+        });
+        return `${r.status} ${JSON.stringify(r.body)}`;
+      };
+      const office = async () => {
+        const r = await ops.post('OPS_MANAGER', `/api/v1/admin/applications/${id}/mark-submitted`, {
+          note_code: 'STUDENT_CONFIRMED_ON_PORTAL',
+        });
+        return `${r.status} ${JSON.stringify(r.body)}`;
+      };
+      return { status, student, office };
+    };
+    const minor = await submit('signoff', true);
+    // the birth certificate and the consent form
+    expect(await minor.student()).toMatch(/^409 .*2 mandatory documents are not validated/);
+    expect(await minor.office()).toMatch(/^409 .*CHECKLIST_OPEN/);
+    expect(minor.status()).not.toBe('SUBMITTED');
+
+    const adult = await submit('signoff-adult', false);
+    expect(await adult.student()).toMatch(/^200 .*SUBMITTED/);
+    const byOffice = await submit('signoff-office', false);
+    expect(await byOffice.office()).toMatch(/^200 /);
+    expect(byOffice.status()).toBe('SUBMITTED');
   });
 
   it('[R5][D-5] marketing is not granted again while the notice is unanswered, alone or beside a withdrawal; a withdrawal is accepted; CONTROL: before the correction and after the answer the same request is', async () => {
