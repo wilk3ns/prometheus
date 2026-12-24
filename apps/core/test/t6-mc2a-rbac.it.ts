@@ -1001,7 +1001,7 @@ describe('[T6-M-C2a][H-2] api_self_approve_manual_refund', () => {
         // T8 0034 (trg_so_ops_insert_guard): the ops-api login may insert only the kinds its flows write, so a FULL_REFUND leg (PAYMENT_INTEGRITY) is no longer insertable here: it was never the login's to write
         if (category !== 'PAYMENT_INTEGRITY')
           await sql`INSERT INTO commerce.settlement_obligation (id, dedupe_key, kind, order_id, payment_intent_id, amount_eur_cents, reason_code, status, refund_approval_request_id)
-                  VALUES (${randomUUID()}::uuid, ${`refund:h2:${requestId}`}, ${category === 'PAYMENT_INTEGRITY' ? 'FULL_REFUND' : 'PARTIAL_REFUND'}, ${orderId}::uuid, ${pi},
+                  VALUES (${randomUUID()}::uuid, ${`refund:ops:${requestId}`}, ${category === 'PAYMENT_INTEGRITY' ? 'FULL_REFUND' : 'PARTIAL_REFUND'}, ${orderId}::uuid, ${pi},
                           ${category === 'PAYMENT_INTEGRITY' ? null : cents}, ${category === 'PAYMENT_INTEGRITY' ? 'TEST' : 'GOODWILL_DELAY'}, 'AWAITING_APPROVAL', ${requestId}::uuid)`.execute(
             trx,
           );
