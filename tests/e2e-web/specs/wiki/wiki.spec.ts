@@ -257,12 +257,12 @@ test.describe('sitemaps and robots', () => {
       `${SITE}/en/wiki/sitemap.xml`,
     ]);
     const pages = await (await request.get(at('/sitemap-pages.xml'))).text();
-    // only indexable prerendered pages: the landing (the legal pages are noindex while their text is pending)
-    expect([...pages.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1])).toEqual([
-      `${SITE}/az/`,
-      `${SITE}/ru/`,
-      `${SITE}/en/`,
-    ]);
+    // only indexable prerendered pages: the landing and the approved legal pages (the imprint stays noindex while its data is pending)
+    expect([...pages.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1])).toEqual(
+      ['', 'terms/', 'privacy/', 'refund-policy/'].flatMap((page) =>
+        ['az', 'ru', 'en'].map((locale) => `${SITE}/${locale}/${page}`),
+      ),
+    );
     const robots = await (await request.get(at('/robots.txt'))).text();
     expect(robots).toContain(`Sitemap: ${SITE}/sitemap.xml`);
     expect(robots).toContain('Disallow: /api/');
