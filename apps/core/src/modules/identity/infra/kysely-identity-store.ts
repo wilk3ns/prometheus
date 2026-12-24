@@ -582,8 +582,26 @@ export class KyselyIdentityStore implements IdentityStore {
     return r === undefined ? undefined : toApplicant(r);
   }
 
-  appendConsents(applicantId: string, records: readonly ConsentRecordWrite[]): Promise<void> {
-    return this.appendConsentsIn(this.db, applicantId, records);
+  appendConsents(applicantId: string, records: readonly ConsentRecordWrite[]): Promise<boolean> {
+    return runTx(
+      this.db,
+      'DEFAULT',
+      async (trx) => {
+        if (records.some((r) => r.granted)) {
+          // the share lock waits for a correction in flight, and a correction waits for this grant and then withdraws it
+          const a = await trx
+            .selectFrom('identity.applicant')
+            .select('minor_reack_required_at')
+            .where('id', '=', applicantId)
+            .forShare()
+            .executeTakeFirst();
+          if (a !== undefined && a.minor_reack_required_at !== null) return false;
+        }
+        await this.appendConsentsIn(trx, applicantId, records);
+        return true;
+      },
+      { label: 'consents' },
+    );
   }
 
   acknowledgeMinorNotice(applicantId: string, record: ConsentRecordWrite): Promise<boolean> {

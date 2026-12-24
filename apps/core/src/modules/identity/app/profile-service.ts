@@ -236,7 +236,8 @@ export class ProfileService {
         locale: request.locale,
       };
     });
-    await this.deps.store.appendConsents(applicantId, records);
+    if (!(await this.deps.store.appendConsents(applicantId, records)))
+      throw new ApiError('MINOR_NOTICE_ACK_REQUIRED', undefined, { noticeCopyKey: MINOR_NOTICE_COPY_KEY });
     const state = await Promise.all(
       (['MARKETING_TELEGRAM', 'MARKETING_WHATSAPP', 'MARKETING_EMAIL'] as const).map(async (kind) => [
         kind,

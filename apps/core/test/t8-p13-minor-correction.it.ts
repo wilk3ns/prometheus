@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
+import { copySha256, type CopyKey } from '@prometheus/copy';
 import { L0_ACQUIRE_SQL, pgErrorCode, toKysely } from '@prometheus/db';
 import { withSuperuserSessions } from '@prometheus/db/testing';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -319,6 +320,40 @@ describe('[T8-P13][M-10][S-3] a profile correction that makes the student a mino
     } finally {
       rule9b.is = 'REAL';
     }
+  });
+
+  it('[R5][D-5] marketing is not granted again while the notice is unanswered, alone or beside a withdrawal; a withdrawal is accepted; CONTROL: before the correction and after the answer the same request is', async () => {
+    const s = await buyer('marketing');
+    const put = async (...consents: ReadonlyArray<readonly ['EMAIL' | 'TELEGRAM', boolean]>) => {
+      const r = await call(h, 'PUT', '/api/v1/account/consents', {
+        token: s.accessToken,
+        body: {
+          locale: 'en',
+          consents: consents.map(([channel, granted]) => {
+            const copy_key = `auth.consent.marketing_${channel.toLowerCase()}` as CopyKey;
+            return {
+              kind: `MARKETING_${channel}`,
+              granted,
+              copy_key,
+              copy_sha256: copySha256('en', copy_key),
+            };
+          }),
+        },
+      });
+      return [r.status, r.body['code'] ?? r.body['consents']];
+    };
+    const state = (email: boolean, telegram: boolean) => [
+      200,
+      { MARKETING_EMAIL: email, MARKETING_TELEGRAM: telegram, MARKETING_WHATSAPP: false },
+    ];
+    const refused = [422, 'MINOR_NOTICE_ACK_REQUIRED'];
+    expect(await put(['EMAIL', true])).toEqual(state(true, false));
+    await correct(s, MINOR_DOB);
+    expect(await put(['EMAIL', true])).toEqual(refused);
+    expect(await put(['EMAIL', false], ['TELEGRAM', true])).toEqual(refused);
+    expect(await put(['EMAIL', false])).toEqual(state(false, false));
+    expect((await ack(s)).status).toBe(200);
+    expect(await put(['EMAIL', true])).toEqual(state(true, false));
   });
 
   it('an order paid by credits alone is cancelled, not failed: the credits go back and its ORDER_PAID settles', async () => {
