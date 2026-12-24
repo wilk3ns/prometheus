@@ -247,6 +247,59 @@ END $$;
 
 
 --
+-- Name: guard_due_timer_ops_insert(); Type: FUNCTION; Schema: apps; Owner: -
+--
+
+CREATE FUNCTION apps.guard_due_timer_ops_insert() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE v_expires timestamptz;
+BEGIN
+  IF NOT ops.session_is_ops_api() THEN RETURN NEW; END IF;
+  IF NEW.claimed_at IS NULL AND NEW.fired_at IS NULL AND NEW.cancelled_at IS NULL THEN
+    CASE NEW.kind
+      WHEN 'COMMERCE_DRIVE' THEN      -- every obligation an ops route enqueues
+        IF NEW.dedupe_key = 'drive:' || NEW.target_id AND NEW.payload_json = '{}'::jsonb
+           AND EXISTS (SELECT 1 FROM commerce.settlement_obligation s WHERE s.id = NEW.target_id) THEN RETURN NEW; END IF;
+      WHEN 'CREDIT_EXPIRY' THEN       -- sibling-hold release (keyed by the root), settlement of a failed order's refund (keyed by the released head, whose expiry can be later than the root's)
+        SELECT k.expires_at INTO v_expires FROM commerce.credit_ledger r JOIN commerce.credit_ledger k ON k.root_id = r.id
+         WHERE r.id = NEW.target_id AND r.root_id = r.id AND NEW.dedupe_key = 'credit-expiry:' || k.id
+           AND (k.id = r.id OR EXISTS (SELECT 1 FROM commerce.credit_head h WHERE h.id = k.id));
+        IF v_expires IS NOT NULL AND NEW.payload_json = '{}'::jsonb THEN
+          NEW.run_at := v_expires;    -- assigned, not compared: the application's clock value has no microseconds, and an early timer would fire as a no-op and never be armed again
+          RETURN NEW;
+        END IF;
+      WHEN 'PORTAL_CHECK_7D' THEN     -- an operator records a submission
+        IF NEW.dedupe_key = 'portal-check:' || NEW.target_id || ':1' AND NEW.payload_json = '{"n":1}'::jsonb AND NEW.run_at > now()
+           AND EXISTS (SELECT 1 FROM apps.application a WHERE a.id = NEW.target_id AND a.status = 'SUBMITTED') THEN RETURN NEW; END IF;
+      ELSE NULL;
+    END CASE;
+  END IF;
+  RAISE EXCEPTION 'DUE_TIMER_ROW_FORBIDDEN' USING ERRCODE = '42501';
+END $$;
+
+
+--
+-- Name: guard_due_timer_ops_update(); Type: FUNCTION; Schema: apps; Owner: -
+--
+
+CREATE FUNCTION apps.guard_due_timer_ops_update() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NOT ops.session_is_ops_api() THEN RETURN NEW; END IF;
+  IF (NEW.run_at IS DISTINCT FROM OLD.run_at AND OLD.kind <> 'COMMERCE_DRIVE')
+     OR (NEW.fired_at IS DISTINCT FROM OLD.fired_at AND (OLD.fired_at IS NOT NULL OR OLD.kind <> 'COMMERCE_DRIVE'))
+     OR (NEW.cancelled_at IS DISTINCT FROM OLD.cancelled_at
+         AND (OLD.cancelled_at IS NOT NULL OR OLD.kind NOT IN ('DEADLINE_14D', 'DEADLINE_72H', 'APP_DEADLINE', 'PORTAL_CHECK_7D', 'BLUEPRINT_COLD_ESCALATE'))) THEN
+    RAISE EXCEPTION 'DUE_TIMER_UPDATE_FORBIDDEN' USING ERRCODE = '42501'; END IF;
+  RETURN NEW;
+END $$;
+
+
+--
 -- Name: stamp_application_closed_at(); Type: FUNCTION; Schema: apps; Owner: -
 --
 
@@ -3223,6 +3276,9 @@ BEGIN
       ELSE ops.assert_step_up_bound(NEW.admin_user_id, NEW.step_up_challenge_sha256, 'BREAK_GLASS_DOCUMENT',
         format('{"document_id":%s,"reason":%s}', to_json(NEW.document_id::text)::text, to_json(NEW.reason)::text)) END;
     IF v_role NOT IN ('SUPER_ADMIN', 'OPS_MANAGER') THEN RAISE EXCEPTION 'BREAK_GLASS_ROLE' USING ERRCODE = '42501'; END IF;  -- L3
+    -- the signature names the document only: the student the access is recorded against is the document's owner
+    IF NEW.target_kind = 'DOCUMENT' AND NOT EXISTS (SELECT 1 FROM vault.document d WHERE d.id = NEW.document_id AND d.applicant_id = NEW.applicant_id) THEN
+      RAISE EXCEPTION 'BREAK_GLASS_NOT_THE_OWNER' USING ERRCODE = '42501'; END IF;
     RETURN NEW;
   END IF;
   IF OLD.revoked_at IS NOT NULL OR NEW.revoked_at IS NULL
@@ -3300,6 +3356,11 @@ BEGIN
   NEW.created_at := pg_catalog.now();
   PERFORM ops.assert_step_up_bound(NEW.admin_user_id, NEW.step_up_challenge_sha256, 'SIBLING_CARD_OVERRIDE',
     format('{"order_id":%s,"reason":%s}', to_json(NEW.order_id::text)::text, to_json(NEW.reason)::text));   -- table-driven, no floor
+  -- the signature names the order only: the cap counts card x season x passport, so all three are the ones the database holds for that order's buyer (no signal: refused)
+  IF NOT EXISTS (SELECT 1 FROM commerce."order" o JOIN commerce.fraud_identity_signal s ON s.applicant_id = o.applicant_id
+                  WHERE o.id = NEW.order_id AND o.season_code = NEW.admission_season
+                    AND s.card_fingerprint_hmac = NEW.stripe_card_fingerprint_hmac AND s.icao_mrz_hmac = NEW.distinct_passport_hmac) THEN
+    RAISE EXCEPTION 'SIBLING_OVERRIDE_NOT_THE_BUYERS' USING ERRCODE = '42501'; END IF;
   RETURN NEW;
 END $$;
 
@@ -9452,6 +9513,20 @@ CREATE TRIGGER trg_application_zz_clock_updated_at BEFORE UPDATE ON apps.applica
 
 
 --
+-- Name: due_timer trg_due_timer_ops_guard; Type: TRIGGER; Schema: apps; Owner: -
+--
+
+CREATE TRIGGER trg_due_timer_ops_guard BEFORE INSERT ON apps.due_timer FOR EACH ROW EXECUTE FUNCTION apps.guard_due_timer_ops_insert();
+
+
+--
+-- Name: due_timer trg_due_timer_ops_update_guard; Type: TRIGGER; Schema: apps; Owner: -
+--
+
+CREATE TRIGGER trg_due_timer_ops_update_guard BEFORE UPDATE ON apps.due_timer FOR EACH ROW EXECUTE FUNCTION apps.guard_due_timer_ops_update();
+
+
+--
 -- Name: cac_payout trg_cac_payout_guard_insert; Type: TRIGGER; Schema: commerce; Owner: -
 --
 
@@ -11195,6 +11270,20 @@ GRANT ALL ON FUNCTION apps.api_minor_slot_group(p_admin_id uuid, p_challenge_sha
 --
 
 REVOKE ALL ON FUNCTION apps.close_corrections_on_application_exit() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION guard_due_timer_ops_insert(); Type: ACL; Schema: apps; Owner: -
+--
+
+REVOKE ALL ON FUNCTION apps.guard_due_timer_ops_insert() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION guard_due_timer_ops_update(); Type: ACL; Schema: apps; Owner: -
+--
+
+REVOKE ALL ON FUNCTION apps.guard_due_timer_ops_update() FROM PUBLIC;
 
 
 --

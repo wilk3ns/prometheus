@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { beforeAll, afterAll, describe, expect, it } from 'vitest';
 import { withSuperuserSessions, type SuperuserSession } from '@prometheus/db/testing';
+import { pgErrorCode } from '@prometheus/db';
 import { payloadSha256, sha256Hex } from '@prometheus/kernel';
 import { openOpsApiIt, type OpsApiIt, type TestAdmin } from './support/ops-api-it.js';
 
@@ -29,6 +30,26 @@ interface Case {
 const lit = (v: string): string => `'${v.replaceAll("'", "''")}'`;
 const REASON = 'a reason of twenty characters, "quoted" and нерусский';
 const HEX = 'ab'.repeat(32);
+
+const applicantRow = (id: string): string =>
+  `INSERT INTO identity.applicant (id, personal_email, email_canonical_hmac, identity_anchor_hmac) VALUES ('${id}', '${id}@it.example.eu', '${sha256Hex(id)}', '${sha256Hex(`a${id}`)}')`;
+const documentRow = (id: string, owner: string): string =>
+  `INSERT INTO vault.document (id, applicant_id, slot_group_id, document_type, size_bytes, mime, sha256, purge_after)
+     VALUES ('${id}', '${owner}', gen_random_uuid(), 'TRANSCRIPT', 100, 'application/pdf', '${HEX}', date_trunc('second', now() + interval '700 days'))`;
+
+/** The buyer of a sibling override: what the database knows about the order the admin signed. */
+const BUYER = { card: 'ab'.repeat(32), season: 'S2031', passport: 'cd'.repeat(32) };
+const buyerRows = (order: string, buyer: string, signal = true): string =>
+  `INSERT INTO commerce."order" (id, order_ref, applicant_id, season_code, catalog_used, priced_inputs_json, priced_sha256, status, tax_jurisdiction, az_vat_regime, list_subtotal_eur_cents,
+       gross_eur_cents, net_eur_cents, payment_window_expires_at, price_set_id)
+     VALUES ('${order}', 'PRM-2031-' || upper(substr(md5('${order}'), 1, 10)), '${buyer}', '${BUYER.season}', 'OPTION_C_VAT_INCLUSIVE', '{}', '${HEX}', 'PAID', 'AZ', 'POST_STS_INCLUSIVE', 100, 100, 100, now(), gen_random_uuid())${
+       signal
+         ? `; INSERT INTO commerce.fraud_identity_signal (applicant_id, email_canonical_hmac, card_fingerprint_hmac, icao_mrz_hmac) VALUES ('${buyer}', '${HEX}', '${BUYER.card}', '${BUYER.passport}')`
+         : ''
+     }`;
+const overrideInsert = (adminId: string, sha: string, order: string, row = BUYER): string =>
+  `INSERT INTO ops.sibling_card_override (id, stripe_card_fingerprint_hmac, admission_season, distinct_passport_hmac, order_id, admin_user_id, reason, step_up_challenge_sha256)
+     VALUES (gen_random_uuid(), '${row.card}', '${row.season}', '${row.passport}', '${order}', '${adminId}', ${lit(REASON)}, '${sha}')`;
 
 /** Consumers of a step-up that do NOT rebuild the payload themselves, and why that is safe. Each reason is tested below. */
 const EXCEPTIONS: Readonly<Record<string, string>> = {
@@ -132,6 +153,7 @@ describe('[ENG-T8 P13b][M-2] every consumer of a step-up is bound to the payload
       fn: 'ops.guard_break_glass_grant()',
       action: `BREAK_GLASS_${kind}`,
       payload: { [kind === 'DOCUMENT' ? 'document_id' : 'applicant_id']: id, reason: REASON },
+      ...(kind === 'DOCUMENT' ? { rows: documentRow(id, other) } : {}),
       call: (sha) =>
         `INSERT INTO ops.break_glass_grant (id, admin_user_id, target_kind, applicant_id, document_id, reason, step_up_challenge_sha256, expires_at)
            VALUES (gen_random_uuid(), ${me}, '${kind}', ${lit(kind === 'DOCUMENT' ? other : id)}, ${kind === 'DOCUMENT' ? lit(id) : 'NULL'}, ${lit(REASON)}, '${sha}', now() + interval '5 minutes')`,
@@ -293,9 +315,8 @@ describe('[ENG-T8 P13b][M-2] every consumer of a step-up is bound to the payload
         fn: 'ops.guard_sibling_card_override()',
         action: 'SIBLING_CARD_OVERRIDE',
         payload: { order_id: id, reason: REASON },
-        call: (sha) =>
-          `INSERT INTO ops.sibling_card_override (id, stripe_card_fingerprint_hmac, admission_season, distinct_passport_hmac, order_id, admin_user_id, reason, step_up_challenge_sha256)
-             VALUES (gen_random_uuid(), '${HEX}', '2031', '${HEX}', ${lit(id)}, ${me}, ${lit(REASON)}, '${sha}')`,
+        rows: buyerRows(id, other),
+        call: (sha) => overrideInsert(admin.id, sha, id),
         refusal: 'STEP_UP_PAYLOAD_MISMATCH',
       },
       {
@@ -309,7 +330,7 @@ describe('[ENG-T8 P13b][M-2] every consumer of a step-up is bound to the payload
     ];
   };
 
-  /** Runs one consumer as the ops-api's group role after a step-up for `signed`; the server's message, or 'ACCEPTED'. The whole transaction is rolled back. */
+  /** Runs one consumer as the ops-api's group role after a step-up for `signed`; the server's SQLSTATE and message, or 'ACCEPTED'. The whole transaction is rolled back. */
   async function attempt(
     s: SuperuserSession,
     c: Pick<Case, 'action' | 'rows' | 'call'>,
@@ -331,7 +352,7 @@ describe('[ENG-T8 P13b][M-2] every consumer of a step-up is bound to the payload
         await s.query(c.call(sha));
         return 'ACCEPTED';
       } catch (error) {
-        return error instanceof Error ? error.message : String(error);
+        return `${pgErrorCode(error) ?? 'NO_SQLSTATE'} ${error instanceof Error ? error.message : String(error)}`;
       }
     } finally {
       await s.query('ROLLBACK');
@@ -356,7 +377,7 @@ describe('[ENG-T8 P13b][M-2] every consumer of a step-up is bound to the payload
       for (const c of cases()) {
         const same = await attempt(s, c, c.payload);
         // past the binding: accepted, or refused by a business rule or a foreign key that is read AFTER it. Any other answer is a broken row of this table
-        if (same !== 'ACCEPTED' && !/^[A-Z][A-Z0-9_]+(:|$)|violates foreign key constraint/.test(same))
+        if (same !== 'ACCEPTED' && !/^\w{5} [A-Z][A-Z0-9_]+(:|$)|violates foreign key constraint/.test(same))
           problems.push(`${c.fn}: the signed payload failed with "${same}"`);
         if (same.includes(c.refusal)) problems.push(`${c.fn}: refused its own signed payload`);
         for (const key of Object.keys(c.payload)) {
@@ -436,6 +457,67 @@ describe('[ENG-T8 P13b][M-2] every consumer of a step-up is bound to the payload
           expect(await attempt(s, { ...c, rows }, forged), fn).not.toContain(c.refusal);
         }
       }
+    });
+  });
+
+  describe('[ARCHITECT-P13b-FLAGS-RULING 3] what the signature does not carry must be what the database knows about the signed order or document', () => {
+    /** `c` with the refusal `code` taken out of the trigger function (FAILING CONTROL). */
+    const without = (rows: string, fn: string, code: string): string =>
+      `${rows}; DO $ctl$ DECLARE d text := pg_get_functiondef('${fn}'::regprocedure); BEGIN
+         IF position('RAISE EXCEPTION ''${code}'' USING ERRCODE = ''42501''' IN d) = 0 THEN RAISE EXCEPTION 'the control found nothing to remove'; END IF;
+         EXECUTE replace(d, 'RAISE EXCEPTION ''${code}'' USING ERRCODE = ''42501''', 'NULL'); END $ctl$`;
+
+    it('a sibling override with another card, season or passport than the buyer of the signed order, or for a buyer without a signal, is 42501; the honest row is accepted; FAILING CONTROL: accepted without the check', async () => {
+      const code = 'SIBLING_OVERRIDE_NOT_THE_BUYERS';
+      const action = 'SIBLING_CARD_OVERRIDE';
+      const order = randomUUID();
+      const payload = { order_id: order, reason: REASON };
+      const rows = buyerRows(order, randomUUID());
+      const call = (row: typeof BUYER) => (sha: string) => overrideInsert(admin.id, sha, order, row);
+      const wrong: readonly [string, string, typeof BUYER][] = [
+        ['another card', rows, { ...BUYER, card: 'ef'.repeat(32) }],
+        ['another season', rows, { ...BUYER, season: 'S2032' }],
+        ['another passport', rows, { ...BUYER, passport: 'ef'.repeat(32) }],
+        ['no signal of the buyer', buyerRows(order, randomUUID(), false), BUYER],
+      ];
+      await withSuperuserSessions(1, async ([s]) => {
+        if (s === undefined) throw new Error('no session');
+        expect(await attempt(s, { action, rows, call: call(BUYER) }, payload)).toBe('ACCEPTED');
+        for (const [what, given, row] of wrong) {
+          expect(await attempt(s, { action, rows: given, call: call(row) }, payload), what).toBe(
+            `42501 ${code}`,
+          );
+          const off = without(given, 'ops.guard_sibling_card_override()', code);
+          expect(await attempt(s, { action, rows: off, call: call(row) }, payload), what).toBe('ACCEPTED');
+        }
+      });
+    });
+
+    it('a document grant recorded against another student than the owner of the signed document, or for a document that does not exist, is 42501; the honest row is accepted; FAILING CONTROL: accepted without the check', async () => {
+      const code = 'BREAK_GLASS_NOT_THE_OWNER';
+      const action = 'BREAK_GLASS_DOCUMENT';
+      const document = randomUUID();
+      const owner = randomUUID();
+      const stranger = randomUUID();
+      const payload = { document_id: document, reason: REASON };
+      const people = `${applicantRow(owner)}; ${applicantRow(stranger)}`;
+      const rows = `${people}; ${documentRow(document, owner)}`;
+      const call = (applicant: string) => (sha: string) =>
+        `INSERT INTO ops.break_glass_grant (id, admin_user_id, target_kind, applicant_id, document_id, reason, step_up_challenge_sha256, expires_at)
+           VALUES (gen_random_uuid(), ${lit(admin.id)}, 'DOCUMENT', '${applicant}', '${document}', ${lit(REASON)}, '${sha}', now() + interval '5 minutes')`;
+      await withSuperuserSessions(1, async ([s]) => {
+        if (s === undefined) throw new Error('no session');
+        expect(await attempt(s, { action, rows, call: call(owner) }, payload)).toBe('ACCEPTED');
+        for (const [what, given, applicant] of [
+          ['another student', rows, stranger],
+          ['no such document', people, owner],
+        ] as const)
+          expect(await attempt(s, { action, rows: given, call: call(applicant) }, payload), what).toBe(
+            `42501 ${code}`,
+          );
+        const off = without(rows, 'ops.guard_break_glass_grant()', code);
+        expect(await attempt(s, { action, rows: off, call: call(stranger) }, payload)).toBe('ACCEPTED');
+      });
     });
   });
 

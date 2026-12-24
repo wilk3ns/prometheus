@@ -38,6 +38,12 @@ const FACTS = [
     `SELECT NOT has_table_privilege('app_core', 'compliance.applicant_vat_evidence_link', 'SELECT,INSERT,UPDATE,DELETE')`,
   ],
   [
+    'the four fences of the ops-api login are there and enabled',
+    `SELECT string_agg(tgrelid::regclass::text || '.' || tgname, ',' ORDER BY tgname) =
+            'compliance.checkout_attestation_log.trg_attestation_ops_guard,apps.due_timer.trg_due_timer_ops_guard,apps.due_timer.trg_due_timer_ops_update_guard,msg.outbox.trg_outbox_ops_guard'
+       FROM pg_trigger WHERE tgname ~ '_ops_(update_)?guard$' AND tgenabled = 'O'`,
+  ],
+  [
     `${WATCHDOG} is a powerless NOLOGIN role`,
     `SELECT count(*) = 1 FROM pg_roles WHERE rolname = '${WATCHDOG}' AND NOT (rolcanlogin OR rolsuper OR rolcreatedb OR rolcreaterole OR rolbypassrls OR rolreplication)`,
   ],

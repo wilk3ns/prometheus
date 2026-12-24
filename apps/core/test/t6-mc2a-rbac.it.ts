@@ -11,6 +11,7 @@ import {
   catalogueDrift,
   permissionChangeViolations,
 } from '../src/modules/admin/index.js';
+import { Fixtures } from './support/money-fixtures.js';
 import { openOpsApiIt, type OpsApiIt, type TestAdmin } from './support/ops-api-it.js';
 import { seedRefundObligations } from './support/refund-approval.js';
 import { asMigratorRolledBack } from './support/migrator-sql.js';
@@ -697,7 +698,11 @@ describe('[T6-M-C2a][RBAC] the permission table, its locks and what rides on it'
 
     it('sibling_card_override: an insert needs the SIBLING_CARD_OVERRIDE step-up consumed in the transaction (42501 without), and created_at is the database clock', async () => {
       const ops = await it$.admin('OPS_MANAGER');
-      const o = order();
+      // the card, the season and the passport are the buyer's own (0041)
+      const fx = new Fixtures();
+      const buyer = fx.applicant();
+      fx.signal(buyer, 'a'.repeat(64), 'b'.repeat(64));
+      const o = fx.order({ applicantId: buyer, season: 'S2026' });
       const insert = (
         sha: string,
       ) => sql`INSERT INTO ops.sibling_card_override (id, stripe_card_fingerprint_hmac, admission_season, distinct_passport_hmac, order_id, admin_user_id, reason, step_up_challenge_sha256, created_at)

@@ -3,8 +3,9 @@
 --   1  ops: the ops-api SUBMITS a step-up assertion, the core (app_core) checks its signature and RECORDS the result, and ops.consume_webauthn_challenge refuses a STEP_UP the core has not passed.
 --      LOGIN is unchanged: it opens no step-up action, and the auditor of 0023 stays as the backstop for both.
 --   2  every definer and trigger that consumes a step-up recomputes the hash of the payload that was signed from its own arguments. Two take an argument more (the signed reason), so their old
---      signatures are dropped: an unbound overload would be the hole itself.
---   3  what the ops-api login may insert into the attestation log and the outbox is fenced to the one shape its own routes write. (No fence on apps.due_timer: see 3.)
+--      signatures are dropped: an unbound overload would be the hole itself. The columns of a sibling override and of a document grant that the signed payload does not carry must equal what the
+--      database knows about the signed order or document.
+--   3  what the ops-api login may insert into the attestation log, the outbox and the timers is fenced to the shapes its own routes write, and so is what it may change on a timer.
 --   4  compliance.applicant_vat_evidence_link stays and app_core loses it: nothing writes or reads it since T8 P11, but the evidence rows it names reach their student only through it, so
 --      compliance.redact_for_account_delete still needs it to erase them.
 --   5  ops.terminate_ops_l0_holder: the one act of the L0 watchdog, owned by a role that holds pg_signal_backend and nothing else.
@@ -308,6 +309,9 @@ BEGIN
       ELSE ops.assert_step_up_bound(NEW.admin_user_id, NEW.step_up_challenge_sha256, 'BREAK_GLASS_DOCUMENT',
         format('{"document_id":%s,"reason":%s}', to_json(NEW.document_id::text)::text, to_json(NEW.reason)::text)) END;
     IF v_role NOT IN ('SUPER_ADMIN', 'OPS_MANAGER') THEN RAISE EXCEPTION 'BREAK_GLASS_ROLE' USING ERRCODE = '42501'; END IF;  -- L3
+    -- the signature names the document only: the student the access is recorded against is the document's owner
+    IF NEW.target_kind = 'DOCUMENT' AND NOT EXISTS (SELECT 1 FROM vault.document d WHERE d.id = NEW.document_id AND d.applicant_id = NEW.applicant_id) THEN
+      RAISE EXCEPTION 'BREAK_GLASS_NOT_THE_OWNER' USING ERRCODE = '42501'; END IF;
     RETURN NEW;
   END IF;
   IF OLD.revoked_at IS NOT NULL OR NEW.revoked_at IS NULL
@@ -341,12 +345,16 @@ BEGIN
   NEW.created_at := pg_catalog.now();
   PERFORM ops.assert_step_up_bound(NEW.admin_user_id, NEW.step_up_challenge_sha256, 'SIBLING_CARD_OVERRIDE',
     format('{"order_id":%s,"reason":%s}', to_json(NEW.order_id::text)::text, to_json(NEW.reason)::text));   -- table-driven, no floor
+  -- the signature names the order only: the cap counts card x season x passport, so all three are the ones the database holds for that order's buyer (no signal: refused)
+  IF NOT EXISTS (SELECT 1 FROM commerce."order" o JOIN commerce.fraud_identity_signal s ON s.applicant_id = o.applicant_id
+                  WHERE o.id = NEW.order_id AND o.season_code = NEW.admission_season
+                    AND s.card_fingerprint_hmac = NEW.stripe_card_fingerprint_hmac AND s.icao_mrz_hmac = NEW.distinct_passport_hmac) THEN
+    RAISE EXCEPTION 'SIBLING_OVERRIDE_NOT_THE_BUYERS' USING ERRCODE = '42501'; END IF;
   RETURN NEW;
 END $$;
 
 -- 3. ------------------------------------------------------------------------------------------------------------------------------
 -- The fences read the LOGIN (session_user), like commerce.guard_so_ops_insert: a definer or an assumed role does not leave the ops-api's session.
--- apps.due_timer has no fence here. The ruling's list (the settlement driver's timer only) would refuse a real route: POST /admin/orders/:orderId/resolve-sibling-hold arms a CREDIT_EXPIRY timer.
 CREATE FUNCTION ops.session_is_ops_api() RETURNS boolean
     LANGUAGE sql STABLE
     SET search_path TO 'pg_catalog', 'pg_temp'
@@ -387,6 +395,57 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION msg.guard_outbox_ops_insert() FROM PUBLIC;
 CREATE TRIGGER trg_outbox_ops_guard BEFORE INSERT ON msg.outbox FOR EACH ROW EXECUTE FUNCTION msg.guard_outbox_ops_insert();
+
+-- The timers its routes arm. ON CONFLICT (dedupe_key) DO NOTHING would let a squatted row stand in for the real timer, so the key is pinned to the target and a credit expires when the ledger says so.
+-- When a drive or a portal check runs is still the login's word.
+CREATE FUNCTION apps.guard_due_timer_ops_insert() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE v_expires timestamptz;
+BEGIN
+  IF NOT ops.session_is_ops_api() THEN RETURN NEW; END IF;
+  IF NEW.claimed_at IS NULL AND NEW.fired_at IS NULL AND NEW.cancelled_at IS NULL THEN
+    CASE NEW.kind
+      WHEN 'COMMERCE_DRIVE' THEN      -- every obligation an ops route enqueues
+        IF NEW.dedupe_key = 'drive:' || NEW.target_id AND NEW.payload_json = '{}'::jsonb
+           AND EXISTS (SELECT 1 FROM commerce.settlement_obligation s WHERE s.id = NEW.target_id) THEN RETURN NEW; END IF;
+      WHEN 'CREDIT_EXPIRY' THEN       -- sibling-hold release (keyed by the root), settlement of a failed order's refund (keyed by the released head, whose expiry can be later than the root's)
+        SELECT k.expires_at INTO v_expires FROM commerce.credit_ledger r JOIN commerce.credit_ledger k ON k.root_id = r.id
+         WHERE r.id = NEW.target_id AND r.root_id = r.id AND NEW.dedupe_key = 'credit-expiry:' || k.id
+           AND (k.id = r.id OR EXISTS (SELECT 1 FROM commerce.credit_head h WHERE h.id = k.id));
+        IF v_expires IS NOT NULL AND NEW.payload_json = '{}'::jsonb THEN
+          NEW.run_at := v_expires;    -- assigned, not compared: the application's clock value has no microseconds, and an early timer would fire as a no-op and never be armed again
+          RETURN NEW;
+        END IF;
+      WHEN 'PORTAL_CHECK_7D' THEN     -- an operator records a submission
+        IF NEW.dedupe_key = 'portal-check:' || NEW.target_id || ':1' AND NEW.payload_json = '{"n":1}'::jsonb AND NEW.run_at > now()
+           AND EXISTS (SELECT 1 FROM apps.application a WHERE a.id = NEW.target_id AND a.status = 'SUBMITTED') THEN RETURN NEW; END IF;
+      ELSE NULL;
+    END CASE;
+  END IF;
+  RAISE EXCEPTION 'DUE_TIMER_ROW_FORBIDDEN' USING ERRCODE = '42501';
+END $$;
+REVOKE ALL ON FUNCTION apps.guard_due_timer_ops_insert() FROM PUBLIC;
+CREATE TRIGGER trg_due_timer_ops_guard BEFORE INSERT ON apps.due_timer FOR EACH ROW EXECUTE FUNCTION apps.guard_due_timer_ops_insert();
+
+-- Its grant is UPDATE (run_at, fired_at, cancelled_at) on every row. A timer is ended once; only the settlement drive is pulled forward or closed by an operator, and only the timers of an application are
+-- cancelled (it was submitted, or closed as ineligible). A purge, a payment window or a credit expiry is none of its business.
+CREATE FUNCTION apps.guard_due_timer_ops_update() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NOT ops.session_is_ops_api() THEN RETURN NEW; END IF;
+  IF (NEW.run_at IS DISTINCT FROM OLD.run_at AND OLD.kind <> 'COMMERCE_DRIVE')
+     OR (NEW.fired_at IS DISTINCT FROM OLD.fired_at AND (OLD.fired_at IS NOT NULL OR OLD.kind <> 'COMMERCE_DRIVE'))
+     OR (NEW.cancelled_at IS DISTINCT FROM OLD.cancelled_at
+         AND (OLD.cancelled_at IS NOT NULL OR OLD.kind NOT IN ('DEADLINE_14D', 'DEADLINE_72H', 'APP_DEADLINE', 'PORTAL_CHECK_7D', 'BLUEPRINT_COLD_ESCALATE'))) THEN
+    RAISE EXCEPTION 'DUE_TIMER_UPDATE_FORBIDDEN' USING ERRCODE = '42501'; END IF;
+  RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION apps.guard_due_timer_ops_update() FROM PUBLIC;
+CREATE TRIGGER trg_due_timer_ops_update_guard BEFORE UPDATE ON apps.due_timer FOR EACH ROW EXECUTE FUNCTION apps.guard_due_timer_ops_update();
 
 -- 4. ------------------------------------------------------------------------------------------------------------------------------
 REVOKE SELECT, INSERT ON compliance.applicant_vat_evidence_link FROM app_core;
@@ -434,6 +493,10 @@ DROP FUNCTION ops.terminate_ops_l0_holder(integer);   -- by the owner of the sch
 
 GRANT SELECT, INSERT ON compliance.applicant_vat_evidence_link TO app_core;
 
+DROP TRIGGER trg_due_timer_ops_update_guard ON apps.due_timer;
+DROP FUNCTION apps.guard_due_timer_ops_update();
+DROP TRIGGER trg_due_timer_ops_guard ON apps.due_timer;
+DROP FUNCTION apps.guard_due_timer_ops_insert();
 DROP TRIGGER trg_outbox_ops_guard ON msg.outbox;
 DROP FUNCTION msg.guard_outbox_ops_insert();
 DROP TRIGGER trg_attestation_ops_guard ON compliance.checkout_attestation_log;
