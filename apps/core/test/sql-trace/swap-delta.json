@@ -97,7 +97,7 @@
         "1 | select * from \"commerce\".\"order\" where \"id\" = $1",
         "1 | select * from \"commerce\".\"order_item\" where \"order_id\" = $1 order by \"created_at\", \"id\"",
         "3 | select \"id\" from \"commerce\".\"settlement_obligation\" where \"kind\" = $1 and \"payment_intent_id\" = $2 limit $3",
-        "1 | select \"minor_reack_required_at\" from \"identity\".\"applicant\" where \"id\" = $1",
+        "1 | select \"dob\" from \"identity\".\"applicant\" where \"id\" = $1",
         "2 | select * from \"apps\".\"application\" where \"id\" = $1 and \"applicant_id\" = $2 for update",
         "1 | select * from \"commerce\".\"order_item\" where \"id\" = $1 for update",
         "1 | select * from \"commerce\".\"order\" where \"id\" = $1",
