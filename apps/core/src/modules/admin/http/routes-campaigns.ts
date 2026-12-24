@@ -1,14 +1,7 @@
-import {
-  ApiError,
-  CampaignNoBody,
-  CampaignProposalInput,
-  CampaignValidateInput,
-} from '@prometheus/contracts';
+import { CampaignNoBody, CampaignProposalInput, CampaignValidateInput } from '@prometheus/contracts';
 import type { CampaignTermsCandidate } from '../app/campaign-ports.js';
 import type { CampaignAdminService } from '../app/campaign-services.js';
-import type { StepUpProof } from '../app/ports.js';
-import type { ActionCtx } from './admin-route-table.js';
-import { stepUpHandler, targetOf, type AdminHandlerPart } from './handler-kit.js';
+import { proofOf, stepUpHandler, targetOf, type AdminHandlerPart } from './handler-kit.js';
 
 export interface CampaignHandlerDeps {
   readonly campaigns: CampaignAdminService;
@@ -23,11 +16,6 @@ type CampaignId =
   | 'CAMPAIGN_APPROVE'
   | 'CAMPAIGN_CANCEL'
   | 'CAMPAIGN_END';
-
-const proofOf = (ctx: ActionCtx): StepUpProof => {
-  if (ctx.stepUp === undefined) throw new ApiError('STEP_UP_REQUIRED');
-  return ctx.stepUp;
-};
 
 const terms = (v: CampaignValidateInput): CampaignTermsCandidate => ({
   catalog: v.catalog,

@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { ApiError, type STEP_UP_ACTIONS, type StepUpActionName } from '@prometheus/contracts';
 import type { ActionOutcome } from '../app/action-runner.js';
-import type { AdminTx } from '../app/ports.js';
+import type { AdminTx, StepUpProof } from '../app/ports.js';
 import type { ActionCtx, AdminRouteHandler, GatherCtx, SuccessStatus } from './admin-route-table.js';
 
 /** The handlers one `routes-*.ts` file provides: exactly the table ids it names (the registration refuses a missing or an extra one). */
@@ -18,6 +18,12 @@ export const targetOf = (ctx: ActionCtx): string => {
   const id = RowId.safeParse(ctx.pathParams['id']);
   if (!id.success) throw new ApiError('NOT_FOUND');
   return id.data;
+};
+
+/** The step-up this request consumed. The registration refuses a step-up route without one; a handler that gets here without it is refused too. */
+export const proofOf = (ctx: ActionCtx): StepUpProof => {
+  if (ctx.stepUp === undefined) throw new ApiError('STEP_UP_REQUIRED');
+  return ctx.stepUp;
 };
 
 /** A step-up mutation typed by its action's catalogue schema; `successStatus` is the HTTP status of the accepted answer (or a function of the result). */

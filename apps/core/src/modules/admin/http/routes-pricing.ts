@@ -5,9 +5,7 @@ import {
   PriceSetValidateInput,
 } from '@prometheus/contracts';
 import type { PricingAdminService } from '../app/pricing-services.js';
-import type { StepUpProof } from '../app/ports.js';
-import type { ActionCtx } from './admin-route-table.js';
-import { stepUpHandler, targetOf, type AdminHandlerPart } from './handler-kit.js';
+import { proofOf, stepUpHandler, targetOf, type AdminHandlerPart } from './handler-kit.js';
 
 export interface PricingHandlerDeps {
   readonly pricing: PricingAdminService;
@@ -22,11 +20,6 @@ type PricingId =
   | 'PRICE_SET_REJECT'
   | 'PRICE_SET_APPROVE'
   | 'PRICE_SET_CANCEL';
-
-const proofOf = (ctx: ActionCtx): StepUpProof => {
-  if (ctx.stepUp === undefined) throw new ApiError('STEP_UP_REQUIRED');
-  return ctx.stepUp;
-};
 
 /** M6 "Commercial Controls" price lists (ADR-S-T7-23). The handlers never check a role: the table's capability rows did. */
 export function pricingHandlers(d: PricingHandlerDeps): AdminHandlerPart<PricingId> {

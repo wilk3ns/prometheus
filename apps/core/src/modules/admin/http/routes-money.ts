@@ -1,4 +1,3 @@
-import { ApiError } from '@prometheus/contracts';
 import type { ManualRefundResult, ManualRefundService } from '../app/manual-refund-service.js';
 import type {
   OrderOpsService,
@@ -6,9 +5,7 @@ import type {
   SettlementResolveService,
   SiblingHoldService,
 } from '../app/order-ops-services.js';
-import type { StepUpProof } from '../app/ports.js';
-import type { ActionCtx } from './admin-route-table.js';
-import { stepUpHandler, type AdminHandlerPart } from './handler-kit.js';
+import { proofOf, stepUpHandler, type AdminHandlerPart } from './handler-kit.js';
 
 export interface MoneyHandlerDeps {
   readonly manualRefunds: ManualRefundService;
@@ -26,11 +23,6 @@ type MoneyId =
   | 'OPS_MAIL_RESEND'
   | 'SETTLEMENT_RESOLVE'
   | 'SETTLEMENT_RETRY_NOW';
-
-const proofOf = (ctx: ActionCtx): StepUpProof => {
-  if (ctx.stepUp === undefined) throw new ApiError('STEP_UP_REQUIRED');
-  return ctx.stepUp;
-};
 
 /**
  * M2/M6 mutations (ENG-T6 section 6): every one is a step-up bound to its target (the table's `targets`), so its signature moves one order, one obligation or one
