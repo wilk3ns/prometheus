@@ -1,53 +1,100 @@
-import { SUPPORT_EMAIL } from '../config.js';
+import type { UiLocale } from '@prometheus/ui-tokens/locale';
+import { LEGAL_PAGES } from './legal-pages.generated.js';
 
 /**
- * Legal notices of the public site, verbatim from vault `legal/01-eu-consumer-rights-checkout-and-az-advertising-compliance.md` §3.5
- * (Estonian OÜ website legal notice, InfoTS § 4; pin 48798e0) and comm 2026-12-13 §2 "Public Legal Pages" (support address). The source
- * exists in English only; az/ru pages render it with `lang="en"` until legal issues the translations (UPSTREAM_FLAG). Markdown emphasis
- * is kept as written and rendered by `inline.ts`; a backticked `https://` URL becomes a link.
+ * The public legal texts, verbatim from vault `legal/03-public-legal-pages-trilingual.md` (LEG-03-PUBLIC, FINAL v1.0) in az/ru/en, as
+ * imported by `scripts/import-legal.mjs`. This module only splits a text into its blocks; `inline.tsx` renders the Markdown inside a line.
  *
- * Never linked: the EU ODR platform (Reg. (EU) 2024/3228 shut it down on 20 July 2025; legal/01 §3.5 WARNING).
+ * Never linked: the EU ODR platform (Reg. (EU) 2024/3228 shut it down on 20 July 2025).
  */
+export type LegalDocument = keyof typeof LEGAL_PAGES.documents;
 
 export interface ImprintLine {
-  /** The bold label of the legal/01 §3.5 line, without its markers. */
+  readonly field: string;
   readonly term: string;
   readonly value: string;
 }
 
-/**
- * The imprint lines whose values legal/01 §3.5 states. The entity name drops the editor note "*(insert exact registered name)*" and the
- * contact line carries the support address the launch memo fixed (legal/01's `prometheus.app` addresses are superseded there).
- */
-export const IMPRINT_LINES: readonly ImprintLine[] = [
-  { term: 'Legal Entity (Service Provider):', value: 'Prometheus OÜ' },
-  { term: 'Direct Contact Email:', value: SUPPORT_EMAIL },
-  {
-    term: 'Pricing Notice (InfoTS § 4):',
-    value:
-      'All Prometheus service fees are displayed in EUR (with indicative AZN display hints) and clearly state applicable taxes; official third-party university portal fees are excluded and paid directly to the respective institutions.',
-  },
-  {
-    term: 'Consumer Dispute Resolution:',
-    value:
-      'Consumers may submit unresolved complaints to the Estonian Consumer Disputes Committee (*Tarbijavaidluste komisjon*, Consumer Protection and Technical Regulatory Authority — TTJA, Endla 10a, 10122 Tallinn, Estonia; `https://komisjon.ee` / `https://ttja.ee`).',
-  },
-];
+/** The imprint of this build, one line per legal/03 §4 field. Registration fields carry the localized local text (IMPRINT_PENDING). */
+export const imprintLines = (locale: UiLocale): readonly ImprintLine[] => LEGAL_PAGES.imprint[locale];
 
 /**
- * Mandatory imprint fields legal/01 §3.5 leaves as placeholders (`[XXXXXXXX]`, `[Street, ...]`, `[EEXXXXXXXXX ...]`). They are NOT
- * rendered (a placeholder is never shipped as text); the site is not launch-ready until legal supplies them (UPSTREAM_FLAG).
+ * The imprint fields that need the company's registration (InfoTS § 4). Their real values are operator configuration (`IMPRINT_*`, checked
+ * by the release preflight), and the edge does not pass them to the prerendered page yet, so every build shows legal/03's local text.
+ * While this list is not empty the page is `noindex` and carries `data-legal-pending`, which the release gate refuses.
  */
 export const IMPRINT_PENDING = ['registry_code', 'registered_address', 'vat_number'] as const;
 
+/** Legal documents without an approved text: none since legal/03 v1.0. The release gate and the sitemap read this list. */
+export const LEGAL_DOCUMENTS_PENDING: readonly LegalDocument[] = [];
+
+export interface LegalItem {
+  /** The first line of the item and its indented continuation lines, one paragraph each. */
+  readonly lines: readonly string[];
+  /** An ordered list nested in the item. */
+  readonly steps: readonly string[];
+}
+export type LegalBlock =
+  | { readonly kind: 'heading'; readonly text: string }
+  | { readonly kind: 'paragraph'; readonly text: string }
+  | { readonly kind: 'bullets'; readonly items: readonly LegalItem[] }
+  | { readonly kind: 'numbers'; readonly items: readonly LegalItem[] };
+
+interface OpenItem {
+  readonly lines: string[];
+  readonly steps: string[];
+}
+
 /**
- * The legal documents whose consumer-facing text does not exist in any vault source yet (UPSTREAM_FLAG): the pages ship as their route,
- * title and the verbatim imprint block, `noindex`, and carry `data-legal-pending` so a release gate can refuse to deploy them.
- *  - terms: the Two-Phase contract of legal/01 §2.2 exists only as legal analysis, not as Terms of Service text.
- *  - privacy: GDPR Art. 13 notice (AKI `aki.ee`, retention +180d/+90d/+270–365d, EU sub-processors) has no notice text; legal/01 §3.2–3.4
- *    are analysis tables that still list dropped processors (WhatsApp Cloud, managed mail).
- *  - refund-policy: the FO-T6-1 wording (Scenario A on the initial Deep Verification, B before Stage 6, C at the Stage 6 pack) has no
- *    consumer text in any locale.
+ * Splits a legal/03 text into blocks. Its Markdown is a small fixed subset: `#### ` headings, `- ` and `1. ` lists, items continued or
+ * numbered on a two-space indent; every other line is a paragraph of its own (clauses "1.1." are written one per line).
  */
-export const LEGAL_DOCUMENTS_PENDING = ['terms', 'privacy', 'refundPolicy'] as const;
-export type LegalDocument = (typeof LEGAL_DOCUMENTS_PENDING)[number];
+export function legalBlocks(text: string): readonly LegalBlock[] {
+  const blocks: LegalBlock[] = [];
+  let list: { readonly kind: 'bullets' | 'numbers'; readonly items: OpenItem[] } | null = null;
+  const addItem = (kind: 'bullets' | 'numbers', line: string): void => {
+    if (list?.kind !== kind) {
+      list = { kind, items: [] };
+      blocks.push(list);
+    }
+    list.items.push({ lines: [line], steps: [] });
+  };
+  for (const raw of text.split('\n')) {
+    const line = raw.trimEnd();
+    if (line === '') {
+      list = null;
+      continue;
+    }
+    const open: OpenItem | undefined = (list as { items: OpenItem[] } | null)?.items.at(-1);
+    if (line.startsWith('  ') && open !== undefined) {
+      const step = /^\d+\. (.+)$/.exec(line.trim())?.[1];
+      if (step !== undefined) open.steps.push(step);
+      else open.lines.push(line.trim());
+      continue;
+    }
+    if (line.startsWith('- ')) {
+      addItem('bullets', line.slice(2));
+      continue;
+    }
+    const numbered = /^\d+\. (.+)$/.exec(line)?.[1];
+    if (numbered !== undefined) {
+      addItem('numbers', numbered);
+      continue;
+    }
+    list = null;
+    blocks.push(
+      line.startsWith('#### ')
+        ? { kind: 'heading', text: line.slice(5) }
+        : { kind: 'paragraph', text: line.trim() },
+    );
+  }
+  return blocks;
+}
+
+export const legalPage = (
+  document: LegalDocument,
+  locale: UiLocale,
+): { readonly title: string; readonly blocks: readonly LegalBlock[] } => {
+  const { title, text } = LEGAL_PAGES.documents[document][locale];
+  return { title, blocks: legalBlocks(text) };
+};

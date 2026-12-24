@@ -88,7 +88,9 @@ describe('MuteView (POST /api/v1/public/reminders/mute)', () => {
     render(<MuteView locale="en" client={client} />);
     expect(screen.getByRole('group', { name: copyString('en', 'msg.portal_mute.prompt') })).toBeTruthy();
     await userEvent.click(screen.getByRole('button', { name: copyString('en', key) }));
-    await waitFor(() => expect(screen.getByRole('status').textContent).toContain(UI.en.mute.done));
+    await waitFor(() =>
+      expect(screen.getByRole('status').textContent).toContain(copyString('en', 'msg.portal_mute.confirmed')),
+    );
     expect(new URL(calls[0]?.[0] ?? '').pathname).toBe('/api/v1/public/reminders/mute');
     expect(JSON.parse(calls[0]?.[1].body as string)).toEqual({ token: TOKEN, outcome });
   });

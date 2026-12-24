@@ -25,7 +25,6 @@ export interface UiText {
   };
   readonly mute: {
     readonly title: string;
-    readonly done: string;
     readonly invalid: string;
     readonly incomplete: string;
   };
@@ -65,7 +64,6 @@ export const UI: Readonly<Record<UiLocale, UiText>> = {
     },
     mute: {
       title: 'Universitet portalı xatırlatmaları',
-      done: 'Bu universitet üçün xatırlatmalar söndürüldü.',
       invalid: 'Bu link etibarsızdır və ya vaxtı bitib.',
       incomplete: 'Link natamamdır. Onu e-poçtunuzdan yenidən açın.',
     },
@@ -102,7 +100,6 @@ export const UI: Readonly<Record<UiLocale, UiText>> = {
     },
     mute: {
       title: 'Напоминания о портале университета',
-      done: 'Напоминания для этого университета отключены.',
       invalid: 'Ссылка недействительна или срок её действия истёк.',
       incomplete: 'Ссылка неполная. Откройте её снова из письма.',
     },
@@ -139,7 +136,6 @@ export const UI: Readonly<Record<UiLocale, UiText>> = {
     },
     mute: {
       title: 'University portal reminders',
-      done: 'Reminders for this university are now off.',
       invalid: 'This link is invalid or has expired.',
       incomplete: 'This link is incomplete. Open it again from your email.',
     },

@@ -80,6 +80,57 @@
   text-underline-offset: 3px;
 }
 
+/* the legal documents: long editorial prose. Section headings open with more air than the paragraphs under them. */
+.page-prose {
+  gap: 16px;
+  overflow-wrap: anywhere;
+}
+
+.page-prose :is(p, li) {
+  font-family: var(--font-editorial);
+  font-size: 17px;
+  line-height: 1.65;
+  color: var(--ink-muted);
+}
+
+.page-prose .page-h2 {
+  margin-top: 24px;
+}
+
+.page-prose ul,
+.page-prose ol {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  padding-left: 24px;
+}
+
+.page-prose ul {
+  list-style: disc;
+}
+
+.page-prose ol {
+  list-style: decimal;
+}
+
+.page-prose li {
+  min-width: 0;
+}
+
+.page-prose li > * + * {
+  margin-top: 10px;
+}
+
+.page-prose strong {
+  color: var(--ink-primary);
+}
+
+.page-prose a {
+  color: var(--ink-primary);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 /* the mailbox views: the prompt, the answers as full-width charcoal pills that wrap long ru/az text */
 .page-lead {
   font-size: 17px;

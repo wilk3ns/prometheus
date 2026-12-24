@@ -1,11 +1,14 @@
 import { ENTRIES, LOCALES } from '@prometheus/copy/strings';
 import { UI_LOCALES } from '@prometheus/ui-tokens/locale';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { SUPPORT_EMAIL } from '../src/config.js';
-import { IMPRINT_LINES, IMPRINT_PENDING, LEGAL_DOCUMENTS_PENDING } from '../src/content/legal.js';
+import { sitePageHref } from '../src/content/inline.js';
+import { IMPRINT_PENDING, LEGAL_DOCUMENTS_PENDING, imprintLines, legalPage } from '../src/content/legal.js';
+import { LEGAL_PAGES } from '../src/content/legal-pages.generated.js';
 import { NAV } from '../src/content/marketing.js';
 import { UI } from '../src/content/ui.js';
 import { landingChat, landingDemo, landingText } from '../src/mockup/content.js';
@@ -167,28 +170,92 @@ describe('landing text (the founder mockup, T7 M-A1R)', () => {
   });
 });
 
-describe('legal notice (legal/01 §3.5, verbatim)', () => {
-  it.skipIf(!hasVault)('the quoted imprint lines are byte-exact in the vault source', () => {
+const DOCUMENTS = ['terms', 'privacy', 'refundPolicy'] as const;
+
+/** The text of a legal text as a reader sees it: Markdown markers and line structure removed. */
+const plain = (text: string): string =>
+  text
+    .replace(/^(?:#### )?(?: *- | *\d+\. )?/gm, '')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/[*`]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+describe('legal pages (legal/03, verbatim az/ru/en)', () => {
+  it.skipIf(!hasVault)('every text and imprint cell is byte-exact in the vault source', () => {
     const source = readFileSync(
-      join(VAULT ?? '', 'legal/01-eu-consumer-rights-checkout-and-az-advertising-compliance.md'),
+      join(VAULT ?? '', 'legal/03-public-legal-pages-trilingual.md'),
       'utf8',
-    );
-    // the two lines the source states in full; the entity and contact values are documented deviations (content/legal.ts)
-    for (const line of IMPRINT_LINES.slice(2)) expect(source).toContain(`**${line.term}** ${line.value}`);
-    expect(source).toContain(`**${IMPRINT_LINES[0]?.term ?? ''}** Prometheus OÜ`);
+    ).replace(/\r\n/g, '\n');
+    for (const locale of LOCALES) {
+      for (const id of DOCUMENTS) {
+        const { title, text } = LEGAL_PAGES.documents[id][locale];
+        expect(source).toContain(`(\`${locale}\`) — ${title}\n\n${text}\n`);
+      }
+      for (const line of imprintLines(locale)) {
+        expect(source).toContain(`| \`${line.field}\` | \`${locale}\` | \`${line.term}\` |`);
+        expect(source).toContain(line.value);
+      }
+    }
   });
 
-  it('never links the defunct EU ODR platform and names both Estonian dispute bodies', () => {
-    const all = IMPRINT_LINES.map((l) => l.value).join(' ');
-    expect(all).not.toMatch(/ec\.europa\.eu\/consumers\/odr|odr/i);
-    expect(all).toContain('https://komisjon.ee');
-    expect(all).toContain('https://ttja.ee');
-    expect(all).not.toMatch(/\[X+|\[Street|EEX/);
+  it('every text hashes to its recorded SHA-256, and splitting it into blocks loses no word', () => {
+    for (const locale of LOCALES)
+      for (const id of DOCUMENTS) {
+        const { sha256, text } = LEGAL_PAGES.documents[id][locale];
+        expect(createHash('sha256').update(text, 'utf8').digest('hex')).toBe(sha256);
+        const { blocks } = legalPage(id, locale);
+        const shown = blocks.flatMap((b) =>
+          b.kind === 'heading' || b.kind === 'paragraph'
+            ? [b.text]
+            : b.items.flatMap((item) => [...item.lines, ...item.steps]),
+        );
+        expect(plain(shown.join('\n')), `${id} ${locale}`).toBe(plain(text));
+      }
+  });
+
+  it('the block structure is the same in every locale (headings, lists, nested steps)', () => {
+    const shape = (id: (typeof DOCUMENTS)[number], locale: (typeof LOCALES)[number]) =>
+      legalPage(id, locale).blocks.map((b) =>
+        b.kind === 'heading' || b.kind === 'paragraph'
+          ? b.kind
+          : [b.kind, b.items.map((i) => [i.lines.length, i.steps.length])],
+      );
+    for (const id of DOCUMENTS)
+      for (const locale of LOCALES) expect(shape(id, locale), `${id} ${locale}`).toEqual(shape(id, 'en'));
+    // failing control for the nesting: Scenario A's two choices are steps of one item
+    expect(
+      legalPage('refundPolicy', 'en').blocks.some(
+        (b) => b.kind === 'bullets' && b.items.some((i) => i.steps.length === 2),
+      ),
+    ).toBe(true);
+  });
+
+  it('a link in a legal text names the same page in its own locale; an unknown page fails the build', () => {
+    expect(sitePageHref('/refund-policy')).toBe('/en/refund-policy/');
+    expect(sitePageHref('/az/refund-policy')).toBe('/az/refund-policy/');
+    expect(sitePageHref('/ru/refund-policy')).toBe('/ru/refund-policy/');
+    expect(() => sitePageHref('/no-such-page')).toThrow(/unknown page/);
+    expect(() => sitePageHref('//evil.example')).toThrow(/unknown page/);
+  });
+
+  it('never links the defunct EU ODR platform, names both Estonian dispute bodies, ships no placeholder', () => {
+    for (const locale of LOCALES) {
+      const imprint = imprintLines(locale)
+        .map((l) => `${l.term} ${l.value}`)
+        .join('\n');
+      const all = [imprint, ...DOCUMENTS.map((id) => LEGAL_PAGES.documents[id][locale].text)].join('\n');
+      expect(all).not.toMatch(/ec\.europa\.eu\/consumers\/odr|\bodr\b/i);
+      expect(imprint).toContain('https://komisjon.ee');
+      expect(imprint).toContain('https://ttja.ee');
+      expect(all).not.toMatch(/\[X+|\[Street|EEX|\{IMPRINT/);
+      expect(imprint).toContain(SUPPORT_EMAIL);
+    }
   });
 
   it('keeps what is missing explicit (release gate input)', () => {
     expect(IMPRINT_PENDING).toEqual(['registry_code', 'registered_address', 'vat_number']);
-    expect(LEGAL_DOCUMENTS_PENDING).toEqual(['terms', 'privacy', 'refundPolicy']);
+    expect(LEGAL_DOCUMENTS_PENDING).toEqual([]);
   });
 });
 
@@ -215,6 +282,7 @@ describe('UI microcopy (ADR-S-T7-17 parity)', () => {
       'msg.portal_mute.accepted',
       'msg.portal_mute.rejected',
       'msg.portal_mute.just_mute',
+      'msg.portal_mute.confirmed',
     ])
       expect(ENTRIES[key]).toBeDefined();
   });

@@ -82,7 +82,8 @@ for (const locale of LOCALES) {
         page,
       }) => {
         await page.goto(url(PORT.public, `/${locale}${route.path}`));
-        const indexable = route.id === 'home';
+        // the approved legal texts are indexable; the imprint is not while its registration values are pending
+        const indexable = ['home', 'terms', 'privacy', 'refund-policy'].includes(route.id);
         const alternates = await page
           .locator('link[rel="alternate"]')
           .evaluateAll((links) =>
