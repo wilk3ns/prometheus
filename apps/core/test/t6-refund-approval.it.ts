@@ -960,13 +960,19 @@ describe('[T6-M-A3][FO-T6-1] refund approval gate', () => {
     expect((await tickets(`refund-approval:${req.id}`))[0]).toMatchObject({ priority: 'P0', status: 'OPEN' });
     expect((await legs(req.id)).map((l) => l.status)).toEqual(['AWAITING_APPROVAL']);
     expect((await c.heads(s.applicantId)).map((x) => x.status)).toEqual(['RESERVED']);
-    // the healer's own scan (bounded, unordered) returns this order: "no page" below is its answer about it, not a pass that never met it
+    // the healer's own scan returns this order: "no page" below is its answer about it, not a pass that never met it
     const scan = new KyselyReservationHealStore(
       h.runtime.db,
       { driver: () => Promise.reject(new Error('the scan heals nothing')) },
       ids,
     );
-    expect(await scan.orphanedOrders()).toContain(orderId);
+    const scanned: string[] = [];
+    let page = await scan.orphanedOrders();
+    while (page.length > 0) {
+      scanned.push(...page.map((o) => o.orderId));
+      page = await scan.orphanedOrders(page.at(-1));
+    }
+    expect(scanned).toContain(orderId);
     const events = captureEvents();
     try {
       await h.runtime.commerce.audit.run(new Date());
