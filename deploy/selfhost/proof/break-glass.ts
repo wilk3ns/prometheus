@@ -136,7 +136,7 @@ await stack.compose([
   'bash',
   'minio-init',
   '-c',
-  `set -e; export MC_CONFIG_DIR=/tmp/mc; mkdir -p /tmp/mc/certs/CAs; cp /run/prometheus/pki/stack-ca.pem /tmp/mc/certs/CAs/; s=/run/prometheus/secrets; printf '%s\\n%s\\n' "$(cat $s/root_user)" "$(cat $s/root_password)" | mc alias set r https://minio:9000 >/dev/null; printf '%s' '${content}' | mc pipe r/clean-vault/doc/${doc}/c >/dev/null`,
+  `set -e; export MC_CONFIG_DIR=/tmp/mc; mkdir -p /tmp/mc/certs/CAs; cp /run/prometheus/pki/stack-ca.pem /tmp/mc/certs/CAs/; s=/run/prometheus/secrets; printf '%s\\n%s\\n' "$(cat $s/root_user)" "$(cat $s/root_password)" | mc alias set r https://minio:9000 >/dev/null; printf '%s' '${content}' > /tmp/scratch; mc cp -q /tmp/scratch r/clean-vault/doc/${doc}/c >/dev/null`,
 ]);
 
 const origin = { origin: ORIGIN };

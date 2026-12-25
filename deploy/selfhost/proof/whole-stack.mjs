@@ -397,10 +397,11 @@ insert into ops.discrepancy_ticket (id, priority, category, dedupe_key, summary_
   check('rows seeded in identity, apps and ops', inserted.status === 0, inserted.stderr.slice(0, 300));
   const key = randomBytes(6).toString('hex');
   const stored = mc(
+    // from a file, never `mc pipe`: for input of unknown size mc reserves a buffer of hundreds of MB
     `for b in ${BUCKETS.join(' ')}; do
   mc mb --ignore-existing root/$b >/dev/null
-  head -c 1500000 /dev/urandom | mc pipe root/$b/seeded/${key}-binary >/dev/null
-  printf 'seeded text for %s\\n' "$b" | mc pipe root/$b/seeded/${key}-text >/dev/null
+  head -c 1500000 /dev/urandom > /tmp/seeded && mc cp -q /tmp/seeded root/$b/seeded/${key}-binary >/dev/null
+  printf 'seeded text for %s\\n' "$b" > /tmp/seeded && mc cp -q /tmp/seeded root/$b/seeded/${key}-text >/dev/null
 done`,
   );
   check('objects stored in the four buckets', stored.status === 0, stored.stderr.slice(0, 300));

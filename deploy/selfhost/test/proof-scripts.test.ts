@@ -1,5 +1,5 @@
 // T8 P17.0: what the proof scripts may do to a deployment, read from their source (running them needs a whole stack).
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { assertRehearsal } from '../proof/rehearsal-only.js';
 
@@ -35,5 +35,26 @@ describe('[T8 P17.0][R2C2-MEDIUM-3] the break-glass proof never touches a live d
     const named = [...header.matchAll(/pnpm ([a-z:-]+)/g)].map((m) => m[1] ?? '');
     expect(named).toContain('selfhost:down');
     for (const name of named) expect(scripts, name).toHaveProperty([name]);
+  });
+});
+
+describe('[T8 P17.0] objects are stored with `mc cp` from a file: `mc pipe` reserves hundreds of MB for input of unknown size and is sometimes killed by the memory limit', () => {
+  const pipes = (text: string): string[] =>
+    text.split('\n').filter((line) => /\bmc(q| --quiet)? pipe\b/.test(line) && !/^\s*(\/\/|#)/.test(line));
+
+  it('no script of deploy/selfhost runs it', () => {
+    const root = new URL('../', import.meta.url);
+    const files = readdirSync(root, { recursive: true, encoding: 'utf8' })
+      .map((f) => f.replaceAll('\\', '/'))
+      .filter((f) => /\.(ts|mjs|sh|yaml)$/.test(f) && !/(^|\/)(node_modules|generated)\//.test(f))
+      // this file plants the control below
+      .filter((f) => f !== 'test/proof-scripts.test.ts');
+    expect(files).toContain('proof/whole-stack.mjs');
+    expect(files.filter((f) => pipes(readFileSync(new URL(f, root), 'utf8')).length > 0)).toEqual([]);
+  });
+
+  it('CONTROL: the two lines the proofs used to run are found', () => {
+    expect(pipes('  head -c 9 /dev/urandom | mc pipe root/$b/x >/dev/null')).toHaveLength(1);
+    expect(pipes("printf '%s' '${content}' | mc pipe r/clean-vault/doc/c`")).toHaveLength(1);
   });
 });
