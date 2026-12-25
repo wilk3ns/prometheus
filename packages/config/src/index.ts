@@ -5,7 +5,7 @@ export {
   type SelfHostedInfraConfig,
   type AzureInfraConfig,
 } from './env.js';
-export { loadProdCuratorConfig, type ProdCuratorConfig } from './curator.js';
+export { loadProdCuratorConfig, type DenyCanary, type ProdCuratorConfig } from './curator.js';
 export { ConfigError, Refusals, type RefusalCode } from './errors.js';
 export {
   INFRA_PROFILES,

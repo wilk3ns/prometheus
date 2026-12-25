@@ -12,6 +12,7 @@ import {
   proveSnapshotStore,
 } from '../src/composition/prod.js';
 import { proveEgressIsolation } from '../src/composition/egress.js';
+import type { GuardOutcome, IsolationProbes } from '../src/ops/egress-isolation.js';
 import { Heartbeat, HEARTBEAT_PATH } from '../src/ops/heartbeat.js';
 import { SERVE_LOOPS, serveRequestLoops, type ServeLoopName } from '../src/ops/serve-loops.js';
 
@@ -73,10 +74,20 @@ describe('the boot proof of the snapshot store', () => {
 });
 
 describe('[R2 M-3] no process of the curator opens anything without a proof of its egress isolation', () => {
-  it('azure has no proof yet and is refused by name', async () => {
-    await expect(
-      proveEgressIsolation('azure', { signal: new AbortController().signal, onBreach: () => undefined }),
-    ).rejects.toMatchObject({ codes: ['EGRESS_PROOF_NOT_IMPLEMENTED'] });
+  it('[ADR-S-T8-16] azure starts on dropped canaries and is refused when one answers', async () => {
+    const azure = { profile: 'azure', egressDenyCanaries: [] } as const;
+    const stop = new AbortController();
+    const watch = { signal: stop.signal, onBreach: () => undefined };
+    const probes = (guard: GuardOutcome): IsolationProbes => ({
+      target: 'a deny canary',
+      guard: () => Promise.resolve(guard),
+      network: () => true,
+    });
+    await expect(proveEgressIsolation(azure, watch, probes('DROPPED'))).resolves.toBeDefined();
+    await expect(proveEgressIsolation(azure, watch, probes('CONNECTED'))).rejects.toMatchObject({
+      codes: ['EGRESS_RULES_MISSING'],
+    });
+    stop.abort();
   });
 
   it('CONTROL at compile time: an entry that brings no proof does not compile', () => {

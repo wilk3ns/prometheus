@@ -6,13 +6,16 @@ import { openModelRouter, openRequestServer, openWikiServices } from './bootstra
 import { proveEgressIsolation } from './composition/egress.js';
 import { curatorSecretNames, openProdRuntime } from './composition/prod.js';
 import { logEvent } from './curator/log.js';
+import { runEgressProbe } from './ops/egress-probe.js';
 import { Heartbeat, HEARTBEAT_PATH } from './ops/heartbeat.js';
 import { SERVE_LOOPS, SERVE_INTERVAL_MS, SHUTDOWN_GRACE_MS, serveRequestLoops } from './ops/serve-loops.js';
 
 /**
- * The PRODUCTION wiki-curator entry (the one process of the `curator` image): `serve-requests` and nothing else. It loads `loadProdCuratorConfig`, on self-hosted first proves it runs behind the egress
- * rules of its network namespace (and ends at once when that stops being true), reads its secrets only through the production reader with its own allow-list, proves Postgres, the snapshot store and
+ * The PRODUCTION wiki-curator entry (the one process of the `curator` image): `serve-requests` and nothing else. It loads `loadProdCuratorConfig`, first proves it runs behind its egress
+ * rules (and ends at once when that stops being true), reads its secrets only through the production reader with its own allow-list, proves Postgres, the snapshot store and
  * Valkey over TLS, refuses a deployment marker that contradicts `VENDOR_MODE`, then serves until SIGTERM. It has no listener: liveness is the heartbeat file.
+ *
+ * With `--egress-probe` it opens nothing and serves nothing: it prints what this place in the network can reach and exits 0 (as required) or 2 (ADR-S-T8-16).
  */
 
 /** The longest a stop may take: the grace the loops give a run in flight plus the closing of the runtime, inside the 30 s a supervisor waits. */
@@ -32,8 +35,13 @@ async function main(): Promise<void> {
   heartbeat.clear();
 
   const config = loadProdCuratorConfig(process.env);
+  if (process.argv.includes('--egress-probe')) {
+    const matrix = await runEgressProbe(config);
+    console.log(JSON.stringify(matrix));
+    process.exit(matrix.ok ? 0 : 2);
+  }
   // T8 P6-6: before any secret is read or any connection made
-  const egress = await proveEgressIsolation(config.profile, {
+  const egress = await proveEgressIsolation(config, {
     signal: stop.signal,
     // no grace: a run in flight must not continue without the rules, and without a network it cannot
     onBreach: (reason) => {

@@ -1,9 +1,15 @@
-import { ConfigError, type ProdCuratorConfig } from '@prometheus/config';
-import { assertEgressIsolated, watchIsolation, type WatchOptions } from '../ops/egress-isolation.js';
+import type { ProdCuratorConfig } from '@prometheus/config';
+import {
+  assertEgressIsolated,
+  canaryProbes,
+  watchIsolation,
+  type IsolationProbes,
+  type WatchOptions,
+} from '../ops/egress-isolation.js';
 
 /**
  * The curator reads pages from the internet and may reach nothing else, so a process of it opens NOTHING before its egress isolation was proved for the profile it runs under (ADR-S-T8-06, R2 M-3). The
- * composition asks for the proof as a value only this function makes: an entry that forgets it does not compile, and a profile without a proof of its own does not start.
+ * composition asks for the proof as a value only this function makes: an entry that forgets it does not compile.
  */
 declare const proven: unique symbol;
 export interface ProvenEgress {
@@ -11,24 +17,31 @@ export interface ProvenEgress {
 }
 
 export type EgressWatch = Pick<WatchOptions, 'signal' | 'onBreach'>;
+/** What the proof needs to know of the deployment. */
+export type EgressDeployment =
+  | { readonly profile: 'self-hosted' }
+  | Pick<Extract<ProdCuratorConfig, { profile: 'azure' }>, 'profile' | 'egressDenyCanaries'>;
 
+/** The canaries belong to other services of the VNet: once a minute is often enough to notice, and seldom enough not to be load. */
+export const CANARY_INTERVAL_MS = 60_000;
+
+/** The rules of the sidecar's network namespace, or the canaries the subnet's rules must drop; proved now and again while the process runs. `probes` replaces the azure sockets in a test. */
 export async function proveEgressIsolation(
-  profile: ProdCuratorConfig['profile'],
+  deployment: EgressDeployment,
   watch: EgressWatch,
+  probes?: IsolationProbes,
 ): Promise<ProvenEgress> {
-  switch (profile) {
+  switch (deployment.profile) {
     case 'self-hosted':
-      // the rules of the sidecar's network namespace, proved now and again while the process runs
       await assertEgressIsolated();
       void watchIsolation(watch);
-      return {} as ProvenEgress;
-    case 'azure':
-      // P16 brings Azure's own egress control and its proof with it
-      throw new ConfigError(
-        [
-          `EGRESS_PROOF_NOT_IMPLEMENTED: INFRA_PROFILE=${profile} has no proof of egress isolation yet, so the crawler does not start`,
-        ],
-        ['EGRESS_PROOF_NOT_IMPLEMENTED'],
-      );
+      break;
+    case 'azure': {
+      const canaries = probes ?? canaryProbes(deployment.egressDenyCanaries);
+      await assertEgressIsolated(canaries);
+      void watchIsolation({ ...watch, probes: canaries, intervalMs: CANARY_INTERVAL_MS });
+      break;
+    }
   }
+  return {} as ProvenEgress;
 }

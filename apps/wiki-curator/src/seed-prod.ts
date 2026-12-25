@@ -22,7 +22,7 @@ async function main(): Promise<void> {
   const seed = parseAzLaunch(await readFile(FIXTURE), seedPolicyFor(config));
   // the same process rights as the curator, so the same proof before anything is opened
   const stop = new AbortController();
-  const egress = await proveEgressIsolation(config.profile, {
+  const egress = await proveEgressIsolation(config, {
     signal: stop.signal,
     onBreach: () => process.exit(1),
   });

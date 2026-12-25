@@ -1,6 +1,6 @@
 import { connect } from 'node:net';
 import { networkInterfaces } from 'node:os';
-import { ConfigError } from '@prometheus/config';
+import { ConfigError, type DenyCanary } from '@prometheus/config';
 
 /**
  * The curator's own check that it runs BEHIND its egress rules (ENG-T8 ADR-06, P6-6). The rules live in the network namespace of a sidecar (`deploy/images/curator-net`); containers can start in any order,
@@ -8,6 +8,8 @@ import { ConfigError } from '@prometheus/config';
  *
  *  - loopback TCP port 9 is DROPPED (a connect times out). Without the rules nothing listens there and the kernel refuses at once, so anything but a timeout means "not guarded".
  *  - the namespace still has a network. A curator whose sidecar is gone is left in the old namespace with loopback only: closed, but useless until it restarts into the new one.
+ *
+ * On azure (ADR-S-T8-16) the rules are those of the subnet, so the dropped target is not a loopback port but the deny canaries of the deployment: addresses inside the VNet that answer everyone else.
  */
 
 /** The same port as `GUARD_PORT` of the sidecar's rules (a test compares the two). */
@@ -22,13 +24,13 @@ export const NETWORK_LOSS_GRACE_MS = 15_000;
 
 export type GuardOutcome = 'DROPPED' | 'REFUSED' | 'CONNECTED' | 'ERROR';
 
-/** One connect to the guard port. A timeout is judged only after pending socket errors were delivered: a stalled event loop must not turn a refusal into "guarded". */
-export function probeGuardPort(
-  port: number = GUARD_PORT,
+/** One connect. A timeout is judged only after pending socket errors were delivered: a stalled event loop must not turn a refusal into "dropped". */
+export function probeConnect(
+  { host, port }: DenyCanary,
   windowMs: number = PROBE_WINDOW_MS,
 ): Promise<GuardOutcome> {
   return new Promise((resolve) => {
-    const socket = connect({ host: '127.0.0.1', port });
+    const socket = connect({ host, port });
     let timer: NodeJS.Timeout | undefined = undefined;
     const done = (outcome: GuardOutcome): void => {
       clearTimeout(timer);
@@ -43,17 +45,42 @@ export function probeGuardPort(
   });
 }
 
+export const probeGuardPort = (port: number = GUARD_PORT, windowMs?: number): Promise<GuardOutcome> =>
+  probeConnect({ host: '127.0.0.1', port }, windowMs);
+
 /** True while the namespace has an interface other than loopback with an address. */
 export function hasNetwork(interfaces: ReturnType<typeof networkInterfaces> = networkInterfaces()): boolean {
   return Object.values(interfaces).some((addresses) => addresses?.some((a) => !a.internal) === true);
 }
 
 export interface IsolationProbes {
+  /** What `guard` connects to, for the refusal text. */
+  readonly target: string;
   readonly guard: () => Promise<GuardOutcome>;
   readonly network: () => boolean;
 }
 
-const REAL_PROBES: IsolationProbes = { guard: () => probeGuardPort(), network: () => hasNetwork() };
+const REAL_PROBES: IsolationProbes = {
+  target: `loopback port ${String(GUARD_PORT)}`,
+  guard: () => probeGuardPort(),
+  network: () => hasNetwork(),
+};
+
+/** The proof over deny canaries: dropped only when EVERY one of them is, else the first other outcome. An empty list proves nothing and says so. */
+export function canaryProbes(
+  canaries: readonly DenyCanary[],
+  connectTo: (canary: DenyCanary) => Promise<GuardOutcome> = (canary) => probeConnect(canary),
+): IsolationProbes {
+  return {
+    target: 'a deny canary',
+    guard: async () => {
+      const outcomes = await Promise.all(canaries.map((canary) => connectTo(canary)));
+      if (outcomes.length === 0) return 'ERROR';
+      return outcomes.find((outcome) => outcome !== 'DROPPED') ?? 'DROPPED';
+    },
+    network: () => hasNetwork(),
+  };
+}
 
 /** The start guard: before any secret is read or anything is connected. Fails closed with `EGRESS_RULES_MISSING` (a named boot refusal, exit 2). */
 export async function assertEgressIsolated(probes: IsolationProbes = REAL_PROBES): Promise<void> {
@@ -61,7 +88,7 @@ export async function assertEgressIsolated(probes: IsolationProbes = REAL_PROBES
   if (outcome === 'DROPPED') return;
   throw new ConfigError(
     [
-      `EGRESS_RULES_MISSING: loopback port ${String(GUARD_PORT)} answered ${outcome} instead of being dropped, so the egress rules of this network namespace are not loaded`,
+      `EGRESS_RULES_MISSING: ${probes.target} answered ${outcome} instead of being dropped, so the egress rules of this process are not in force`,
     ],
     ['EGRESS_RULES_MISSING'],
   );
