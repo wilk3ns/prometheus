@@ -26,7 +26,11 @@ const sources = {
 };
 
 const MAIN = 'envs/prod/main.tf';
+const NETWORK = 'modules/network/main.tf';
 const NSG = 'modules/network/nsg-curator.tf';
+const ENVIRONMENT = 'modules/container-env/main.tf';
+const STORAGE = 'modules/storage/main.tf';
+const KEYVAULT = 'modules/keyvault/main.tf';
 const ZONES = 'modules/network/nsg-zones.tf';
 const CURATOR = 'modules/app-curator/main.tf';
 const append = (text) => (source) => `${source}\n${text}\n`;
@@ -67,6 +71,12 @@ const MISTAKES = {
       ),
     ],
   ],
+  "the two rows the platform adds to nsg-curator are the curator's /27 and the registry's /28, no wider": [
+    ['a wider subnet of the curator', NETWORK, swap('"10.60.0.128/27"', '"10.60.0.128/25"')],
+    ['a wider subnet of the registry', NETWORK, swap('"10.60.1.32/28"', '"10.60.1.0/24"')],
+    ['its own row allows the VNet', NSG, swap('to = [local.zone_cidrs["curator"]]', 'to = ["10.60.0.0/20"]')],
+    ['the registry row allows its /24', NSG, swap('to = [local.registry_cidr]', 'to = ["10.60.1.0/24"]')],
+  ],
   "no rule names the platform's DNS": [
     ['its service tag', NSG, swap('"AzurePlatformIMDS"', '"AzurePlatformDNS"')],
     ['its address', ZONES, append('x = ["168.63.129.16/32"]')],
@@ -85,10 +95,21 @@ const MISTAKES = {
     ],
   ],
   'the blob accounts are private and keyless, and the curator has no route to the vault account': [
-    ['a public account', 'modules/storage/main.tf', swap('"Disabled"', '"Enabled"')],
+    ['a public account', STORAGE, swap('"Disabled"', '"Enabled"')],
+    [
+      'a public account, in the other spelling',
+      STORAGE,
+      swap(/public_network_access\s*= "Disabled"/, 'public_network_access_enabled = true'),
+    ],
+    ['nothing said (public by default)', STORAGE, swap(/public_network_access\s*= "Disabled"/, '')],
+    [
+      'the two spellings disagree',
+      STORAGE,
+      swap(/(public_network_access\s*= "Disabled")/, '$1\n  public_network_access_enabled = true'),
+    ],
     [
       'account keys',
-      'modules/storage/main.tf',
+      STORAGE,
       swap(/shared_access_key_enabled\s*= false/, 'shared_access_key_enabled = true'),
     ],
     [
@@ -128,11 +149,7 @@ const MISTAKES = {
     ['not handed on', CURATOR, swap(/EGRESS_DENY_CANARIES\s*=.*/, '')],
   ],
   'there is no IPv6 address anywhere': [
-    [
-      'a VNet range',
-      'modules/network/main.tf',
-      swap('["10.60.0.0/20"]', '["10.60.0.0/20", "fd00:db8::/48"]'),
-    ],
+    ['a VNet range', NETWORK, swap('["10.60.0.0/20"]', '["10.60.0.0/20", "fd00:db8::/48"]')],
   ],
   'every image is a variable that requires a digest': [
     ['a tag is enough', 'envs/prod/variables.tf', swap('@sha256:[0-9a-f]{64}$', ':.+$')],
@@ -172,6 +189,19 @@ const MISTAKES = {
       ),
     ],
   ],
+  'exactly one environment, cae-front, has public access': [
+    ['the core as well', MAIN, swap(/internal(\s*)= true/, 'internal$1= false')],
+    ['none', MAIN, swap(/internal(\s*)= false/, 'internal$1= true')],
+    ['chosen by a variable', MAIN, swap(/internal(\s*)= true/, 'internal$1= var.internal')],
+    ['another one instead', MAIN, swap('"cae-front"', '"cae-core"')],
+    ['every environment', ENVIRONMENT, swap('var.internal ? "Disabled" : "Enabled"', '"Enabled"')],
+    ['nothing said', ENVIRONMENT, swap(/public_network_access\s*=.*/, '')],
+    [
+      'one declared beside the module',
+      MAIN,
+      append('resource "azurerm_container_app_environment" "x" {\n name = "cae-x"\n}'),
+    ],
+  ],
   'only the edge environment faces the internet, and only Cloudflare may connect to it': [
     ['an open core environment', MAIN, swap(/internal(\s*)= true/, 'internal$1= false')],
     ['a range missing', 'modules/app-edge/main.tf', swap('"131.0.72.0/22"', '')],
@@ -184,12 +214,12 @@ const MISTAKES = {
   'the key vaults are private, role-based and purge-protected': [
     [
       'no purge protection',
-      'modules/keyvault/main.tf',
+      KEYVAULT,
       swap(/purge_protection_enabled\s*= true/, 'purge_protection_enabled = false'),
     ],
     [
       'a public vault',
-      'modules/keyvault/main.tf',
+      KEYVAULT,
       swap(/public_network_access_enabled\s*= false/, 'public_network_access_enabled = true'),
     ],
   ],
@@ -204,14 +234,43 @@ const MISTAKES = {
   ],
 };
 
+/** rule -> [another way to say the same, file, edit][]: the provider replaced one spelling of "public access off" by another, and a resource may take either. */
+const EQUIVALENTS = {
+  'the blob accounts are private and keyless, and the curator has no route to the vault account': [
+    [
+      'the boolean spelling',
+      STORAGE,
+      swap(/public_network_access\s*= "Disabled"/g, 'public_network_access_enabled = false'),
+    ],
+  ],
+  'the key vaults are private, role-based and purge-protected': [
+    [
+      'the word spelling',
+      KEYVAULT,
+      swap(/public_network_access_enabled\s*= false/, 'public_network_access = "Disabled"'),
+    ],
+  ],
+  'exactly one environment, cae-front, has public access': [
+    [
+      'the boolean spelling',
+      ENVIRONMENT,
+      swap(/public_network_access\s*=.*/, 'public_network_access_enabled = !var.internal'),
+    ],
+  ],
+};
+
+const edited = (file, edit) => ({
+  ...sources,
+  tofu: { ...sources.tofu, [file]: edit(sources.tofu[file]) },
+});
+
 for (const [name, rule] of Object.entries(RULES)) {
   test(`ADR-S-T8-09/16: ${name}`, async (t) => {
     assert.deepEqual(rule(sources), []);
     assert.ok(MISTAKES[name]?.length > 0, 'the rule has a failing control');
     for (const [mistake, file, edit] of MISTAKES[name])
-      await t.test(`control fails: ${mistake}`, () => {
-        const broken = { ...sources, tofu: { ...sources.tofu, [file]: edit(sources.tofu[file]) } };
-        assert.notDeepEqual(rule(broken), []);
-      });
+      await t.test(`control fails: ${mistake}`, () => assert.notDeepEqual(rule(edited(file, edit)), []));
+    for (const [spelling, file, edit] of EQUIVALENTS[name] ?? [])
+      await t.test(`also holds: ${spelling}`, () => assert.deepEqual(rule(edited(file, edit)), []));
   });
 }

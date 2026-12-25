@@ -8,7 +8,9 @@ import { argument, blocks, strings } from './hcl.mjs';
 
 const MAIN = 'envs/prod/main.tf';
 const VARIABLES = 'envs/prod/variables.tf';
+const NETWORK = 'modules/network/main.tf';
 const NSG_CURATOR = 'modules/network/nsg-curator.tf';
+const ENVIRONMENT = 'modules/container-env/main.tf';
 const CURATOR = 'modules/app-curator/main.tf';
 const EDGE = 'modules/app-edge/main.tf';
 const STORAGE = 'modules/storage/main.tf';
@@ -41,6 +43,15 @@ const CURATOR_RULES = {
   ],
   'allow-public-web': [300, 'Allow', 'Tcp', '443', '"Internet"'],
   'deny-all': [4096, 'Deny', '*', '*', '"*"'],
+};
+
+/** Public access is off, in whichever of the two spellings the resource takes; a second argument that says otherwise, or neither of them, is not off. */
+const publicAccessIsOff = (body) => {
+  const said = [
+    [argument(body, 'public_network_access'), '"Disabled"'],
+    [argument(body, 'public_network_access_enabled'), 'false'],
+  ].filter(([value]) => value !== undefined);
+  return said.length > 0 && said.every(([value, off]) => value === off);
 };
 
 function curatorRules(text) {
@@ -85,6 +96,24 @@ export const RULES = {
     return out;
   },
 
+  "the two rows the platform adds to nsg-curator are the curator's /27 and the registry's /28, no wider": (
+    s,
+  ) => {
+    const out = [];
+    const rules = curatorRules(s.tofu[NSG_CURATOR]);
+    for (const [name, to] of [
+      ['allow-own-subnet', 'local.zone_cidrs["curator"]'],
+      ['allow-registry', 'local.registry_cidr'],
+    ])
+      if (rules[name]?.[4] !== to) out.push(`${name}: ${rules[name]?.[4]}`);
+    const network = s.tofu[NETWORK];
+    const curator = argument(one(network, /zone_cidrs\s*=/), 'curator');
+    if (curator !== '"10.60.0.128/27"') out.push(`the subnet of the curator is ${curator}`);
+    const registry = argument(network, 'registry_cidr');
+    if (registry !== '"10.60.1.32/28"') out.push(`the subnet of the registry is ${registry}`);
+    return out;
+  },
+
   "no rule names the platform's DNS": (s) =>
     all(s)
       .filter(([, text]) => strings(text).some((v) => /AzurePlatformDNS|168\.63\.129\.16/.test(v)))
@@ -111,9 +140,7 @@ export const RULES = {
     if (accounts.length !== 2)
       out.push(`${accounts.length} storage accounts, expected the vault and the wiki`);
     for (const { header, body } of accounts) {
-      // azurerm 5 replaced `public_network_access_enabled = false`, the wording of the decision
-      if (argument(body, 'public_network_access') !== '"Disabled"')
-        out.push(`${header}: public network access`);
+      if (!publicAccessIsOff(body)) out.push(`${header}: public network access`);
       if (argument(body, 'shared_access_key_enabled') !== 'false') out.push(`${header}: account keys work`);
     }
     if (s.tofu[NSG_CURATOR].includes('vault_blob')) out.push('nsg-curator names the vault account');
@@ -235,6 +262,28 @@ export const RULES = {
     return out;
   },
 
+  'exactly one environment, cae-front, has public access': (s) => {
+    const out = [];
+    const declared = all(s).flatMap(([file, text]) =>
+      blocks(text, /resource "azurerm_container_app_environment" "\w+"/).map(({ body }) => ({ file, body })),
+    );
+    if (declared.map((d) => d.file).join() !== ENVIRONMENT)
+      out.push(`environments are declared in ${declared.map((d) => d.file).join()}`);
+    // the one module turns `internal` into the setting, in either spelling, and says it once
+    const said = declared.flatMap(({ body }) =>
+      ['public_network_access', 'public_network_access_enabled']
+        .map((name) => argument(body, name))
+        .filter((value) => value !== undefined),
+    );
+    if (said.length !== 1 || !['var.internal ? "Disabled" : "Enabled"', '!var.internal'].includes(said[0]))
+      out.push(`public access of an environment = ${said.join(' and ')}`);
+    const calls = moduleCalls(s).filter((c) => c.body.includes('modules/container-env"'));
+    const open = calls.filter((c) => argument(c.body, 'internal') !== 'true');
+    const front = open.map((c) => `${argument(c.body, 'name')} ${argument(c.body, 'internal')}`);
+    if (front.join() !== '"cae-front" false') out.push(`public environments: ${front.join()}`);
+    return out;
+  },
+
   'only the edge environment faces the internet, and only Cloudflare may connect to it': (s) => {
     const out = [];
     const open = moduleCalls(s).filter((c) => argument(c.body, 'internal') === 'false');
@@ -264,11 +313,12 @@ export const RULES = {
     const expected = {
       rbac_authorization_enabled: 'true',
       purge_protection_enabled: 'true',
-      public_network_access_enabled: 'false',
     };
-    return Object.entries(expected)
+    const out = Object.entries(expected)
       .filter(([name, value]) => argument(vault, name) !== value)
       .map(([name]) => name);
+    if (!publicAccessIsOff(vault)) out.push('public network access');
+    return out;
   },
 
   'the sandbox has no identity its code can use, no name to resolve and four replicas': (s) => {
