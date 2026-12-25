@@ -87,6 +87,7 @@ export {
   type VaultBlobReaderPort,
   BlobMimeForbiddenError,
   assertReadableMime,
+  assertReadLink,
   MAX_READ_LINK_TTL_SECONDS,
   MIN_READ_LINK_TTL_SECONDS,
 } from './vault-blob-reader.js';

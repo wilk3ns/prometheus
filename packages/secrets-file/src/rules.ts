@@ -1,0 +1,96 @@
+import { SecretNotFoundError } from '@prometheus/infra-ports';
+
+/**
+ * What every production secrets reader enforces, whatever the secrets are kept in (a directory, a Key Vault): the closed charset of a name, the allow-list of the process, and the value rules (no
+ * placeholder, a minimum length for the secrets whose value is the whole protection). One copy, so the two adapters cannot drift apart.
+ */
+export type SecretsAccessCode =
+  | 'SECRET_PATH_ESCAPE'
+  | 'SECRET_MODE_INSECURE'
+  | 'SECRET_PLACEHOLDER'
+  | 'SECRET_NOT_ALLOWED'
+  | 'SECRET_TOO_SHORT';
+
+export class SecretAccessError extends Error {
+  override readonly name = 'SecretAccessError';
+  constructor(
+    readonly code: SecretsAccessCode,
+    readonly secretName: string,
+  ) {
+    super(`${code}: secret '${secretName}'`);
+  }
+}
+
+/**
+ * The secrets location could not be read at all (the vault is unreachable, refuses the identity, or has no identity to ask with). A refusal by name; the vendor's own message can carry the vault URL and
+ * the identity, so it is dropped.
+ */
+export class SecretsLocationUnavailableError extends Error {
+  override readonly name = 'SecretsLocationUnavailableError';
+  readonly code = 'SECRETS_KEY_VAULT_UNAVAILABLE';
+  constructor(readonly status?: number) {
+    super(
+      `SECRETS_KEY_VAULT_UNAVAILABLE: the Key Vault did not answer this process (${status === undefined ? 'no HTTP answer' : `HTTP ${String(status)}`})`,
+    );
+  }
+}
+
+const SECRET_NAME = /^[a-z0-9_]{1,64}$/;
+/** Also the pattern a generator that runs in a shell redraws on (`grep -E`), so it cannot drift from the reader's rule. */
+export const PLACEHOLDER_PREFIX_PATTERN = '^(dev_|changeme|placeholder)';
+const PLACEHOLDER = new RegExp(PLACEHOLDER_PREFIX_PATTERN, 'i');
+
+/**
+ * R1 early read M-3: the secrets whose value is the whole protection (database and cache passwords, peppers, HMAC keys, the object-store keys) must be at least this many characters. The stack's own generator
+ * writes 32 characters (24 random bytes in base64url) or more, so a shorter value is an operator's typed word, not a key. JWKs are checked by their loaders; vendor secrets by their vendors' formats.
+ */
+export const MIN_STRONG_SECRET_CHARS = 32;
+const STRONG_SECRETS: ReadonlySet<string> = new Set([
+  'pg_admin_password',
+  'app_core_db_password',
+  'dbos_sys_db_password',
+  'wiki_writer_db_password',
+  'tel_ingest_login_db_password',
+  'ops_api_server_db_password',
+  'valkey_password',
+  's3_secret_access_key',
+  's3_ops_read_secret_access_key',
+  's3_curator_secret_access_key',
+  'identity_email_pepper',
+  'identity_anchor_pepper',
+  'identity_ip_pepper',
+  'commerce_signal_pepper',
+  'commerce_mrz_pepper',
+  'compliance_digest_key',
+  'feedback_prompt_hmac_key',
+  'msg_recipient_hmac_key',
+  'ops_audit_ip_hmac_key',
+  'unsubscribe_token_key',
+  'reminder_mute_key',
+  'telegram_webhook_secret',
+  'telegram_callback_hmac_key',
+  'voice_tool_shared_secret',
+]);
+
+/** The minimum length the strength rule demands of `name`, or `undefined` when the name carries no such rule. */
+export function minimumSecretChars(name: string): number | undefined {
+  return STRONG_SECRETS.has(name) ? MIN_STRONG_SECRET_CHARS : undefined;
+}
+
+/** A value that is a development leftover or an empty template line must never reach a production process. */
+export function isPlaceholderSecret(value: string): boolean {
+  return value === '' || PLACEHOLDER.test(value);
+}
+
+/** The name rules, before anything is read: a name outside the charset does not exist, one outside the allow-list is refused even when the store holds it. */
+export function assertSecretName(name: string, allowed: ReadonlySet<string> | undefined): void {
+  if (!SECRET_NAME.test(name)) throw new SecretNotFoundError(name);
+  if (allowed !== undefined && !allowed.has(name)) throw new SecretAccessError('SECRET_NOT_ALLOWED', name);
+}
+
+/** The value rules of a production secret. */
+export function assertProductionSecret(name: string, value: string): void {
+  if (isPlaceholderSecret(value)) throw new SecretAccessError('SECRET_PLACEHOLDER', name);
+  const minimum = minimumSecretChars(name);
+  if (minimum !== undefined && value.length < minimum) throw new SecretAccessError('SECRET_TOO_SHORT', name);
+}

@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { AbsolutePath, HttpUrl } from './env-types.js';
 import type { Refusals } from './errors.js';
 import type { InfraProfile } from './profile.js';
@@ -83,4 +84,69 @@ export function resolveS3Endpoints(
     refusals,
   );
   return e.S3_CA_PATH === undefined ? endpoints : { ...endpoints, caPath: e.S3_CA_PATH };
+}
+
+/** The S3-compatible vault (dev-test and self-hosted): MinIO and its three audiences. */
+export interface S3VaultConfig {
+  readonly kind: 's3';
+  /** The PUBLIC endpoint: the one a browser's presigned URL is signed for. */
+  readonly endpoint: string;
+  /** The endpoint this process uses for its own reads and writes (defaults to `endpoint` under dev-test). */
+  readonly internalEndpoint: string;
+  /** The endpoint the doc-sandbox reaches the store at (defaults to `endpoint` under dev-test). */
+  readonly sandboxEndpoint: string;
+  readonly caPath?: string;
+  readonly region: string;
+  readonly accessKeyId: string;
+  readonly quarantineBucket: string;
+  readonly cleanVaultBucket: string;
+  readonly exportsBucket: string;
+}
+
+/** A blob account as a process of the azure profile reaches it: no key, only the managed identity. */
+export interface AzureBlobAccount {
+  /** `https://<account>.blob.core.windows.net`: the account's own name, answered by its private endpoint inside the VNet. */
+  readonly accountUrl: string;
+  /** `https://blob.<domain>`: the edge, the only way a browser reaches the account. */
+  readonly publicEndpoint: string;
+  readonly identityClientId: string;
+}
+
+export interface AzureVaultConfig extends AzureBlobAccount {
+  readonly kind: 'azure-blob';
+  readonly quarantineBucket: string;
+  readonly cleanVaultBucket: string;
+  readonly exportsBucket: string;
+}
+
+export type VaultConfig = S3VaultConfig | AzureVaultConfig;
+
+/** The account name is part of every link's signature, so the URL has exactly one shape. */
+export const AzureBlobAccountUrl = z.string().regex(/^https:\/\/[a-z0-9]{3,24}\.blob\.core\.windows\.net$/, {
+  message: 'must be https://<account>.blob.core.windows.net',
+});
+
+/** The blob account of the azure profile, or a plain refusal per missing variable. S3 variables are not inputs of that profile. */
+export function resolveAzureBlobAccount(
+  e: {
+    readonly AZURE_BLOB_ACCOUNT_URL?: string | undefined;
+    readonly AZURE_CLIENT_ID?: string | undefined;
+    readonly S3_ENDPOINT?: string | undefined;
+  },
+  domain: string,
+  refusals: Refusals,
+): AzureBlobAccount | undefined {
+  if (e.S3_ENDPOINT !== undefined)
+    refusals.addPlain(
+      'S3_ENDPOINT: not an input of INFRA_PROFILE=azure (its vault is AZURE_BLOB_ACCOUNT_URL)',
+    );
+  if (e.AZURE_BLOB_ACCOUNT_URL === undefined)
+    refusals.addPlain('AZURE_BLOB_ACCOUNT_URL: required when INFRA_PROFILE=azure');
+  // a missing AZURE_CLIENT_ID is reported once, by the secrets location
+  if (e.AZURE_BLOB_ACCOUNT_URL === undefined || e.AZURE_CLIENT_ID === undefined) return undefined;
+  return {
+    accountUrl: e.AZURE_BLOB_ACCOUNT_URL,
+    publicEndpoint: `https://blob.${domain}`,
+    identityClientId: e.AZURE_CLIENT_ID,
+  };
 }

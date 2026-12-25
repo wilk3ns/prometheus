@@ -80,7 +80,9 @@ export function loadWebSsrConfig(env: Env): WebSsrConfig {
   let secrets: SecretsLocation | undefined;
   if (profile === 'azure') {
     const vaultUrl = need('AZURE_KEY_VAULT_URL');
-    if (vaultUrl !== undefined) secrets = { kind: 'key-vault', vaultUrl };
+    const identityClientId = need('AZURE_CLIENT_ID');
+    if (vaultUrl !== undefined && identityClientId !== undefined)
+      secrets = { kind: 'key-vault', vaultUrl, identityClientId };
   } else if (profile === 'self-hosted') {
     const dir = need('SECRETS_DIR');
     if (dir !== undefined && !isAbsolute(dir)) issues.push('SECRETS_DIR: must be an absolute path');

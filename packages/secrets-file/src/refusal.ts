@@ -1,6 +1,5 @@
 import { SecretFormatError, SecretNotFoundError } from '@prometheus/infra-ports';
-import { SecretAccessError } from './file-secrets.js';
-import { SecretsLocationUnavailableError } from './open-secrets.js';
+import { SecretAccessError, SecretsLocationUnavailableError } from './rules.js';
 
 /**
  * What a secrets failure means at boot: the codes and the plain messages (never a value) of a refusal, or `undefined` for an error that is not one. A secret that may not be read, is missing or

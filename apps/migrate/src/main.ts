@@ -96,7 +96,7 @@ async function main(): Promise<void> {
   const secrets = openSecrets(
     vaultUrl === undefined || vaultUrl === ''
       ? { kind: 'dir', dir: env('SECRETS_DIR', '/run/prometheus/secrets') }
-      : { kind: 'key-vault', vaultUrl },
+      : { kind: 'key-vault', vaultUrl, identityClientId: env('AZURE_CLIENT_ID') },
     ['pg_admin_password', ...Object.values(LOGIN_SECRETS)],
   );
   const adminUser = env('PG_ADMIN_USER', 'postgres');

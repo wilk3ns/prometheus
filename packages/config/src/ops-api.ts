@@ -10,6 +10,7 @@ import { resolveOpsOrigin } from './public-origins.js';
 import { loadDeployment, type DeploymentFacts } from './rehearsal.js';
 import { loadOpsConfig, parseOpsDatabase, type OpsConfig } from './ops.js';
 import { PgEnvShape } from './pg.js';
+import { AzureBlobAccountUrl, resolveAzureBlobAccount, type AzureBlobAccount } from './storage.js';
 import { resolveSecretsLocation, type SecretsLocation } from './secrets-location.js';
 
 /**
@@ -25,9 +26,12 @@ const OpsApiEnv = z.object({
   ...ValkeyCaEnvShape,
   PG_SSLMODE: PgEnvShape.PG_SSLMODE,
   PG_SSLROOTCERT: PgEnvShape.PG_SSLROOTCERT,
-  /** Where the secrets are: a directory (dev-test, self-hosted) or, on `azure`, a Key Vault (the Key Vault port arrives with P16; `openSecrets` refuses it by name). */
+  /** Where the secrets are: a directory (dev-test, self-hosted) or, on `azure`, a Key Vault. */
   SECRETS_DIR: AbsolutePath.optional(),
   AZURE_KEY_VAULT_URL: z.url({ protocol: /^https$/ }).optional(),
+  AZURE_CLIENT_ID: z.guid().optional(),
+  /** azure: the account the vault reader signs its links for. */
+  AZURE_BLOB_ACCOUNT_URL: AzureBlobAccountUrl.optional(),
   PUBLIC_BASE_DOMAIN: PublicBaseDomain.optional(),
   /** Overrides the allowed origin (`https://ops.<domain>`); a local browser console on another port needs it. */
   OPS_ORIGIN: HttpUrl.optional(),
@@ -49,13 +53,21 @@ const OpsApiEnv = z.object({
   VAULT_CLEAN_BUCKET: z.string().min(1).default('clean-vault'),
 });
 
-export interface OpsVaultReaderConfig {
+export interface S3VaultReaderConfig {
+  readonly kind: 's3';
   /** The public host a download link is signed for. */
   readonly endpoint: string;
   readonly region: string;
   readonly accessKeyId: string;
   readonly cleanVaultBucket: string;
 }
+
+export interface AzureVaultReaderConfig extends AzureBlobAccount {
+  readonly kind: 'azure-blob';
+  readonly cleanVaultBucket: string;
+}
+
+export type OpsVaultReaderConfig = S3VaultReaderConfig | AzureVaultReaderConfig;
 
 export interface OpsApiConfig {
   readonly infraProfile: InfraProfile;
@@ -84,6 +96,51 @@ function resolvedDomain(profile: string, value: string | undefined): string {
   return resolved.domain;
 }
 
+/**
+ * The vault reader of the back office. R2 M-4: without it a break-glass view answers a silent `download_url: null`, so a production ops-api does not start without one; dev-test may.
+ */
+function resolveVaultReader(
+  e: z.output<typeof OpsApiEnv>,
+  domain: string,
+  refusals: Refusals,
+): OpsVaultReaderConfig | undefined {
+  const profile = e.INFRA_PROFILE;
+  if (profile === 'azure') {
+    if (e.AZURE_BLOB_ACCOUNT_URL === undefined) {
+      refusals.add(
+        'VAULT_READER_REQUIRED',
+        'AZURE_BLOB_ACCOUNT_URL: required when INFRA_PROFILE=azure (the account the vault reader signs for)',
+      );
+      return undefined;
+    }
+    const account = resolveAzureBlobAccount(e, domain, refusals);
+    return account && { kind: 'azure-blob', ...account, cleanVaultBucket: e.VAULT_CLEAN_BUCKET };
+  }
+  if (e.S3_OPS_READ_USER === undefined) {
+    if (profile === 'self-hosted')
+      refusals.add(
+        'VAULT_READER_REQUIRED',
+        'S3_OPS_READ_USER: required when INFRA_PROFILE=self-hosted (the read-only user of the vault)',
+      );
+    return undefined;
+  }
+  if (e.S3_ENDPOINT === undefined) {
+    refusals.addPlain(
+      'S3_ENDPOINT: required with S3_OPS_READ_USER (the public host a download link is signed for)',
+    );
+    return undefined;
+  }
+  if (isProduction(profile) && !e.S3_ENDPOINT.startsWith('https://'))
+    refusals.add('S3_TLS_REQUIRED', `S3_ENDPOINT: https is required when INFRA_PROFILE=${profile}`);
+  return {
+    kind: 's3',
+    endpoint: e.S3_ENDPOINT,
+    region: e.S3_REGION,
+    accessKeyId: e.S3_OPS_READ_USER,
+    cleanVaultBucket: e.VAULT_CLEAN_BUCKET,
+  };
+}
+
 export function loadOpsApiConfig(env: Readonly<Record<string, string | undefined>>): OpsApiConfig {
   const parsed = OpsApiEnv.safeParse(env);
   if (!parsed.success)
@@ -105,25 +162,8 @@ export function loadOpsApiConfig(env: Readonly<Record<string, string | undefined
     : undefined;
   const origin = resolveOpsOrigin(profile, e.OPS_ORIGIN, domain, deployment?.edgeMode);
   if (!origin.ok) refusals.addPlain(origin.issue);
-  // R2 M-4: without its reader the back office answers a silent `download_url: null` to a break-glass view, so a self-hosted ops-api does not start without one
-  if (profile === 'self-hosted' && e.S3_OPS_READ_USER === undefined)
-    refusals.add(
-      'VAULT_READER_REQUIRED',
-      'S3_OPS_READ_USER: required when INFRA_PROFILE=self-hosted (the read-only user of the vault)',
-    );
-  if (e.S3_OPS_READ_USER !== undefined) {
-    if (e.S3_ENDPOINT === undefined)
-      refusals.addPlain(
-        'S3_ENDPOINT: required with S3_OPS_READ_USER (the public host a download link is signed for)',
-      );
-    else if (isProduction(profile) && !e.S3_ENDPOINT.startsWith('https://'))
-      refusals.add('S3_TLS_REQUIRED', `S3_ENDPOINT: https is required when INFRA_PROFILE=${profile}`);
-  }
-  const secrets = resolveSecretsLocation(
-    profile,
-    { SECRETS_DIR: e.SECRETS_DIR, AZURE_KEY_VAULT_URL: e.AZURE_KEY_VAULT_URL },
-    refusals,
-  );
+  const secrets = resolveSecretsLocation(profile, e, refusals);
+  const vaultReader = resolveVaultReader(e, domain, refusals);
   refusals.throwIfAny();
   const postgres = parseOpsDatabase({
     variable: 'OPS_API_SERVER_DATABASE_URL',
@@ -151,15 +191,7 @@ export function loadOpsApiConfig(env: Readonly<Record<string, string | undefined
     rpId: `ops.${domain}`,
     origin: origin.origin,
     clientIpHeader: e.CLIENT_IP_HEADER,
-    vaultReader:
-      e.S3_OPS_READ_USER === undefined || e.S3_ENDPOINT === undefined
-        ? undefined
-        : {
-            endpoint: e.S3_ENDPOINT,
-            region: e.S3_REGION,
-            accessKeyId: e.S3_OPS_READ_USER,
-            cleanVaultBucket: e.VAULT_CLEAN_BUCKET,
-          },
+    vaultReader,
     fixtureHosts:
       isDevTestProfile(profile) && e.ALLOW_LOCAL_FIXTURE_HOSTS === 'true'
         ? e.LOCAL_FIXTURE_HOSTS.split(',')

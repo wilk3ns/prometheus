@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { checkS3Transport } from './storage.js';
+import { AzureBlobAccountUrl, checkS3Transport } from './storage.js';
 import { AbsolutePath, HttpUrl } from './env-types.js';
 import { ConfigError, Refusals } from './errors.js';
 import { PgEnvShape, resolvePgTls, type PgTls } from './pg.js';
@@ -59,8 +59,10 @@ const SelfHostedEnv = z.object({
 const AzureEnv = z.object({
   ...Common,
   PUBLIC_BASE_DOMAIN: PublicBaseDomain,
-  AZURE_BLOB_ACCOUNT_URL: z.url({ protocol: /^https$/ }),
+  /** The snapshot account: the curator's own, never the vault's. */
+  AZURE_BLOB_ACCOUNT_URL: AzureBlobAccountUrl,
   AZURE_KEY_VAULT_URL: z.url({ protocol: /^https$/ }),
+  AZURE_CLIENT_ID: z.guid(),
   ALLOW_LOCAL_FIXTURE_HOSTS: z.string().optional(),
 });
 
@@ -109,7 +111,11 @@ export interface SelfHostedInfraConfig extends FileBackedConfig {
 export interface AzureInfraConfig extends CommonConfig {
   readonly profile: 'azure';
   readonly deployment: DeploymentFacts;
-  readonly azure: { readonly blobAccountUrl: string; readonly keyVaultUrl: string };
+  readonly azure: {
+    readonly blobAccountUrl: string;
+    readonly keyVaultUrl: string;
+    readonly identityClientId: string;
+  };
 }
 
 export type WikiCuratorConfig = LocalInfraConfig | SelfHostedInfraConfig | AzureInfraConfig;
@@ -180,7 +186,11 @@ export function loadWikiCuratorConfig(
       ...common,
       profile: 'azure',
       deployment,
-      azure: { blobAccountUrl: e.AZURE_BLOB_ACCOUNT_URL, keyVaultUrl: e.AZURE_KEY_VAULT_URL },
+      azure: {
+        blobAccountUrl: e.AZURE_BLOB_ACCOUNT_URL,
+        keyVaultUrl: e.AZURE_KEY_VAULT_URL,
+        identityClientId: e.AZURE_CLIENT_ID,
+      },
     };
   if (!('S3_ENDPOINT' in e)) throw new ConfigError(['unreachable: the azure branch returned above']);
   const fileBacked = {

@@ -82,8 +82,13 @@ describe('[P5b-4a] loadWebSsrConfig', () => {
         INFRA_PROFILE: 'azure',
         SECRETS_DIR: undefined,
         AZURE_KEY_VAULT_URL: 'https://kv.vault.azure.net',
+        AZURE_CLIENT_ID: '00000000-0000-4000-8000-000000000001',
       }).secrets,
-    ).toEqual({ kind: 'key-vault', vaultUrl: 'https://kv.vault.azure.net' });
+    ).toEqual({
+      kind: 'key-vault',
+      vaultUrl: 'https://kv.vault.azure.net',
+      identityClientId: '00000000-0000-4000-8000-000000000001',
+    });
     expect(issuesOf({})).toEqual([
       'INFRA_PROFILE: required',
       'PUBLIC_SITE_ORIGIN: required',

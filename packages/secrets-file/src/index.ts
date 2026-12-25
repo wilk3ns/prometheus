@@ -1,13 +1,18 @@
 export {
-  FileSecretsAdapter,
   SecretAccessError,
+  SecretsLocationUnavailableError,
   isPlaceholderSecret,
-  isSecureSecretMode,
   minimumSecretChars,
   MIN_STRONG_SECRET_CHARS,
   PLACEHOLDER_PREFIX_PATTERN,
-  type FileSecretsOptions,
   type SecretsAccessCode,
-} from './file-secrets.js';
-export { openSecrets, SecretsLocationUnavailableError } from './open-secrets.js';
+} from './rules.js';
+export { FileSecretsAdapter, isSecureSecretMode, type FileSecretsOptions } from './file-secrets.js';
+export {
+  AzureKeyVaultSecretsAdapter,
+  keyVaultName,
+  type KeyVaultReader,
+  type KeyVaultSecretsOptions,
+} from './key-vault-secrets.js';
+export { openSecrets } from './open-secrets.js';
 export { secretsRefusal } from './refusal.js';

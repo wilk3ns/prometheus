@@ -87,6 +87,7 @@ export {
   loadOpsApiConfig,
   loadOpsAdminCliConfig,
   type OpsApiConfig,
+  type OpsVaultReaderConfig,
   type OpsAdminCliConfig,
 } from './ops-api.js';
 export { LOCAL_PUBLIC_BASE_DOMAIN, resolvePublicBaseDomain } from './public-base-domain.js';
@@ -97,4 +98,5 @@ export {
   isLoopbackOrigin,
   type PublicOrigins,
 } from './public-origins.js';
+export type { AzureBlobAccount, AzureVaultConfig, S3VaultConfig, VaultConfig } from './storage.js';
 export { resolveSecretsLocation, type SecretsLocation } from './secrets-location.js';

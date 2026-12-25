@@ -38,6 +38,22 @@ export interface ReadLinkRequest {
   readonly mime: string;
 }
 
+const SAFE_FILENAME = /^[A-Za-z0-9._-]{1,128}$/;
+
+/** Everything a read link must satisfy before it is signed: the lifetime, a filename that cannot break out of its header, no active content. Every adapter calls it first. */
+export function assertReadLink({ ttlSeconds, filename, mime }: ReadLinkRequest): void {
+  if (
+    !Number.isInteger(ttlSeconds) ||
+    ttlSeconds < MIN_READ_LINK_TTL_SECONDS ||
+    ttlSeconds > MAX_READ_LINK_TTL_SECONDS
+  )
+    throw new RangeError(
+      `read link ttl must be ${MIN_READ_LINK_TTL_SECONDS}..${MAX_READ_LINK_TTL_SECONDS} whole seconds`,
+    );
+  if (!SAFE_FILENAME.test(filename)) throw new RangeError('read link filename has a forbidden character');
+  assertReadableMime(mime);
+}
+
 export interface VaultBlobReaderPort {
   readLink(request: ReadLinkRequest): Promise<string>;
 }

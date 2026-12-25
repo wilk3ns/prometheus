@@ -2,7 +2,7 @@ import type { OpsApiConfig, ProdCoreConfig } from '@prometheus/config';
 import { TLS_SECRET_NAMES } from '@prometheus/serve';
 
 /**
- * The secret NAMES each production process may read (ADR-S-T8-05). They are the allow-list handed to `FileSecretsAdapter`: a name outside it is `SECRET_NOT_ALLOWED` even when a file by that name
+ * The secret NAMES each production process may read (ADR-S-T8-05). They are the allow-list handed to `openSecrets`: a name outside it is `SECRET_NOT_ALLOWED` even when a file by that name
  * is mounted, so a process never reads a secret that is not its own, and a capability that is switched off asks for none of its vendor's secrets. One place, so the list a service mounts, the list it
  * may read and the list a test pins cannot drift apart.
  */
@@ -40,7 +40,7 @@ export const LISTENER_TLS_SECRETS = TLS_SECRET_NAMES;
 
 export function coreSecretNames(config: ProdCoreConfig): readonly string[] {
   const names: string[] = [...CORE_BASE_SECRETS, ...LISTENER_TLS_SECRETS];
-  if (config.vaultBlobs !== undefined) names.push('s3_secret_access_key');
+  if (config.vaultBlobs?.kind === 's3') names.push('s3_secret_access_key');
   if (config.sandboxUrl !== undefined) names.push('sandbox_job_signing_private_jwk');
   const v = config.vendors;
   if (v.turnstile !== undefined) names.push('turnstile_secret_key');
@@ -77,6 +77,9 @@ export const OPS_API_FORBIDDEN_SECRETS = [
   'telegram_bot_token',
 ] as const;
 
-export function opsApiSecretNames(_config: OpsApiConfig): readonly string[] {
-  return OPS_API_SECRETS;
+export function opsApiSecretNames(config: OpsApiConfig): readonly string[] {
+  // azure reads the vault with its managed identity: there is no key to hold
+  return config.vaultReader?.kind === 'azure-blob'
+    ? OPS_API_SECRETS.filter((name) => name !== 's3_ops_read_secret_access_key')
+    : OPS_API_SECRETS;
 }

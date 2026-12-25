@@ -1,10 +1,5 @@
 import type { BootChecks } from '@prometheus/boot';
-import {
-  ConfigError,
-  valkeyUrlWithPassword,
-  type CacheConfig,
-  type ProdCuratorConfig,
-} from '@prometheus/config';
+import { valkeyUrlWithPassword, type CacheConfig, type ProdCuratorConfig } from '@prometheus/config';
 import { assertOpsAdminSealedIn, connectAs } from '@prometheus/db';
 import { S3BlobStoreAdapter } from '@prometheus/infra-adapters/s3-vault';
 import { ValkeyCacheAdapter } from '@prometheus/infra-adapters/valkey';
@@ -25,7 +20,7 @@ export function curatorSecretNames(config: ProdCuratorConfig): readonly string[]
   return [
     'wiki_writer_db_password',
     'valkey_password',
-    's3_curator_secret_access_key',
+    ...(config.profile === 'self-hosted' ? ['s3_curator_secret_access_key'] : []),
     ...(config.ai.mode === 'live' ? ['openai_api_key', 'gemini_api_key'] : []),
   ];
 }
@@ -34,6 +29,24 @@ export interface ProdCuratorRuntime {
   readonly runtime: CuratorRuntime;
   /** For `openWikiServices`: the URL with the password joined in memory, never logged. */
   readonly cache: CacheConfig;
+}
+
+/** The `wiki-snapshots` store: MinIO as the `curator` user, or the curator's own blob account with its managed identity (the Azure SDK is loaded only there). */
+async function openSnapshotStore(
+  config: ProdCuratorConfig,
+  secrets: SecretsPort,
+): Promise<BlobStorePort & { destroy(): void }> {
+  if (config.profile === 'self-hosted')
+    return new S3BlobStoreAdapter({
+      ...config.s3,
+      secretAccessKey: await secrets.getSecret('s3_curator_secret_access_key'),
+      bucket: config.snapshotBucket,
+    });
+  const { AzureBlobStoreAdapter, openBlobService } = await import('@prometheus/infra-adapters/azure');
+  const { blobAccountUrl, identityClientId } = config.azure;
+  return new AzureBlobStoreAdapter(
+    openBlobService(blobAccountUrl, identityClientId).getContainerClient(config.snapshotBucket),
+  );
 }
 
 export async function proveSnapshotStore(blobs: BlobStorePort): Promise<void> {
@@ -48,10 +61,6 @@ export async function openProdRuntime(
   bootChecks: BootChecks,
   _egress: ProvenEgress,
 ): Promise<ProdCuratorRuntime> {
-  if (config.profile === 'azure')
-    throw new ConfigError([
-      'INFRA_PROFILE=azure: the Azure adapters (Key Vault secrets, Blob object store) arrive with T8 P16; only self-hosted composes today',
-    ]);
   const db = await connectAs('wiki_writer', {
     ...config.postgres,
     password: await secrets.getSecret('wiki_writer_db_password'),
@@ -60,11 +69,7 @@ export async function openProdRuntime(
   // the database facts that make this process refuse to serve: the rehearsal marker (two-way) and a member of ops_admin that must not exist
   await bootChecks(db);
   await assertOpsAdminSealedIn(db);
-  const blobs = new S3BlobStoreAdapter({
-    ...config.s3,
-    secretAccessKey: await secrets.getSecret('s3_curator_secret_access_key'),
-    bucket: config.snapshotBucket,
-  });
+  const blobs = await openSnapshotStore(config, secrets);
   await proveSnapshotStore(blobs);
   const cache: CacheConfig = {
     valkeyUrl: valkeyUrlWithPassword(config.valkeyUrl, await secrets.getSecret('valkey_password')),

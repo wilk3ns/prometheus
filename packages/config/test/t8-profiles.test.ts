@@ -44,7 +44,11 @@ const live = (profile: 'self-hosted' | 'azure'): Env => ({
   PG_SSLMODE: 'verify-full',
   PG_SSLROOTCERT: CA,
   ...(profile === 'azure'
-    ? { AZURE_KEY_VAULT_URL: 'https://kv.vault.azure.net' }
+    ? {
+        AZURE_KEY_VAULT_URL: 'https://kv.vault.azure.net',
+        AZURE_CLIENT_ID: '00000000-0000-4000-8000-000000000001',
+        AZURE_BLOB_ACCOUNT_URL: 'https://promvault.blob.core.windows.net',
+      }
     : { SECRETS_DIR: abs('secrets') }),
   VALKEY_URL: 'rediss://valkey:6379',
   VALKEY_CA_PATH: CA,
@@ -258,8 +262,9 @@ describe('[ADR-S-T8-01][P4/P5 ruling c1] VALKEY_TLS_REQUIRED, VALKEY_PASSWORD_IN
 describe('[P5b-2 H-2][GEO-AZURE s2] CLIENT_IP_HEADER is required on every production profile and is the edge header', () => {
   const opsApi = (profile: string, header: string | undefined): Record<string, string | undefined> => ({
     INFRA_PROFILE: profile,
-    S3_OPS_READ_USER: 'prometheus-ops-read',
-    S3_ENDPOINT: 'https://blob.prometheusedu.eu',
+    ...(profile === 'azure'
+      ? { AZURE_BLOB_ACCOUNT_URL: 'https://promvault.blob.core.windows.net' }
+      : { S3_OPS_READ_USER: 'prometheus-ops-read', S3_ENDPOINT: 'https://blob.prometheusedu.eu' }),
     OPS_API_SERVER_DATABASE_URL: 'postgres://ops_api_server@pg:5432/prometheus',
     VALKEY_URL: 'rediss://valkey:6379',
     VALKEY_CA_PATH: CA,
@@ -357,8 +362,9 @@ describe('[P5b-2 H-3] a live profile must be operable: MAIL_REQUIRED_FOR_PAYMENT
 describe('[P5b-2 M-4][GEO-AZURE s2] the ops-api database URL carries no password in production; the secrets location is one shape', () => {
   const opsApi = (profile: string, over: Record<string, string | undefined> = {}) => ({
     INFRA_PROFILE: profile,
-    S3_OPS_READ_USER: 'prometheus-ops-read',
-    S3_ENDPOINT: 'https://blob.prometheusedu.eu',
+    ...(profile === 'azure'
+      ? { AZURE_BLOB_ACCOUNT_URL: 'https://promvault.blob.core.windows.net' }
+      : { S3_OPS_READ_USER: 'prometheus-ops-read', S3_ENDPOINT: 'https://blob.prometheusedu.eu' }),
     OPS_API_SERVER_DATABASE_URL: 'postgres://ops_api_server@pg:5432/prometheus',
     VALKEY_URL: 'rediss://valkey:6379',
     VALKEY_CA_PATH: CA,
@@ -367,6 +373,7 @@ describe('[P5b-2 M-4][GEO-AZURE s2] the ops-api database URL carries no password
     CLIENT_IP_HEADER: 'x-prom-client-ip',
     SECRETS_DIR: abs('s'),
     AZURE_KEY_VAULT_URL: 'https://kv.vault.azure.net',
+    AZURE_CLIENT_ID: '00000000-0000-4000-8000-000000000001',
     PG_SSLROOTCERT: CA,
     ...over,
   });
@@ -380,12 +387,22 @@ describe('[P5b-2 M-4][GEO-AZURE s2] the ops-api database URL carries no password
     }
   };
 
-  it('[R2 M-4] a self-hosted ops-api without the reader of the vault does not start (control: with it, and Azure, pass)', () => {
+  it('[R2 M-4][ADR-S-T8-09] a production ops-api without the reader of the vault does not start (control: with it both profiles pass)', () => {
     expect(codesOfOps(opsApi('self-hosted', { S3_OPS_READ_USER: undefined }))).toEqual([
       'VAULT_READER_REQUIRED',
     ]);
     expect(codesOfOps(opsApi('self-hosted'))).toEqual([]);
-    expect(codesOfOps(opsApi('azure', { S3_OPS_READ_USER: undefined }))).toEqual([]);
+    expect(codesOfOps(opsApi('azure', { AZURE_BLOB_ACCOUNT_URL: undefined }))).toEqual([
+      'VAULT_READER_REQUIRED',
+    ]);
+    expect(codesOfOps(opsApi('azure'))).toEqual([]);
+    expect(loadOpsApiConfig(opsApi('azure')).vaultReader).toEqual({
+      kind: 'azure-blob',
+      accountUrl: 'https://promvault.blob.core.windows.net',
+      publicEndpoint: 'https://blob.prometheusedu.eu',
+      identityClientId: '00000000-0000-4000-8000-000000000001',
+      cleanVaultBucket: 'clean-vault',
+    });
   });
 
   it.each(['self-hosted', 'azure'] as const)(
@@ -421,6 +438,7 @@ describe('[P5b-2 M-4][GEO-AZURE s2] the ops-api database URL carries no password
     expect(loadOpsApiConfig(opsApi('azure')).secrets).toEqual({
       kind: 'key-vault',
       vaultUrl: 'https://kv.vault.azure.net',
+      identityClientId: '00000000-0000-4000-8000-000000000001',
     });
     expect(() => loadOpsApiConfig(opsApi('self-hosted', { SECRETS_DIR: undefined }))).toThrow(/SECRETS_DIR/);
     expect(() => loadOpsApiConfig(opsApi('azure', { AZURE_KEY_VAULT_URL: undefined }))).toThrow(
@@ -441,8 +459,9 @@ describe('[ADR-S-T8-01] FIXTURE_HOSTS_FORBIDDEN', () => {
     PUBLIC_BASE_DOMAIN: 'prometheusedu.eu',
     ...(profile === 'azure'
       ? {
-          AZURE_BLOB_ACCOUNT_URL: 'https://acct.blob.core.windows.net',
+          AZURE_BLOB_ACCOUNT_URL: 'https://promwiki.blob.core.windows.net',
           AZURE_KEY_VAULT_URL: 'https://kv.vault.azure.net',
+          AZURE_CLIENT_ID: '00000000-0000-4000-8000-000000000001',
         }
       : {
           SECRETS_DIR: abs('s'),

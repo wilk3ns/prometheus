@@ -255,14 +255,23 @@ export async function openStripeReadPort(
 export const S3_OPS_READ_KEY = 's3_ops_read_secret_access_key';
 
 /**
- * The vault reader of this process, or `undefined` when it is not configured (`S3_OPS_READ_USER` unset: dev-test without an object store, and azure until P16 binds its own adapter). A configured reader
- * whose key is missing fails the boot. Behind the no-vendor-call-under-L0 guard; `destroy` releases the signing client.
+ * The vault reader of this process, or `undefined` when it is not configured (`S3_OPS_READ_USER` unset: dev-test without an object store). A configured S3 reader
+ * whose key is missing fails the boot; azure has no key, its reader signs with the managed identity of this process. Behind the no-vendor-call-under-L0 guard; `destroy` releases the signing client.
  */
 export async function openVaultReader(
   config: OpsApiConfig['vaultReader'],
   secrets: SecretsPort,
 ): Promise<{ readonly port: VaultBlobReaderPort; destroy(): void } | undefined> {
   if (config === undefined) return undefined;
+  if (config.kind === 'azure-blob') {
+    const { AzureVaultBlobReader, openBlobService } = await import('@prometheus/infra-adapters/azure');
+    const reader = new AzureVaultBlobReader({
+      service: openBlobService(config.accountUrl, config.identityClientId),
+      publicEndpoint: config.publicEndpoint,
+      cleanVaultBucket: config.cleanVaultBucket,
+    });
+    return { port: guardBlobReaderAgainstL0(reader), destroy: () => undefined };
+  }
   const reader = new S3VaultBlobReader({
     ...config,
     secretAccessKey: (await secrets.getSecret(S3_OPS_READ_KEY)).trim(),

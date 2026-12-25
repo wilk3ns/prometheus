@@ -4,6 +4,7 @@ import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ConfigError, loadProdCoreConfig } from '@prometheus/config';
 import { SecretNotFoundError, type SecretsPort } from '@prometheus/infra-ports';
+import { AzureBlobEraserAdapter, AzureVaultBlobStore } from '@prometheus/infra-adapters/azure';
 import { CaddyEdgeContext } from '@prometheus/infra-adapters/caddy';
 import { CloudflareTurnstile } from '@prometheus/infra-adapters/cloudflare';
 import { ElevenLabsVoiceAgent } from '@prometheus/infra-adapters/elevenlabs';
@@ -291,19 +292,27 @@ describe('[P5b-2 M-6] the composition does not trust the configuration object it
 });
 
 describe('[ADR-S-T8-02] azure', () => {
-  it('is refused by name until the P16 adapters exist (no fallback)', async () => {
+  it('composes with the blob account and no object-store key: the secret is neither allowed nor asked for', async () => {
     const azure = loadProdCoreConfig({
       ...liveSelfHostedEnv(),
       INFRA_PROFILE: 'azure',
       SECRETS_DIR: undefined,
       AZURE_KEY_VAULT_URL: 'https://kv.vault.azure.net',
+      AZURE_CLIENT_ID: '00000000-0000-4000-8000-000000000001',
       S3_ENDPOINT: undefined,
       S3_INTERNAL_ENDPOINT: undefined,
       S3_SANDBOX_ENDPOINT: undefined,
       S3_CA_PATH: undefined,
       S3_ACCESS_KEY_ID: undefined,
+      AZURE_BLOB_ACCOUNT_URL: 'https://promvault.blob.core.windows.net',
     });
-    await expect(buildProdAdapters(azure, recordingSecrets())).rejects.toBeInstanceOf(ConfigError);
+    const secrets = recordingSecrets();
+    const adapters = await buildProdAdapters(azure, secrets);
+    expect(adapters.vaultStore).toBeInstanceOf(AzureVaultBlobStore);
+    expect(adapters.vaultBlobs.quarantine).toBeInstanceOf(AzureBlobEraserAdapter);
+    expect(coreSecretNames(azure)).not.toContain('s3_secret_access_key');
+    expect(secrets.asked.filter((name) => !coreSecretNames(azure).includes(name))).toEqual([]);
+    await adapters.close();
   });
 });
 

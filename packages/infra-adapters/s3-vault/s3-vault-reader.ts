@@ -1,12 +1,6 @@
 import { GetObjectCommand, type S3Client } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
-import {
-  MAX_READ_LINK_TTL_SECONDS,
-  MIN_READ_LINK_TTL_SECONDS,
-  assertReadableMime,
-  type ReadLinkRequest,
-  type VaultBlobReaderPort,
-} from '@prometheus/infra-ports';
+import { assertReadLink, type ReadLinkRequest, type VaultBlobReaderPort } from '@prometheus/infra-ports';
 import { buildS3Client } from './s3-client.js';
 
 export interface S3VaultReaderOptions {
@@ -18,8 +12,6 @@ export interface S3VaultReaderOptions {
   readonly secretAccessKey: string;
   readonly cleanVaultBucket: string;
 }
-
-const SAFE_FILENAME = /^[A-Za-z0-9._-]{1,128}$/;
 
 /**
  * MinIO / S3 {@link VaultBlobReaderPort}. Signing is local computation (SigV4 query signing): no request is ever made from here, so this class needs no CA and no reachable store. It has one method on
@@ -44,17 +36,8 @@ export class S3VaultBlobReader implements VaultBlobReaderPort {
   }
 
   async readLink(request: ReadLinkRequest): Promise<string> {
+    assertReadLink(request);
     const { ttlSeconds, filename, mime, key } = request;
-    if (
-      !Number.isInteger(ttlSeconds) ||
-      ttlSeconds < MIN_READ_LINK_TTL_SECONDS ||
-      ttlSeconds > MAX_READ_LINK_TTL_SECONDS
-    )
-      throw new RangeError(
-        `read link ttl must be ${MIN_READ_LINK_TTL_SECONDS}..${MAX_READ_LINK_TTL_SECONDS} whole seconds`,
-      );
-    if (!SAFE_FILENAME.test(filename)) throw new RangeError('read link filename has a forbidden character');
-    assertReadableMime(mime);
     return getSignedUrl(
       this.client,
       new GetObjectCommand({

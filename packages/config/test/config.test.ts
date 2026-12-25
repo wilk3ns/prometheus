@@ -56,8 +56,9 @@ describe('[T1-G1] config loader', () => {
       PG_PORT: '5432',
       PG_DATABASE: 'prometheus',
       PUBLIC_BASE_DOMAIN: 'prometheus.example',
-      AZURE_BLOB_ACCOUNT_URL: 'https://acct.blob.core.windows.net',
+      AZURE_BLOB_ACCOUNT_URL: 'https://promwiki.blob.core.windows.net',
       AZURE_KEY_VAULT_URL: 'https://kv.vault.azure.net',
+      AZURE_CLIENT_ID: '00000000-0000-4000-8000-000000000001',
     };
     expect(loadWikiCuratorConfig(azure).crawler.allowLocalFixtureHosts).toBe(false);
     expect(() => loadWikiCuratorConfig({ ...azure, ALLOW_LOCAL_FIXTURE_HOSTS: 'true' })).toThrow(
@@ -71,8 +72,9 @@ describe('[T1-G1] config loader', () => {
       PG_HOST: 'pg.internal',
       PG_PORT: '5432',
       PG_DATABASE: 'prometheus',
-      AZURE_BLOB_ACCOUNT_URL: 'https://acct.blob.core.windows.net',
+      AZURE_BLOB_ACCOUNT_URL: 'https://promwiki.blob.core.windows.net',
       AZURE_KEY_VAULT_URL: 'https://kv.vault.azure.net',
+      AZURE_CLIENT_ID: '00000000-0000-4000-8000-000000000001',
     };
     expect(() => loadWikiCuratorConfig(azure)).toThrow(/PUBLIC_BASE_DOMAIN/);
     expect(
@@ -183,8 +185,9 @@ describe('[docs/06][R-2] Postgres TLS: PG_SSLMODE=disable is local-only', () => 
     PG_PORT: '5432',
     PG_DATABASE: 'prometheus',
     PUBLIC_BASE_DOMAIN: 'prometheus.example',
-    AZURE_BLOB_ACCOUNT_URL: 'https://acct.blob.core.windows.net',
+    AZURE_BLOB_ACCOUNT_URL: 'https://promwiki.blob.core.windows.net',
     AZURE_KEY_VAULT_URL: 'https://kv.vault.azure.net',
+    AZURE_CLIENT_ID: '00000000-0000-4000-8000-000000000001',
   };
   const ops = { OPS_DATABASE_URL: 'postgres://ops_x:pw@pg.internal:5432/prometheus', SECRETS_DIR: abs };
 
@@ -216,8 +219,10 @@ describe('[M-3] CLIENT_IP_HEADER is required on the azure deploy target', () => 
     VALKEY_URL: 'rediss://valkey.internal:6380',
     EDGE_MODE: 'acme',
     PUBLIC_BASE_DOMAIN: 'prometheus.example',
+    AZURE_BLOB_ACCOUNT_URL: 'https://promvault.blob.core.windows.net',
     SECRETS_DIR: abs,
     AZURE_KEY_VAULT_URL: 'https://kv.vault.azure.net',
+    AZURE_CLIENT_ID: '00000000-0000-4000-8000-000000000001',
   };
   it('the ops-api refuses an azure boot without it and accepts it with it', () => {
     expect(() => loadOpsApiConfig(opsApi)).toThrow(/CLIENT_IP_HEADER/);
@@ -236,23 +241,31 @@ describe('[M-3] CLIENT_IP_HEADER is required on the azure deploy target', () => 
 /** [ENG-T8 P8b][ADR-S-T8-06] the ops-api's read-only vault reader is composed only when its user is named, and then signs for a public https host. */
 describe('[ENG-T8 P8b] the ops-api vault reader settings', () => {
   const opsApi = {
-    INFRA_PROFILE: 'azure',
+    INFRA_PROFILE: 'self-hosted',
     OPS_API_SERVER_DATABASE_URL: 'postgres://ops_api_server@pg.internal:5432/prometheus',
     VALKEY_URL: 'rediss://valkey.internal:6380',
     EDGE_MODE: 'acme',
     PUBLIC_BASE_DOMAIN: 'prometheus.example',
     SECRETS_DIR: abs,
-    AZURE_KEY_VAULT_URL: 'https://kv.vault.azure.net',
+    VALKEY_CA_PATH: abs,
+    PG_SSLROOTCERT: abs,
     CLIENT_IP_HEADER: 'x-prom-client-ip',
   };
   const reader = { S3_OPS_READ_USER: 'prometheus-ops-read', S3_ENDPOINT: 'https://blob.prometheus.example' };
 
   it('no user, no reader (even with an endpoint set: dev-test shares it with the core)', () => {
-    expect(loadOpsApiConfig(opsApi).vaultReader).toBeUndefined();
-    expect(loadOpsApiConfig({ ...opsApi, S3_ENDPOINT: reader.S3_ENDPOINT }).vaultReader).toBeUndefined();
+    const dev = {
+      ...opsApi,
+      INFRA_PROFILE: 'dev-test',
+      PUBLIC_BASE_DOMAIN: undefined,
+      PG_SSLROOTCERT: undefined,
+    };
+    expect(loadOpsApiConfig(dev).vaultReader).toBeUndefined();
+    expect(loadOpsApiConfig({ ...dev, S3_ENDPOINT: reader.S3_ENDPOINT }).vaultReader).toBeUndefined();
   });
   it('a user and a public endpoint compose it, with the clean bucket and region defaults', () => {
     expect(loadOpsApiConfig({ ...opsApi, ...reader }).vaultReader).toEqual({
+      kind: 's3',
       endpoint: 'https://blob.prometheus.example',
       region: 'eu-central-1',
       accessKeyId: 'prometheus-ops-read',
@@ -273,12 +286,14 @@ describe('[ENG-T8 P8b] the ops-api vault reader settings', () => {
  */
 describe('[T6-M-C3] PUBLIC_BASE_DOMAIN defaults only in the local profile', () => {
   const opsApi = {
+    AZURE_BLOB_ACCOUNT_URL: 'https://promvault.blob.core.windows.net',
     OPS_API_SERVER_DATABASE_URL: 'postgres://ops_api_server@pg.internal:5432/prometheus',
     VALKEY_URL: 'rediss://valkey.internal:6380',
     EDGE_MODE: 'acme',
     CLIENT_IP_HEADER: 'x-prom-client-ip',
     SECRETS_DIR: abs,
     AZURE_KEY_VAULT_URL: 'https://kv.vault.azure.net',
+    AZURE_CLIENT_ID: '00000000-0000-4000-8000-000000000001',
   };
   const coreLocal = {
     INFRA_PROFILE: 'local',
@@ -287,6 +302,7 @@ describe('[T6-M-C3] PUBLIC_BASE_DOMAIN defaults only in the local profile', () =
     PG_DATABASE: 'p',
     SECRETS_DIR: abs,
     AZURE_KEY_VAULT_URL: 'https://kv.vault.azure.net',
+    AZURE_CLIENT_ID: '00000000-0000-4000-8000-000000000001',
     VALKEY_URL: 'redis://localhost:6379',
     S3_ENDPOINT: 'http://localhost:9000',
     S3_ACCESS_KEY_ID: 'minio-dev',
@@ -384,8 +400,9 @@ describe('[T6-M-C3] PUBLIC_BASE_DOMAIN defaults only in the local profile', () =
         PG_HOST: 'pg.internal',
         PG_PORT: '5432',
         PG_DATABASE: 'prometheus',
-        AZURE_BLOB_ACCOUNT_URL: 'https://acct.blob.core.windows.net',
+        AZURE_BLOB_ACCOUNT_URL: 'https://promwiki.blob.core.windows.net',
         AZURE_KEY_VAULT_URL: 'https://kv.vault.azure.net',
+        AZURE_CLIENT_ID: '00000000-0000-4000-8000-000000000001',
       }),
     ).toThrow(/PUBLIC_BASE_DOMAIN/);
   });
@@ -460,6 +477,7 @@ describe('[T7-M-0.2b] public origins', () => {
       PG_DATABASE: 'p',
       SECRETS_DIR: abs,
       AZURE_KEY_VAULT_URL: 'https://kv.vault.azure.net',
+      AZURE_CLIENT_ID: '00000000-0000-4000-8000-000000000001',
       VALKEY_URL: 'redis://localhost:6379',
       S3_ENDPOINT: 'http://localhost:9000',
       S3_ACCESS_KEY_ID: 'minio-dev',
@@ -546,12 +564,14 @@ describe('[T7-R1] origin canonicalisation', () => {
     });
     const opsApi = {
       INFRA_PROFILE: 'azure',
+      AZURE_BLOB_ACCOUNT_URL: 'https://promvault.blob.core.windows.net',
       OPS_API_SERVER_DATABASE_URL: 'postgres://ops_api_server@pg.internal:5432/prometheus',
       VALKEY_URL: 'rediss://valkey.internal:6380',
       EDGE_MODE: 'acme',
       CLIENT_IP_HEADER: 'x-prom-client-ip',
       SECRETS_DIR: abs,
       AZURE_KEY_VAULT_URL: 'https://kv.vault.azure.net',
+      AZURE_CLIENT_ID: '00000000-0000-4000-8000-000000000001',
       PUBLIC_BASE_DOMAIN: 'prometheusedu.eu',
     };
     expect(loadOpsApiConfig({ ...opsApi, OPS_ORIGIN: 'https://OPS.prometheusedu.eu:443' }).origin).toBe(

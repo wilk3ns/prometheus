@@ -19,7 +19,14 @@ import {
   type DocumentChecking,
 } from './explicit-settings.js';
 import { removedKeyRefusals } from './removed-keys.js';
-import { resolveS3Endpoints, S3EndpointEnvShape } from './storage.js';
+import {
+  AzureBlobAccountUrl,
+  resolveAzureBlobAccount,
+  resolveS3Endpoints,
+  S3EndpointEnvShape,
+  type S3VaultConfig,
+  type VaultConfig,
+} from './storage.js';
 import { loadVendorCapabilities, type VendorCapabilities } from './vendors.js';
 
 /**
@@ -209,23 +216,8 @@ export interface CoreConfig {
   readonly valkeyUrl: string;
   /** The CA of Valkey's certificate (self-hosted); `undefined` when the system roots apply. */
   readonly valkeyCaPath?: string;
-  /** The S3-compatible vault store (MinIO); `undefined` when the profile has none (Azure). */
-  readonly vaultBlobs:
-    | {
-        /** The PUBLIC endpoint: the one a browser's presigned URL is signed for. */
-        readonly endpoint: string;
-        /** The endpoint this process uses for its own reads and writes (defaults to `endpoint` under dev-test). */
-        readonly internalEndpoint: string;
-        /** The endpoint the doc-sandbox reaches the store at (defaults to `endpoint`). */
-        readonly sandboxEndpoint: string;
-        readonly caPath?: string;
-        readonly region: string;
-        readonly accessKeyId: string;
-        readonly quarantineBucket: string;
-        readonly cleanVaultBucket: string;
-        readonly exportsBucket: string;
-      }
-    | undefined;
+  /** The vault's object store: S3-compatible (MinIO) or an Azure blob account; `undefined` only under dev-test, which may run without one. */
+  readonly vaultBlobs: VaultConfig | undefined;
   /** The doc-sandbox base URL, or `undefined` when the document pipeline is not composed. */
   readonly sandboxUrl: string | undefined;
   /** Size of the sandbox pool = concurrency of the `doc-sandbox` DBOS queue. */
@@ -263,6 +255,7 @@ export interface CoreConfig {
 /** dev-test: the dev composition's fakes and a secrets directory. */
 export interface DevCoreConfig extends CoreConfig {
   readonly profile: 'dev-test';
+  readonly vaultBlobs: S3VaultConfig | undefined;
   readonly secretsDir: string;
   readonly mockOidcUrl: string;
   readonly oidcClientIds: { readonly GOOGLE: readonly string[]; readonly APPLE: readonly string[] };
@@ -311,7 +304,7 @@ export function buildCommon(
   tls: PgTls,
   edgeMode: EdgeMode | undefined,
   refusals: Refusals,
-): CoreConfig | undefined {
+): (CoreConfig & { readonly vaultBlobs: S3VaultConfig | undefined }) | undefined {
   const domain = resolvePublicBaseDomain(profile, e.PUBLIC_BASE_DOMAIN);
   if (!domain.ok) {
     refusals.addPlain(domain.issue);
@@ -363,6 +356,7 @@ export function buildCommon(
       s3 === undefined || e.S3_ACCESS_KEY_ID === undefined
         ? undefined
         : {
+            kind: 's3',
             endpoint: s3.publicEndpoint,
             internalEndpoint: s3.internalEndpoint,
             sandboxEndpoint: s3.sandboxEndpoint,
@@ -425,6 +419,9 @@ const ProdEnv = z.object({
   SECRETS_DIR: AbsolutePath.optional(),
   /** azure: Key Vault. */
   AZURE_KEY_VAULT_URL: z.url({ protocol: /^https$/ }).optional(),
+  /** azure: the client id of this process's managed identity, and the vault's blob account. */
+  AZURE_CLIENT_ID: z.guid().optional(),
+  AZURE_BLOB_ACCOUNT_URL: AzureBlobAccountUrl.optional(),
   EDGE_MODE: EdgeModeEnv,
 });
 
@@ -447,11 +444,7 @@ export function loadProdCoreConfig(env: Readonly<Record<string, string | undefin
       refusals.addPlain(
         `${name}: at most ${String(PRODUCTION_WEBHOOK_AWAIT_MAX_MS)} ms when INFRA_PROFILE=${profile} (a longer wait can outlast the 20 s drain)`,
       );
-  const secrets = resolveSecretsLocation(
-    profile,
-    { SECRETS_DIR: e.SECRETS_DIR, AZURE_KEY_VAULT_URL: e.AZURE_KEY_VAULT_URL },
-    refusals,
-  );
+  const secrets = resolveSecretsLocation(profile, e, refusals);
   const tls = resolvePgTls(profile, { sslmode: e.PG_SSLMODE, sslrootcert: e.PG_SSLROOTCERT }, refusals);
   const deployment = loadDeployment(env, profile, refusals, { edgeModeRequired: true });
   const vendors = loadVendorCapabilities(env, deployment, refusals);
@@ -459,6 +452,10 @@ export function loadProdCoreConfig(env: Readonly<Record<string, string | undefin
   requireExplicitSettings(env, profile, vendors.telegram, refusals);
   const documents = resolveDocumentChecking(env, deployment, refusals);
   const common = buildCommon(e, profile, tls, e.EDGE_MODE, refusals);
+  const account =
+    profile === 'azure' && common !== undefined
+      ? resolveAzureBlobAccount(e, common.publicBaseDomain, refusals)
+      : undefined;
   const imprint = resolveImprint(
     env,
     { edgeMode: e.EDGE_MODE, domain: common?.publicBaseDomain ?? e.PUBLIC_BASE_DOMAIN ?? '' },
@@ -469,6 +466,16 @@ export function loadProdCoreConfig(env: Readonly<Record<string, string | undefin
     throw new ConfigError(['unreachable: a refusal is recorded whenever a part is absent']);
   return {
     ...common,
+    vaultBlobs:
+      account === undefined
+        ? common.vaultBlobs
+        : {
+            kind: 'azure-blob',
+            ...account,
+            quarantineBucket: e.VAULT_QUARANTINE_BUCKET,
+            cleanVaultBucket: e.VAULT_CLEAN_BUCKET,
+            exportsBucket: e.VAULT_EXPORTS_BUCKET,
+          },
     profile,
     devEndpoints: false,
     secrets,

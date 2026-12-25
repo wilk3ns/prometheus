@@ -51,7 +51,11 @@ export function loadProdCuratorConfig(env: Readonly<Record<string, string | unde
     ...(parsed.data.VALKEY_CA_PATH === undefined ? {} : { valkeyCaPath: parsed.data.VALKEY_CA_PATH }),
     secrets:
       base.profile === 'azure'
-        ? { kind: 'key-vault', vaultUrl: base.azure.keyVaultUrl }
+        ? {
+            kind: 'key-vault',
+            vaultUrl: base.azure.keyVaultUrl,
+            identityClientId: base.azure.identityClientId,
+          }
         : { kind: 'dir', dir: base.secretsDir },
   };
 }

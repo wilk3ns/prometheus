@@ -11,16 +11,18 @@ import {
   openProdRuntime,
   proveSnapshotStore,
 } from '../src/composition/prod.js';
-import { proveEgressIsolation, type ProvenEgress } from '../src/composition/egress.js';
+import { proveEgressIsolation } from '../src/composition/egress.js';
 import { Heartbeat, HEARTBEAT_PATH } from '../src/ops/heartbeat.js';
 import { SERVE_LOOPS, serveRequestLoops, type ServeLoopName } from '../src/ops/serve-loops.js';
 
-/** [T8 P6-5][C171] the curator's production composition: its secret allow-list, the boot proof of the snapshot store, the refusal of azure, and the heartbeat of a process without a listener. */
+/** [T8 P6-5][C171] the curator's production composition: its secret allow-list, the boot proof of the snapshot store, and the heartbeat of a process without a listener. */
 const work = mkdtempSync(join(tmpdir(), 'curator-beat-'));
 afterAll(() => rmSync(work, { recursive: true, force: true }));
 
-const config = (mode: 'live' | 'replay'): ProdCuratorConfig =>
-  ({ ai: { mode } }) as unknown as ProdCuratorConfig;
+const config = (
+  mode: 'live' | 'replay',
+  profile: ProdCuratorConfig['profile'] = 'self-hosted',
+): ProdCuratorConfig => ({ profile, ai: { mode } }) as unknown as ProdCuratorConfig;
 
 describe('the secret allow-list', () => {
   it('is the curator database login, Valkey, its own object-store key, and the model keys only in live', () => {
@@ -30,6 +32,13 @@ describe('the secret allow-list', () => {
       's3_curator_secret_access_key',
     ]);
     expect(curatorSecretNames(config('live')).slice(3)).toEqual(['openai_api_key', 'gemini_api_key']);
+  });
+
+  it('[ADR-S-T8-09] azure: no object-store key at all (the snapshot account is asked with the managed identity)', () => {
+    expect(curatorSecretNames(config('replay', 'azure'))).toEqual([
+      'wiki_writer_db_password',
+      'valkey_password',
+    ]);
   });
 
   it('names no secret of the core, the ops-api or the database administrator', () => {
@@ -60,20 +69,6 @@ describe('the boot proof of the snapshot store', () => {
 
   it('CONTROL: a store that does not return the object fails the boot', async () => {
     await expect(proveSnapshotStore(store(false, []))).rejects.toThrow(/did not return/);
-  });
-});
-
-describe('the azure profile', () => {
-  it('is refused by name before anything is opened', async () => {
-    const reached: SecretsPort = { getSecret: () => Promise.reject(new Error('a secret was read')) };
-    await expect(
-      openProdRuntime(
-        { profile: 'azure' } as unknown as ProdCuratorConfig,
-        reached,
-        () => Promise.resolve(),
-        {} as ProvenEgress,
-      ),
-    ).rejects.toThrow(/T8 P16/);
   });
 });
 

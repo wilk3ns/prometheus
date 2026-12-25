@@ -76,11 +76,27 @@ describe('[T6-M-C3][H-2] the ops-api composition never reads the two full Stripe
 /** [ENG-T8 P8b][ADR-S-T8-06] the one object-store credential of the ops-api is the key of the read-only user. */
 describe('[ENG-T8 P8b] openVaultReader asks for the ops-read key and never for the application or curator key', () => {
   const config = {
+    kind: 's3',
     endpoint: 'https://blob.prometheus.example',
     region: 'eu-central-1',
     accessKeyId: 'prometheus-ops-read',
     cleanVaultBucket: 'clean-vault',
-  };
+  } as const;
+  it('[ADR-S-T8-09] azure: a reader with readLink only, and no secret at all (it signs with the managed identity)', async () => {
+    const asked: string[] = [];
+    const reader = await openVaultReader(
+      {
+        kind: 'azure-blob',
+        accountUrl: 'https://promvault.blob.core.windows.net',
+        publicEndpoint: 'https://blob.prometheus.example',
+        identityClientId: '00000000-0000-4000-8000-000000000001',
+        cleanVaultBucket: 'clean-vault',
+      },
+      secretsOf({}, asked),
+    );
+    expect(asked).toEqual([]);
+    expect(Object.keys(reader?.port ?? {})).toEqual(['readLink']);
+  });
   it('one secret, a reader with readLink only', async () => {
     const asked: string[] = [];
     const reader = await openVaultReader(
