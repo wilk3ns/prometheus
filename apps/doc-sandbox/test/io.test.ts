@@ -112,17 +112,22 @@ describe('[T5-M-C] blob client: host allowlist and byte cap', () => {
       /IP-literal/,
     );
     await expect(
-      upload(`http://localhost:${port}/put`, Buffer.from('x'), undefined, [`localhost:${port + 1}`]),
+      upload({ url: `http://localhost:${port}/put`, headers: {} }, Buffer.from('x'), [
+        `localhost:${port + 1}`,
+      ]),
     ).rejects.toThrow(/allowed host:port/);
     await expect(
       download(`http://localhost:${port}/ok`, join(dir, 'j'), 100, [`localhost:${port}`]),
     ).resolves.toMatchObject({ bytes: 5 });
   });
 
-  it('upload PUTs the exact bytes with the declared content type', async () => {
-    await upload(`http://localhost:${port}/put`, Buffer.from('abcdef'), 'image/jpeg', [`localhost:${port}`]);
+  it('upload PUTs the exact bytes with the content type of the link, and none when it has none', async () => {
+    const url = `http://localhost:${port}/put`;
+    await upload({ url, headers: { 'content-type': 'image/jpeg' } }, Buffer.from('abcdef'), [
+      `localhost:${port}`,
+    ]);
     expect(seen.at(-1)).toEqual({ method: 'PUT', length: 6, type: 'image/jpeg' });
-    await upload(`http://localhost:${port}/put`, Buffer.from('xy'), undefined, [`localhost:${port}`]);
+    await upload({ url, headers: {} }, Buffer.from('xy'), [`localhost:${port}`]);
     expect(seen.at(-1)?.type).toBeUndefined();
   });
 });

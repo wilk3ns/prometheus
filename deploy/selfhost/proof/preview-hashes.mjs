@@ -58,8 +58,8 @@ for (const [name, s] of Object.entries(specimens)) {
   const bytes = readFileSync('/work/' + name);
   const result = await runJob(config, {
     job_id: 'job-' + id, input_url: 'http://localhost:9999/' + name, declared_sha256: createHash('sha256').update(bytes).digest('hex'),
-    declared_mime: s.mime, declared_type: s.type, clean_put_url: 'http://localhost:9999/clean-' + id,
-    preview_put_url: 'http://localhost:9999/preview-' + id, want_text: false, max_pages: 10,
+    declared_mime: s.mime, declared_type: s.type, clean_put: { url: 'http://localhost:9999/clean-' + id, headers: {} },
+    preview_put: { url: 'http://localhost:9999/preview-' + id, headers: { 'content-type': 'image/jpeg' } }, want_text: false, max_pages: 10,
   });
   console.log(JSON.stringify({ name, outcome: result.outcome, reject: result.reject_code, preview: result.preview_sha256, out: result.out_sha256, framing: result.preview_framing }));
 }

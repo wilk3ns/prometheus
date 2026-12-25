@@ -3,6 +3,7 @@ import type { SandboxConfig } from './config.js';
 import { engineVersion, ping } from './clamd.js';
 import { jobsDirResidue, runJob, type JobRequest, type JobResult } from './job.js';
 import type { Kind } from './magic.js';
+import { parsePutHeaders, type UploadLink } from './put-headers.js';
 import type { JobVerifier } from './signature.js';
 import { killAllGroups, strayProcesses, survivors } from './tools.js';
 
@@ -10,12 +11,16 @@ const MAX_BODY_BYTES = 64 * 1024;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const KINDS: readonly string[] = ['application/pdf', 'image/jpeg', 'image/png'];
 
-/** Hand validation of the job envelope (same shape as `SandboxJobRequest` of the contracts; a contract test in core keeps them equal). */
+/** Hand validation of the job envelope (same shape as `SandboxJobRequest` of the contracts; `test/envelope.test.ts` keeps them equal). */
 export function parseJob(raw: unknown): JobRequest | undefined {
   if (typeof raw !== 'object' || raw === null) return undefined;
   const j = raw as Record<string, unknown>;
   const url = (v: unknown): v is string =>
     typeof v === 'string' && /^https?:\/\/[^\s]+$/.test(v) && v.length <= 4096;
+  const uploadLink = (target: unknown, raw: unknown): UploadLink | undefined => {
+    const headers = parsePutHeaders(raw);
+    return url(target) && headers !== undefined ? { url: target, headers } : undefined;
+  };
   const allowed = new Set([
     'job_id',
     'input_url',
@@ -23,14 +28,21 @@ export function parseJob(raw: unknown): JobRequest | undefined {
     'declared_mime',
     'declared_type',
     'clean_put_url',
+    'clean_put_headers',
     'preview_put_url',
+    'preview_put_headers',
     'want_text',
     'max_pages',
   ]);
   if (Object.keys(j).some((k) => !allowed.has(k))) return undefined;
   if (typeof j['job_id'] !== 'string' || !UUID.test(j['job_id'])) return undefined;
-  if (!url(j['input_url']) || !url(j['clean_put_url'])) return undefined;
-  if (j['preview_put_url'] !== undefined && !url(j['preview_put_url'])) return undefined;
+  if (!url(j['input_url'])) return undefined;
+  const cleanPut = uploadLink(j['clean_put_url'], j['clean_put_headers']);
+  if (cleanPut === undefined) return undefined;
+  // the preview pair is there as a whole or not at all
+  const wantsPreview = j['preview_put_url'] !== undefined || j['preview_put_headers'] !== undefined;
+  const previewPut = wantsPreview ? uploadLink(j['preview_put_url'], j['preview_put_headers']) : undefined;
+  if (wantsPreview && previewPut === undefined) return undefined;
   if (typeof j['declared_sha256'] !== 'string' || !/^[0-9a-f]{64}$/.test(j['declared_sha256']))
     return undefined;
   if (typeof j['declared_mime'] !== 'string' || !KINDS.includes(j['declared_mime'])) return undefined;
@@ -50,8 +62,8 @@ export function parseJob(raw: unknown): JobRequest | undefined {
     declared_sha256: j['declared_sha256'],
     declared_mime: j['declared_mime'] as Kind,
     declared_type: j['declared_type'],
-    clean_put_url: j['clean_put_url'],
-    preview_put_url: j['preview_put_url'],
+    clean_put: cleanPut,
+    preview_put: previewPut,
     want_text: j['want_text'],
     max_pages: j['max_pages'],
   };

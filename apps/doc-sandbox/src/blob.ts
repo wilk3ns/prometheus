@@ -5,6 +5,8 @@ import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { URL } from 'node:url';
 import { isIP, type LookupFunction } from 'node:net';
+import type { Kind } from './magic.js';
+import type { UploadLink } from './put-headers.js';
 
 /**
  * The sandbox's only network: presigned GET / PUT URLs to the object store. A static lookup allowlist (the container's
@@ -106,24 +108,29 @@ export function download(
   });
 }
 
-/** PUTs `body` to a presigned URL (the signature covers type and length). */
+/** A link that labels its object may only receive what it says: the label must be the type the sandbox produced. Call it before any request of the job's results leaves. */
+export function assertProducedType(link: UploadLink, produced: Kind): void {
+  const label = link.headers['content-type'];
+  if (label !== undefined && label !== produced)
+    throw new BlobFailure(`the link is for ${label}, the result is ${produced}`);
+}
+
+/** PUTs `body` to a presigned link with exactly the headers of the link and the length of the body. The sandbox adds no header of its own: what a store needs is the link's to say (ADR-S-T8-17). */
 export function upload(
-  url: string,
+  link: UploadLink,
   body: Uint8Array,
-  contentType: string | undefined,
   allowedHosts: readonly string[],
   timeoutMs = 30_000,
 ): Promise<void> {
   return new Promise((resolve, reject) => {
-    const parsed = new URL(url);
+    const parsed = new URL(link.url);
     try {
       assertAllowedTarget(parsed, allowedHosts);
     } catch (e) {
       reject(e instanceof Error ? e : new BlobFailure('target refused'));
       return;
     }
-    const headers: Record<string, string | number> = { 'content-length': body.length };
-    if (contentType !== undefined) headers['content-type'] = contentType;
+    const headers = { ...link.headers, 'content-length': body.length };
     const req = requestFor(parsed)(
       parsed,
       { method: 'PUT', lookup: guardedLookup(allowedHosts), timeout: timeoutMs, headers },

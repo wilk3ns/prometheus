@@ -1,13 +1,14 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { download, TooLarge, upload } from './blob.js';
+import { assertProducedType, download, TooLarge, upload } from './blob.js';
 import { scan } from './clamd.js';
 import type { SandboxConfig } from './config.js';
 import { sniff, type Kind } from './magic.js';
 import { decodePng, encodePng, MAX_PIXELS, pngHeader, PngUnsupported, type Bitmap } from './png.js';
 import { classifyPades } from './pades-runner.js';
 import { classifyPadesSafely, decidePades, padesLogLine } from './pades-verdict.js';
+import type { UploadLink } from './put-headers.js';
 import { inspectPdf, pageOneText, pdfText } from './pdf-inspect.js';
 import { screenPreview, type PreviewScreen } from './prescreen.js';
 import {
@@ -29,8 +30,9 @@ export interface JobRequest {
   readonly declared_sha256: string;
   readonly declared_mime: Kind;
   readonly declared_type: string;
-  readonly clean_put_url: string;
-  readonly preview_put_url: string | undefined;
+  /** The upload targets, each URL paired with its headers; no preview is wanted when `preview_put` is absent. */
+  readonly clean_put: UploadLink;
+  readonly preview_put: UploadLink | undefined;
   readonly want_text: boolean;
   readonly max_pages: number;
 }
@@ -166,7 +168,7 @@ async function pdfJob(
     return reject('PIXEL_LIMIT', inputSha);
   const text = job.want_text ? await pdfText(dir, input, MAX_TEXT_BYTES) : null;
   // the text layer of page 1 is read only when a preview of a general document is wanted (it feeds the MRZ screen, never the response)
-  const screenText = !passport && job.preview_put_url !== undefined ? await pageOneText(dir, input) : null;
+  const screenText = !passport && job.preview_put !== undefined ? await pageOneText(dir, input) : null;
 
   if (facts.hasSignature) {
     // a signed PDF with ANY active key is refused, whatever else it is
@@ -246,16 +248,19 @@ async function finishRaster(config: SandboxConfig, job: JobRequest, r: Raster): 
   if (job.declared_type === PASSPORT_TYPE) {
     framing = framingOf(r.first.width, r.first.height);
     // ID-1 is a domestic ID card, any other shape is unreadable for our purposes: NO preview exists, so no model can see the page
-    if (framing === 'TD3_MRZ_BAND' && job.preview_put_url !== undefined)
+    if (framing === 'TD3_MRZ_BAND' && job.preview_put !== undefined)
       previewBytes = encodeJpeg(maskTd3(r.first), 95);
-  } else if (job.preview_put_url !== undefined) {
+  } else if (job.preview_put !== undefined) {
     // a page that looks like an ID card, or whose text layer carries a machine readable zone, gets NO preview: no model can see it
     screen = screenPreview(r.first.width, r.first.height, r.pageOneText);
     if (screen === 'CLEAR') previewBytes = encodeJpeg(r.first, 85);
   }
-  await upload(job.clean_put_url, r.cleanBytes, undefined, config.blobHosts);
-  if (previewBytes !== undefined && job.preview_put_url !== undefined) {
-    await upload(job.preview_put_url, previewBytes, 'image/jpeg', config.blobHosts);
+  const previewLink = previewBytes === undefined ? undefined : job.preview_put;
+  assertProducedType(job.clean_put, r.cleanMime);
+  if (previewLink !== undefined) assertProducedType(previewLink, 'image/jpeg');
+  await upload(job.clean_put, r.cleanBytes, config.blobHosts);
+  if (previewBytes !== undefined && previewLink !== undefined) {
+    await upload(previewLink, previewBytes, config.blobHosts);
     previewSha = sha(previewBytes);
   }
   return {
