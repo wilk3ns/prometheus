@@ -71,7 +71,7 @@ describe('[R1 cycle 2] production still runs every job', () => {
     const drain = { drainOnce: vi.fn(() => Promise.resolve()) };
     const securityWatch = {
       stepUps: { run: vi.fn(() => Promise.resolve()) },
-      l0: { run: vi.fn(() => Promise.resolve()) },
+      opsLocks: { run: vi.fn(() => Promise.resolve()) },
     };
     const jobs = coreJobs(
       { sweep, msg: { dispatcher }, telemetry: { drain }, securityWatch } as unknown as Parameters<
@@ -84,12 +84,12 @@ describe('[R1 cycle 2] production still runs every job', () => {
       'outbox 5000',
       'telemetry-drain 5000',
       'step-up-verify 250',
-      'ops-l0-watchdog 5000',
+      'ops-lock-watchdog 5000',
     ]);
     await jobs[3]!.run();
     expect(securityWatch.stepUps.run).toHaveBeenCalledTimes(1);
     await jobs[4]!.run();
-    expect(securityWatch.l0.run).toHaveBeenCalledTimes(1);
+    expect(securityWatch.opsLocks.run).toHaveBeenCalledTimes(1);
     await jobs[0]!.run();
     expect(sweep).toHaveBeenCalledTimes(1);
     expect(sweep.mock.calls[0]).toEqual([]);
@@ -102,7 +102,9 @@ describe('[R1 cycle 2] production still runs every job', () => {
     ): Promise<void> {
       const run = vi.fn(() => Promise.resolve());
       const jobs = coreJobs(
-        { securityWatch: { stepUps: { run }, l0: { run } } } as unknown as Parameters<typeof coreJobs>[0],
+        { securityWatch: { stepUps: { run }, opsLocks: { run } } } as unknown as Parameters<
+          typeof coreJobs
+        >[0],
         { sweepIntervalMs: 60_000, outboxIntervalMs: 5_000, telemetryDrainIntervalMs: 5_000 },
       );
       const lines: string[] = [];
@@ -114,7 +116,7 @@ describe('[R1 cycle 2] production still runs every job', () => {
       try {
         for (const [name, event] of [
           ['step-up-verify', 'STEP_UP_VERIFY'],
-          ['ops-l0-watchdog', 'OPS_L0_WATCHDOG'],
+          ['ops-lock-watchdog', 'OPS_LOCK_WATCHDOG'],
         ] as const) {
           const job = jobs.find((j) => j.name === name);
           if (job === undefined) throw new Error(`no job ${name}`);

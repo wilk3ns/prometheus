@@ -203,25 +203,25 @@ const RAISE_BEFORE = [
 
 describe('[ENG-T8][0045-4][0045-5][0045-6][0045-7] a dedupe key the ops-api holds', () => {
   it('test 4: the P0 of the core stands beside the P2 the ops-api raised under its key, OPEN and owed, and the P2 stays as it was; CONTROL: before 0045 there is only the P2 that nobody is told about', async () => {
-    const key = keyFor('ops-l0-hogged');
+    const key = keyFor('ops-lock-hogged');
     await run(it$.db, raiseSql(key, 'P2', 'IT_OPS', true));
     await sink.raise({
       priority: 'P0',
-      category: 'OPS_L0_HOGGED',
+      category: 'OPS_LOCK_HOGGED',
       dedupeKey: key as IncidentKey,
       summary: { heldSamples: 9, windowSamples: 10 },
     });
-    expect(ticket(key, 'core')).toBe('P0 OPS_L0_HOGGED OPEN - 1 core');
+    expect(ticket(key, 'core')).toBe('P0 OPS_LOCK_HOGGED OPEN - 1 core');
     expect(ticket(key, 'ops')).toBe('P2 IT_OPS OPEN - 1 ops IT_OPS');
     expect(await owed(key, 'core')).toBe(true);
 
-    const squat = keyFor('ops-l0-hogged');
+    const squat = keyFor('ops-lock-hogged');
     await withSuperuserSessions(1, async ([s]) => {
       if (s === undefined) throw new Error('no session');
       const setup = [
         RAISE_BEFORE,
         by('ops_api_server', raiseSql(squat, 'P2', 'IT_OPS')),
-        by('app_core', raiseSql(squat, 'P0', 'OPS_L0_HOGGED')),
+        by('app_core', raiseSql(squat, 'P0', 'OPS_LOCK_HOGGED')),
       ].join('; ');
       const after = (what: string): string =>
         `SELECT ${what} AS v FROM ops.discrepancy_ticket WHERE dedupe_key = '${squat}'`;
@@ -657,7 +657,7 @@ describe('[ENG-T8][0045-20] the page budget of the ops-api', () => {
     );
     for (let n = 0; n < 5; n += 1) expect(await verdictOn('core')).toBe('SEND');
     expect(await verdictOn('core')).toBe('SUPPRESS');
-    expect(await verdictOn('core', undefined, 'OPS_L0_HOLDER_TERMINATED')).toBe('SEND');
+    expect(await verdictOn('core', undefined, 'OPS_LOCK_HOLDER_TERMINATED')).toBe('SEND');
     expect(bucket('*')).toBe('5/1');
 
     emptyBuckets();

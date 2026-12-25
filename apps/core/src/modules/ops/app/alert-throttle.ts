@@ -14,8 +14,8 @@ export interface ThrottleSubject {
 const ABOUT_THE_OPS_PLANE: ReadonlySet<string> = new Set<IncidentCategory>([
   'WIKI_STEP_UP_REJECTED',
   'STEP_UP_ASSERTION_INVALID',
-  'OPS_L0_HOLDER_TERMINATED',
-  'OPS_L0_HOGGED',
+  'OPS_LOCK_HOLDER_TERMINATED',
+  'OPS_LOCK_HOGGED',
 ]);
 
 /**

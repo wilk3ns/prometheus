@@ -3,17 +3,17 @@ import type { Database } from '@prometheus/db';
 import { SimpleWebAuthnVerifier } from '@prometheus/infra-adapters/webauthn';
 import type { IdGen } from '@prometheus/kernel';
 import {
-  KyselyOpsL0Holders,
+  KyselyOpsLockHolders,
   KyselyStepUpSubmissionStore,
-  OpsL0Watchdog,
+  OpsLockWatchdog,
   StepUpVerifier,
   TicketIncidentSink,
 } from '../modules/ops/index.js';
 
-/** What the core does about the ops-api login (T8 P13b): it verifies every step-up before the database accepts one, and ends a session that freezes the commerce mutex. */
+/** What the core does about the ops-api login (T8 P13b): it verifies every step-up before the database accepts one, and ends a session that keeps a lock. */
 export interface SecurityWatch {
   readonly stepUps: StepUpVerifier;
-  readonly l0: OpsL0Watchdog;
+  readonly opsLocks: OpsLockWatchdog;
 }
 
 /**
@@ -38,8 +38,8 @@ export function wireSecurityWatch(deps: {
       rpId: deps.opsWebAuthn.rpId,
       origin: deps.opsWebAuthn.origin,
     }),
-    l0: new OpsL0Watchdog({
-      sessions: new KyselyOpsL0Holders(deps.db),
+    opsLocks: new OpsLockWatchdog({
+      sessions: new KyselyOpsLockHolders(deps.db),
       incidents,
       now: deps.now,
       log: deps.log,

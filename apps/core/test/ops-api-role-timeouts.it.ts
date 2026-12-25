@@ -114,7 +114,7 @@ describe('[R3 M-4] ops_api_server role-level timeouts', () => {
   }, 30_000);
 
   // R3 M-4, ruled (ARCHITECT-D1-L0-RULING): `transaction_timeout` cannot be a role setting (`assertNoSessionTransactionTimeout` refuses it), so a session that keeps issuing
-  // statements never goes idle and keeps L0. This test pins what the role settings alone do; what ends such a session is the core's L0 watchdog (`t8-p13b-l0-watchdog.it.ts`).
+  // statements never goes idle and keeps L0. This test pins what the role settings alone do; what ends such a session is the core's lock watchdog (`t8-ops-lock-watchdog.it.ts`).
   it('the role settings alone do not end a session that keeps issuing statements: it keeps L0 (nothing in them bounds the transaction as a whole)', async () => {
     await withSuperuserSessions(1, async ([other]) => {
       if (other === undefined) throw new Error('no session');

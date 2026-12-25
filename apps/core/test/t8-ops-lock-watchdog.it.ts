@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { connectAs, type Database } from '@prometheus/db';
 import { adminSql, itConnection, withRawLogin, withSuperuserSessions } from '@prometheus/db/testing';
@@ -6,24 +7,25 @@ import { startBackgroundJobs } from '@prometheus/serve';
 import { sql } from 'kysely';
 import { wireSecurityWatch, type SecurityWatch } from '../src/composition/security-watch.js';
 import {
-  KyselyOpsL0Holders,
-  L0_HELD_SAMPLES,
-  L0_WATCHDOG_INTERVAL_MS,
-  OpsL0Watchdog,
+  KyselyOpsLockHolders,
+  OPS_LOCK_HELD_SAMPLES,
+  OPS_LOCK_WATCHDOG_INTERVAL_MS,
+  OpsLockWatchdog,
   type IncidentSinkPort,
+  type OpsLockHolder,
 } from '../src/modules/ops/index.js';
 import { fileClock, retireStateSince } from './support/it-isolation.js';
 import { opsApiLoginOptions } from './support/ops-api-it.js';
 
 /**
- * [ENG-T8 P13b, reviewer D-1][ARCHITECT-D1-L0-RULING][migration 0041] A session of the ops-api that keeps the commerce mutex (L0) is ended by the core. The holder is the REAL `ops_api_server` login that
- * has set its own bounds to 0, the watchdog is the real one on the real `app_core` login. Two tests run on the production clock; the others look by hand, because the rule counts looks.
+ * [ENG-T8 P13b, reviewer D-1][ARCHITECT-D1-L0-RULING][ENG-T8 P17.2, ARCHITECT-P17-SPEC section 4][migrations 0041, 0046] A session of the ops-api that keeps a lock (the commerce mutex L0, or any other) is ended by the core. The holder is the REAL `ops_api_server` login that
+ * has set its own bounds to 0, the watchdog is the real one on the real `app_core` login. Those that say so run on the production clock; the others look by hand, because the rule counts looks.
  */
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 const UNBOUND = `SET statement_timeout = 0; SET lock_timeout = 0; SET idle_in_transaction_session_timeout = 0`;
 const TAKE = 'SELECT pg_advisory_xact_lock(7401, 1)';
 
-describe('[ENG-T8 P13b][D-1] the L0 watchdog', () => {
+describe('[ENG-T8 P13b][D-1][P17.2] the ops lock watchdog', () => {
   let appDb: Database;
   let clock: string;
   const { user, password } = opsApiLoginOptions('it-p13b-l0', 1);
@@ -31,20 +33,22 @@ describe('[ENG-T8 P13b][D-1] the L0 watchdog', () => {
   const APP = { user: 'app_core', password: itConnection('app_core').password ?? '' };
 
   /** `byHand`: every look believes it comes 5 s after the one before (a look reads the clock once). */
-  const newWatch = (byHand = true): SecurityWatch['l0'] => {
+  const newWatch = (byHand = true): SecurityWatch['opsLocks'] => {
     let looked = 0;
     return wireSecurityWatch({
       db: appDb,
       ids: createUuidV7Generator(systemClock),
       opsWebAuthn: { rpId: 'ops.it.example.eu', origin: 'https://ops.it.example.eu' },
       now: () =>
-        byHand ? new Date(Date.UTC(2026, 11, 24) + (looked += 1) * L0_WATCHDOG_INTERVAL_MS) : new Date(),
+        byHand
+          ? new Date(Date.UTC(2026, 11, 24) + (looked += 1) * OPS_LOCK_WATCHDOG_INTERVAL_MS)
+          : new Date(),
       log: () => undefined,
-    }).l0;
+    }).opsLocks;
   };
   const pages = (): string[] =>
     adminSql(
-      `SELECT priority || ' ' || (summary_struct ->> 'pid') FROM ops.discrepancy_ticket WHERE category = 'OPS_L0_HOLDER_TERMINATED' AND created_at >= '${clock}' ORDER BY created_at`,
+      `SELECT priority || ' ' || (summary_struct ->> 'pid') FROM ops.discrepancy_ticket WHERE category = 'OPS_LOCK_HOLDER_TERMINATED' AND created_at >= '${clock}' ORDER BY created_at`,
     )
       .split('\n')
       .filter((l) => l !== '');
@@ -87,8 +91,8 @@ describe('[ENG-T8 P13b][D-1] the L0 watchdog', () => {
       const jobs = startBackgroundJobs(
         [
           {
-            name: 'ops-l0-watchdog',
-            intervalMs: L0_WATCHDOG_INTERVAL_MS,
+            name: 'ops-lock-watchdog',
+            intervalMs: OPS_LOCK_WATCHDOG_INTERVAL_MS,
             run: () => watch.run(),
             onError: (error) => console.error(error),
           },
@@ -129,7 +133,7 @@ describe('[ENG-T8 P13b][D-1] the L0 watchdog', () => {
     await withRawLogin(OPS, async (s) => {
       await s.query('SELECT pg_advisory_lock(7401, 1)');
       const pid = await pidOf(s);
-      for (let look = 1; look < L0_HELD_SAMPLES; look += 1)
+      for (let look = 1; look < OPS_LOCK_HELD_SAMPLES; look += 1)
         expect(await watch.run()).toEqual({ holders: 1, terminated: 0 });
       expect(await alive(s)).toBe(true);
       expect(await watch.run()).toEqual({ holders: 1, terminated: 1 });
@@ -164,17 +168,17 @@ describe('[ENG-T8 P13b][D-1] the L0 watchdog', () => {
     /** In a transaction at every look, and never in the same one. */
     const oneAfterTheOther = 'SELECT pg_sleep(1)';
     /** The watch as it was: a holder is a session IN a transaction, so another transaction is another holder. */
-    const byTransaction = (): SecurityWatch['l0'] => {
-      const sessions = new KyselyOpsL0Holders(appDb);
+    const byTransaction = (): SecurityWatch['opsLocks'] => {
+      const sessions = new KyselyOpsLockHolders(appDb);
       const aliases = new Map<string, number>();
-      return new OpsL0Watchdog({
+      return new OpsLockWatchdog({
         sessions: {
           holders: async () =>
-            (await sessions.holders()).map(({ pid, transaction }) => {
+            (await sessions.holders()).map(({ pid, transaction, advisory }) => {
               const key = `${pid}:${transaction}`;
               const alias = aliases.get(key) ?? aliases.size + 1;
               aliases.set(key, alias);
-              return { pid: alias, transaction };
+              return { pid: alias, transaction, advisory };
             }),
           terminate: (alias) =>
             sessions.terminate(Number([...aliases].find(([, a]) => a === alias)?.[0].split(':')[0])),
@@ -186,7 +190,7 @@ describe('[ENG-T8 P13b][D-1] the L0 watchdog', () => {
     };
     /** When the holder was ended (`undefined`: not within `forMs`), and how long a checkout waited. */
     const hold = (
-      watch: SecurityWatch['l0'],
+      watch: SecurityWatch['opsLocks'],
       statement: string,
       forMs: number,
     ): Promise<{ pid: number; endedAfterMs: number | undefined; checkoutAfterMs: number }> =>
@@ -203,8 +207,8 @@ describe('[ENG-T8 P13b][D-1] the L0 watchdog', () => {
         const jobs = startBackgroundJobs(
           [
             {
-              name: 'ops-l0-watchdog',
-              intervalMs: L0_WATCHDOG_INTERVAL_MS,
+              name: 'ops-lock-watchdog',
+              intervalMs: OPS_LOCK_WATCHDOG_INTERVAL_MS,
               run: () => watch.run(),
               onError: (error) => console.error(error),
             },
@@ -244,19 +248,160 @@ describe('[ENG-T8 P13b][D-1] the L0 watchdog', () => {
     const watch = newWatch();
     await withRawLogin(OPS, async (s) => {
       const pid = await pidOf(s);
-      for (let look = 1; look <= L0_HELD_SAMPLES; look += 1) {
+      for (let look = 1; look <= OPS_LOCK_HELD_SAMPLES; look += 1) {
         await s.query('BEGIN');
         await s.query(TAKE);
-        const last = look === L0_HELD_SAMPLES;
+        const last = look === OPS_LOCK_HELD_SAMPLES;
         expect(await watch.run()).toEqual({ holders: 1, terminated: last ? 1 : 0 });
         if (!last) await s.query('COMMIT');
       }
       expect(await alive(s)).toBe(false);
       expect(
         adminSql(
-          `SELECT (summary_struct ->> 'samples') || '|' || (summary_struct ->> 'transactions') FROM ops.discrepancy_ticket WHERE category = 'OPS_L0_HOLDER_TERMINATED' AND created_at >= '${clock}' AND summary_struct ->> 'pid' = '${pid}'`,
+          `SELECT (summary_struct ->> 'samples') || '|' || (summary_struct ->> 'transactions') FROM ops.discrepancy_ticket WHERE category = 'OPS_LOCK_HOLDER_TERMINATED' AND created_at >= '${clock}' AND summary_struct ->> 'pid' = '${pid}'`,
         ),
-      ).toBe(`${L0_HELD_SAMPLES}|${L0_HELD_SAMPLES}`);
+      ).toBe(`${OPS_LOCK_HELD_SAMPLES}|${OPS_LOCK_HELD_SAMPLES}`);
+    });
+  });
+
+  /** Runs `watch` on the production schedule while `body` does. */
+  const watching = async <T>(watch: SecurityWatch['opsLocks'], body: () => Promise<T>): Promise<T> => {
+    const jobs = startBackgroundJobs(
+      [
+        {
+          name: 'ops-lock-watchdog',
+          intervalMs: OPS_LOCK_WATCHDOG_INTERVAL_MS,
+          run: () => watch.run(),
+          onError: (error) => console.error(error),
+        },
+      ],
+      () => undefined,
+    );
+    try {
+      return await body();
+    } finally {
+      await jobs.stop();
+    }
+  };
+  const newTicket = (): string => {
+    const id = randomUUID();
+    adminSql(
+      `INSERT INTO ops.discrepancy_ticket (id, priority, category, dedupe_key, summary_struct, status) VALUES ('${id}', 'P2', 'IT_LOCK_WATCHDOG', 'it-lock-watchdog:${id}', '{}', 'OPEN')`,
+    );
+    return id;
+  };
+  /** The four ways to hold something, none of them L0. */
+  const FORMS: ReadonlyArray<readonly [string, readonly string[], string]> = [
+    [
+      'an open transaction that read a table',
+      ['BEGIN', 'SELECT count(*) FROM ops.discrepancy_ticket'],
+      'TRANSACTION',
+    ],
+    ['a session advisory lock', ["SELECT pg_advisory_lock(hashtextextended('it-p172', 0))"], 'ADVISORY'],
+    [
+      'a campaign seat lock',
+      [
+        'BEGIN',
+        `SELECT pg_advisory_xact_lock(hashtextextended('commerce.price_campaign:${randomUUID()}', 0))`,
+      ],
+      'ADVISORY',
+    ],
+    ['row locks on tickets', ['BEGIN', 'TICKETS'], 'TRANSACTION'],
+  ];
+  const rowLocks = (): string =>
+    `SELECT id FROM ops.discrepancy_ticket WHERE id IN ('${newTicket()}', '${newTicket()}') FOR UPDATE`;
+
+  it('[P17.2] on the production clock: each of the four holder forms ends within 25 s, with one P1 that names its rule; an honest ops transaction of 14 s beside them survives', async () => {
+    const watch = newWatch(false);
+    // the pages are read when the schedule has stopped: a look ends every session before it raises the first one
+    const ended = await watching(watch, async () => {
+      await sleep(2_000); // the first look comes 3 s after the locks: the worst case is 25 s and the length of a look
+      const held = FORMS.map(([form, statements, rule]) =>
+        withRawLogin(OPS, async (s) => {
+          await s.query(UNBOUND);
+          const pid = await pidOf(s);
+          for (const q of statements) await s.query(q === 'TICKETS' ? rowLocks() : q);
+          const since = Date.now();
+          await expect
+            .poll(() => adminSql(`SELECT count(*) FROM pg_stat_activity WHERE pid = ${pid}`), {
+              interval: 100,
+              timeout: 35_000,
+            })
+            .toBe('0');
+          const endedAfterMs = Date.now() - since;
+          expect(await alive(s), form).toBe(false);
+          return { form, pid, rule, endedAfterMs };
+        }),
+      );
+      const honest = withRawLogin(OPS, async (s) => {
+        await s.query('SET statement_timeout = 0'); // only so that the sleep below is one statement
+        await s.query('BEGIN');
+        await s.query(rowLocks());
+        await s.query('SELECT pg_advisory_xact_lock(7402, 14)');
+        await s.query('SELECT pg_sleep(14)');
+        await s.query('COMMIT');
+        return alive(s);
+      });
+      expect(await honest).toBe(true);
+      return Promise.all(held);
+    });
+    for (const { form, pid, rule, endedAfterMs } of ended) {
+      expect(endedAfterMs, form).toBeGreaterThan(19_000);
+      expect(endedAfterMs, form).toBeLessThan(25_000);
+      expect(
+        adminSql(
+          `SELECT string_agg(priority || ' ' || (summary_struct ->> 'rule'), ',') FROM ops.discrepancy_ticket WHERE category = 'OPS_LOCK_HOLDER_TERMINATED' AND created_at >= '${clock}' AND summary_struct ->> 'pid' = '${pid}'`,
+        ),
+        form,
+      ).toBe(`P1 ${rule}`);
+    }
+  }, 60_000);
+
+  it('[P17.2] FAILING CONTROL: the watchdog as it was (it saw L0 only) leaves the row-lock holder alive after 30 s', async () => {
+    const old = new OpsLockWatchdog({
+      sessions: {
+        holders: async () =>
+          (
+            await sql<OpsLockHolder>`
+              SELECT DISTINCT l.pid, l.virtualtransaction AS transaction, true AS advisory
+                FROM pg_catalog.pg_locks l JOIN pg_catalog.pg_stat_activity a ON a.pid = l.pid
+               WHERE l.locktype = 'advisory' AND l.classid = 7401 AND l.objid = 1 AND l.objsubid = 2 AND l.granted
+                 AND l.database = (SELECT d.oid FROM pg_catalog.pg_database d WHERE d.datname = current_database())
+                 AND a.usename = 'ops_api_server'`.execute(appDb)
+          ).rows,
+        terminate: async (pid) =>
+          (
+            await sql<{
+              ended: boolean;
+            }>`SELECT ops.terminate_ops_l0_holder(${pid}::integer) AS ended`.execute(appDb)
+          ).rows[0]?.ended === true,
+      },
+      incidents: { raise: () => Promise.resolve() } as unknown as IncidentSinkPort,
+      now: () => new Date(),
+      log: () => undefined,
+    });
+    await watching(old, () =>
+      withRawLogin(OPS, async (s) => {
+        await s.query(UNBOUND);
+        await s.query('BEGIN');
+        await s.query(rowLocks());
+        await sleep(30_000);
+        expect(await alive(s)).toBe(true);
+        await s.query('ROLLBACK');
+      }),
+    );
+  }, 60_000);
+
+  it('[P17.2] a session that holds row locks in one short transaction after the other is ended by no rule', async () => {
+    const watch = newWatch();
+    await withRawLogin(OPS, async (s) => {
+      for (let look = 0; look < OPS_LOCK_HELD_SAMPLES + 2; look += 1) {
+        await s.query('BEGIN');
+        await s.query(rowLocks());
+        expect(await watch.run()).toEqual({ holders: 1, terminated: 0 });
+        await s.query('COMMIT');
+      }
+      expect(await alive(s)).toBe(true);
     });
   });
 
@@ -266,7 +411,7 @@ describe('[ENG-T8 P13b][D-1] the L0 watchdog', () => {
       await s.query('BEGIN');
       await s.query(TAKE);
       const pid = await pidOf(s);
-      for (let look = 0; look < L0_HELD_SAMPLES + 2; look += 1)
+      for (let look = 0; look < OPS_LOCK_HELD_SAMPLES + 2; look += 1)
         expect(await watch.run()).toEqual({ holders: 0, terminated: 0 });
       expect(
         (
@@ -280,7 +425,7 @@ describe('[ENG-T8 P13b][D-1] the L0 watchdog', () => {
     });
   });
 
-  it('the definer ends only a session of the ops-api that holds L0 now: not one that holds nothing, not one that waits for it, not one that holds another lock', async () => {
+  it('the definer of 0041, which the core no longer calls, ends only a session of the ops-api that holds L0 now: not one that holds nothing, not one that waits for it, not one that holds another lock', async () => {
     const end = async (pid: number): Promise<boolean | undefined> =>
       (
         await sql<{ ended: boolean }>`SELECT ops.terminate_ops_l0_holder(${pid}::integer) AS ended`.execute(

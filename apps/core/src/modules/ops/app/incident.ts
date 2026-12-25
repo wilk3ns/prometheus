@@ -61,8 +61,8 @@ export function incidentKey(kind: 'cb04-paid-flag', specNodeKey: string): Incide
 export function incidentKey(kind: 'stepup-assertion-fail', challengeSha256Prefix: string): IncidentKey;
 /** One open ticket for all refused submissions: whoever can submit one can submit thousands. */
 export function incidentKey(kind: 'stepup-submission-fail', source: 'ops-api'): IncidentKey;
-export function incidentKey(kind: 'ops-l0-terminated', session: string): IncidentKey;
-export function incidentKey(kind: 'ops-l0-hogged', login: 'ops_api_server'): IncidentKey;
+export function incidentKey(kind: 'ops-lock-terminated', session: string): IncidentKey;
+export function incidentKey(kind: 'ops-lock-hogged', login: 'ops_api_server'): IncidentKey;
 export function incidentKey(kind: 'admin-refusal-spike', securityEventKind: string): IncidentKey;
 export function incidentKey(kind: 'scanner-signatures', level: 'P1' | 'P2'): IncidentKey;
 export function incidentKey(kind: 'experiment-halted', experimentKey: string): IncidentKey;
@@ -437,19 +437,24 @@ export type Incident =
       };
     }
   | {
-      /** The core ended a session of the ops-api that had held the commerce mutex (L0) for 20 s: no checkout could settle meanwhile (ADR L0 watchdog). */
+      /** The core ended a session of the ops-api: one transaction holding any lock for 20 s, or an advisory lock found at every look for 20 s (the ops lock watchdog). Whoever needed the lock waited meanwhile. */
       readonly priority: 'P1';
-      readonly category: 'OPS_L0_HOLDER_TERMINATED';
+      readonly category: 'OPS_LOCK_HOLDER_TERMINATED';
       readonly dedupeKey: IncidentKey;
-      readonly summary: { readonly pid: number; readonly samples: number; readonly transactions: number };
+      readonly summary: {
+        readonly pid: number;
+        readonly rule: 'TRANSACTION' | 'ADVISORY';
+        readonly samples: number;
+        readonly transactions: number;
+      };
     }
   | {
       /**
-       * The ops-api login held the commerce mutex in at least half the samples of five minutes: ending sessions is not enough, someone keeps opening them. Runbook:
+       * The ops-api login held a lock in at least half the samples of five minutes: ending sessions is not enough, someone keeps opening them or takes one short lock after the other. Runbook:
        * `ALTER ROLE ops_api_server NOLOGIN`, then end its sessions.
        */
       readonly priority: 'P0';
-      readonly category: 'OPS_L0_HOGGED';
+      readonly category: 'OPS_LOCK_HOGGED';
       readonly dedupeKey: IncidentKey;
       readonly summary: { readonly heldSamples: number; readonly windowSamples: number };
     }

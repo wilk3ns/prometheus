@@ -135,7 +135,7 @@ export interface CoreRuntime {
   readonly opsAlerts: Pick<TicketAlertDispatcher, 'run'>;
   /** T6 M-C3 part 2: WF-15 (CB-01 .. CB-06) and the step-up assertion auditor (both run by the 60 s sweep). */
   readonly scheduled: ScheduledJobs;
-  /** The step-up verifier and the L0 watchdog, on their own connections (T8 P13b). */
+  /** The step-up verifier and the ops lock watchdog, on their own connections (T8 P13b). */
   readonly securityWatch: SecurityWatch;
   /** Stage 6 (`/applications`) and the vault routes, handed to `buildApp`. */
   readonly stage6: Stage6Service;
