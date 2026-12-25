@@ -1,4 +1,5 @@
-import type { CommandResult, Docker, RunOptions } from '../../cli/docker.js';
+import { finished } from 'node:stream/promises';
+import type { CommandResult, DockerStreams, PipeOptions, RunOptions } from '../../cli/docker.js';
 
 export interface RecordedCall {
   readonly args: readonly string[];
@@ -14,7 +15,7 @@ export type Responder = (
  * A Docker that answers from rules and records every call. A call no rule answers is exit 0 with no output, so a test names only what it needs; `calls` lets it assert what was NOT called
  * (a purge that was refused must not have run `volume rm`).
  */
-export class FakeDocker implements Docker {
+export class FakeDocker implements DockerStreams {
   readonly calls: RecordedCall[] = [];
 
   constructor(private readonly responders: readonly Responder[] = []) {}
@@ -26,6 +27,14 @@ export class FakeDocker implements Docker {
       if (answer !== undefined) return Promise.resolve({ code: 0, stdout: '', stderr: '', ...answer });
     }
     return Promise.resolve({ code: 0, stdout: '', stderr: '' });
+  }
+
+  /** The same rules; what is streamed in is read to its end and dropped, and nothing is streamed out. */
+  async pipe(args: readonly string[], options: PipeOptions): Promise<{ code: number; stderr: string }> {
+    options.input?.resume();
+    if (options.input !== undefined) await finished(options.input);
+    options.output?.end();
+    return this.run(args);
   }
 
   called(...prefix: string[]): boolean {

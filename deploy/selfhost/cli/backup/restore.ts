@@ -453,8 +453,6 @@ export async function runRestore(ctx: RestoreContext, options: RestoreOptions): 
     // only now is the deployment one that may be started
     const { restore: _finished, ...usable } = state;
     await volumes.writeState(usable);
-    // a restored deployment has a backup somewhere: a purge asks for its record of erasures, as on the machine it came from
-    recordInstant(ctx.paths, LAST_BACKUP_FILE, new Date(manifest.createdAt));
   } catch (error) {
     // the target was empty when this run began: what it made is removed, so the restore can simply be run again
     if (stack !== undefined) await stack.compose(['down', '--timeout', '30']).catch(() => undefined);
@@ -465,6 +463,9 @@ export async function runRestore(ctx: RestoreContext, options: RestoreOptions): 
   }
   ctx.say('Do this now:');
   for (const line of postRestoreChecklist(mode)) ctx.say(`  - ${line}`);
+  // a restored deployment has a backup somewhere: a purge asks for its record of erasures, as on the machine it came from. Outside the `try`: the restore is complete, a host file that cannot be written must
+  // not undo it
+  recordInstant(ctx.paths, LAST_BACKUP_FILE, new Date(manifest.createdAt));
   // in a live deployment nothing runs until the operator has read the list: starting it is the confirmation
   if (mode === 'live') return;
   await runUp(ctx, { build: false, acceptLowMemory: false, waitTimeoutSeconds: 600 });
