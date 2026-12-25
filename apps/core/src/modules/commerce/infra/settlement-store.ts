@@ -545,7 +545,8 @@ export class SettlementStore {
           asn: checkout.asn,
           fxRateSource: checkout.fx_rate_source === 'CBAR' ? 'CBAR' : 'ECB',
           fxRate: String(checkout.fx_rate),
-          outcome: 'ACCEPTED',
+          // the verdict the payment was queued with: one queued before P11 can still say REJECTED, and this row is never corrected later
+          outcome: ob.reasonCode === 'REJECTED' ? 'REJECTED' : 'ACCEPTED',
           clientIp: null,
           createdAt: clock.now(),
           evidencePhase: 'POST_PAYMENT',
