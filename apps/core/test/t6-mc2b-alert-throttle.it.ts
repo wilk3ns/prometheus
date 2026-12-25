@@ -18,14 +18,10 @@ describe('[T6-M-C2b][M1] alert throttle over ops.alert_throttle_bucket', () => {
   const tag = randomUUID().slice(0, 8);
   const created: string[] = [];
 
-  /** the Valkey cooldown the real wiring uses: exactly one caller wins a ticket */
-  const claimed = new Set<string>();
   const dispatcher = (sent: string[], fail = false) =>
     new TicketAlertDispatcher({
       store: new KyselyTicketAlertStore(h.runtime.db),
       sink: { send: (t) => (fail ? Promise.reject(new Error('down')) : (sent.push(t), Promise.resolve())) },
-      claim: (id) => Promise.resolve(!claimed.has(id) && (claimed.add(id), true)),
-      release: (id) => (claimed.delete(id), Promise.resolve()),
       log: () => undefined,
       throttle: new KyselyAlertThrottle(h.runtime.db),
     });
@@ -42,7 +38,6 @@ describe('[T6-M-C2b][M1] alert throttle over ops.alert_throttle_bucket', () => {
     adminSql(`UPDATE ops.discrepancy_ticket SET status = 'RESOLVED', resolved_at = now(), tg_alert_sent_at = coalesce(tg_alert_sent_at, now())
               WHERE status IN ('OPEN', 'IN_PROGRESS')`);
     adminSql('DELETE FROM ops.alert_throttle_bucket');
-    claimed.clear();
   };
 
   beforeAll(async () => {

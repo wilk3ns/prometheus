@@ -99,11 +99,11 @@ const pagesFor = async (key: string): Promise<number> => {
   const dispatcher = new TicketAlertDispatcher({
     store: {
       unalerted: async () => (await alerts.unalerted(100_000)).filter((t) => t.id === id),
-      markAlerted: (ids) => alerts.markAlerted(ids),
+      claim: (ticketId) => alerts.claim(ticketId),
+      release: (ticketId) => alerts.release(ticketId),
+      markAlerted: (ticketId) => alerts.markAlerted(ticketId),
     },
     sink: { send: () => Promise.resolve() },
-    claim: () => Promise.resolve(true),
-    release: () => Promise.resolve(),
     log: () => undefined,
   });
   return (await dispatcher.run()).sent;
@@ -430,26 +430,27 @@ describe('[ENG-T8][0045-16] the curator rejection watch, in the core', () => {
   });
 });
 
+/** `during`, while a session of the real ops-api login holds what `hold` took and never commits. */
+const whileOpsHolds = <T>(hold: string, during: () => Promise<T>): Promise<T> =>
+  it$.db.connection().execute(async (session) => {
+    await run(session, 'BEGIN');
+    try {
+      await run(session, hold);
+      return await during();
+    } finally {
+      await run(session, 'ROLLBACK; SELECT pg_advisory_unlock_all()');
+    }
+  });
+const lockRow = (key: string): string =>
+  `SELECT 1 FROM ops.discrepancy_ticket WHERE dedupe_key = '${key}' FOR UPDATE`;
+
 describe('[ENG-T8][0045-18][0045-22] a lock the ops-api holds does not keep the core from paging', () => {
-  /** `during`, while a session of the real ops-api login holds what `hold` took and never commits. */
-  const whileOpsHolds = <T>(hold: string, during: () => Promise<T>): Promise<T> =>
-    it$.db.connection().execute(async (session) => {
-      await run(session, 'BEGIN');
-      try {
-        await run(session, hold);
-        return await during();
-      } finally {
-        await run(session, 'ROLLBACK; SELECT pg_advisory_unlock_all()');
-      }
-    });
   const openOfCore = (key: string): string =>
     adminSql(
       `SELECT count(*) FROM ops.discrepancy_ticket WHERE dedupe_key = '${key}' AND NOT raised_by_ops AND status = 'OPEN'`,
     );
   const once = (key: string): string =>
     `SELECT ops.raise_ticket_once(gen_random_uuid(), 'P0', 'IT_CORE', '${key}', '{}') AS raise_ticket`;
-  const lockRow = (key: string): string =>
-    `SELECT 1 FROM ops.discrepancy_ticket WHERE dedupe_key = '${key}' FOR UPDATE`;
 
   // CONTROL (.f45-logs/lock-probe-95259fb7.txt): at 95259fb7 each of the four ended with 57014 after 3 s, and the first three left no ticket of the core
   it.each([
@@ -520,13 +521,13 @@ describe('[ENG-T8][0045-18][0045-22] a lock the ops-api holds does not keep the 
     const id = await raisedId(core, raiseSql(key, 'P0', 'IT_CORE'));
     const waited = await whileOpsHolds(lockRow(key), async () => {
       const from = performance.now();
-      await alerts.markAlerted([id]);
+      await alerts.markAlerted(id);
       return performance.now() - from;
     });
     expect(waited).toBeGreaterThan(900);
     expect(waited).toBeLessThan(3000);
     expect(owedBefore(key)).toBe('1');
-    await alerts.markAlerted([id]);
+    await alerts.markAlerted(id);
     expect(owedBefore(key)).toBe('0');
     expect(await owed(key)).toBe(false);
   });
@@ -575,18 +576,20 @@ describe('[ENG-T8][0045-20] the page budget of the ops-api', () => {
   });
 
   /** Raises a P1 as `origin` (about `applicantId`) and asks the throttle about it as the dispatcher does: the row of the store, whole. */
-  const verdictOn = async (origin: Origin, applicantId?: string): Promise<string> => {
+  const verdictOn = async (
+    origin: Origin,
+    applicantId?: string,
+    category = 'IT_BUDGET',
+    onceRaised: (key: string, decide: () => Promise<string>) => Promise<string> = (_key, decide) => decide(),
+  ): Promise<string> => {
     const key = keyFor('budget');
     const id = await raisedId(
       origin === 'ops' ? it$.db : core,
-      raiseSql(key, 'P1', 'IT_BUDGET').replace(
-        'NULL',
-        applicantId === undefined ? 'NULL' : `'${applicantId}'`,
-      ),
+      raiseSql(key, 'P1', category).replace('NULL', applicantId === undefined ? 'NULL' : `'${applicantId}'`),
     );
     const asked = (await alerts.unalerted(100_000)).find((t) => t.id === id);
     if (asked === undefined) throw new Error('the page is not owed');
-    return atPinnedClock((db) => new KyselyAlertThrottle(db).decide(asked));
+    return onceRaised(key, () => atPinnedClock((db) => new KyselyAlertThrottle(db).decide(asked)));
   };
   const bucket = (scopeKey: string): string =>
     adminSql(
@@ -615,7 +618,12 @@ describe('[ENG-T8][0045-20] the page budget of the ops-api', () => {
     expect(await verdictOn('ops')).toBe('SEND');
     expect(await verdictOn('core')).toBe('SEND');
     await atPinnedClock((db) =>
-      new KyselyAlertThrottle(db).giveBack({ id: randomUUID(), priority: 'P1', raisedByOps: true }),
+      new KyselyAlertThrottle(db).giveBack({
+        id: randomUUID(),
+        priority: 'P1',
+        category: 'IT_BUDGET',
+        raisedByOps: true,
+      }),
     );
     expect([bucket('ops'), bucket('*')]).toEqual(['0/0', '1/0']);
 
@@ -634,6 +642,49 @@ describe('[ENG-T8][0045-20] the page budget of the ops-api', () => {
         `SELECT string_agg(scope_key, ',') FROM ops.alert_throttle_bucket WHERE digest_sent_at IS NOT NULL`,
       ),
     ).toBe('ops');
+  });
+
+  it('[P17.1] test 6: what the core says about the ops plane is held back by no budget and uses none: seven refused step-ups page, and five other P1 of the core after them; CONTROL: seven of any other category use the budget up', async () => {
+    for (let n = 0; n < 7; n += 1)
+      expect(await verdictOn('core', undefined, 'WIKI_STEP_UP_REJECTED')).toBe('SEND');
+    expect(bucket('*')).toBe('');
+    await atPinnedClock((db) =>
+      new KyselyAlertThrottle(db).giveBack({
+        id: randomUUID(),
+        priority: 'P1',
+        category: 'WIKI_STEP_UP_REJECTED',
+        raisedByOps: false,
+      }),
+    );
+    for (let n = 0; n < 5; n += 1) expect(await verdictOn('core')).toBe('SEND');
+    expect(await verdictOn('core')).toBe('SUPPRESS');
+    expect(await verdictOn('core', undefined, 'OPS_L0_HOLDER_TERMINATED')).toBe('SEND');
+    expect(bucket('*')).toBe('5/1');
+
+    emptyBuckets();
+    const control: string[] = [];
+    for (let n = 0; n < 7; n += 1) control.push(await verdictOn('core', undefined, 'IT_OTHER'));
+    expect(control.filter((v) => v === 'SUPPRESS')).toHaveLength(2);
+  });
+
+  it('[P17.1] test 6: the ops-api cannot buy that by naming the category: its own ticket counts in its own budget', async () => {
+    const verdicts: string[] = [];
+    for (let n = 0; n < 6; n += 1) verdicts.push(await verdictOn('ops', undefined, 'WIKI_STEP_UP_REJECTED'));
+    expect(verdicts.at(-1)).toBe('SUPPRESS');
+    expect(bucket('ops')).toBe('5/1');
+  });
+
+  it('[P17.1] a page held back for the digest is settled although the ops-api holds its ticket', async () => {
+    for (let n = 0; n < 5; n += 1) expect(await verdictOn('core')).toBe('SEND');
+    let heldKey = '';
+    const verdict = await verdictOn('core', undefined, 'IT_BUDGET', (key, decide) => {
+      heldKey = key;
+      return whileOpsHolds(lockRow(key), decide);
+    });
+    expect(verdict).toBe('SUPPRESS');
+    expect(owedBefore(heldKey)).toBe('1');
+    expect(await owed(heldKey)).toBe(false);
+    expect(bucket('*')).toBe('5/1');
   });
 
   it('test 20: the table takes the global budgets of the two origins and no third', async () => {

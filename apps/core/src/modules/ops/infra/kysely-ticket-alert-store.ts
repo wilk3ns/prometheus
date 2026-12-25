@@ -1,19 +1,27 @@
 import type { Database } from '@prometheus/db';
 import { sql } from 'kysely';
-import type { TicketAlertStore, UnalertedTicket } from '../app/alert-dispatcher.js';
+import { ALERT_CLAIM_MS, type TicketAlertStore, type UnalertedTicket } from '../app/alert-dispatcher.js';
 import type { TicketCounts } from '../app/ticket-counts.js';
+import { recordPageIn, stampTicket } from './page-record.js';
 
 /** How long a page stays owed for a ticket the ops-api moved before it was sent. It bounds the burst when the alert channel is switched on after a long time off. */
 const MOVED_PAGE_OWED_FOR = '24 hours';
 
+const CLAIM_WINDOW = sql`${ALERT_CLAIM_MS}::float8 * interval '1 millisecond'`;
+
 /**
- * A ticket whose page is owed: what the dispatcher sends and what `selfhost:status` counts as unsent. Claiming or closing a ticket of the core in the back office does not cancel its page
+ * A ticket whose page did not go out: what `selfhost:status` counts as unsent. The record of 0046 says so, and the stamp for a ticket paged before it. Claiming or closing a ticket of the core in the back office does not cancel its page
  * (`ops_moved_unpaged_at`, migration 0045): the login that may do so is the one some pages are about. A ticket the core resolves itself before the sweep is not paged.
  */
-const PAGE_OWED = sql`tg_alert_sent_at IS NULL AND priority IN ('P0', 'P1')
-  AND (status = 'OPEN' OR ops_moved_unpaged_at > now() - ${MOVED_PAGE_OWED_FOR}::interval)`;
+const PAGE_UNSENT = sql`tg_alert_sent_at IS NULL AND priority IN ('P0', 'P1')
+  AND (status = 'OPEN' OR ops_moved_unpaged_at > now() - ${MOVED_PAGE_OWED_FOR}::interval)
+  AND NOT EXISTS (SELECT 1 FROM ops.ticket_page_sent p WHERE p.ticket_id = discrepancy_ticket.id AND p.sent_at IS NOT NULL)`;
 
-/** `ops.discrepancy_ticket` (SELECT) and the SECURITY DEFINER `ops.ticket_mark_alerted` (EXECUTE granted to app_core). */
+/** Unsent, and no replica is sending it: a claim that outlived its window belonged to one that died, and the page is owed again. */
+const PAGE_OWED = sql`${PAGE_UNSENT}
+  AND NOT EXISTS (SELECT 1 FROM ops.ticket_page_sent p WHERE p.ticket_id = discrepancy_ticket.id AND p.claimed_at >= now() - ${CLAIM_WINDOW})`;
+
+/** `ops.discrepancy_ticket` (SELECT), `ops.ticket_page_sent` (SELECT, INSERT, UPDATE; the ops-api: nothing) and the SECURITY DEFINER `ops.ticket_mark_alerted` (EXECUTE granted to app_core). */
 export class KyselyTicketAlertStore implements TicketAlertStore {
   constructor(private readonly db: Database) {}
 
@@ -40,12 +48,12 @@ export class KyselyTicketAlertStore implements TicketAlertStore {
     }));
   }
 
-  /** How many P0 and P1 tickets are unresolved (open or claimed), and how many pages are owed. */
+  /** How many P0 and P1 tickets are unresolved (open or claimed), and how many pages did not go out. */
   async counts(): Promise<TicketCounts> {
     const r = await sql<{ open_p0: string; open_p1: string; unsent: string }>`
       SELECT count(*) FILTER (WHERE priority = 'P0' AND status IN ('OPEN', 'IN_PROGRESS')) AS open_p0,
              count(*) FILTER (WHERE priority = 'P1' AND status IN ('OPEN', 'IN_PROGRESS')) AS open_p1,
-             count(*) FILTER (WHERE ${PAGE_OWED}) AS unsent
+             count(*) FILTER (WHERE ${PAGE_UNSENT}) AS unsent
         FROM ops.discrepancy_ticket`.execute(this.db);
     const row = r.rows[0];
     return {
@@ -55,7 +63,22 @@ export class KyselyTicketAlertStore implements TicketAlertStore {
     };
   }
 
-  async markAlerted(ids: readonly string[]): Promise<void> {
-    await sql`SELECT ops.ticket_mark_alerted(${ids}::uuid[])`.execute(this.db);
+  async claim(ticketId: string): Promise<boolean> {
+    const r = await sql`INSERT INTO ops.ticket_page_sent (ticket_id) VALUES (${ticketId})
+      ON CONFLICT (ticket_id) DO UPDATE SET claimed_at = now()
+        WHERE ticket_page_sent.sent_at IS NULL AND ticket_page_sent.claimed_at < now() - ${CLAIM_WINDOW}
+      RETURNING 1`.execute(this.db);
+    return r.rows.length > 0;
+  }
+
+  async release(ticketId: string): Promise<void> {
+    await sql`UPDATE ops.ticket_page_sent SET claimed_at = '-infinity' WHERE ticket_id = ${ticketId} AND sent_at IS NULL`.execute(
+      this.db,
+    );
+  }
+
+  async markAlerted(ticketId: string): Promise<void> {
+    await recordPageIn(this.db, ticketId);
+    await stampTicket(this.db, ticketId);
   }
 }

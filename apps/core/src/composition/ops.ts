@@ -1,10 +1,5 @@
 import type { Database } from '@prometheus/db';
-import {
-  ALERT_CLAIM_MS,
-  KyselyAlertThrottle,
-  KyselyTicketAlertStore,
-  TicketAlertDispatcher,
-} from '../modules/ops/index.js';
+import { KyselyAlertThrottle, KyselyTicketAlertStore, TicketAlertDispatcher } from '../modules/ops/index.js';
 import type { CoreAdapters } from './adapters.js';
 import { readOpsAlertChatId } from './ops-secrets.js';
 
@@ -14,10 +9,10 @@ import { readOpsAlertChatId } from './ops-secrets.js';
  */
 export async function wireOps(deps: {
   readonly db: Database;
-  readonly adapters: Pick<CoreAdapters, 'secrets' | 'opsAlertBot' | 'rateLimit'>;
+  readonly adapters: Pick<CoreAdapters, 'secrets' | 'opsAlertBot'>;
   readonly log: (event: Record<string, unknown>) => void;
 }): Promise<{ readonly opsAlerts: Pick<TicketAlertDispatcher, 'run'> }> {
-  const { opsAlertBot, rateLimit } = deps.adapters;
+  const { opsAlertBot } = deps.adapters;
   // the Telegram capability is off: nobody is paged through it, and the sweep has nothing to run (a ticket stays in the admin inbox, which is its record)
   if (opsAlertBot === undefined) return { opsAlerts: { run: () => Promise.resolve({ sent: 0, failed: 0 }) } };
   const chatId = await readOpsAlertChatId(deps.adapters.secrets);
@@ -25,8 +20,6 @@ export async function wireOps(deps: {
     opsAlerts: new TicketAlertDispatcher({
       store: new KyselyTicketAlertStore(deps.db),
       sink: { send: async (text) => void (await opsAlertBot.sendMessage(chatId, text)) },
-      claim: (ticketId) => rateLimit.startCooldown(`ops:alert:${ticketId}`, ALERT_CLAIM_MS),
-      release: (ticketId) => rateLimit.endCooldown(`ops:alert:${ticketId}`),
       log: deps.log,
       throttle: new KyselyAlertThrottle(deps.db),
     }),

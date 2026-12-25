@@ -58,13 +58,13 @@ describe('[T6-M-C2b][M1] the dispatcher asks the throttle before it pages', () =
     const d = new TicketAlertDispatcher({
       store: {
         unalerted: () => Promise.resolve([p1(1), p1(2)]),
-        markAlerted: (ids) => (stamped.push(...ids), Promise.resolve()),
+        claim: () => Promise.resolve(true),
+        release: (id) => (released.push(id), Promise.resolve()),
+        markAlerted: (id) => (stamped.push(id), Promise.resolve()),
       },
       sink: {
         send: (text) => (failSend ? Promise.reject(new Error('down')) : (sent.push(text), Promise.resolve())),
       },
-      claim: () => Promise.resolve(true),
-      release: (id) => (released.push(id), Promise.resolve()),
       log: () => undefined,
       throttle,
     });

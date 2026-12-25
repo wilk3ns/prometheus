@@ -9,8 +9,8 @@ const p1 = (n: number): UnalertedTicket => ({
   raisedByOps: false,
 });
 
-/** Two owed tickets; `fails` names the step that throws for the first of them. */
-function world(fails: 'decide' | 'markAlerted') {
+/** Two owed tickets; `fails` names the step that throws for the first of them; `channelDown` refuses every page. */
+function world(fails: 'claim' | 'decide' | 'markAlerted' | 'nothing', channelDown = false) {
   const sent: string[] = [];
   const stamped: string[] = [];
   const released: string[] = [];
@@ -27,14 +27,17 @@ function world(fails: 'decide' | 'markAlerted') {
   const dispatcher = new TicketAlertDispatcher({
     store: {
       unalerted: () => Promise.resolve([p1(1), p1(2)]),
-      markAlerted: async (ids) => {
-        for (const id of ids) await lockHeld('markAlerted', id);
-        stamped.push(...ids);
+      claim: (id) => lockHeld('claim', id).then(() => true),
+      release: (id) => (released.push(id), Promise.resolve()),
+      markAlerted: async (id) => {
+        await lockHeld('markAlerted', id);
+        stamped.push(id);
       },
     },
-    sink: { send: (text) => (sent.push(text), Promise.resolve()) },
-    claim: () => Promise.resolve(true),
-    release: (id) => (released.push(id), Promise.resolve()),
+    sink: {
+      send: (text) =>
+        channelDown ? Promise.reject(new Error('channel down')) : (sent.push(text), Promise.resolve()),
+    },
     log: (event) => logged.push(event),
     throttle,
   });
@@ -42,7 +45,7 @@ function world(fails: 'decide' | 'markAlerted') {
 }
 
 /** [ENG-T8][ARCHITECT-0045-C1-RULING 2.5 and its ADDENDUM 1] the ops-api login can hold the lock of one ticket: that costs one page, not the pass. The job still fails, as on a throttle outage. */
-describe('[ENG-T8][0045-19] a ticket whose verdict or stamp fails does not stop the next one', () => {
+describe('[ENG-T8][0045-19] a ticket whose claim, verdict or stamp fails does not stop the next one', () => {
   const LOGGED = [{ event: 'OPS_ALERT_TICKET_FAILED', severity: 'P2', error: 'Error' }];
 
   it('test 19: decide throws for the first ticket: its claim is given back, the second is paged and stamped, the digests go out, then the run fails with the first error', async () => {
@@ -63,5 +66,19 @@ describe('[ENG-T8][0045-19] a ticket whose verdict or stamp fails does not stop 
     expect(w.released).toEqual([]);
     expect(w.digests()).toBe(1);
     expect(w.logged).toEqual(LOGGED);
+  });
+
+  it('a claim that throws costs the first ticket its page in this pass, and nothing else', async () => {
+    const w = world('claim');
+    await expect(w.dispatcher.run()).rejects.toThrow('claim of t-1');
+    expect(w.stamped).toEqual(['t-2']);
+    expect(w.logged).toEqual(LOGGED);
+  });
+
+  it('[ENG-T8 P17.1] test 8: a channel that fails after a ticket error ends the pass with that first error, not with { failed: 1 }; CONTROL: a channel failure alone is reported, not thrown', async () => {
+    const w = world('decide', true);
+    await expect(w.dispatcher.run()).rejects.toThrow('decide of t-1');
+    expect(w.released).toEqual(['t-1', 't-2']);
+    expect(await world('nothing', true).dispatcher.run()).toEqual({ sent: 0, failed: 1 });
   });
 });

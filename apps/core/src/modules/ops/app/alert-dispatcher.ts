@@ -12,10 +12,15 @@ export interface UnalertedTicket {
   readonly raisedByOps: boolean;
 }
 
-/** The open P0 / P1 tickets nobody was told about yet, and the stamp that says they were. */
+/** The pages the core owes, and the record of who is sending one and which went out. */
 export interface TicketAlertStore {
   unalerted(limit: number): Promise<readonly UnalertedTicket[]>;
-  markAlerted(ids: readonly string[]): Promise<void>;
+  /** True for exactly one caller per ticket within {@link ALERT_CLAIM_MS}, and for nobody once its page is recorded. */
+  claim(ticketId: string): Promise<boolean>;
+  /** Gives back THIS caller's claim on a page it did not send, so the next sweep (on any replica) sends it at once, not after the claim window. */
+  release(ticketId: string): Promise<void>;
+  /** The page went out: recorded for good, whatever holds the ticket. */
+  markAlerted(ticketId: string): Promise<void>;
 }
 
 /** Where an alert text goes (the ops chat). The composition root adapts the send-only ops bot to this. */
@@ -34,24 +39,20 @@ export interface AlertReport {
 }
 
 /**
- * Pages the ops chat about new P0 / P1 tickets (TC-19 F-26): one message per ticket, rendered from enum tokens only. A ticket is stamped
- * `tg_alert_sent_at` only AFTER its message was accepted, so an outage re-sends on the next sweep instead of losing the page; a repeat of
+ * Pages the ops chat about new P0 / P1 tickets (TC-19 F-26): one message per ticket, rendered from enum tokens only. A page is recorded as sent
+ * only AFTER its message was accepted, so an outage re-sends on the next sweep instead of losing the page; a repeat of
  * the same problem rolls the ticket's counter and is not paged again.
  *
- * Several replicas sweep at once: each ticket is CLAIMED (`claim` returns true for exactly one caller within `ALERT_CLAIM_MS`) before it is sent, so two
- * replicas cannot page the same ticket twice (TC-19 architect F6). The stamp, not the claim, is the record that the page happened.
+ * Several replicas sweep at once: each ticket is CLAIMED before it is sent, so two replicas cannot page the same ticket twice (TC-19 architect F6). Claim and record live in a table of the core alone
+ * (`ops.ticket_page_sent`, migration 0046): the ops-api login, which some pages are about, can neither hold a claim nor keep a sent page from being recorded.
  *
- * A ticket whose verdict or stamp fails does not stop the others (the ops-api login can hold the lock of one): the pass goes on and then fails with the first such error.
+ * A ticket whose claim, verdict or record fails does not stop the others: the pass goes on and then fails with the first such error, a closed channel included.
  */
 export class TicketAlertDispatcher {
   constructor(
     private readonly d: {
       readonly store: TicketAlertStore;
       readonly sink: AlertSink;
-      /** True for exactly one caller per ticket per claim window. */
-      readonly claim: (ticketId: string) => Promise<boolean>;
-      /** Gives back THIS caller's claim after a failed send, so the next sweep (on any replica) pages the ticket at once, not after the claim window. */
-      readonly release: (ticketId: string) => Promise<void>;
       readonly log: (event: Record<string, unknown>) => void;
       /** The page-rate policy (P0 always pages; five non-P0 pages per ten minutes; one per applicant per two hours). Absent = every ticket pages. */
       readonly throttle?: AlertThrottle;
@@ -67,8 +68,8 @@ export class TicketAlertDispatcher {
       this.d.log({ event: 'OPS_ALERT_TICKET_FAILED', severity: 'P2', error: errorName(error) });
     };
     for (const ticket of await this.d.store.unalerted(this.batch)) {
-      if (!(await this.d.claim(ticket.id))) continue;
       try {
+        if (!(await this.d.store.claim(ticket.id))) continue;
         if (this.d.throttle !== undefined && (await this.decide(this.d.throttle, ticket)) === 'SUPPRESS')
           continue;
       } catch (error) {
@@ -78,7 +79,7 @@ export class TicketAlertDispatcher {
       try {
         await this.d.sink.send(renderTicketAlert(ticket));
       } catch (error) {
-        await this.d.release(ticket.id);
+        await this.d.store.release(ticket.id);
         await this.d.throttle?.giveBack(ticket);
         // the channel is down: stop the pass (the rest would fail the same way) and let the next sweep retry from the oldest
         this.d.log({
@@ -86,11 +87,12 @@ export class TicketAlertDispatcher {
           severity: 'P2',
           error: errorName(error),
         });
+        if (errors.length > 0) throw errors[0];
         return { sent, failed: 1 };
       }
       sent += 1;
       try {
-        await this.d.store.markAlerted([ticket.id]);
+        await this.d.store.markAlerted(ticket.id);
       } catch (error) {
         // the page is out: the claim stays, so it is not repeated before the claim window ends
         ticketFailed(error);
@@ -109,7 +111,7 @@ export class TicketAlertDispatcher {
     try {
       return await throttle.decide(ticket);
     } catch (error) {
-      await this.d.release(ticket.id);
+      await this.d.store.release(ticket.id);
       throw error;
     }
   }

@@ -20,17 +20,14 @@ function replicas() {
   const sent: string[] = [];
   const store: TicketAlertStore = {
     unalerted: () => Promise.resolve([1, 2, 3].map(ticket).filter((t) => !stamped.has(t.id))),
-    markAlerted: (ids) => {
-      for (const id of ids) stamped.add(id);
-      return Promise.resolve();
-    },
+    claim: (id) => Promise.resolve(!claimed.has(id) && (claimed.add(id), true)),
+    release: (id) => (claimed.delete(id), Promise.resolve()),
+    markAlerted: (id) => (stamped.add(id), Promise.resolve()),
   };
   const make = (name: string) =>
     new TicketAlertDispatcher({
       store,
       sink: { send: (text) => (sent.push(`${name}:${text}`), Promise.resolve()) },
-      claim: (id) => Promise.resolve(!claimed.has(id) && (claimed.add(id), true)),
-      release: (id) => (claimed.delete(id), Promise.resolve()),
       log: () => undefined,
     });
   return { a: make('a'), b: make('b'), sent, stamped, claimed };
@@ -51,11 +48,11 @@ describe('[T6-M-C1][F6] TicketAlertDispatcher claims a ticket before it pages', 
     const d = new TicketAlertDispatcher({
       store: {
         unalerted: () => Promise.resolve([ticket(1)].filter((t) => !stamped.has(t.id))),
-        markAlerted: (ids) => (ids.forEach((id) => stamped.add(id)), Promise.resolve()),
+        claim: (id) => Promise.resolve(!claimed.has(id) && (claimed.add(id), true)),
+        release: (id) => (claimed.delete(id), Promise.resolve()),
+        markAlerted: (id) => (stamped.add(id), Promise.resolve()),
       },
       sink: { send: () => (fail ? Promise.reject(new Error('down')) : Promise.resolve()) },
-      claim: (id) => Promise.resolve(!claimed.has(id) && (claimed.add(id), true)),
-      release: (id) => (claimed.delete(id), Promise.resolve()),
       log: () => undefined,
     });
     expect(await d.run()).toEqual({ sent: 0, failed: 1 });
