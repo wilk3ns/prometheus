@@ -75,7 +75,7 @@ describe('[ENG-T8 P17.1] test 7: `pnpm db:verify` holds that the ops-api has no 
 });
 
 describe('[ENG-T8 P17.1] ops.ticket_mark_alerted records the page before it stamps the ticket', () => {
-  it('while the login holds the ticket row the call answers after about 1 s: the page is recorded, the ticket is not stamped, and a later call stamps it without moving the record; CONTROL: the function of 0045 fails and leaves nothing', async () => {
+  it('while the login holds the ticket row the call waits for nobody: the page is recorded, the ticket is not stamped, and a later call stamps it without moving the record; CONTROL: the function of 0045 fails and leaves nothing', async () => {
     const id = newTicket();
     await withRawLogin(OPS, async (ops) => {
       await ops.query('BEGIN');
@@ -90,9 +90,7 @@ describe('[ENG-T8 P17.1] ops.ticket_mark_alerted records the page before it stam
       await withRawLogin(CORE, async (core) => {
         const from = performance.now();
         await core.query(markSql(id));
-        const waited = performance.now() - from;
-        expect(waited).toBeGreaterThan(900);
-        expect(waited).toBeLessThan(3000);
+        expect(performance.now() - from).toBeLessThan(900); // the lock_timeout of the function is 1 s
       });
       expect([recorded(id), stamped(id)]).toEqual(['1', 'f']);
       await ops.query('ROLLBACK');

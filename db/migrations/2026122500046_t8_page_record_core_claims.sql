@@ -2,7 +2,7 @@
 SET LOCAL ROLE migrator;
 -- T8 P17.1 (ARCHITECT-P17-SPEC sections 3 and 4). 0001-0045 are FROZEN; this only adds. What guards paging and the scheduled jobs of the core lives where the ops-api login can neither write nor lock it, and
 -- no longer in the Valkey it shares.
---   1  ops.ticket_page_sent: the page of a ticket, claimed and sent. ops.ticket_mark_alerted records it first; the stamp on the ticket, whose row the login may hold, is best effort.
+--   1  ops.ticket_page_sent: the page of a ticket, claimed and sent. ops.ticket_mark_alerted records it first; the stamp on the ticket, whose row the login may hold, is best effort and waits for nobody.
 --   2  ops.core_job_claim: which scheduled job ran, and until when no replica runs it again.
 --   3  ops.terminate_ops_session: ends a session of the ops-api login that holds a lock (the watchdog of P17.2 calls it).
 -- Deploy 0046 before the new core; the older core works on it. On a rollback the core goes back first, then this.
@@ -29,10 +29,11 @@ BEGIN
   ON CONFLICT (ticket_id) DO UPDATE SET sent_at = coalesce(p.sent_at, now());
   GET DIAGNOSTICS v_n = ROW_COUNT;
   BEGIN
-    UPDATE ops.discrepancy_ticket SET tg_alert_sent_at = coalesce(tg_alert_sent_at, now()), updated_at = now()
-     WHERE id = ANY (p_ids);
+    -- a ticket whose row somebody holds is skipped: waiting for it, lock after lock, would end in the statement timeout, which takes the record above with it
+    UPDATE ops.discrepancy_ticket t SET tg_alert_sent_at = coalesce(t.tg_alert_sent_at, now()), updated_at = now()
+     WHERE t.id IN (SELECT s.id FROM ops.discrepancy_ticket s WHERE s.id = ANY (p_ids) ORDER BY s.id FOR UPDATE SKIP LOCKED);
   EXCEPTION WHEN lock_not_available THEN
-    NULL;    -- somebody holds the row of a ticket: the record above is what the dispatcher reads
+    NULL;    -- only a lock taken inside a trigger can still wait: the record above stands
   END;
   RETURN v_n;
 END $$;

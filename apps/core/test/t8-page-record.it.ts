@@ -116,7 +116,7 @@ describe('[ENG-T8 P17.1] test 1: 20 tickets whose rows the ops-api holds', () =>
     },
   });
 
-  it('each is paged once and the one behind them in the next pass, the claim windows over; CONTROL: with the 0045 body and its query the 20 are paged again and the one behind them never', async () => {
+  it('each is paged once, in a pass of under 5 s, and the one behind them in the next pass, the claim windows over; CONTROL: with the 0045 body and its query the 20 are paged again and the one behind them never', async () => {
     const held = tickets(20);
     const behind = tickets(1, '2001-01-02')[0] ?? '';
     const mine = [...held, behind];
@@ -132,7 +132,9 @@ describe('[ENG-T8 P17.1] test 1: 20 tickets whose rows the ops-api holds', () =>
         for (const sent of passes) expect(sent.sort()).toEqual(short(held).sort());
       });
 
+      const from = performance.now();
       expect((await pass(mine)).sort()).toEqual(short(held).sort());
+      expect(performance.now() - from, 'one pass over 20 held tickets').toBeLessThan(5_000);
       claimedAgo(held, ALERT_CLAIM_MS + 60_000);
       expect(await pass(mine)).toEqual(short([behind]));
       expect(await pass(mine)).toEqual([]);
@@ -238,20 +240,64 @@ describe('[ENG-T8 P17.1] test 4, N-2: `lock_timeout` counts per wait, so short l
       return { code, ms: performance.now() - from };
     });
 
-  it('the stamp: the page is recorded although the ticket row never comes free, within 4 s; CONTROL: the definer alone waits past its 1 s to the statement timeout, and its own record is gone with it', async () => {
+  /** The body of 0046 before it skipped held rows (commit b856ec6a): it waited for the ticket, 1 s per lock. */
+  const WAITING_BODY = `CREATE OR REPLACE FUNCTION ops.ticket_mark_alerted(p_ids uuid[]) RETURNS integer
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'ops', 'pg_temp'
+    SET lock_timeout TO '1s'
+    AS $$
+DECLARE v_n integer;
+BEGIN
+  INSERT INTO ops.ticket_page_sent AS p (ticket_id, sent_at)
+  SELECT DISTINCT i, now() FROM unnest(p_ids) AS i WHERE i IS NOT NULL
+  ON CONFLICT (ticket_id) DO UPDATE SET sent_at = coalesce(p.sent_at, now());
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  BEGIN
+    UPDATE ops.discrepancy_ticket SET tg_alert_sent_at = coalesce(tg_alert_sent_at, now()), updated_at = now()
+     WHERE id = ANY (p_ids);
+  EXCEPTION WHEN lock_not_available THEN
+    NULL;
+  END;
+  RETURN v_n;
+END $$`;
+  const markSql = (id: string): string => `SELECT ops.ticket_mark_alerted(ARRAY['${id}']::uuid[])`;
+  const stamped = (id: string): string =>
+    adminSql(`SELECT tg_alert_sent_at IS NOT NULL FROM ops.discrepancy_ticket WHERE id = '${id}'`);
+
+  it('the definer alone answers in under 1 s although the ticket row never comes free: the page is recorded, the ticket not stamped; free again, a second call stamps it', async () => {
     const id = newTicket();
     await whileOpsTakesTurns(id, async () => {
-      const alone = await bounded(`SELECT ops.ticket_mark_alerted(ARRAY['${id}']::uuid[])`);
-      expect(alone.code).toBe('57014');
-      expect(alone.ms).toBeGreaterThan(2_500);
-      expect(recorded(id)).toBe('0');
-
-      const from = performance.now();
-      await alerts.markAlerted(id);
-      expect(performance.now() - from).toBeLessThan(4_000);
-      expect(recorded(id)).toBe('1');
+      const marked = await bounded(markSql(id));
+      expect(marked.code).toBe('DONE');
+      expect(marked.ms).toBeLessThan(1_000);
+      expect([recorded(id), stamped(id)]).toEqual(['1', 'f']);
       expect(await owed(id)).toBe(false);
     });
+    await alerts.markAlerted(id);
+    expect([recorded(id), stamped(id)]).toEqual(['1', 't']);
+  }, 30_000);
+
+  it('CONTROL: the body that waits for the row runs into the statement timeout, and the record it wrote is gone with it', async () => {
+    const id = newTicket();
+    await whileOpsTakesTurns(id, () =>
+      withSuperuserSessions(1, async ([s]) => {
+        if (s === undefined) throw new Error('no session');
+        await s.query('BEGIN');
+        try {
+          await s.query(WAITING_BODY);
+          await s.query(`SET LOCAL statement_timeout = '3s'`);
+          await s.query('SAVEPOINT called');
+          const from = performance.now();
+          await expect(s.query(markSql(id))).rejects.toMatchObject({ code: '57014' });
+          expect(performance.now() - from).toBeGreaterThan(2_500);
+          await s.query('ROLLBACK TO SAVEPOINT called');
+          expect(await s.query(`SELECT 1 FROM ops.ticket_page_sent WHERE ticket_id = '${id}'`)).toEqual([]);
+        } finally {
+          await s.query('ROLLBACK');
+        }
+      }),
+    );
+    expect(await owed(id)).toBe(true);
   }, 30_000);
 
   it('ops.ticket_auto_resolve has no bound of its own: it waits past the 1 s of its caller to the statement timeout, changes nothing, and the page stays owed; free again, it resolves', async () => {

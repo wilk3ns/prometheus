@@ -2,7 +2,6 @@ import type { Database } from '@prometheus/db';
 import { sql } from 'kysely';
 import { ALERT_CLAIM_MS, type TicketAlertStore, type UnalertedTicket } from '../app/alert-dispatcher.js';
 import type { TicketCounts } from '../app/ticket-counts.js';
-import { recordPageIn, stampTicket } from './page-record.js';
 
 /** How long a page stays owed for a ticket the ops-api moved before it was sent. It bounds the burst when the alert channel is switched on after a long time off. */
 const MOVED_PAGE_OWED_FOR = '24 hours';
@@ -77,8 +76,8 @@ export class KyselyTicketAlertStore implements TicketAlertStore {
     );
   }
 
+  /** Records the page and stamps the ticket unless somebody holds its row; it waits for nobody. */
   async markAlerted(ticketId: string): Promise<void> {
-    await recordPageIn(this.db, ticketId);
-    await stampTicket(this.db, ticketId);
+    await sql`SELECT ops.ticket_mark_alerted(ARRAY[${ticketId}]::uuid[])`.execute(this.db);
   }
 }

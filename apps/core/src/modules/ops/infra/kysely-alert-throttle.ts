@@ -8,7 +8,6 @@ import {
   throttleVerdict,
   type ThrottleVerdict,
 } from '../domain/alert-throttle.js';
-import { recordPageIn, stampTicket } from './page-record.js';
 
 /**
  * The two budgets of a ticket (0045). The ops-api login chooses how many tickets it raises and about whom, so they count in a global bucket of their own and in no applicant's: otherwise they would hold
@@ -24,7 +23,7 @@ function budgetsOf(ticket: ThrottleSubject): {
 }
 
 /**
- * `ops.alert_throttle_bucket` (app_core: SELECT, INSERT, UPDATE, DELETE) and the page record of 0046. Lock order is always the global bucket, then the
+ * `ops.alert_throttle_bucket` (app_core: SELECT, INSERT, UPDATE, DELETE) and `ops.ticket_mark_alerted`, which waits for no holder of a ticket (0046). Lock order is always the global bucket, then the
  * applicant bucket, so two dispatchers on two replicas serialise on the global row and neither can overshoot the limit.
  */
 export class KyselyAlertThrottle implements AlertThrottle {
@@ -33,7 +32,7 @@ export class KyselyAlertThrottle implements AlertThrottle {
   async decide(ticket: ThrottleSubject): Promise<ThrottleVerdict> {
     if (pagesUncounted(ticket)) return 'SEND';
     const budget = budgetsOf(ticket);
-    const verdict = await runTx(this.db, 'DEFAULT', async (trx) => {
+    return runTx(this.db, 'DEFAULT', async (trx) => {
       await sql`INSERT INTO ops.alert_throttle_bucket (scope, scope_key, window_start)
         VALUES ('GLOBAL_NON_P0', ${budget.global}, date_bin(${`${GLOBAL_WINDOW_MINUTES} minutes`}::interval, now(), '2000-01-01'::timestamptz))
         ON CONFLICT DO NOTHING`.execute(trx);
@@ -76,13 +75,10 @@ export class KyselyAlertThrottle implements AlertThrottle {
           WHERE scope = 'GLOBAL_NON_P0' AND scope_key = ${budget.global} AND window_start = ${global.window_start}`.execute(
           trx,
         );
-        await recordPageIn(trx, ticket.id);
+        await sql`SELECT ops.ticket_mark_alerted(ARRAY[${ticket.id}]::uuid[])`.execute(trx);
       }
       return verdict;
     });
-    // after the commit: the ops-api may hold the ticket, and nobody waits for that under the lock of the bucket
-    if (verdict === 'SUPPRESS') await stampTicket(this.db, ticket.id);
-    return verdict;
   }
 
   async giveBack(ticket: ThrottleSubject): Promise<void> {

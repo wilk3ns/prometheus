@@ -3933,10 +3933,11 @@ BEGIN
   ON CONFLICT (ticket_id) DO UPDATE SET sent_at = coalesce(p.sent_at, now());
   GET DIAGNOSTICS v_n = ROW_COUNT;
   BEGIN
-    UPDATE ops.discrepancy_ticket SET tg_alert_sent_at = coalesce(tg_alert_sent_at, now()), updated_at = now()
-     WHERE id = ANY (p_ids);
+    -- a ticket whose row somebody holds is skipped: waiting for it, lock after lock, would end in the statement timeout, which takes the record above with it
+    UPDATE ops.discrepancy_ticket t SET tg_alert_sent_at = coalesce(t.tg_alert_sent_at, now()), updated_at = now()
+     WHERE t.id IN (SELECT s.id FROM ops.discrepancy_ticket s WHERE s.id = ANY (p_ids) ORDER BY s.id FOR UPDATE SKIP LOCKED);
   EXCEPTION WHEN lock_not_available THEN
-    NULL;    -- somebody holds the row of a ticket: the record above is what the dispatcher reads
+    NULL;    -- only a lock taken inside a trigger can still wait: the record above stands
   END;
   RETURN v_n;
 END $$;
