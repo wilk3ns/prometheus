@@ -150,6 +150,10 @@ describe('[T6-M-C2a][RBAC] the permission table, its locks and what rides on it'
     }, 600_000);
 
     it('CONTROL (i): a legal edit succeeds, bumps the version, writes ONE history row with the signed reason, and reaches the next request; an edit that changes nothing is refused (NO_CHANGE) and so is a stale version (STALE)', async () => {
+      // the version only ever rises and the history is append-only: an earlier file may have edited this capability, so both are measured from what this test finds
+      const versionBefore = Number(
+        adminSql("SELECT version FROM ops.role_permission WHERE capability = 'OBS_FINANCE_READ'"),
+      );
       const edit = await setRolePermission(
         it$,
         founder,
@@ -160,13 +164,13 @@ describe('[T6-M-C2a][RBAC] the permission table, its locks and what rides on it'
       expect(edit).toMatchObject({
         before: 'FINANCE_ANALYST,OPS_MANAGER,SUPER_ADMIN',
         after: 'FINANCE_ANALYST,OPS_MANAGER,SUPER_ADMIN,WIKI_EDITOR',
-        version: 2,
+        version: versionBefore + 1,
       });
       expect(
         adminSql(
-          "SELECT change_kind || ':' || version_after || ':' || reason || ':' || (step_up_challenge_sha256 ~ '^[0-9a-f]{64}$')::text FROM ops.role_permission_change WHERE capability = 'OBS_FINANCE_READ'",
+          `SELECT change_kind || ':' || version_after || ':' || reason || ':' || (step_up_challenge_sha256 ~ '^[0-9a-f]{64}$')::text FROM ops.role_permission_change WHERE capability = 'OBS_FINANCE_READ' AND version_after > ${versionBefore}`,
         ),
-      ).toBe('SET:2:give the wiki editor the finance view:true');
+      ).toBe(`SET:${versionBefore + 1}:give the wiki editor the finance view:true`);
       const wiki = await it$.admin('WIKI_EDITOR');
       const token = await it$.login(wiki);
       const me = await it$.request('GET', '/api/v1/admin/me', { token });
@@ -181,7 +185,7 @@ describe('[T6-M-C2a][RBAC] the permission table, its locks and what rides on it'
       ).toMatchObject({ ok: false, message: 'ROLE_PERMISSION_NO_CHANGE' });
       expect(
         await attemptRolePermission(it$, founder, 'OBS_FINANCE_READ', ['FINANCE_ANALYST', 'SUPER_ADMIN'], {
-          version: 1,
+          version: versionBefore,
         }),
       ).toMatchObject({ ok: false, message: 'ROLE_PERMISSION_STALE' });
       // the editor's capabilities are loaded per request: restoring the seed closes it on the very next call, with the same token

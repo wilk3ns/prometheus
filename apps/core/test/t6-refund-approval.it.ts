@@ -937,6 +937,8 @@ describe('[T6-M-A3][FO-T6-1] refund approval gate', () => {
   // ---- R5: an order FAILED after a charge ------------------------------------------------------------------------------------
 
   it('[R5][TC-20 2.10 t7] a price-MISMATCH payment FAILS the order and opens a PAYMENT_INTEGRITY request with a P0 ticket (amount = the vendor charge); the credits stay RESERVED, the healer neither heals nor pages while it waits; a second ORDER_PAID for the intent is DONE; nothing is sent until approval', async () => {
+    // the healer reads every order and pages an unexplained reservation once per process: the ones earlier files left are paged here, so the check below sees this order alone
+    await h.runtime.commerce.audit.run(new Date());
     const s = await c.buyer('ra-r5');
     await c.earn(s.applicantId, 'SWAP_CREDIT', 2300);
     const { orderId, intentId } = await c.placeOrder(s, [cat.t2, cat.t3]);

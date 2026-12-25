@@ -424,7 +424,10 @@ describe('[T6-M-C2b] crawl-run executor', () => {
         setFlag('scale_pause', true);
         expect(await gateOf()).toEqual({ open: false, reason: 'SCALE_PAUSED' });
         setFlag('scale_pause', false);
-        adminSql(`DELETE FROM econ.breaker_state WHERE breaker_id = 'CB-06'`);
+        // an earlier file that tripped CB-06 left its `breaker_event` rows, which reference this one: the row is gone for this check only, so they stay
+        adminSql(
+          `SET session_replication_role = replica; DELETE FROM econ.breaker_state WHERE breaker_id = 'CB-06'`,
+        );
         expect(await gateOf()).toEqual({ open: false, reason: 'SCALE_PAUSED' });
       } finally {
         adminSql(`INSERT INTO econ.breaker_state (breaker_id) VALUES ('CB-06') ON CONFLICT DO NOTHING`);

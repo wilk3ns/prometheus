@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { adminSql } from '@prometheus/db/testing';
+import { CB06 } from '../../src/modules/econ/domain/breakers.js';
 import { breakerSnapshot, flagSnapshot } from './global-state.js';
 import { asMigrator } from './migrator-sql.js';
 
 /**
- * The fixture of the two `sweep-global-evaluators*.it.ts` files (R1 cycle 2): rows that make WF-15 trip CB-06 (two disputes past the inquiry stage while the lifetime book is small) and the reads and
+ * The fixture of the two `sweep-global-evaluators*.it.ts` files (R1 cycle 2): rows that make WF-15 trip CB-06 (enough disputes past the inquiry stage, whatever book of paid orders the earlier files left) and the reads and
  * the repair of what the trip changes (the breaker and its kill switch `scale_pause`). `trippingRows()` returns the repair, to be run in `afterAll`.
  */
 export const WF15_CLAIM_KEY = 'wf15:breakers';
@@ -25,6 +26,15 @@ export function cleanBreakersAndKillSwitch(): void {
     `UPDATE ops.system_feature_flag SET enabled = false, source = 'SEED', updated_by_admin_id = NULL, reason = NULL WHERE flag_key = 'scale_pause'`,
   );
 }
+
+/**
+ * How many disputed orders trip CB-06 over the orders already in the database. Two are enough while the lifetime book is small (`CB06.redAbsolute`); from `CB06.smallBookOrders` paid orders on, which one
+ * property test of an earlier file leaves, only the rate decides, so the fixture adds what puts disputes / orders above `CB06.redRatePerMille`. Every order counts here, paid or not: never too few.
+ */
+const trippingDisputes = (): number => {
+  const orders = Number(adminSql('SELECT count(*) FROM commerce."order"'));
+  return CB06.redAbsolute + Math.floor((orders * CB06.redRatePerMille) / (1000 - CB06.redRatePerMille));
+};
 
 /** The rows a fixture of this file created and still holds: applicants, orders and obligations carrying its tag. */
 const leftoverRows = (tag: string): string =>
@@ -48,7 +58,8 @@ export function trippingRows(): () => void {
     `INSERT INTO identity.applicant (id, personal_email, email_canonical_hmac, identity_anchor_hmac, attribution_json)
       VALUES ('${applicant}', '${tag}@it.invalid', '${hex(64)}', '${hex(64)}', '{}')`,
   );
-  for (let i = 0; i < 2; i += 1) {
+  const disputes = trippingDisputes();
+  for (let i = 0; i < disputes; i += 1) {
     const orderId = randomUUID();
     adminSql(
       `INSERT INTO commerce."order" (id, order_ref, applicant_id, season_code, catalog_used, price_set_id, priced_inputs_json, priced_sha256, status, tax_jurisdiction,
