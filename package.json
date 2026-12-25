@@ -65,7 +65,8 @@
     "selfhost:secret": "node --conditions=@prometheus/source --import tsx deploy/selfhost/cli/run.ts secret",
     "selfhost:admin": "node --conditions=@prometheus/source --import tsx deploy/selfhost/cli/run.ts admin",
     "seed:az-launch": "node --conditions=@prometheus/source --import tsx deploy/selfhost/cli/run.ts seed-az-launch",
-    "test:selfhost": "vitest run --project selfhost"
+    "test:selfhost": "vitest run --project selfhost",
+    "tofu:check": "node deploy/tofu/check/run.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

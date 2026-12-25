@@ -69,6 +69,9 @@ jobs:
         run: pnpm format:check
       - name: Public Suffix List (sha and age)
         run: pnpm psl:verify
+      # ADR-S-T8-09: policy rules, fmt, validate and a mocked plan of the Azure target. No account and no credential; the checker image is built from pinned digests and checksums.
+      - name: Azure configuration (tofu:check)
+        run: pnpm tofu:check
       - name: Unit tests
         run: pnpm test
       # The Linux-only rows: POSIX file modes of the secrets adapter, and the real SIGTERM drain. On Windows they are skipped; here a skipped test is a failure of the job.
