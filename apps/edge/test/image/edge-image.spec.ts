@@ -6,7 +6,17 @@ import { strictClientAddress } from '@prometheus/config';
 import { servedHosts } from '@prometheus/edge-render/matrix.mjs';
 import { DEFAULT_TRUSTED_PROXIES } from '@prometheus/edge-render/trust.mjs';
 import { docker, dockerRun, hostPath, PREFIX, removeContainer } from './docker.js';
-import { DOMAIN_EU, DOMAIN_LOCAL, IMAGE, SUBNET, Stack, seen, type Spec, type Wire } from './stack.js';
+import {
+  AZURE_BLOB_HOST,
+  DOMAIN_EU,
+  DOMAIN_LOCAL,
+  IMAGE,
+  SUBNET,
+  Stack,
+  seen,
+  type Spec,
+  type Wire,
+} from './stack.js';
 
 /**
  * The real edge image (Caddy plus the built web origins) in a throwaway network, against stub TLS upstreams that echo the headers they receive. Every rule has a failing control: the SAME image's
@@ -99,7 +109,7 @@ beforeAll(() => {
   stack.start({ name: C, env: Stack.env(Stack.LIVE) });
   stack.start({
     name: D,
-    env: Stack.env({ ...Stack.LIVE, INFRA_PROFILE: 'azure', EDGE_TRUSTED_PROXY_CIDRS: SUBNET }),
+    env: Stack.env(Stack.AZURE),
   });
   stack.start({ name: F, env: Stack.env({ EDGE_UPSTREAM_CORE: 'https://bad-upstream:8787' }) });
 });
@@ -182,7 +192,7 @@ describe("[ADR-S-T8-07, A1 H-3] forged identity headers never reach an upstream;
 });
 
 describe('[R1 HIGH-1] a client cannot erase what the edge wrote by naming it in Connection', () => {
-  // every reverse_proxy block of the rendered file, by the upstream port the stub answers on: core (8787), ops-api (8788), web-ssr (7111), blob (9000)
+  // every reverse_proxy block of the rendered file, by the upstream port the stub answers on: core (8787), ops-api (8788), web-ssr (7111), the azure account (443)
   const ROUTES: { host: string; path: string; port: number; spec?: Partial<Spec> }[] = [
     { host: EU(), path: '/api/v1/public/x', port: 8787 },
     { host: EU(), path: '/en/wiki/x', port: 7111 },
@@ -195,7 +205,7 @@ describe('[R1 HIGH-1] a client cannot erase what the edge wrote by naming it in 
       port: 8787,
       spec: { method: 'POST', bodyBytes: 10 },
     },
-    { host: EU('blob'), path: '/clean/a/b?X-Amz-Signature=s', port: 9000 },
+    { host: EU('blob'), path: '/clean/a/b?sig=s', port: 443 },
   ];
   const NAMED = 'X-Prom-Client-Ip, x-prom-country, X-Prom-Anything, X-Forwarded-For, Host, Authorization';
   // what a client may put in Connection: one name, a list, two Connection fields (each naming one header), a tab inside the list, empty tokens around the name
@@ -534,6 +544,26 @@ describe('[ADR-S-T8-07] hosts, redirects, the 404 list', () => {
       get(`${PREFIX}-m-private`, LOCAL(), '/api/v1/dev/x'),
     ]);
     expect(w!.status === 404 && !reached(w!)).toBe(false);
+  });
+
+  it('[ADR-S-T8-09] in front of an Azure account: its own Host, a whole block blob on PUT, no ?comp= operation; the account is verified with the system roots', () => {
+    const blob = EU('blob');
+    const wires = stack.send([
+      get(
+        D,
+        blob,
+        '/quarantine/a/b?sig=s',
+        { 'x-ms-blob-type': 'PageBlob' },
+        { method: 'PUT', bodyBytes: 5 },
+      ),
+      get(D, blob, '/clean-vault/a/b?sig=s', {}, { method: 'GET' }),
+      get(D, blob, '/quarantine/a/b?sig=s&comp=block', {}, { method: 'PUT', bodyBytes: 5 }),
+      get(D, blob, '/clean-vault/a/b?sig=s', {}, { method: 'PUT', bodyBytes: 5 }),
+    ]);
+    expect(wires.map((w) => w.status)).toEqual([200, 200, 400, 405]);
+    expect(seen(wires[0]!).headers).toMatchObject({ host: AZURE_BLOB_HOST, 'x-ms-blob-type': 'BlockBlob' });
+    expect(seen(wires[1]!).headers['host']).toBe(AZURE_BLOB_HOST);
+    expect(seen(wires[1]!).headers['x-ms-blob-type']).toBeUndefined();
   });
 
   it('hooks. forwards only the registered webhooks, POST only, at most 1 MiB; blob. takes a PUT only into quarantine/ within the upload cap and signs for the Host the browser used', () => {

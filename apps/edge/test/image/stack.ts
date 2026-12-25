@@ -69,6 +69,9 @@ export interface EdgeOptions {
   entrypoint?: readonly string[];
 }
 
+/** The Azure account the azure edge stands in front of: the stub answers under this name, on 443. */
+export const AZURE_BLOB_HOST = 'promvault.blob.core.windows.net';
+
 export class Stack {
   readonly work = mkdtempSync(join(tmpdir(), 'edge-image-'));
   private readonly containers: string[] = [];
@@ -81,7 +84,7 @@ export class Stack {
     const other = createPki(join(this.work, 'pki'), 'rogue');
     const names = [...servedHosts(DOMAIN_LOCAL), ...servedHosts(DOMAIN_EU)];
     const edge = pki.leaf('edge', names);
-    const upstream = pki.leaf('upstream', ['core', 'ops-api', 'web-ssr', 'minio']);
+    const upstream = pki.leaf('upstream', ['core', 'ops-api', 'web-ssr', 'minio', AZURE_BLOB_HOST]);
     const rogue = other.leaf('rogue', ['bad-upstream']);
     const out = join(this.work, 'in');
     mkdirSync(join(out, 'secrets'), { recursive: true });
@@ -123,7 +126,7 @@ export class Stack {
         '--network-alias',
         alias,
         ...(alias === 'core'
-          ? ['--network-alias', 'ops-api', '--network-alias', 'web-ssr', '--network-alias', 'minio']
+          ? ['ops-api', 'web-ssr', 'minio', AZURE_BLOB_HOST].flatMap((n) => ['--network-alias', n])
           : []),
         '-v',
         `${hostPath(join(out, dir))}:/certs:ro`,
@@ -136,7 +139,7 @@ export class Stack {
         ...ports.split(' '),
       ]);
     };
-    stub(`${PREFIX}-stub`, 'core', 'upstream', '8787 8788 7111 9000');
+    stub(`${PREFIX}-stub`, 'core', 'upstream', '8787 8788 7111 9000 443');
     stub(`${PREFIX}-rogue`, 'bad-upstream', 'rogue', '8787');
     const client = `${PREFIX}-client`;
     this.containers.push(client);
@@ -187,6 +190,15 @@ export class Stack {
     IMPRINT_REGISTRY_CODE: '12345678',
     IMPRINT_REGISTERED_ADDRESS: 'Harju maakond, Tallinn, Estonia 10111',
     IMPRINT_VAT_NUMBER: 'NOT_VAT_REGISTERED',
+  } as const;
+
+  /** The azure profile in front of the stub account. It verifies that upstream with the SYSTEM roots, so the test's CA takes their place (Go reads SSL_CERT_FILE). */
+  static readonly AZURE = {
+    ...Stack.LIVE,
+    INFRA_PROFILE: 'azure',
+    EDGE_TRUSTED_PROXY_CIDRS: SUBNET,
+    EDGE_UPSTREAM_BLOB: `https://${AZURE_BLOB_HOST}:443`,
+    SSL_CERT_FILE: '/run/prometheus/pki/stack-ca.pem',
   } as const;
 
   private runArgs(o: EdgeOptions, detach: boolean): string[] {
