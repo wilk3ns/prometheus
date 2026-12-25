@@ -4,11 +4,12 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 /**
- * [ENG-T8 P8b][ADR-S-T8-06] the back office holds NO handle on the object store that can list, write or delete: nothing reachable from either ops-api entry builds a full S3 adapter or an S3 client.
- * The one adapter it composes is the one-method reader. Static, over the relative imports of the core (the packages are bounded by their own exports).
+ * [ENG-T8 P8b][ADR-S-T8-06] the back office holds NO handle on the object store that can list, write or delete: nothing reachable from either ops-api entry builds a full S3 or Azure adapter or an S3 client.
+ * The one adapter it composes is the one-method reader of its target (on azure its identity also holds a read-only role on `clean-vault`, deploy/tofu/modules/app-ops-api). Static, over the relative imports of the core (the packages are bounded by their own exports).
  */
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), '../../src');
-const FULL_HANDLES = /\b(S3VaultBlobStore|S3BlobStoreAdapter|S3BlobEraserAdapter|S3Client|buildS3Client)\b/;
+const FULL_HANDLES =
+  /\b(S3VaultBlobStore|S3BlobStoreAdapter|S3BlobEraserAdapter|S3Client|buildS3Client|AzureVaultBlobStore|AzureBlobStoreAdapter|AzureBlobEraserAdapter)\b/g;
 
 /** Every file reachable from `entry` through relative VALUE imports (`import type` carries no handle). */
 function reachable(entry: string): string[] {
@@ -28,19 +29,24 @@ function reachable(entry: string): string[] {
 
 const offenders = (entry: string): string[] =>
   reachable(entry)
-    .filter((file) => FULL_HANDLES.test(readFileSync(file, 'utf8')))
+    .filter((file) => readFileSync(file, 'utf8').search(FULL_HANDLES) >= 0)
     .map((file) => file.slice(SRC.length + 1).replaceAll('\\', '/'));
 
 describe('[ENG-T8 P8b] the ops-api holds no list, write or delete handle of the object store', () => {
   for (const entry of ['ops-server-prod.ts', 'ops-server.ts'])
-    it(`${entry} reaches no full S3 adapter, and reaches the read-only reader`, () => {
+    it(`${entry} reaches no full adapter, and reaches the read-only reader of each target`, () => {
       expect(offenders(entry)).toEqual([]);
-      expect(reachable(entry).some((f) => readFileSync(f, 'utf8').includes('new S3VaultBlobReader('))).toBe(
-        true,
-      );
+      for (const reader of ['new S3VaultBlobReader(', 'new AzureVaultBlobReader('])
+        expect(
+          reachable(entry).some((f) => readFileSync(f, 'utf8').includes(reader)),
+          reader,
+        ).toBe(true);
     });
 
-  it('CONTROL: the core entries DO reach a full adapter, so the walk can see one', () => {
-    expect(offenders('server-prod.ts')).toContain('composition/prod.ts');
+  it('CONTROL: the core entry DOES reach the full adapters of both targets, so the walk can see them', () => {
+    const file = 'composition/vault-adapters.ts';
+    expect(offenders('server-prod.ts')).toContain(file);
+    const named = readFileSync(join(SRC, file), 'utf8').match(FULL_HANDLES);
+    expect(named).toEqual(expect.arrayContaining(['S3VaultBlobStore', 'AzureVaultBlobStore']));
   });
 });
