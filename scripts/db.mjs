@@ -24,9 +24,10 @@ import { tmpdir } from 'node:os';
 import { assertT8Campaigns } from './db-campaigns.mjs';
 import { assertOpsWriteSurface } from './db-ops-write-surface.mjs';
 import { assertT8P13Definers } from './db-p13-definers.mjs';
-import { TERMINATE_FN, assertT8P13bStepUp } from './db-p13b-step-up.mjs';
+import { TERMINATE_FNS, assertT8P13bStepUp } from './db-p13b-step-up.mjs';
 import { assertT8R5Fences } from './db-r5-fences.mjs';
 import { assertMayRollBack0034, rollbackNotice, runPreflight } from './db-rollback-preflights.mjs';
+import { assertT8PageRecord } from './db-t8-page-record.mjs';
 import { REPO_ROOT, adminUrl, applyLocalDefaults, required } from './env.mjs';
 
 applyLocalDefaults();
@@ -1190,10 +1191,12 @@ if (command === 'migrate' || command === 'reset-local') {
     assertT8P13Definers((statement) => psql(scratch, statement));
     assertT8P13bStepUp((statement) => psql(scratch, statement));
     assertT8R5Fences((statement) => psql(scratch, statement));
+    assertT8PageRecord((statement) => psql(scratch, statement));
     assertOpsWriteSurface((statement) => psql(scratch, statement));
     const first = dumpSchema(scratch);
     // each of the newest migrations in turn: its down alone must leave EXACTLY the schema of the migrations before it (compared with a database migrated only that far)
     for (const [label, before, previous] of [
+      ['0046', '2026122500046', '0045'],
       ['0045', '2026122400045', '0044'],
       ['0044', '2026122400044', '0043'],
       ['0043', '2026122400043', '0042'],
@@ -1252,7 +1255,7 @@ if (command === 'migrate' || command === 'reset-local') {
       throw new Error(
         'the 0017 down did not restore commerce.credit_before_insert_guard / identity.snapshot_quota_tombstone_before_delete byte-for-byte',
       );
-    for (let i = 29; i < migrationCount(); i += 1) rollbackOne(scratch); // 0045, 0044, 0043, 0042, 0041, 0040, 0039, 0038, 0037, 0036, 0035, 0034, 0033, 0032, 0031, 0030, 0029, 0028, 0027, 0026, 0025, 0024, 0023, 0022, 0021, 0020, 0019, 0018 and 0017 are already down
+    for (let i = 30; i < migrationCount(); i += 1) rollbackOne(scratch); // 0046, 0045, 0044, 0043, 0042, 0041, 0040, 0039, 0038, 0037, 0036, 0035, 0034, 0033, 0032, 0031, 0030, 0029, 0028, 0027, 0026, 0025, 0024, 0023, 0022, 0021, 0020, 0019, 0018 and 0017 are already down
     const leftover = psql(
       scratch,
       `SELECT count(*) FROM pg_namespace WHERE nspname IN (${APP_SCHEMAS_SQL}, 'dbos_core') AND nspname <> 'public'`,
@@ -1281,10 +1284,10 @@ if (command === 'migrate' || command === 'reset-local') {
     if (unpinned !== '0')
       throw new Error(`${unpinned} app function(s) without a pinned pg_catalog-first search_path`);
     // ENG-T5 §2.1 / A6: every SECURITY DEFINER function is owned by the NON-superuser `migrator` (never by the dbmate
-    // superuser, never by a runtime role), and no runtime / ops role is a member of it. The one exception is the watchdog's function, whose owner assertT8P13bStepUp pins.
+    // superuser, never by a runtime role), and no runtime / ops role is a member of it. The one exception is the watchdog's two functions, whose owner assertT8P13bStepUp pins.
     const foreignDefiners = psql(
       scratch,
-      `SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace JOIN pg_roles r ON r.oid = p.proowner WHERE n.nspname IN (${APP_SCHEMAS_SQL}) AND p.prosecdef AND p.oid <> to_regprocedure('${TERMINATE_FN}') AND (r.rolname <> 'migrator' OR r.rolsuper OR r.rolbypassrls)`,
+      `SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace JOIN pg_roles r ON r.oid = p.proowner WHERE n.nspname IN (${APP_SCHEMAS_SQL}) AND p.prosecdef AND p.oid NOT IN (${TERMINATE_FNS.map((fn) => `'${fn}'::regprocedure`).join(', ')}) AND (r.rolname <> 'migrator' OR r.rolsuper OR r.rolbypassrls)`,
     );
     if (foreignDefiners !== '0')
       throw new Error(

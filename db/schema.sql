@@ -3883,6 +3883,23 @@ END $$;
 
 
 --
+-- Name: terminate_ops_session(integer); Type: FUNCTION; Schema: ops; Owner: -
+--
+
+CREATE FUNCTION ops.terminate_ops_session(p_pid integer) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_stat_activity a JOIN pg_locks l ON l.pid = a.pid
+                  WHERE a.pid = p_pid AND a.usename = 'ops_api_server' AND a.datname = current_database()
+                    AND l.granted AND l.locktype <> 'virtualxid') THEN
+    RETURN false; END IF;
+  RETURN pg_terminate_backend(p_pid);
+END $$;
+
+
+--
 -- Name: ticket_auto_resolve(text, text); Type: FUNCTION; Schema: ops; Owner: -
 --
 
@@ -3911,9 +3928,17 @@ CREATE FUNCTION ops.ticket_mark_alerted(p_ids uuid[]) RETURNS integer
     AS $$
 DECLARE v_n integer;
 BEGIN
-  UPDATE ops.discrepancy_ticket SET tg_alert_sent_at = coalesce(tg_alert_sent_at, now()), updated_at = now()
-   WHERE id = ANY (p_ids);
-  GET DIAGNOSTICS v_n = ROW_COUNT; RETURN v_n;
+  INSERT INTO ops.ticket_page_sent AS p (ticket_id, sent_at)
+  SELECT DISTINCT i, now() FROM unnest(p_ids) AS i WHERE i IS NOT NULL
+  ON CONFLICT (ticket_id) DO UPDATE SET sent_at = coalesce(p.sent_at, now());
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  BEGIN
+    UPDATE ops.discrepancy_ticket SET tg_alert_sent_at = coalesce(tg_alert_sent_at, now()), updated_at = now()
+     WHERE id = ANY (p_ids);
+  EXCEPTION WHEN lock_not_available THEN
+    NULL;    -- somebody holds the row of a ticket: the record above is what the dispatcher reads
+  END;
+  RETURN v_n;
 END $$;
 
 
@@ -6177,6 +6202,18 @@ CREATE TABLE ops.break_glass_grant (
 
 
 --
+-- Name: core_job_claim; Type: TABLE; Schema: ops; Owner: -
+--
+
+CREATE TABLE ops.core_job_claim (
+    job text NOT NULL,
+    claimed_until timestamp with time zone NOT NULL,
+    claimed_at timestamp with time zone NOT NULL,
+    CONSTRAINT core_job_claim_job_check CHECK ((job ~ '^[a-z0-9:_-]{1,64}$'::text))
+);
+
+
+--
 -- Name: deployment_marker; Type: TABLE; Schema: ops; Owner: -
 --
 
@@ -6395,6 +6432,17 @@ CREATE TABLE ops.system_feature_flag (
     CONSTRAINT system_feature_flag_flag_key_check CHECK (((flag_key ~ '^[a-z][a-z0-9_]*([.][a-z][a-z0-9_]*)?$'::text) AND ((char_length(flag_key) >= 3) AND (char_length(flag_key) <= 64)))),
     CONSTRAINT system_feature_flag_reason_check CHECK (((reason IS NULL) OR ((char_length(btrim(reason)) >= 3) AND (char_length(btrim(reason)) <= 500)))),
     CONSTRAINT system_feature_flag_source_check CHECK ((source = ANY (ARRAY['SEED'::text, 'ADMIN'::text, 'BREAKER'::text])))
+);
+
+
+--
+-- Name: ticket_page_sent; Type: TABLE; Schema: ops; Owner: -
+--
+
+CREATE TABLE ops.ticket_page_sent (
+    ticket_id uuid NOT NULL,
+    claimed_at timestamp with time zone DEFAULT now() NOT NULL,
+    sent_at timestamp with time zone
 );
 
 
@@ -8430,6 +8478,14 @@ ALTER TABLE ONLY ops.break_glass_grant
 
 
 --
+-- Name: core_job_claim core_job_claim_pkey; Type: CONSTRAINT; Schema: ops; Owner: -
+--
+
+ALTER TABLE ONLY ops.core_job_claim
+    ADD CONSTRAINT core_job_claim_pkey PRIMARY KEY (job);
+
+
+--
 -- Name: deployment_marker deployment_marker_pkey; Type: CONSTRAINT; Schema: ops; Owner: -
 --
 
@@ -8515,6 +8571,14 @@ ALTER TABLE ONLY ops.sweep_watermark
 
 ALTER TABLE ONLY ops.system_feature_flag
     ADD CONSTRAINT system_feature_flag_pkey PRIMARY KEY (flag_key);
+
+
+--
+-- Name: ticket_page_sent ticket_page_sent_pkey; Type: CONSTRAINT; Schema: ops; Owner: -
+--
+
+ALTER TABLE ONLY ops.ticket_page_sent
+    ADD CONSTRAINT ticket_page_sent_pkey PRIMARY KEY (ticket_id);
 
 
 --
@@ -12599,6 +12663,14 @@ GRANT ALL ON FUNCTION ops.terminate_ops_l0_holder(p_pid integer) TO app_core;
 
 
 --
+-- Name: FUNCTION terminate_ops_session(p_pid integer); Type: ACL; Schema: ops; Owner: -
+--
+
+REVOKE ALL ON FUNCTION ops.terminate_ops_session(p_pid integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION ops.terminate_ops_session(p_pid integer) TO app_core;
+
+
+--
 -- Name: FUNCTION ticket_auto_resolve(p_dedupe_key text, p_note_code text); Type: ACL; Schema: ops; Owner: -
 --
 
@@ -14585,6 +14657,13 @@ GRANT UPDATE(revoked_at) ON TABLE ops.break_glass_grant TO ops_api;
 
 
 --
+-- Name: TABLE core_job_claim; Type: ACL; Schema: ops; Owner: -
+--
+
+GRANT SELECT,INSERT,UPDATE ON TABLE ops.core_job_claim TO app_core;
+
+
+--
 -- Name: TABLE deployment_marker; Type: ACL; Schema: ops; Owner: -
 --
 
@@ -14784,6 +14863,13 @@ GRANT UPDATE(reason) ON TABLE ops.system_feature_flag TO ops_api;
 --
 
 GRANT UPDATE(updated_at) ON TABLE ops.system_feature_flag TO ops_api;
+
+
+--
+-- Name: TABLE ticket_page_sent; Type: ACL; Schema: ops; Owner: -
+--
+
+GRANT SELECT,INSERT,UPDATE ON TABLE ops.ticket_page_sent TO app_core;
 
 
 --
@@ -15359,3 +15445,4 @@ ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA wiki GRANT SELECT,INSERT,UP
 -- 2026122400043
 -- 2026122400044
 -- 2026122400045
+-- 2026122500046

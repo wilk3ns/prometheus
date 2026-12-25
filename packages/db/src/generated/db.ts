@@ -1122,6 +1122,12 @@ export interface OpsBreakGlassGrant {
   target_kind: string;
 }
 
+export interface OpsCoreJobClaim {
+  claimed_at: Timestamp;
+  claimed_until: Timestamp;
+  job: string;
+}
+
 export interface OpsDeploymentMarker {
   first_rehearsal_at: Timestamp | null;
   rehearsal_ever: Generated<boolean>;
@@ -1232,6 +1238,12 @@ export interface OpsSweepWatermark {
   pass_started_at: Timestamp | null;
   sweep_key: string;
   watermark_at: Timestamp;
+}
+
+export interface OpsTicketPageSent {
+  claimed_at: Generated<Timestamp>;
+  sent_at: Timestamp | null;
+  ticket_id: string;
 }
 
 export interface OpsWebauthnAssertionVerdict {
@@ -1847,6 +1859,7 @@ export interface DB {
   "ops.admin_webauthn_challenge": OpsAdminWebauthnChallenge;
   "ops.alert_throttle_bucket": OpsAlertThrottleBucket;
   "ops.break_glass_grant": OpsBreakGlassGrant;
+  "ops.core_job_claim": OpsCoreJobClaim;
   "ops.deployment_marker": OpsDeploymentMarker;
   "ops.discrepancy_ticket": OpsDiscrepancyTicket;
   "ops.instance_epoch": OpsInstanceEpoch;
@@ -1857,6 +1870,7 @@ export interface DB {
   "ops.step_up_verification": OpsStepUpVerification;
   "ops.system_feature_flag": OpsSystemFeatureFlag;
   "ops.sweep_watermark": OpsSweepWatermark;
+  "ops.ticket_page_sent": OpsTicketPageSent;
   "ops.webauthn_assertion_verdict": OpsWebauthnAssertionVerdict;
   "tel.analytics_session": TelAnalyticsSession;
   "tel.experiment_assignment": TelExperimentAssignment;

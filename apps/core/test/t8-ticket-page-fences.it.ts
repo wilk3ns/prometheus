@@ -515,17 +515,19 @@ describe('[ENG-T8][0045-18][0045-22] a lock the ops-api holds does not keep the 
     expect(ticket(key)).toBe('P0 IT_CORE OPEN - 2 core IT_CORE');
   });
 
-  it('test 22: the stamp of a ticket whose row the ops-api holds gives up with 55P03 after about 1 s (CONTROL: 10.3 s at 95259fb7, the statement timeout), and stamps it once the lock is gone', async () => {
+  it('test 22: the stamp of a ticket whose row the ops-api holds gives up after about 1 s (CONTROL: 10.3 s at 95259fb7, the statement timeout), and stamps it once the lock is gone (since 0046 it no longer fails the caller: t8-page-record-ddl.it.ts)', async () => {
     const key = keyFor('stamp');
     const id = await raisedId(core, raiseSql(key, 'P0', 'IT_CORE'));
     const waited = await whileOpsHolds(lockRow(key), async () => {
       const from = performance.now();
-      await expect(alerts.markAlerted([id])).rejects.toMatchObject({ code: '55P03' });
+      await alerts.markAlerted([id]);
       return performance.now() - from;
     });
     expect(waited).toBeGreaterThan(900);
     expect(waited).toBeLessThan(3000);
+    expect(owedBefore(key)).toBe('1');
     await alerts.markAlerted([id]);
+    expect(owedBefore(key)).toBe('0');
     expect(await owed(key)).toBe(false);
   });
 });

@@ -1,9 +1,10 @@
 /**
- * The checks of `db.mjs verify` for migration 0041 (T8 P13b): who may say that a step-up was verified, who may read what was submitted, and what the L0 watchdog's role holds.
+ * The checks of `db.mjs verify` for migrations 0041 and 0046 (T8 P13b, P17.1): who may say that a step-up was verified, who may read what was submitted, and what the L0 watchdog's role holds.
  * `query(sql)` answers one statement as psql's unaligned, tuple-only text.
  */
 const WATCHDOG = 'ops_l0_watchdog';
-export const TERMINATE_FN = 'ops.terminate_ops_l0_holder(integer)';
+/** The functions that end a session of the ops-api login: the only definers the migrator does not own. */
+export const TERMINATE_FNS = ['ops.terminate_ops_l0_holder(integer)', 'ops.terminate_ops_session(integer)'];
 
 /** [what must be true, the SQL that says so] */
 const FACTS = [
@@ -60,22 +61,24 @@ const FACTS = [
     `SELECT NOT has_schema_privilege('${WATCHDOG}', 'ops', 'CREATE')`,
   ],
   [
-    `${TERMINATE_FN} is the ONLY object ${WATCHDOG} owns, a definer with a pinned search_path`,
-    `SELECT string_agg(p.oid::regprocedure::text || '/' || p.prosecdef::text || '/' || array_to_string(p.proconfig, ','), ',') = '${TERMINATE_FN}/true/search_path=pg_catalog, pg_temp'
+    `the functions that end a session are the ONLY objects ${WATCHDOG} owns, definers with a pinned search_path`,
+    `SELECT string_agg(p.oid::regprocedure::text || '/' || p.prosecdef::text || '/' || array_to_string(p.proconfig, ','), ',' ORDER BY p.oid::regprocedure::text) = '${TERMINATE_FNS.map((fn) => `${fn}/true/search_path=pg_catalog, pg_temp`).join(',')}'
        FROM pg_proc p WHERE pg_get_userbyid(p.proowner) = '${WATCHDOG}'`,
   ],
-  [
-    `only app_core may execute ${TERMINATE_FN}`,
-    `SELECT string_agg(r.rolname, ',') = 'app_core' FROM pg_roles r WHERE r.rolname !~ '^pg_' AND NOT r.rolsuper AND r.rolname <> '${WATCHDOG}'
-        AND has_function_privilege(r.oid, '${TERMINATE_FN}', 'EXECUTE')`,
-  ],
-  [
-    `the ops-api login cannot execute ${TERMINATE_FN}`,
-    `SELECT NOT has_function_privilege('ops_api_server', '${TERMINATE_FN}', 'EXECUTE')`,
-  ],
+  ...TERMINATE_FNS.flatMap((fn) => [
+    [
+      `only app_core may execute ${fn}`,
+      `SELECT string_agg(r.rolname, ',') = 'app_core' FROM pg_roles r WHERE r.rolname !~ '^pg_' AND NOT r.rolsuper AND r.rolname <> '${WATCHDOG}'
+        AND has_function_privilege(r.oid, '${fn}', 'EXECUTE')`,
+    ],
+    [
+      `the ops-api login cannot execute ${fn}`,
+      `SELECT NOT has_function_privilege('ops_api_server', '${fn}', 'EXECUTE')`,
+    ],
+  ]),
 ];
 
 export function assertT8P13bStepUp(query) {
   for (const [what, sql] of FACTS)
-    if (query(sql).trim() !== 't') throw new Error(`0041 assertion failed: ${what}`);
+    if (query(sql).trim() !== 't') throw new Error(`0041 / 0046 assertion failed: ${what}`);
 }
