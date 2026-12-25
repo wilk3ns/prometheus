@@ -9,12 +9,19 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { Readable } from 'node:stream';
 import {
   MAX_PRESIGN_TTL_SECONDS,
-  type PresignRequest,
+  type PresignGetRequest,
+  type PresignPutRequest,
+  type PutLink,
   type VaultBlobStorePort,
   type VaultBucket,
   type VaultObjectStreamPort,
 } from '@prometheus/infra-ports';
 import { buildS3Client } from './s3-client.js';
+
+function assertTtl(ttlSeconds: number): void {
+  if (ttlSeconds < 1 || ttlSeconds > MAX_PRESIGN_TTL_SECONDS)
+    throw new RangeError(`presign ttl must be 1..${MAX_PRESIGN_TTL_SECONDS} seconds`);
+}
 
 export interface S3VaultStoreOptions {
   /** What a BROWSER resolves (`https://blob.<domain>`): the host a CLIENT presign is signed for. */
@@ -68,33 +75,32 @@ export class S3VaultBlobStore implements VaultBlobStorePort, VaultObjectStreamPo
     };
   }
 
-  async presign(request: PresignRequest): Promise<string> {
-    if (request.ttlSeconds < 1 || request.ttlSeconds > MAX_PRESIGN_TTL_SECONDS)
-      throw new RangeError(`presign ttl must be 1..${MAX_PRESIGN_TTL_SECONDS} seconds`);
-    const Bucket = this.buckets[request.bucket];
-    const client = this.clients[request.audience];
-    if (request.op === 'GET') {
-      return getSignedUrl(
-        client,
-        new GetObjectCommand({
-          Bucket,
-          Key: request.key,
-          ...(request.downloadName === undefined
-            ? {}
-            : { ResponseContentDisposition: `attachment; filename="${request.downloadName}"` }),
-          ...(request.responseContentType === undefined
-            ? {}
-            : { ResponseContentType: request.responseContentType }),
-          // a signed link to an applicant's document is never cached by a browser, a proxy or the edge
-          ResponseCacheControl: 'no-store',
-        }),
-        { expiresIn: request.ttlSeconds },
-      );
-    }
+  async presignGet(request: PresignGetRequest): Promise<string> {
+    assertTtl(request.ttlSeconds);
     return getSignedUrl(
-      client,
+      this.clients[request.audience],
+      new GetObjectCommand({
+        Bucket: this.buckets[request.bucket],
+        Key: request.key,
+        ...(request.downloadName === undefined
+          ? {}
+          : { ResponseContentDisposition: `attachment; filename="${request.downloadName}"` }),
+        ...(request.responseContentType === undefined
+          ? {}
+          : { ResponseContentType: request.responseContentType }),
+        // a signed link to an applicant's document is never cached by a browser, a proxy or the edge
+        ResponseCacheControl: 'no-store',
+      }),
+      { expiresIn: request.ttlSeconds },
+    );
+  }
+
+  async presignPut(request: PresignPutRequest): Promise<PutLink> {
+    assertTtl(request.ttlSeconds);
+    const url = await getSignedUrl(
+      this.clients[request.audience],
       new PutObjectCommand({
-        Bucket,
+        Bucket: this.buckets[request.bucket],
         Key: request.key,
         ...(request.contentType === undefined ? {} : { ContentType: request.contentType }),
         ...(request.contentLength === undefined ? {} : { ContentLength: request.contentLength }),
@@ -108,6 +114,7 @@ export class S3VaultBlobStore implements VaultBlobStorePort, VaultObjectStreamPo
         ]),
       },
     );
+    return { url, headers: request.contentType === undefined ? {} : { 'content-type': request.contentType } };
   }
 
   async readCleanVault(key: string): Promise<AsyncIterable<Uint8Array>> {

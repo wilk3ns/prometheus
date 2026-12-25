@@ -1,12 +1,17 @@
 import { Readable } from 'node:stream';
 import { RestError, type BlobServiceClient } from '@azure/storage-blob';
 import type {
-  PresignRequest,
+  PresignGetRequest,
+  PresignPutRequest,
+  PutLink,
   VaultBlobStorePort,
   VaultBucket,
   VaultObjectStreamPort,
 } from '@prometheus/infra-ports';
-import { blobUrl, UserDelegationSigner } from './user-delegation-sas.js';
+import { blobUrl, type SasRequest, UserDelegationSigner } from './user-delegation-sas.js';
+
+/** What Put Blob demands of every upload; a SAS does not cover it, so whoever performs the PUT must send it (ADR-S-T8-17). */
+const PUT_BLOB_HEADERS = { 'x-ms-blob-type': 'BlockBlob' } as const;
 
 export interface AzureVaultStoreOptions {
   readonly service: BlobServiceClient;
@@ -45,36 +50,29 @@ export class AzureVaultBlobStore implements VaultBlobStorePort, VaultObjectStrea
     };
   }
 
-  async presign(request: PresignRequest): Promise<string> {
-    const container = this.buckets[request.bucket];
-    const signedHeaders = {
-      ...(request.contentType === undefined ? {} : { 'content-type': request.contentType }),
+  presignGet(request: PresignGetRequest): Promise<string> {
+    return this.link(request, {
+      op: 'GET',
+      response: {
+        ...(request.downloadName === undefined
+          ? {}
+          : { disposition: `attachment; filename="${request.downloadName}"` }),
+        ...(request.responseContentType === undefined ? {} : { contentType: request.responseContentType }),
+      },
+    });
+  }
+
+  async presignPut(request: PresignPutRequest): Promise<PutLink> {
+    const type = request.contentType === undefined ? {} : { 'content-type': request.contentType };
+    const signed = {
+      ...type,
       ...(request.contentLength === undefined ? {} : { 'content-length': String(request.contentLength) }),
     };
-    const sas = await this.signer.sign({
-      container,
-      blob: request.key,
-      op: request.op,
-      ttlSeconds: request.ttlSeconds,
-      ...(request.op === 'PUT' && Object.keys(signedHeaders).length > 0
-        ? { requestHeaders: signedHeaders }
-        : {}),
-      ...(request.op === 'GET'
-        ? {
-            response: {
-              ...(request.downloadName === undefined
-                ? {}
-                : { disposition: `attachment; filename="${request.downloadName}"` }),
-              ...(request.responseContentType === undefined
-                ? {}
-                : { contentType: request.responseContentType }),
-            },
-          }
-        : {}),
+    const url = await this.link(request, {
+      op: 'PUT',
+      ...(Object.keys(signed).length > 0 ? { requestHeaders: signed } : {}),
     });
-    const endpoint =
-      request.audience === 'CLIENT' ? this.options.publicEndpoint : this.options.accountEndpoint;
-    return blobUrl(endpoint, container, request.key, sas);
+    return { url, headers: { ...type, ...PUT_BLOB_HEADERS } };
   }
 
   async readCleanVault(key: string): Promise<AsyncIterable<Uint8Array>> {
@@ -98,6 +96,16 @@ export class AzureVaultBlobStore implements VaultBlobStorePort, VaultObjectStrea
       if (error instanceof RestError && error.statusCode === 404) return undefined;
       throw error;
     }
+  }
+
+  private async link(
+    { bucket, key, ttlSeconds, audience }: PresignGetRequest | PresignPutRequest,
+    signed: Pick<SasRequest, 'op' | 'requestHeaders' | 'response'>,
+  ): Promise<string> {
+    const container = this.buckets[bucket];
+    const sas = await this.signer.sign({ container, blob: key, ttlSeconds, ...signed });
+    const endpoint = audience === 'CLIENT' ? this.options.publicEndpoint : this.options.accountEndpoint;
+    return blobUrl(endpoint, container, key, sas);
   }
 
   private blob(bucket: VaultBucket, key: string) {

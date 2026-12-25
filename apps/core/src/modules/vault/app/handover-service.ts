@@ -156,8 +156,7 @@ export class HandoverService {
       if (error instanceof ApiError) throw error;
       throw this.refusal(error);
     }
-    const url = await this.d.links.presign({
-      op: 'GET',
+    const url = await this.d.links.presignGet({
       bucket: 'exports',
       key,
       ttlSeconds: HANDOVER_LINK_TTL_SECONDS,

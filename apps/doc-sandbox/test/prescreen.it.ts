@@ -52,8 +52,7 @@ describe('[T6-G3][F-05] universal pre-screen of GENERAL previews (real sandbox)'
       expect(r.outcome).toBe('OK');
       expect((await fetchClean(id, 'c')).length).toBeGreaterThan(0);
       const preview = await fetch(
-        await store.presign({
-          op: 'GET',
+        await store.presignGet({
           bucket: 'clean-vault',
           key: `doc/${id}/p`,
           ttlSeconds: 30,

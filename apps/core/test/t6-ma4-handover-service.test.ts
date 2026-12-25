@@ -44,7 +44,9 @@ const build = (stillValid: boolean) => {
   };
   const deps: HandoverDeps = {
     store,
-    links: { presign: () => Promise.resolve('https://exports.test/x') } as unknown as HandoverDeps['links'],
+    links: {
+      presignGet: () => Promise.resolve('https://exports.test/x'),
+    } as unknown as HandoverDeps['links'],
     objects: {
       readCleanVault: () => Promise.resolve(Readable.from([Buffer.from('%PDF')])),
       putExport: async (_key, body) => {

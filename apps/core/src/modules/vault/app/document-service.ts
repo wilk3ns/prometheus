@@ -140,8 +140,8 @@ export class DocumentService {
       ...(consent === undefined ? {} : { art9Consent: consent }),
     });
     if (slot === undefined) throw new ApiError('NOT_FOUND');
-    const url = await this.d.blobs.presign({
-      op: 'PUT',
+    // the browser contract names the type itself and the edge adds what the store needs (ADR-S-T8-17 decision 7): only the URL of the link is used
+    const { url } = await this.d.blobs.presignPut({
       bucket: 'quarantine',
       key: slot.quarantineKey,
       ttlSeconds: LINK_TTL_SECONDS,
@@ -199,8 +199,7 @@ export class DocumentService {
     const downloadable =
       (doc.status === 'VALIDATED' || doc.status === 'NEEDS_HUMAN_GLANCE') && doc.cleanKey !== null;
     const url = downloadable
-      ? await this.d.blobs.presign({
-          op: 'GET',
+      ? await this.d.blobs.presignGet({
           bucket: 'clean-vault',
           key: doc.cleanKey ?? '',
           ttlSeconds: LINK_TTL_SECONDS,

@@ -407,28 +407,33 @@ export class DocumentValidator {
 
   /** Builds the job (presigned URLs for the sandbox endpoint) and sends it. */
   private async sendJob(work: DocumentWork, handling: RegistryHandling): Promise<SandboxJobResponse> {
-    const sign = (
-      op: 'GET' | 'PUT',
-      bucket: 'quarantine' | 'clean-vault',
-      key: string,
-      extra: { contentType?: string } = {},
-    ) =>
-      this.d.blobs.presign({ op, bucket, key, ttlSeconds: URL_TTL_SECONDS, audience: 'SANDBOX', ...extra });
-    const wantsPreview = readsPreview(handling);
+    const forSandbox = { ttlSeconds: URL_TTL_SECONDS, audience: 'SANDBOX' } as const;
+    const input = await this.d.blobs.presignGet({
+      ...forSandbox,
+      bucket: 'quarantine',
+      key: work.quarantineKey,
+    });
+    const clean = await this.d.blobs.presignPut({
+      ...forSandbox,
+      bucket: 'clean-vault',
+      key: cleanKeyOf(work),
+    });
+    const preview = readsPreview(handling)
+      ? await this.d.blobs.presignPut({
+          ...forSandbox,
+          bucket: 'clean-vault',
+          key: previewKeyOf(work),
+          contentType: 'image/jpeg',
+        })
+      : undefined;
     return this.d.sandbox.runJob({
       job_id: randomUUID(),
-      input_url: await sign('GET', 'quarantine', work.quarantineKey),
+      input_url: input,
       declared_sha256: work.declaredSha256,
       declared_mime: work.mime,
       declared_type: sandboxDeclaredType(work.documentType, handling),
-      clean_put_url: await sign('PUT', 'clean-vault', cleanKeyOf(work)),
-      ...(wantsPreview
-        ? {
-            preview_put_url: await sign('PUT', 'clean-vault', previewKeyOf(work), {
-              contentType: 'image/jpeg',
-            }),
-          }
-        : {}),
+      clean_put_url: clean.url,
+      ...(preview === undefined ? {} : { preview_put_url: preview.url }),
       want_text: handling.kind === 'TEXT',
       max_pages: 50,
     });
@@ -484,8 +489,7 @@ export class DocumentValidator {
   }
 
   private async fetchPreview(key: string, expectedSha256: string): Promise<PageImage> {
-    const url = await this.d.blobs.presign({
-      op: 'GET',
+    const url = await this.d.blobs.presignGet({
       bucket: 'clean-vault',
       key,
       ttlSeconds: URL_TTL_SECONDS,

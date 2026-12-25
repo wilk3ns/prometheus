@@ -7,8 +7,16 @@ import { vaultContract, type VaultHarness } from './support/vault-contract.js';
 async function open(): Promise<VaultHarness> {
   const objects = new Map<string, Buffer>();
   const server = createServer((req, res) => {
-    const key = decodeURIComponent(new URL(req.url ?? '/', 'http://s3').pathname.slice(1));
+    const url = new URL(req.url ?? '/', 'http://s3');
+    const key = decodeURIComponent(url.pathname.slice(1));
     if (req.method === 'PUT') {
+      // a presigned upload that lacks a header its signature covers does not match the signature
+      const signed = (url.searchParams.get('X-Amz-SignedHeaders') ?? '').split(';').filter((n) => n !== '');
+      if (signed.some((name) => req.headers[name] === undefined)) {
+        req.resume();
+        res.writeHead(403).end();
+        return;
+      }
       const parts: Buffer[] = [];
       req.on('data', (c: Buffer) => parts.push(c));
       req.on('end', () => {
@@ -23,10 +31,11 @@ async function open(): Promise<VaultHarness> {
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const keys = { region: 'eu-central-1', accessKeyId: 'app', secretAccessKey: 'secret-example' };
+  const origin = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`;
   const store = new S3VaultBlobStore({
     ...keys,
     publicEndpoint: 'https://blob.prometheusedu.eu',
-    internalEndpoint: `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`,
+    internalEndpoint: origin,
     sandboxEndpoint: 'https://minio-sbx:9000',
     quarantineBucket: 'quarantine',
     cleanVaultBucket: 'clean-vault',
@@ -42,6 +51,14 @@ async function open(): Promise<VaultHarness> {
     reader,
     hosts: { CLIENT: 'blob.prometheusedu.eu', SANDBOX: 'minio-sbx:9000' },
     objects,
+    put: async (link, headers, body) =>
+      (
+        await fetch(new URL(link.pathname + link.search, origin), {
+          method: 'PUT',
+          headers,
+          body: new Uint8Array(body),
+        })
+      ).status,
     facts: ({ searchParams: q }) => ({
       ttlSeconds: Number(q.get('X-Amz-Expires')),
       disposition: q.get('response-content-disposition'),

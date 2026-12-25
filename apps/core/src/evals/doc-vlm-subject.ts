@@ -103,7 +103,11 @@ export const docVlmSubject = (ids: IdGen): EvalSubject<DocVlmItem, DocOutcome> =
       store,
       vlm,
       sandbox: { runJob: unused('sandbox') },
-      blobs: { presign: ({ key }) => Promise.resolve(`eval:${key}`), head: unused('object store') },
+      blobs: {
+        presignGet: ({ key }) => Promise.resolve(`eval:${key}`),
+        presignPut: unused('object store'),
+        head: unused('object store'),
+      },
       fetchBytes: () => Promise.resolve(bytes),
       erasers: { quarantine: NO_OBJECTS, cleanVault: NO_OBJECTS, exports: NO_OBJECTS },
       referrals: { reconcile: unused('referral') },

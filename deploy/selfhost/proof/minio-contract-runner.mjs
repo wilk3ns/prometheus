@@ -77,10 +77,9 @@ await check(
   'vault-store: a SANDBOX presigned PUT (declared type and length are signed) stores the object, head() sees its size',
   async () => {
     const k = `contract/${run}/upload`;
-    const url = await store.presign({
+    const { url, headers } = await store.presignPut({
       audience: 'SANDBOX',
       bucket: 'quarantine',
-      op: 'PUT',
       key: k,
       ttlSeconds: 60,
       contentType: 'application/pdf',
@@ -90,7 +89,7 @@ await check(
     const put = await over(url, {
       method: 'PUT',
       body: payload,
-      headers: { 'content-type': 'application/pdf' },
+      headers,
     });
     equal(put.status, 200, 'presigned PUT status');
     equal((await store.head('quarantine', k))?.sizeBytes, payload.length, 'head size');
@@ -98,7 +97,7 @@ await check(
     const refused = await over(url, {
       method: 'PUT',
       body: Buffer.concat([payload, Buffer.from('x')]),
-      headers: { 'content-type': 'application/pdf' },
+      headers,
     });
     if (refused.status < 400) throw new Error(`a longer body was accepted (${String(refused.status)})`);
   },
@@ -106,10 +105,9 @@ await check(
 
 await check('vault-store: a SANDBOX presigned GET returns the stored bytes', async () => {
   const k = `contract/${run}/upload`;
-  const url = await store.presign({
+  const url = await store.presignGet({
     audience: 'SANDBOX',
     bucket: 'quarantine',
-    op: 'GET',
     key: k,
     ttlSeconds: 60,
   });
@@ -122,10 +120,9 @@ await check(
   'vault-store: a CLIENT presign is signed for the public blob host, never the internal one',
   async () => {
     const url = new URL(
-      await store.presign({
+      await store.presignGet({
         audience: 'CLIENT',
         bucket: 'clean-vault',
-        op: 'GET',
         key: 'contract/x',
         ttlSeconds: 60,
         downloadName: 'a.pdf',
@@ -143,10 +140,9 @@ await check(
     const k = `contract/${run}/export.zip`;
     await store.putExport(k, chunks(payload, 777), payload.length);
     equal((await store.head('exports', k))?.sizeBytes, payload.length, 'head size');
-    const url = await store.presign({
+    const url = await store.presignGet({
       audience: 'SANDBOX',
       bucket: 'exports',
-      op: 'GET',
       key: k,
       ttlSeconds: 60,
     });

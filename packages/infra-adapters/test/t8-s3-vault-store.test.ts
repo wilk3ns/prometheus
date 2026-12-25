@@ -21,13 +21,15 @@ const three = {
 describe('S3VaultBlobStore presign hosts', () => {
   it('a CLIENT presign carries the public host, a SANDBOX presign the sandbox host, never the internal one', async () => {
     const store = new S3VaultBlobStore(three);
-    const url = (audience: 'CLIENT' | 'SANDBOX', op: 'GET' | 'PUT') =>
-      store
-        .presign({ audience, op, bucket: 'quarantine', key: 'k1', ttlSeconds: 60 })
-        .then((u) => new URL(u).host);
-    expect(await url('CLIENT', 'PUT')).toBe('blob.prometheusedu.localhost:9443');
-    expect(await url('CLIENT', 'GET')).toBe('blob.prometheusedu.localhost:9443');
-    expect(await url('SANDBOX', 'GET')).toBe('minio-sbx:9000');
+    const at = (audience: 'CLIENT' | 'SANDBOX') =>
+      ({ audience, bucket: 'quarantine', key: 'k1', ttlSeconds: 60 }) as const;
+    const read = async (audience: 'CLIENT' | 'SANDBOX') => new URL(await store.presignGet(at(audience))).host;
+    const write = async (audience: 'CLIENT' | 'SANDBOX') =>
+      new URL((await store.presignPut(at(audience))).url).host;
+    expect(await write('CLIENT')).toBe('blob.prometheusedu.localhost:9443');
+    expect(await read('CLIENT')).toBe('blob.prometheusedu.localhost:9443');
+    expect(await write('SANDBOX')).toBe('minio-sbx:9000');
+    expect(await read('SANDBOX')).toBe('minio-sbx:9000');
     store.destroy();
   });
 

@@ -64,11 +64,15 @@ export {
 } from './sandbox-client.js';
 export type { ScannerStatusPort } from './scanner-status.js';
 export {
-  type PresignRequest,
+  type PresignGetRequest,
+  type PresignPutRequest,
+  type PutLink,
+  type PutLinkHeaders,
   type VaultBlobStorePort,
   type VaultBucket,
   type VaultObjectStreamPort,
   MAX_PRESIGN_TTL_SECONDS,
+  PUT_LINK_HEADER_NAMES,
 } from './vault-blob-store.js';
 export { type StreamPort, type StreamEntry } from './stream.js';
 export type {

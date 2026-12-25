@@ -16,6 +16,8 @@ export interface FakeBlobAccount {
   readonly requests: string[];
   /** Validity of every delegation key asked for. */
   readonly delegationKeys: Array<{ readonly start: string; readonly expiry: string }>;
+  /** A PUT by the holder of a link: no bearer token, only the link and these headers. Answers the status. */
+  readonly putByLink: (url: URL, headers: Readonly<Record<string, string>>, body: Buffer) => number;
   /** The status the next delegation-key request answers instead of 200. */
   failNextKey?: number;
 }
@@ -38,6 +40,20 @@ export function fakeBlobAccount(): FakeBlobAccount {
   const requests: string[] = [];
   const delegationKeys: Array<{ start: string; expiry: string }> = [];
   const account: { failNextKey?: number } = {};
+  const putBlob = (key: string, type: string | undefined, body: Buffer): number => {
+    if (type !== 'BlockBlob') return 400;
+    objects.set(key, body);
+    return 201;
+  };
+  const putByLink: FakeBlobAccount['putByLink'] = (url, headers, body) => {
+    const query = url.searchParams;
+    const sent: Record<string, string> = { ...headers, 'content-length': String(body.length) };
+    const signed = (query.get('srh') ?? '').split(',').filter((name) => name !== '');
+    // the names only: that the service compares the VALUES with the signature is for a real account to show
+    if (query.get('sp') !== 'w' || !query.has('sig') || signed.some((name) => sent[name] === undefined))
+      return 403;
+    return putBlob(decodeURIComponent(url.pathname.slice(1)), sent['x-ms-blob-type'], body);
+  };
   const answer = async (request: Request): Promise<[number, Record<string, string>, Buffer | string]> => {
     const url = new URL(request.url);
     requests.push(`${request.method} ${url.pathname}`);
@@ -57,11 +73,8 @@ export function fakeBlobAccount(): FakeBlobAccount {
       ];
     }
     const key = decodeURIComponent(url.pathname.slice(1));
-    if (request.method === 'PUT') {
-      if (request.headers.get('x-ms-blob-type') !== 'BlockBlob') return [400, {}, ''];
-      objects.set(key, await bodyOf(request));
-      return [201, {}, ''];
-    }
+    if (request.method === 'PUT')
+      return [putBlob(key, request.headers.get('x-ms-blob-type'), await bodyOf(request)), {}, ''];
     const held = objects.get(key);
     if (held === undefined) return [404, { 'x-ms-error-code': 'BlobNotFound' }, ''];
     return [200, { 'content-length': String(held.length), etag: '"0x1"' }, held];
@@ -88,5 +101,5 @@ export function fakeBlobAccount(): FakeBlobAccount {
     },
     { httpClient, retryOptions: { maxTries: 1 } },
   );
-  return Object.assign(account, { service, objects, requests, delegationKeys });
+  return Object.assign(account, { service, objects, requests, delegationKeys, putByLink });
 }

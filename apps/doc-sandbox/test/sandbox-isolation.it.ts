@@ -372,8 +372,7 @@ describe('[T5-M-C][gate 5] air-gapped doc-sandbox', () => {
     it('a client that disconnects mid-job does not wedge the sandbox: the next job succeeds and /healthz stays 200', async () => {
       const id = randomUUID();
       const bytes = plainPdf({ pages: 30 });
-      const put = await store.presign({
-        op: 'PUT',
+      const put = await store.presignPut({
         bucket: 'quarantine',
         key: `doc/${id}/q`,
         ttlSeconds: 120,
@@ -383,17 +382,22 @@ describe('[T5-M-C][gate 5] air-gapped doc-sandbox', () => {
       });
       expect(
         (
-          await fetch(put, {
+          await fetch(put.url, {
             method: 'PUT',
-            headers: { 'content-type': 'application/pdf' },
+            headers: put.headers,
             body: new Uint8Array(bytes),
           })
         ).status,
       ).toBe(200);
+      const clean = await store.presignPut({
+        bucket: 'clean-vault',
+        key: `doc/${id}/c`,
+        ttlSeconds: 120,
+        audience: 'SANDBOX',
+      });
       const job: SandboxJobRequest = {
         job_id: randomUUID(),
-        input_url: await store.presign({
-          op: 'GET',
+        input_url: await store.presignGet({
           bucket: 'quarantine',
           key: `doc/${id}/q`,
           ttlSeconds: 120,
@@ -402,13 +406,7 @@ describe('[T5-M-C][gate 5] air-gapped doc-sandbox', () => {
         declared_sha256: sha(bytes),
         declared_mime: 'application/pdf',
         declared_type: 'TRANSCRIPT',
-        clean_put_url: await store.presign({
-          op: 'PUT',
-          bucket: 'clean-vault',
-          key: `doc/${id}/c`,
-          ttlSeconds: 120,
-          audience: 'SANDBOX',
-        }),
+        clean_put_url: clean.url,
         want_text: false,
         max_pages: 50,
       };

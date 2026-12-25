@@ -296,8 +296,7 @@ export async function measureThroughSandbox(
   const base = `doc/smoke-preflight/${id}`;
   const handling = handlingOf(entry.requirement_code);
   try {
-    const put = await store.presign({
-      op: 'PUT',
+    const put = await store.presignPut({
       bucket: 'quarantine',
       key: `${base}/q`,
       ttlSeconds: 120,
@@ -305,36 +304,26 @@ export async function measureThroughSandbox(
       contentType: entry.mime,
       contentLength: bytes.length,
     });
-    const up = await fetch(put, {
+    const up = await fetch(put.url, {
       method: 'PUT',
-      headers: { 'content-type': entry.mime },
+      headers: put.headers,
       body: new Uint8Array(bytes),
     });
     if (!up.ok) throw new StepFailed(`pre-flight upload of ${entry.fixture} answered ${up.status}`);
-    const sign = (
-      op: 'GET' | 'PUT',
-      bucket: 'quarantine' | 'clean-vault',
-      key: string,
-      contentType?: string,
-    ) =>
-      store.presign({
-        op,
-        bucket,
-        key,
-        ttlSeconds: 120,
-        audience: 'SANDBOX',
-        ...(contentType === undefined ? {} : { contentType }),
-      });
+    const forSandbox = { ttlSeconds: 120, audience: 'SANDBOX' } as const;
+    const output = { ...forSandbox, bucket: 'clean-vault' } as const;
+    const cleanLink = await store.presignPut({ ...output, key: `${base}/c` });
+    const previewLink = readsPreview(handling)
+      ? await store.presignPut({ ...output, key: `${base}/p`, contentType: 'image/jpeg' })
+      : undefined;
     const request = {
       job_id: randomUUID(),
-      input_url: await sign('GET', 'quarantine', `${base}/q`),
+      input_url: await store.presignGet({ ...forSandbox, bucket: 'quarantine', key: `${base}/q` }),
       declared_sha256: sha256(bytes),
       declared_mime: entry.mime,
       declared_type: sandboxDeclaredType(entry.requirement_code, handling),
-      clean_put_url: await sign('PUT', 'clean-vault', `${base}/c`),
-      ...(readsPreview(handling)
-        ? { preview_put_url: await sign('PUT', 'clean-vault', `${base}/p`, 'image/jpeg') }
-        : {}),
+      clean_put_url: cleanLink.url,
+      ...(previewLink === undefined ? {} : { preview_put_url: previewLink.url }),
       want_text: handling.kind === 'TEXT',
       max_pages: 50,
     };

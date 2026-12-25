@@ -64,17 +64,16 @@ export class ScriptedSandbox implements SandboxClientPort {
       let previewSha: string | null = null;
       const screened = !passport && script.screen !== undefined;
       if (req.preview_put_url !== undefined && this.store !== undefined && !screened) {
-        const put = await this.store.presign({
-          op: 'PUT',
+        const put = await this.store.presignPut({
           bucket: 'clean-vault',
           key: `doc/${id}/p`,
           ttlSeconds: 60,
           audience: 'CLIENT',
           contentType: 'image/jpeg',
         });
-        const res = await fetch(put, {
+        const res = await fetch(put.url, {
           method: 'PUT',
-          headers: { 'content-type': 'image/jpeg' },
+          headers: put.headers,
           body: new Uint8Array(raster),
         });
         if (!res.ok) throw new Error(`preview PUT answered ${res.status}`);
