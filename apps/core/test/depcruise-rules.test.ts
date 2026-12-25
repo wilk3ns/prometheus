@@ -44,6 +44,12 @@ describe('[T5-M-B][HIGH-3] vendor-sdk-confined rules are live: a non-owner impor
       'packages/infra-adapters/test',
       "import { BlobServiceClient } from '@azure/storage-blob';\nexport const x = BlobServiceClient;\n",
     ],
+    // [T8 P16] of the secrets package only the Key Vault reader may load the SDK
+    [
+      '@azure',
+      'packages/secrets-file/src',
+      "import { ManagedIdentityCredential } from '@azure/identity';\nexport const x = ManagedIdentityCredential;\n",
+    ],
     ['hono', 'apps/core/src/composition', "import { Hono } from 'hono';\nexport const x = Hono;\n"],
     ['jose', 'apps/core/test', "import { SignJWT } from 'jose';\nexport const x = SignJWT;\n"],
     // [T5-M-C][R2-L3] kysely has a non-owner negative control too: a domain file may never reach the query builder

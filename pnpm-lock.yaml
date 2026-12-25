@@ -789,9 +789,6 @@ importers:
       '@azure/identity':
         specifier: 4.14.1
         version: 4.14.1(supports-color@7.2.0)
-      '@azure/keyvault-secrets':
-        specifier: 4.12.0
-        version: 4.12.0(supports-color@7.2.0)
       '@azure/storage-blob':
         specifier: ^12.34.0
         version: 12.34.0(supports-color@7.2.0)
@@ -839,6 +836,12 @@ importers:
 
   packages/secrets-file:
     dependencies:
+      '@azure/identity':
+        specifier: 4.14.1
+        version: 4.14.1(supports-color@7.2.0)
+      '@azure/keyvault-secrets':
+        specifier: 4.12.0
+        version: 4.12.0(supports-color@7.2.0)
       '@prometheus/contracts':
         specifier: workspace:*
         version: link:../contracts

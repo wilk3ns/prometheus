@@ -80,7 +80,8 @@ const VENDOR_OWNERS = [
   {
     sdk: '@azure',
     path: '(^|/)node_modules/@azure/',
-    owner: '^packages/infra-adapters/(azure/|test/azure-)',
+    // the Key Vault reader sits beside the file reader (one set of secret rules, and the web-ssr image carries no other vendor SDK); the blob adapters are in infra-adapters
+    owner: '^packages/(infra-adapters/(azure/|test/azure-)|secrets-file/src/key-vault-secrets[.]ts$)',
   },
   {
     sdk: 'pg',
