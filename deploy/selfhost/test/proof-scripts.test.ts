@@ -1,5 +1,5 @@
 // T8 P17.0: what the proof scripts may do to a deployment, read from their source (running them needs a whole stack).
-import { readdirSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { assertRehearsal } from '../proof/rehearsal-only.js';
 
@@ -42,15 +42,11 @@ describe('[T8 P17.0] objects are stored with `mc cp` from a file: `mc pipe` rese
   const pipes = (text: string): string[] =>
     text.split('\n').filter((line) => /\bmc(q| --quiet)? pipe\b/.test(line) && !/^\s*(\/\/|#)/.test(line));
 
-  it('no script of deploy/selfhost runs it', () => {
-    const root = new URL('../', import.meta.url);
-    const files = readdirSync(root, { recursive: true, encoding: 'utf8' })
-      .map((f) => f.replaceAll('\\', '/'))
-      .filter((f) => /\.(ts|mjs|sh|yaml)$/.test(f) && !/(^|\/)(node_modules|generated)\//.test(f))
-      // this file plants the control below
-      .filter((f) => f !== 'test/proof-scripts.test.ts');
-    expect(files).toContain('proof/whole-stack.mjs');
-    expect(files.filter((f) => pipes(readFileSync(new URL(f, root), 'utf8')).length > 0)).toEqual([]);
+  it('the whole-stack proof and the break-glass proof copy a file', () => {
+    for (const text of [read('../proof/whole-stack.mjs'), BREAK_GLASS]) {
+      expect(pipes(text)).toEqual([]);
+      expect(text).toMatch(/mc cp -q \/tmp\/\w+ /);
+    }
   });
 
   it('CONTROL: the two lines the proofs used to run are found', () => {

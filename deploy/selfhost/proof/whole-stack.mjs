@@ -400,8 +400,10 @@ insert into ops.discrepancy_ticket (id, priority, category, dedupe_key, summary_
     // from a file, never `mc pipe`: for input of unknown size mc reserves a buffer of hundreds of MB
     `for b in ${BUCKETS.join(' ')}; do
   mc mb --ignore-existing root/$b >/dev/null
-  head -c 1500000 /dev/urandom > /tmp/seeded && mc cp -q /tmp/seeded root/$b/seeded/${key}-binary >/dev/null
-  printf 'seeded text for %s\\n' "$b" > /tmp/seeded && mc cp -q /tmp/seeded root/$b/seeded/${key}-text >/dev/null
+  head -c 1500000 /dev/urandom > /tmp/seeded
+  mc cp -q /tmp/seeded root/$b/seeded/${key}-binary >/dev/null
+  printf 'seeded text for %s\\n' "$b" > /tmp/seeded
+  mc cp -q /tmp/seeded root/$b/seeded/${key}-text >/dev/null
 done`,
   );
   check('objects stored in the four buckets', stored.status === 0, stored.stderr.slice(0, 300));
