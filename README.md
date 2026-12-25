@@ -814,7 +814,7 @@ Closes the "fix before P5c" findings (R1 early read). Names the edge, compose an
 - **Client IP header (H-2).** `EDGE_CLIENT_IP_HEADER = 'x-prom-client-ip'` and `EDGE_COUNTRY_HEADER = 'x-prom-country'` live in `@prometheus/contracts` (`edge-headers.ts`), re-exported by `@prometheus/config`. Core and ops-api require `CLIENT_IP_HEADER=x-prom-client-ip` on every production profile (`CLIENT_IP_HEADER_REQUIRED`, `CLIENT_IP_HEADER_INVALID`). The edge renderer imports the same constant.
 - **Operable live profile (H-3).** `MAIL_REQUIRED_FOR_PAYMENTS` (payments on, no mail) and `SIGN_IN_UNAVAILABLE` (no mail and no Google or Apple sign-in); both are legal only under the rehearsal predicate.
 - **Country is evidence, not a gate (T8 P11, founder directive 2026-12-17).** Anyone anywhere can pay: neither checkout nor settlement judges the payer's IP or card country, and the boot refusal that required a Cloudflare edge for live payments is gone. The checkout evidence row is still written (always `ACCEPTED`). Only the student's sign-up refuses EU-27 citizenship or residence. The Caddy adapter passes `T1` (Tor) through with `vpnDetected: true`; telemetry stores a non-letter-pair country as NULL.
-- **Secrets location.** One `SecretsLocation` (`{kind:'dir'}` or `{kind:'key-vault'}`) from `resolveSecretsLocation`, one `openSecrets(location, allowed)` for core, ops-api and migrate. `key-vault` refuses with `SECRETS_KEY_VAULT_UNAVAILABLE` until P16. The ops-api on `azure` needs `AZURE_KEY_VAULT_URL`, not `SECRETS_DIR`; its database URL must carry no password in production (`PG_PASSWORD_IN_URL`), and it takes `PG_SSLMODE` and `PG_SSLROOTCERT`.
+- **Secrets location.** One `SecretsLocation` (`{kind:'dir'}` or `{kind:'key-vault'}`) from `resolveSecretsLocation`, one `openSecrets(location, allowed)` for core, ops-api and migrate. On `azure` the location is a key vault: `AZURE_KEY_VAULT_URL` and `AZURE_CLIENT_ID` (the managed identity) instead of `SECRETS_DIR`; `SECRETS_KEY_VAULT_UNAVAILABLE` means the vault refused or did not answer; its database URL must carry no password in production (`PG_PASSWORD_IN_URL`), and it takes `PG_SSLMODE` and `PG_SSLROOTCERT`.
 - **Secret strength and format.** Passwords, peppers and HMAC keys need 32 characters at read time (`SECRET_TOO_SHORT`, `minimumSecretChars`); the generator refuses a random source that returns the wrong size or one repeated byte. A malformed JWK refuses with `SECRET_FORMAT` and a message that never carries a character of the value (`SecretFormatError`).
 - **Rehearsal is local (M-5).** `rehearsalOnlyAllowed` also needs `PUBLIC_BASE_DOMAIN` to be `localhost` or `*.localhost` (`REHEARSAL_REQUIRES_LOCALHOST_DOMAIN`). `EDGE_BIND_ADDRESS` is now a fourth compared fact (`bindAddress`) of `DEPLOYMENT_FACTS_MISMATCH`. Left for compose and the CLI: pass `EDGE_BIND_ADDRESS` (and `CLIENT_IP_HEADER`) to core and ops-api in the shared environment block, and have `up` call `assertDeploymentFactsAgree` with all four facts.
 - **Image entries (M-1).** `deploy/images/image-entries.json` lists each image's `CMD` source; the `prod-entry-never-local` rule is built from it, so the whole of `apps/migrate/src/` is covered; `apps/core/test/fitness/image-entries.test.ts` fails when a Dockerfile entry is not listed.
@@ -1104,6 +1104,46 @@ Task Scheduler, once a day (run it yourself if you want it): `schtasks /Create /
 - A backup restarts only the services it stopped.
 - Secrets that can be rotated: the database logins, `pg_admin_password`, `valkey_password`, the three S3 keys, `minio_root_password`, `certificates` (leaf certificates). Keys that protect stored data are not rotated here.
 - The launch catalogue is `fixtures/wiki/az-launch-targets.json`, a byte copy of the vault file `engineering/fixtures/seed-az-launch-catalog-2027.json` with its hash pinned in `apps/wiki-curator/src/seed/az-launch.ts`.
+
+## T8 P16: the Azure target (adapters, `deploy/tofu`, `tofu:check`)
+
+**Nothing here has run on Azure.** The same images and the same `packages/infra-ports` interfaces serve both targets; only adapters and composition differ.
+
+- **Secrets:** `AzureKeyVaultSecretsAdapter` (`packages/secrets-file`), one key vault per process, names with `_` as `-` (`app_core_db_password` is the secret `app-core-db-password`). The edge reads two more, mounted by the platform: `edge-tls-cert` and `edge-tls-key`.
+- **Vault:** `AzureVaultBlobStore` and `AzureVaultBlobReader` (`packages/infra-adapters/azure`): user-delegation links only, at most 5 minutes (`SAS_TTL_EXCEEDED`), https only, one exact blob, the content type signed. A browser reaches the account only through the edge (`blob.<domain>`). One contract suite runs against S3 and Azure (`packages/infra-adapters/test/support/*-contract.ts`).
+- **Curator:** `EGRESS_DENY_CANARIES` (two or more `ip:port`) must time out before a secret is read and every 60 s after (`EGRESS_CANARY_MISSING`, `EGRESS_RULES_MISSING`). `node dist-prod/curator-server-prod.js --egress-probe` prints what the process reaches as one JSON line and exits 0 or 2; the job `wiki-curator-egress-probe` runs it.
+- **Azure variables of the processes:** `AZURE_KEY_VAULT_URL`, `AZURE_CLIENT_ID`, `AZURE_BLOB_ACCOUNT_URL`, `EGRESS_DENY_CANARIES`. `S3_*` and `SECRETS_DIR` are not inputs there.
+
+**`deploy/tofu`**: `envs/prod` is the root; the mode facts are one map in `envs/prod/main.tf` (`VENDOR_MODE` is the literal `live`); images are the variables of `deploy/selfhost/compose.yaml`, pinned by digest. Six Container Apps environments, because traffic inside one may not cross a network rule:
+
+| Environment | Runs | May start a connection to |
+|---|---|---|
+| `cae-front` (the only public one, port 8443, Cloudflare's ranges only) | edge, web-ssr | core, ops-api, the vault account, their key vaults |
+| `cae-core` | core | its stores, the sandbox, vendors |
+| `cae-ops-api` | ops-api | its stores, vendors |
+| `cae-migrate` | the migrate job | Postgres, its key vault |
+| `cae-wiki-curator` | the curator, the egress probe job | any public host on TCP 443, its three stores, its key vault |
+| `cae-sandbox` (its own VNet, names blocked) | doc-sandbox, clamd with its guard | the vault account |
+
+```sh
+pnpm tofu:check                 # policy rules with failing controls, env contract, then in a container without network: fmt, init, validate, the whole plan against mocked providers
+node deploy/tofu/check/run.mjs --policy-only   # the first two; no Docker
+```
+
+The first run builds `prometheus/tofu-check:<hash>` (OpenTofu by digest, three providers by the checksums of `.terraform.lock.hcl`); after that nothing is downloaded. To move a version: change `versions.tf` and the Dockerfile, regenerate the lock file with `tofu providers lock -platform=linux_amd64`.
+
+**Certificates.** The listeners keep the stack CA of the self-hosted target. Their leaves must name `core.prometheus.internal`, `ops-api.prometheus.internal` and `web-ssr`. `edge-tls-cert` is a Cloudflare origin certificate for the domain and `*.` of it.
+
+**Only a real account can prove (the cutover, P17):**
+- Azure accepts the plan at all; quotas, SKUs and regions; that key vaults and the registry are reachable by the platform with public access off.
+- TCP ingress passes TLS through untouched; an `HTTPS` probe does not verify the certificate; IP restrictions apply to TCP ingress and see the real client; the peer the edge sees is inside `snet-front`. Until a forged `cf-ipcountry` from outside Cloudflare is seen to be dropped, treat the client address as unproven.
+- The rules of `nsg-curator` are enforced (`--egress-probe`, and the same canaries CONNECTED from the core's environment).
+- The DNS block of the sandbox does not stop its environment from starting (the allowed names are a guess), and four replicas really take one job each.
+- An `EmptyDir` is writable by the user of the edge image (the 0400 copy of its key).
+- `GRANT pg_signal_backend` by the server admin (migration 0041, `modules/postgres`): unproven. If Azure refuses it, the migrate job stops there.
+- The signed `content-length` and `x-ms-blob-type` headers behave as documented.
+
+**Open on this target:** the document sandbox's upload lacks a header Azure needs (`05-refactor-proposals.md`, 2026-12-25), so documents cannot be checked there yet; `prod-restore-replay` takes its request on standard input, which a Container Apps job does not have; the daily export of erasures is a host command of the self-hosted CLI and has no Azure form.
 
 ## T8 P15: the offline evals
 
