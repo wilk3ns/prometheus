@@ -83,6 +83,27 @@ describe('[M-5] lock-miss cooldown and F-2 retry', () => {
     expect(cool.started).toHaveLength(1);
   });
 
+  it('[ENG-T8 P17.1] a statement timeout (57014) is the same answer to the caller as a lock miss (55P03): 503, Retry-After 3; only the lock miss is tried again here', async () => {
+    const runner = new CommerceRunner(db, undefined, () => undefined, {
+      driverPermits: 1,
+      sleep: () => Promise.resolve(),
+    });
+    for (const [code, attempts] of [
+      ['57014', 1],
+      ['55P03', 2],
+    ] as const) {
+      let calls = 0;
+      await expect(
+        runner.http(randomUUID(), () => {
+          calls += 1;
+          return Promise.reject(Object.assign(new Error('canceled'), { code }));
+        }),
+        code,
+      ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE', extras: { retryAfterSeconds: 3 } });
+      expect(calls, code).toBe(attempts);
+    }
+  });
+
   it('a cooldown store outage fails open (payments are not blocked) with a P1', async () => {
     const events: Array<Record<string, unknown>> = [];
     const broken = {

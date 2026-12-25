@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { connectAs, type Database } from '@prometheus/db';
+import { connectAs, runTx, type Database } from '@prometheus/db';
 import {
   adminSql,
   itConnection,
@@ -315,35 +315,57 @@ END $$`;
 });
 
 describe('[ENG-T8 P17.1] test 5, N-3: the second attempt of ops.raise_ticket', () => {
-  it('gives up with 55P03 after its own 10 s when the raise it waits for never ends, and leaves no ticket; the first one, committed, is the ticket the next raise finds', async () => {
+  const raise = (ticket: string, key: string): string =>
+    `SELECT ops.raise_ticket('${ticket}', 'P0', 'IT_CORE', '${key}', NULL, NULL, NULL, NULL, '{}', false) AS id`;
+  /** `second`, while another core transaction has raised the same key and not ended; then that one commits, and the next raise must find its ticket. */
+  const whileTheFirstIsOpen = async (second: (key: string) => Promise<void>): Promise<void> => {
     const id = randomUUID();
     created.push(id);
-    const raise = (ticket: string): string =>
-      `SELECT ops.raise_ticket('${ticket}', 'P0', 'IT_CORE', '${keyOf(id)}', NULL, NULL, NULL, NULL, '{}', false) AS id`;
-    const open = (): string =>
-      adminSql(
-        `SELECT string_agg(id::text, ',') FROM ops.discrepancy_ticket WHERE dedupe_key = '${keyOf(id)}'`,
-      );
+    const key = keyOf(id);
+    const visible = (): string =>
+      adminSql(`SELECT string_agg(id::text, ',') FROM ops.discrepancy_ticket WHERE dedupe_key = '${key}'`);
     await withRawLogin(CORE, async (first) => {
       await first.query('SET idle_in_transaction_session_timeout = 0');
       await first.query('BEGIN');
-      await first.query(raise(id));
-      await withRawLogin(CORE, async (second) => {
-        // the 10 s of the second attempt come after the 1 s of the first: past the statement timeout of the login, which would answer first
-        await second.query('SET statement_timeout = 0');
-        const from = performance.now();
-        await expect(second.query(raise(randomUUID()))).rejects.toMatchObject({ code: '55P03' });
-        const waited = performance.now() - from;
-        expect(waited).toBeGreaterThan(10_500);
-        expect(waited).toBeLessThan(14_000);
-      });
-      expect(open()).toBe('');
+      await first.query(raise(id, key));
+      await second(key);
+      expect(visible()).toBe('');
       await first.query('COMMIT');
     });
     await withRawLogin(CORE, async (s) => {
-      expect((await s.query<{ id: string }>(raise(randomUUID()))).rows[0]?.id).toBe(id);
+      expect((await s.query<{ id: string }>(raise(randomUUID(), key))).rows[0]?.id).toBe(id);
     });
-    expect(open()).toBe(id);
+    expect(visible()).toBe(id);
+  };
+
+  it('gives up with 55P03 after its own 10 s when the raise it waits for never ends, and leaves no ticket; the first one, committed, is the ticket the next raise finds', async () => {
+    await whileTheFirstIsOpen((key) =>
+      withRawLogin(CORE, async (second) => {
+        // the 10 s of the second attempt come after the 1 s of the first: past the statement timeout of the login, which would answer first
+        await second.query('SET statement_timeout = 0');
+        const from = performance.now();
+        await expect(second.query(raise(randomUUID(), key))).rejects.toMatchObject({ code: '55P03' });
+        const waited = performance.now() - from;
+        expect(waited).toBeGreaterThan(10_500);
+        expect(waited).toBeLessThan(14_000);
+      }),
+    );
+  }, 30_000);
+
+  it('at the settings of production the 10 s statement timeout answers first: DbBusyError (57014) after about 10 s, no ticket left, and the next raise after the commit finds the first ticket', async () => {
+    await whileTheFirstIsOpen(async (key) => {
+      const from = performance.now();
+      await expect(
+        runTx(core, 'DEFAULT', (trx) => sql.raw(raise(randomUUID(), key)).execute(trx)),
+      ).rejects.toMatchObject({
+        name: 'DbBusyError',
+        failure: 'STATEMENT_TIMEOUT',
+        cause: { code: '57014' },
+      });
+      const waited = performance.now() - from;
+      expect(waited).toBeGreaterThan(9_500);
+      expect(waited).toBeLessThan(10_900); // the 55P03 of the definer would come after 11 s
+    });
   }, 30_000);
 });
 
