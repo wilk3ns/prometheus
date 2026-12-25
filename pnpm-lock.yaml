@@ -284,6 +284,9 @@ importers:
         specifier: ^4.6.7
         version: 4.6.7
     devDependencies:
+      '@prometheus/evals':
+        specifier: workspace:*
+        version: link:../../packages/evals
       jszip:
         specifier: ^3.10.2
         version: 3.10.2
@@ -740,6 +743,9 @@ importers:
       '@prometheus/kernel':
         specifier: workspace:*
         version: link:../kernel
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
 
   packages/feedback-whisper:
     dependencies:

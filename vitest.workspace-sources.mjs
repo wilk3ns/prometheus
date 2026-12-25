@@ -13,6 +13,7 @@ export const workspaceSources = {
       '@prometheus/config/dev': src('./packages/config/src/dev-core.ts'),
       '@prometheus/config': src('./packages/config/src/index.ts'),
       '@prometheus/contracts': src('./packages/contracts/src/index.ts'),
+      '@prometheus/evals': src('./packages/evals/src/index.ts'),
       '@prometheus/infra-ports/telegram': src('./packages/infra-ports/src/telegram.ts'),
       '@prometheus/infra-ports/mail': src('./packages/infra-ports/src/mail-transport.ts'),
       '@prometheus/infra-ports': src('./packages/infra-ports/src/index.ts'),

@@ -18,6 +18,7 @@
   "dependencies": {
     "@prometheus/ai": "workspace:*",
     "@prometheus/contracts": "workspace:*",
-    "@prometheus/kernel": "workspace:*"
+    "@prometheus/kernel": "workspace:*",
+    "zod": "^4.6.7"
   }
 }
