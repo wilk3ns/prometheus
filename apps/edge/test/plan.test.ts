@@ -238,6 +238,21 @@ describe('[ADR-S-T8-07] the edge reads its start from the environment of the sha
     ]);
   });
 
+  it('[ADR-S-T8-09] azure needs the blob account as its blob upstream; self-hosted keeps MinIO', () => {
+    const azure = {
+      INFRA_PROFILE: 'azure',
+      VENDOR_MODE: 'live',
+      EDGE_MODE: 'acme',
+      ACME_EMAIL: 'o@example.org',
+    };
+    const upstream = (value: string | undefined): string[] =>
+      codes({ ...azure, EDGE_UPSTREAM_BLOB: value }).filter((c) => c === 'EDGE_UPSTREAM_INVALID');
+    expect(upstream(undefined)).toEqual(['EDGE_UPSTREAM_INVALID']);
+    expect(upstream('https://promvault.blob.core.windows.net.evil.example:443')).toHaveLength(1);
+    expect(upstream('https://promvault.blob.core.windows.net:443'), 'CONTROL').toEqual([]);
+    expect(plan().plan.blobStore).toBe('s3');
+  });
+
   it('the trusted proxies follow the ruling: a list in a non-cloudflare mode, 0.0.0.0/0, and a non-default list off azure are all refused', () => {
     expect(codes({ EDGE_TRUSTED_PROXY_CIDRS: '10.0.0.0/8' })).toEqual(['EDGE_TRUSTED_PROXY_MODE']);
     const cf = {

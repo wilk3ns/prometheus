@@ -104,6 +104,26 @@ export function clientHeaderLines(prod, { setClientIp }) {
 export const routed = (lines) => ['route {', ...indent(lines), '}'];
 
 /**
+ * The blob host's upstream when the vault is an Azure blob account (ADR-S-T8-09). Unlike an S3 signature, a SAS does not cover the host, and the service answers only to its own name with a certificate of a
+ * public CA: so the upstream gets its own Host and is verified against the system roots. `x-ms-blob-type` is the one header Put Blob demands beyond what a presigned PUT carries.
+ * @param {Prod} prod @param {{ put?: boolean }} options
+ */
+export function azureBlobProxyLines(prod, { put = false } = {}) {
+  const target = prod.upstreams.blob;
+  return [
+    `reverse_proxy ${target.url} {`,
+    ...indent([
+      `header_up Host ${target.host}`,
+      ...(put ? ['header_up x-ms-blob-type BlockBlob'] : []),
+      'transport http {',
+      ...indent(['tls', 'dial_timeout 5s']),
+      '}',
+    ]),
+    '}',
+  ];
+}
+
+/**
  * `reverse_proxy` to one upstream over TLS, verified against the stack CA (the server name defaults to the upstream's host, which the certificate must carry). A certificate the stack CA did
  * not issue, or issued for another name, is a handshake failure and therefore a 502; there is no `insecure_skip_verify` anywhere.
  * @param {Prod} prod @param {'core' | 'ops-api' | 'ssr' | 'blob'} name @param {{ stripReferer?: boolean, hostPort?: boolean }} options

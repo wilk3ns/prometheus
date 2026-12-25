@@ -40,7 +40,7 @@ function upstream(value, name) {
  *   upstreamCa: string, upstreams: { core: string, 'ops-api': string, ssr: string, blob: string },
  *   tls: { cert: string, key: string } | undefined, acmeEmail: string | undefined,
  *   trustedProxies: readonly string[], vendors: import('./matrix.mjs').Vendors, vendorMode: 'live' | 'rehearsal',
- *   voiceRegion: 'GLOBAL' | 'EU' | undefined, runtimeConfigRoot: string, uploadMaxBytes: number,
+ *   voiceRegion: 'GLOBAL' | 'EU' | undefined, runtimeConfigRoot: string, uploadMaxBytes: number, blobStore: 's3' | 'azure-blob',
  *   roots: Record<'public' | 'pay' | 'app' | 'ops', string>,
  * }} ProdInput
  */
@@ -52,7 +52,7 @@ function upstream(value, name) {
  *   headers: { clientIp: string, country: string }, upstreams: Record<'core' | 'ops-api' | 'ssr' | 'blob', { host: string, port: number, url: string }>,
  *   tls: { cert: string, key: string } | undefined, acmeEmail: string | undefined, upstreamCa: string, trustedProxies: readonly string[],
  *   vendors: import('./matrix.mjs').Vendors, vendorMode: 'live' | 'rehearsal', voiceRegion: 'GLOBAL' | 'EU' | undefined,
- *   runtimeConfigRoot: string, uploadMaxBytes: number, blobOrigin: string, roots: Record<'public' | 'pay' | 'app' | 'ops', string>,
+ *   runtimeConfigRoot: string, uploadMaxBytes: number, blobStore: 's3' | 'azure-blob', blobOrigin: string, roots: Record<'public' | 'pay' | 'app' | 'ops', string>,
  * }}
  */
 export function resolveProdOptions(input) {
@@ -136,6 +136,9 @@ export function resolveProdOptions(input) {
       'EDGE_OPTION_INVALID',
       'uploadMaxBytes: the upload cap of the blob host is required',
     );
+  const blobStore = input.blobStore;
+  if (blobStore !== 's3' && blobStore !== 'azure-blob')
+    throw new EdgeConfigError('EDGE_OPTION_INVALID', "blobStore: must be 's3' or 'azure-blob'");
   const publicPortSuffix = publicPort === 443 ? '' : `:${String(publicPort)}`;
   return {
     domain,
@@ -159,6 +162,7 @@ export function resolveProdOptions(input) {
       ops: filePath(input.roots?.ops, 'roots.ops'),
     },
     uploadMaxBytes,
+    blobStore,
     blobOrigin: `https://blob.${domain}${publicPortSuffix}`,
   };
 }

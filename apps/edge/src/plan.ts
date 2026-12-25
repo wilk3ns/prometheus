@@ -41,6 +41,8 @@ export interface EdgePlan {
   readonly vendors: Vendors;
   readonly voiceRegion: VoiceRegion | undefined;
   readonly uploadMaxBytes: number;
+  /** The object store of the profile, as the core composes it. */
+  readonly blobStore: 's3' | 'azure-blob';
   readonly headers: { readonly clientIp: string; readonly country: string };
   /** The deployment's public config, validated: what `/runtime-config.js` carries. */
   readonly runtime: RuntimeConfig;
@@ -62,6 +64,7 @@ const clean = (v: string | undefined): string | undefined =>
 /** The key file of a certificate is read by the edge's own uid only (0400 or 0440, the secrets adapter's rule); not checked where the platform has no such modes. */
 const KEY_MODES = [0o400, 0o440];
 const WARN_DAYS = 30;
+const AZURE_BLOB_UPSTREAM = /^https:\/\/[a-z0-9]{3,24}\.blob\.core\.windows\.net:443$/;
 
 /** `NAME=on|disabled` as the core reads it; anything else is a refusal. */
 function toggle(env: Env, name: string, on: string, fallback: 'on' | 'off', issues: Issues): boolean {
@@ -234,6 +237,12 @@ export function readEdgePlan(
     blob: clean(env['EDGE_UPSTREAM_BLOB']) ?? DEFAULTS.blob,
   };
 
+  if (profile === 'azure' && !AZURE_BLOB_UPSTREAM.test(upstreams.blob))
+    issues.add(
+      'EDGE_UPSTREAM_INVALID',
+      'EDGE_UPSTREAM_BLOB: must be https://<account>.blob.core.windows.net:443 when INFRA_PROFILE=azure',
+    );
+
   let trustedProxies: readonly string[] = [];
   try {
     trustedProxies = trustedProxiesFor({ mode, profile, value: env['EDGE_TRUSTED_PROXY_CIDRS'] });
@@ -304,6 +313,7 @@ export function readEdgePlan(
       vendors: { stripe, turnstile, google, apple, voice },
       voiceRegion,
       uploadMaxBytes: MAX_UPLOAD_BYTES,
+      blobStore: profile === 'azure' ? 'azure-blob' : 's3',
       headers: { clientIp: EDGE_CLIENT_IP_HEADER, country: EDGE_COUNTRY_HEADER },
       runtime,
     },

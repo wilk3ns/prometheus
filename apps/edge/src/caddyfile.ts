@@ -21,6 +21,7 @@ export function renderEdgeCaddyfile(plan: EdgePlan, roots: PreparedRoots, pins: 
     ...(plan.voiceRegion === undefined ? {} : { voiceRegion: plan.voiceRegion }),
     runtimeConfigRoot: roots.config,
     uploadMaxBytes: plan.uploadMaxBytes,
+    blobStore: plan.blobStore,
     roots: { public: roots.public, pay: roots.public, app: roots.app, ops: roots.ops },
     hashes: { 'script-src': [...pins.pinned['script-src']], 'style-src': [...pins.pinned['style-src']] },
   });

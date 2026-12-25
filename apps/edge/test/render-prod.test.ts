@@ -34,6 +34,7 @@ const base = {
   voiceRegion: 'EU' as const,
   runtimeConfigRoot: '/run/edge/config',
   uploadMaxBytes: 15_728_640,
+  blobStore: 's3' as const,
   roots: { public: '/run/edge/public', pay: '/run/edge/public', app: '/srv/dist/app', ops: '/srv/dist/ops' },
 };
 const render = (over: Record<string, unknown> = {}): string => renderCaddyfile({ ...base, ...over });
@@ -319,6 +320,26 @@ describe('[A1 M-6] hooks., blob. and www.', () => {
     expect(block).toContain("default-src 'none'; sandbox");
     // the cap follows the input
     expect(render({ uploadMaxBytes: 1000 })).toContain('max_size 1000');
+  });
+
+  it('[ADR-S-T8-09] blob. over an Azure account: its own Host, the system roots, the Put Blob type on uploads only, and no `comp` operation', () => {
+    const account = 'https://promvault.blob.core.windows.net:443';
+    const azure = render({ blobStore: 'azure-blob', upstreams: { ...base.upstreams, blob: account } });
+    const block = site(azure, `blob.${DOMAIN}`);
+    expect(block.match(/header_up Host promvault\.blob\.core\.windows\.net$/gm)).toHaveLength(2);
+    expect(block.match(/header_up x-ms-blob-type BlockBlob$/gm)).toHaveLength(1);
+    expect(block.indexOf('x-ms-blob-type')).toBeLessThan(block.indexOf('@read method'));
+    expect(block).not.toMatch(/tls_trust_pool|insecure|http\.request\.hostport/);
+    expect(block).toMatch(/@operation query comp=\*\n\t+handle @operation \{\n\t+respond "bad request" 400/);
+    expect(block.indexOf('@operation')).toBeLessThan(block.indexOf('handle @put_quarantine'));
+    // the same limits as over MinIO
+    expect(block).toContain('max_size 15728640');
+    expect(block).toMatch(/method PUT\n\t+path \/quarantine\/\*/);
+    // every other upstream still verifies the stack CA
+    expect(site(azure, `app.${DOMAIN}`)).toContain('tls_trust_pool file /run/prometheus/pki/stack-ca.pem');
+    // CONTROL: over MinIO there is none of it
+    expect(site(render(), `blob.${DOMAIN}`)).not.toMatch(/x-ms-|@operation/);
+    expect(() => render({ blobStore: undefined })).toThrow(/blobStore/);
   });
 
   it('www. is the apex, permanently', () => {

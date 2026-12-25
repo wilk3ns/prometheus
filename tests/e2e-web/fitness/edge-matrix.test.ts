@@ -47,6 +47,7 @@ const prodRender = (over: Record<string, unknown> = {}): string =>
     voiceRegion: 'GLOBAL',
     runtimeConfigRoot: '/run/edge/config',
     uploadMaxBytes: 15_728_640,
+    blobStore: 's3',
     roots: {
       public: '/run/edge/public',
       pay: '/run/edge/public',

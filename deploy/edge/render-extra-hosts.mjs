@@ -12,7 +12,13 @@ import {
   servedHosts,
 } from './matrix.mjs';
 import { LISTEN } from './prod-options.mjs';
-import { clientHeaderLines, proxyLines, routed, tlsLines } from './render-edge-security.mjs';
+import {
+  azureBlobProxyLines,
+  clientHeaderLines,
+  proxyLines,
+  routed,
+  tlsLines,
+} from './render-edge-security.mjs';
 
 /** @typedef {ReturnType<import('./prod-options.mjs').resolveProdOptions>} Prod */
 
@@ -102,15 +108,22 @@ function hooks(prod) {
 
 /**
  * `blob.`: the object store's presigned URLs (path style, `/<bucket>/<key>?X-Amz-...`). Reads (GET, HEAD, and the CORS preflight) pass; a PUT passes only into the `quarantine` bucket and is capped at
- * the upload limit (413 above it, A1 M-6); every other method is a 405, and the store's own administrative paths are a 404. The upstream sees the Host the browser signed, port included.
+ * the upload limit (413 above it, A1 M-6); every other method is a 405, and the store's own administrative paths are a 404. An S3 upstream sees the Host the browser signed, port included.
+ * An Azure account also has operations behind `?comp=` (blocks, tags, properties) that a write link would open: none passes, so an upload is one whole Put Blob under the cap.
  * @param {Prod} prod
  */
 function blob(prod) {
+  const azure = prod.blobStore === 'azure-blob';
+  const proxy = (/** @type {boolean} */ put) =>
+    azure ? azureBlobProxyLines(prod, { put }) : proxyLines(prod, 'blob', { hostPort: true });
   return httpsSite(prod, hostFor(EXTRA_HOSTS.blob, prod.domain), [
     ...clientHeaderLines(prod, { setClientIp: false }),
     '',
     ...unsafeHandle(),
     ...privateHandle([...PRIVATE_PATHS, '/minio/*']),
+    ...(azure
+      ? ['@operation query comp=*', 'handle @operation {', ...indent(['respond "bad request" 400']), '}']
+      : []),
     '@put_quarantine {',
     ...indent(['method PUT', 'path /quarantine/*']),
     '}',
@@ -119,12 +132,12 @@ function blob(prod) {
       'request_body {',
       ...indent([`max_size ${String(prod.uploadMaxBytes)}`]),
       '}',
-      ...proxyLines(prod, 'blob', { hostPort: true }),
+      ...proxy(true),
     ]),
     '}',
     '@read method GET HEAD OPTIONS',
     'handle @read {',
-    ...indent(proxyLines(prod, 'blob', { hostPort: true })),
+    ...indent(proxy(false)),
     '}',
     'handle {',
     ...indent(['respond "method not allowed" 405']),

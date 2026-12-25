@@ -20,6 +20,8 @@ export interface ProdOptions {
   voiceRegion?: 'GLOBAL' | 'EU';
   runtimeConfigRoot: string;
   uploadMaxBytes: number;
+  /** What answers behind `blob.`: an S3 store signs the Host, an Azure account does not and wants its own. */
+  blobStore: 's3' | 'azure-blob';
   roots: Record<OriginKey, string>;
 }
 
