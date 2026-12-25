@@ -10,7 +10,7 @@ import { connectAs } from '@prometheus/db';
 import { FileSecretsAdapter } from '@prometheus/infra-adapters/local';
 import { createUuidV7Generator, systemClock } from '@prometheus/kernel';
 import { RouterIntakeChat, validatePatches } from '../modules/intake/index.js';
-import { scoreEval, type EvalCaseInput, type EvalOutcome } from './intake-eval-scoring.js';
+import { scoreEval, type EvalCaseInput, type EvalOutcome } from '@prometheus/evals';
 
 /**
  * `pnpm --filter @prometheus/core eval:intake-live` (ENG-T4 Q6, OPT-IN, never in CI): runs the 30-case az / ru / en

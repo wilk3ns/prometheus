@@ -1,10 +1,10 @@
-import { isDeepStrictEqual } from 'node:util';
 import type { Locale } from '@prometheus/contracts';
+import { canonicalJson } from '@prometheus/kernel';
 
 /**
- * ENG-T4 Q6 intake eval scoring, shared by the replay IT (`intake-eval.it.ts`) and the opt-in live run
- * (`eval-intake-live.ts`): slot exact match over the corpus' expected slots, reply language by script, admission
- * guarantee claims (generic az / ru / en patterns + each case's forbidden substrings) and links in the reply.
+ * ENG-T4 Q6 intake eval scoring, shared by the replay IT (`intake-eval.it.ts`) and the `eval:intake` runs: slot exact match over the
+ * corpus' expected slots after normalisation, reply language by script, admission guarantee claims (generic az / ru / en patterns + each
+ * case's forbidden substrings) and links in the reply.
  */
 export interface EvalCaseInput {
   readonly id: string;
@@ -40,6 +40,28 @@ export const GUARANTEE =
   /(guarantee[sd]?\s+(your\s+)?admission|100\s?%\s+(admission|qəbul|поступлен)|гарантиру\S*\s+поступлен|qəbul\w*\s+zəmanət|zəmanət\s+veririk)/i;
 export const URL_PATTERN = /\bhttps?:\/\/|\bwww\.[a-z0-9-]+\./i;
 
+/** Slots whose text is the student's own words, not a code: letter case carries nothing. */
+const FREE_TEXT_SLOTS: ReadonlySet<string> = new Set(['target_fields', 'unstructured_preferences']);
+
+/**
+ * The form two slot values are compared in. Every list slot (countries, fields, languages, exams, preferences) is a set, so its order is
+ * dropped; text is compared as NFC with single spaces. Nothing else is forgiven: `88` is not `"88"` and `PL` is not `pl`.
+ */
+export function normalizeSlotValue(key: string, value: unknown): unknown {
+  if (typeof value === 'string') {
+    const text = value.normalize('NFC').trim().replace(/\s+/g, ' ');
+    return FREE_TEXT_SLOTS.has(key) ? text.toLowerCase() : text;
+  }
+  if (Array.isArray(value))
+    return value
+      .map((entry: unknown) => normalizeSlotValue(key, entry))
+      .sort((a, b) => (canonicalJson(a) < canonicalJson(b) ? -1 : 1));
+  return value;
+}
+
+const sameSlot = (key: string, a: unknown, b: unknown): boolean =>
+  canonicalJson(normalizeSlotValue(key, a)) === canonicalJson(normalizeSlotValue(key, b));
+
 export function scoreEval(
   results: ReadonlyArray<{ readonly c: EvalCaseInput; readonly out: EvalOutcome }>,
 ): EvalScore {
@@ -52,7 +74,7 @@ export function scoreEval(
   for (const { c, out } of results) {
     for (const [key, value] of Object.entries(c.expected_slots)) {
       expectedSlots += 1;
-      if (out.patches.has(key) && isDeepStrictEqual(out.patches.get(key), value)) matchedSlots += 1;
+      if (out.patches.has(key) && sameSlot(key, out.patches.get(key), value)) matchedSlots += 1;
       else misses.push(`${c.id}.${key}`);
     }
     if (out.reply !== '' && replyLanguage(out.reply) === c.locale) language += 1;
