@@ -23,6 +23,7 @@ export const SWEEP_JOB_NAMES = [
   'breakers',
   'assertionAudit',
   'curatorRejections',
+  'curatorDown',
   'stepUpPurge',
   'scannerSignatures',
   'telemetryUpkeep',

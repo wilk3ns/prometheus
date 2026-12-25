@@ -551,6 +551,8 @@ export async function openCoreRuntime(
     assertionAudit: () => scheduled.assertionAudit.run(),
     // T8 0045: the curator's refusals, which point at the ops-api, are paged from here and not by the ops-api
     curatorRejections: async () => ({ raised: await scheduled.curatorRejections.tick() }),
+    // T8 P17.2: the age of the oldest unanswered Wiki verification request (P1 CURATOR_DOWN)
+    curatorDown: () => scheduled.curatorDown.run(),
     // T8 gate R5 (migration 0042): what a step-up submitted, and the core's verdict on it, is kept 30 days
     stepUpPurge: () => securityWatch.stepUps.purge(),
     // T8 P6-4: the age of the malware signatures (P2 after 3 days, P1 after 7)

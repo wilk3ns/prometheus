@@ -2,6 +2,7 @@ import type { CoreConfig } from '@prometheus/config';
 import type { Database } from '@prometheus/db';
 import { SimpleWebAuthnVerifier } from '@prometheus/infra-adapters/webauthn';
 import type { IdGen } from '@prometheus/kernel';
+import { KyselyVerifyBacklog } from '../modules/apps/index.js';
 import {
   CB05,
   KyselyAiSpendInputs,
@@ -14,6 +15,7 @@ import {
 } from '../modules/econ/index.js';
 import {
   AssertionAuditor,
+  CuratorDownWatch,
   CuratorRejectionWatch,
   KyselyAssertionAuditStore,
   KyselyRejectedRequestSource,
@@ -32,6 +34,8 @@ export interface ScheduledJobs {
   readonly assertionAudit: AssertionAuditor;
   /** The curator outcomes that mean a compromised ops-api, a request it could not apply, a stuck urgent quarantine: each one page. */
   readonly curatorRejections: CuratorRejectionWatch;
+  /** The age of the oldest unanswered Wiki verification request (P1 `CURATOR_DOWN`, ADR-S-T8-16 Decision 3). */
+  readonly curatorDown: CuratorDownWatch;
   /** T8 P6-4: the age of the malware signatures (P2 after 3 days, P1 after 7); does nothing without a scanner. */
   readonly signatures: SignatureWatch;
 }
@@ -85,5 +89,10 @@ export function wireScheduledJobs(deps: {
       deps.incidents,
       deps.log,
     ),
+    curatorDown: new CuratorDownWatch({
+      source: new KyselyVerifyBacklog(deps.db),
+      incidents: deps.incidents,
+      claims: deps.claims,
+    }),
   };
 }

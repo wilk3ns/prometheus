@@ -107,6 +107,7 @@ export {
 } from './app/blueprint-sweep.js';
 export { KyselyBlueprintStore } from './infra/kysely-blueprint-store.js';
 export { KyselyBlueprintWiki } from './infra/kysely-blueprint-wiki.js';
+export { KyselyVerifyBacklog } from './infra/kysely-verify-backlog.js';
 export { KyselyNoticeSource } from './infra/kysely-notice-source.js';
 export {
   blueprintWorkflowId,

@@ -77,6 +77,12 @@ export {
   type OpsLockHolders,
 } from './app/ops-lock-watchdog.js';
 export { KyselyOpsLockHolders } from './infra/kysely-ops-lock-holders.js';
+export {
+  CURATOR_DOWN_AFTER_MS,
+  CuratorDownWatch,
+  type VerificationBacklog,
+  type VerificationBacklogSource,
+} from './app/curator-down-watch.js';
 export { KyselyAssertionAuditStore } from './infra/kysely-assertion-audit-store.js';
 export { CuratorRejectionWatch, type RejectedRequestSource } from './app/curator-rejection-watch.js';
 export { KyselyRejectedRequestSource } from './infra/kysely-rejected-request-source.js';

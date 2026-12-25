@@ -65,6 +65,7 @@ export function incidentKey(kind: 'ops-lock-terminated', session: string): Incid
 export function incidentKey(kind: 'ops-lock-hogged', login: 'ops_api_server'): IncidentKey;
 export function incidentKey(kind: 'admin-refusal-spike', securityEventKind: string): IncidentKey;
 export function incidentKey(kind: 'scanner-signatures', level: 'P1' | 'P2'): IncidentKey;
+export function incidentKey(kind: 'curator-down', backlog: 'wiki-verification'): IncidentKey;
 export function incidentKey(kind: 'experiment-halted', experimentKey: string): IncidentKey;
 export function incidentKey(kind: 'minor-paid-order', orderId: string): IncidentKey;
 export function incidentKey(kind: string, subject: string, extra?: string): IncidentKey {
@@ -85,6 +86,7 @@ export const AUTO_RESOLVABLE_CATEGORIES: ReadonlySet<Incident['category']> = new
   'REFUND_BLOCKS_ERASURE_D20',
   'TELEGRAM_UNDELIVERABLE_SPIKE',
   'SCANNER_SIGNATURES_STALE',
+  'CURATOR_DOWN',
 ]);
 
 export interface VestStalledSummary {
@@ -464,6 +466,13 @@ export type Incident =
       readonly category: 'SCANNER_SIGNATURES_STALE';
       readonly dedupeKey: IncidentKey;
       readonly summary: { readonly databaseVersion: number; readonly ageDays: number };
+    }
+  | {
+      /** The oldest answerable Wiki verification request is unanswered for 15 minutes: the wiki-curator is stopped, cut off or stuck, or its runs of that node fail; buyers wait for their checklist. */
+      readonly priority: 'P1';
+      readonly category: 'CURATOR_DOWN';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: { readonly pending: number; readonly oldestAgeS: number };
     }
   | {
       /** WF-15 stopped a RUNNING experiment without a human (T8 P13): a broken split, abandonment above the control, or a RED economics breaker. Counts and thresholds only. */
