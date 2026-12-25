@@ -534,7 +534,28 @@ describe('[ENG-T8][0045-20] the page budget of the ops-api', () => {
   const emptyBuckets = (): string => adminSql('DELETE FROM ops.alert_throttle_bucket');
   const student = randomUUID();
   const other = randomUUID();
+  /**
+   * The throttle counts in windows of ten minutes of the database's `now()`, so a window that turned over inside a test would start its count again. Its statements run here on one connection where `now()`
+   * is this function first: one instant, the middle of the window the file started in, for every test of the block.
+   */
+  const CLOCK = `it45_clock_${RUN}`;
+  const atPinnedClock = <T>(work: (db: Database) => Promise<T>): Promise<T> =>
+    core.connection().execute(async (one) => {
+      await run(one, `SET search_path TO ${CLOCK}, pg_catalog`);
+      try {
+        return await work(one);
+      } finally {
+        await run(one, 'RESET search_path');
+      }
+    });
   beforeAll(() => {
+    const middle = adminSql(
+      `SELECT date_bin('10 minutes', now(), '2000-01-01'::timestamptz) + interval '5 minutes'`,
+    );
+    adminSql(
+      `CREATE SCHEMA ${CLOCK}; GRANT USAGE ON SCHEMA ${CLOCK} TO app_core;
+       CREATE FUNCTION ${CLOCK}.now() RETURNS timestamptz LANGUAGE sql STABLE SET search_path TO 'pg_catalog', 'pg_temp' AS $$ SELECT '${middle}'::timestamptz $$`,
+    );
     for (const id of [student, other]) {
       const hex = id.replaceAll('-', '');
       adminSql(
@@ -546,6 +567,7 @@ describe('[ENG-T8][0045-20] the page budget of the ops-api', () => {
   beforeEach(emptyBuckets);
   afterAll(() => {
     emptyBuckets();
+    adminSql(`DROP SCHEMA IF EXISTS ${CLOCK} CASCADE`);
     for (const table of ['ops.discrepancy_ticket WHERE applicant_id', 'identity.applicant WHERE id'])
       adminSql(`DELETE FROM ${table} IN ('${student}', '${other}')`);
   });
@@ -562,7 +584,7 @@ describe('[ENG-T8][0045-20] the page budget of the ops-api', () => {
     );
     const asked = (await alerts.unalerted(100_000)).find((t) => t.id === id);
     if (asked === undefined) throw new Error('the page is not owed');
-    return new KyselyAlertThrottle(core).decide(asked);
+    return atPinnedClock((db) => new KyselyAlertThrottle(db).decide(asked));
   };
   const bucket = (scopeKey: string): string =>
     adminSql(
@@ -588,19 +610,22 @@ describe('[ENG-T8][0045-20] the page budget of the ops-api', () => {
   });
 
   it('test 20: a failed page and a sent digest change the bucket of the ticket, not the other one', async () => {
-    const throttle = new KyselyAlertThrottle(core);
     expect(await verdictOn('ops')).toBe('SEND');
     expect(await verdictOn('core')).toBe('SEND');
-    await throttle.giveBack({ id: randomUUID(), priority: 'P1', raisedByOps: true });
+    await atPinnedClock((db) =>
+      new KyselyAlertThrottle(db).giveBack({ id: randomUUID(), priority: 'P1', raisedByOps: true }),
+    );
     expect([bucket('ops'), bucket('*')]).toEqual(['0/0', '1/0']);
 
     adminSql(
-      `UPDATE ops.alert_throttle_bucket SET suppressed_count = 3, digest_due_at = CASE scope_key WHEN 'ops' THEN now() - interval '1 second' ELSE now() + interval '1 hour' END`,
+      `UPDATE ops.alert_throttle_bucket SET suppressed_count = 3, digest_due_at = CASE scope_key WHEN 'ops' THEN ${CLOCK}.now() - interval '1 second' ELSE ${CLOCK}.now() + interval '1 hour' END`,
     );
     const digests: string[] = [];
     const send = (text: string): Promise<void> => (digests.push(text), Promise.resolve());
-    expect(await throttle.sendDueDigests(send)).toBe(1);
-    expect(await throttle.sendDueDigests(send)).toBe(0);
+    const sendDue = (): Promise<number> =>
+      atPinnedClock((db) => new KyselyAlertThrottle(db).sendDueDigests(send));
+    expect(await sendDue()).toBe(1);
+    expect(await sendDue()).toBe(0);
     expect(digests).toHaveLength(1);
     expect(
       adminSql(
