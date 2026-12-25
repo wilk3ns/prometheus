@@ -17,6 +17,9 @@
     "chain-verify": "node ../../scripts/with-local-env.mjs node dist/cli/chain-verify.js",
     "ops:re-resolve": "node ../../scripts/with-local-env.mjs node dist/cli/re-resolve.js",
     "ops:resolve-obligation": "node ../../scripts/with-local-env.mjs node dist/cli/resolve-obligation.js",
+    "eval:intake": "node --conditions=@prometheus/source --import tsx src/cli/eval.ts intake",
+    "eval:doc-vlm": "node --conditions=@prometheus/source --import tsx src/cli/eval.ts doc-vlm",
+    "eval:essay-review": "node --conditions=@prometheus/source --import tsx src/cli/eval.ts essay-review",
     "eval:intake-live": "node ../../scripts/with-local-env.mjs AI_MODE=live node dist/cli/eval-intake-live.js"
   },
   "dependencies": {

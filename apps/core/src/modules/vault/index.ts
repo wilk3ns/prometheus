@@ -21,6 +21,8 @@ export {
   type DocumentValidationPort,
 } from './app/document-service.js';
 export { EssayService, ESSAY_PROMPT_VERSION, type EssayStore } from './app/essay-service.js';
+export { validateEssayReview, type DropReason } from './domain/essay-validators.js';
+export { sandboxDeclaredType } from './domain/requirement-handling.js';
 export { MAX_REDRIVES, planRedrive, type RedrivePlan } from './app/redrive-plan.js';
 export { DocumentValidator, type ValidateDeps, type ValidateOutcome } from './app/validate-document.js';
 export type { DocVlmPort, EssayModelPort, MrzReferralPort, ValidationStore } from './app/ports.js';

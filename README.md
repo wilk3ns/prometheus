@@ -482,13 +482,13 @@ PROMETHEUS_VAULT_DIR=/abs/vault pnpm smoke:t5     # T5 gate 9: referral -> WF-02
 PROMETHEUS_VAULT_DIR=/abs/vault pnpm smoke:t6     # T6 gate 9: outbox, VÕS § 55, Telegram, WF-21 timers (needs the vault: step 1 imports the golden records from it)
 PROMETHEUS_VAULT_DIR=/abs/vault pnpm smoke:t5:rekey  # after a sandbox image bump: re-measures the fixtures (tests/e2e/fixtures/smoke-t5/manifest.json) and the cassette hashes
 pnpm --filter @prometheus/core chain-verify        # exit 0 only when both compliance chains verify
-PROMETHEUS_VAULT_DIR=/abs/vault pnpm --filter @prometheus/core eval:intake-live   # Q6 live eval (AI_MODE=live, opt-in, never CI)
+pnpm --filter @prometheus/core eval:intake         # offline evals (T8 P15): also eval:doc-vlm and eval:essay-review; no key, database or network
 UPDATE_CASSETTES=1 pnpm test                       # regenerates T3 chat + Q6 eval replay cassettes
 ```
 
 The Q6 replay eval (`apps/core/test/intake-eval.it.ts`) runs the vendored 30-case corpus (byte-identical to the vault,
 SHA-256 pinned, drift-checked by `pnpm test:golden`) through the real chat pipeline against SYNTHESIZED cassettes: it
-proves schema / validators / language / safety screens, not model extraction quality (that is `eval:intake-live`).
+proves schema / validators / language / safety screens, not model extraction quality (that is the live variant of `eval:intake`, see T8 P15).
 
 ## T3 at a glance (pure backend)
 
@@ -1104,3 +1104,17 @@ Task Scheduler, once a day (run it yourself if you want it): `schtasks /Create /
 - A backup restarts only the services it stopped.
 - Secrets that can be rotated: the database logins, `pg_admin_password`, `valkey_password`, the three S3 keys, `minio_root_password`, `certificates` (leaf certificates). Keys that protect stored data are not rotated here.
 - The launch catalogue is `fixtures/wiki/az-launch-targets.json`, a byte copy of the vault file `engineering/fixtures/seed-az-launch-catalog-2027.json` with its hash pinned in `apps/wiki-curator/src/seed/az-launch.ts`.
+
+## T8 P15: the offline evals
+
+```sh
+pnpm --filter @prometheus/core eval:intake         # 30 dialogues (10 az, 10 ru, 10 en): at least 92 % of the slots exact, replies in the student's language, no guarantee, no link
+pnpm --filter @prometheus/core eval:doc-vlm        # 28 specimens of Utopia (UTO): at least 97 % of the class, field and decision verdicts, 0 health items sent to a model
+pnpm --filter @prometheus/core eval:essay-review   # 12 essays: comments only; one rewritten sentence fails the run
+pnpm --filter @prometheus/core eval:doc-vlm --corrupt passport-01   # a failing control: spoils one committed answer, exits 1
+```
+
+- **What a pass means.** The committed answers go through the real model router (replay) and the real product code, so a pass proves the pipeline and the thresholds and measures no model. The report says so: `run: OFFLINE`, `accuracy: NOT_MEASURED`, `answers: SYNTHETIC`, model ids with a `replay:` prefix. Its schema refuses an offline report that claims anything else.
+- **The report** is JSON on stdout: corpus hash, prompt id, version and hash, model ids, every metric with its threshold, the ids of the misses. Exit 0: every threshold holds. Exit 1: one does not. Exit 2: not a command.
+- **Where things are.** `packages/evals`: the corpora with their `PROVENANCE.md`, the pure scorers, the runner. `apps/core/src/evals`: the product code each eval judges. For documents that is the whole validation run (`DocumentValidator`), and "sent to a model" is counted at the model port.
+- **Slots are compared after normalisation:** order of a list, spaces and Unicode form do not count (letter case only in free text); everything else does.
