@@ -19,6 +19,7 @@ import {
   KyselyPublicPricing,
   PublicQuoteService,
   CommerceRunner,
+  InProcessCooldown,
   KyselyErasureStore,
   KyselyMaterialBaselineReader,
   KyselyMrzReferralReconciler,
@@ -160,7 +161,9 @@ export async function wireCommerce(deps: {
   const mail = guardInviteMailAgainstL0(inviteMailOver(adapters.mail));
 
   const compliance = new KyselyComplianceStore(db);
-  const runner = new CommerceRunner(db, adapters.rateLimit, log, { driverPermits: settings.driverL0Permits });
+  const runner = new CommerceRunner(db, new InProcessCooldown(), log, {
+    driverPermits: settings.driverL0Permits,
+  });
   const writer = new ObligationWriter(ids, log);
   const queue = new ObligationQueue(db, log, writer);
   const store = new SettlementStore({ db, ids, clock, writer, digester, incidents: deps.incidents, log });

@@ -85,6 +85,7 @@ export {
   type ErasureBlockReason,
   type ErasureFacts,
 } from './domain/erasure.js';
+export { InProcessCooldown } from './infra/in-process-cooldown.js';
 export { assertAttestations, renderReceipt, WAIVER_KEYS, GUARDIAN_KEY } from './app/copy-bound.js';
 export {
   CommerceRunner,
