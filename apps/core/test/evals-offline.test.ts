@@ -1,12 +1,16 @@
 import { spawnSync } from 'node:child_process';
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { MemoryEconomics, type GenerateRequest, type ModelAdapterPort } from '@prometheus/ai';
+import type { ModelFamily } from '@prometheus/contracts';
 import { docVlmEval, essayReviewEval, intakeEval, runOffline, type EvalReport } from '@prometheus/evals';
 import { createUuidV7Generator, systemClock } from '@prometheus/kernel';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parseEvalArgs } from '../src/cli/eval-args.js';
 import { docVlmSubject } from '../src/evals/doc-vlm-subject.js';
 import { essayReviewSubject } from '../src/evals/essay-review-subject.js';
-import { EVAL_NAMES, runOfflineEval, type EvalName } from '../src/evals/index.js';
+import { EVAL_NAMES, runEvalWithModels, runOfflineEval, type EvalName } from '../src/evals/index.js';
 import { loadEvalCorpus } from './support/intake-eval.js';
 
 const CORE = fileURLToPath(new URL('../', import.meta.url));
@@ -131,5 +135,64 @@ describe('[ENG-T8 P15] the command', () => {
     });
     for (const argv of [[], ['intake', '--live'], ['intake', '--corrupt'], ['wiki'], ['--live', 'intake']])
       expect(parseEvalArgs(argv), argv.join(' ')).toBeUndefined();
+  });
+});
+
+describe('[ENG-T8 P15][A1 H-10] the live variant: wired, tested against fakes, never executed', () => {
+  /** A vendor stand-in that answers from the corpus by what it is asked: no key, no network. */
+  function fakeVendor(answer: (request: GenerateRequest) => string): Record<ModelFamily, ModelAdapterPort> {
+    const of = (family: ModelFamily): ModelAdapterPort => ({
+      provider: `fake-${family}`,
+      ledgerFamily: family,
+      piiApproved: true,
+      generate: (request) =>
+        Promise.resolve({ kind: 'OK', text: answer(request), inputTokens: 900, outputTokens: 300 }),
+      embed: () => Promise.resolve({ kind: 'ERROR', detail: 'not used' }),
+    });
+    return { 'openai-gpt': of('openai-gpt'), 'google-gemini': of('google-gemini') };
+  }
+
+  it('scores what the endpoint answers, names the model, and says MEASURED', async () => {
+    const { items } = intakeEval.loadCorpus();
+    const economics = new MemoryEconomics();
+    const report = await runEvalWithModels('intake', {
+      adapters: fakeVendor((request) => {
+        const item = items.find((i) => request.user.includes(i.user_turns[0] ?? ''));
+        return JSON.stringify(item?.answer);
+      }),
+      economics,
+    });
+    expect(report).toMatchObject({
+      pass: true,
+      run: 'LIVE',
+      answers: 'RECORDED',
+      accuracy: 'MEASURED',
+      model_ids: ['gpt-4.1-mini'],
+    });
+    expect(economics.ledger).toHaveLength(30);
+  });
+
+  it('CONTROL: the committed answers are not used, so a vendor that answers nonsense fails', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    for (const name of EVAL_NAMES) {
+      const report = await runEvalWithModels(name, {
+        adapters: fakeVendor(() => '{}'),
+        economics: new MemoryEconomics(),
+      });
+      expect(report.pass, name).toBe(false);
+    }
+  });
+
+  it('nothing in core starts it: no source file imports it and no script names it (the cutover runner of P17 is its caller)', () => {
+    const sources = readdirSync(join(CORE, 'src'), { recursive: true, encoding: 'utf8' }).filter((f) =>
+      f.endsWith('.ts'),
+    );
+    expect(sources.length).toBeGreaterThan(100);
+    expect(
+      sources.filter((f) =>
+        /from '(\.|[^']*\/evals)\/live\.js'/.test(readFileSync(join(CORE, 'src', f), 'utf8')),
+      ),
+    ).toEqual([]);
+    expect(readFileSync(join(CORE, 'package.json'), 'utf8')).not.toMatch(/evals\/live|eval[^"]*-live/);
   });
 });

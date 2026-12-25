@@ -1118,3 +1118,4 @@ pnpm --filter @prometheus/core eval:doc-vlm --corrupt passport-01   # a failing 
 - **The report** is JSON on stdout: corpus hash, prompt id, version and hash, model ids, every metric with its threshold, the ids of the misses. Exit 0: every threshold holds. Exit 1: one does not. Exit 2: not a command.
 - **Where things are.** `packages/evals`: the corpora with their `PROVENANCE.md`, the pure scorers, the runner. `apps/core/src/evals`: the product code each eval judges. For documents that is the whole validation run (`DocumentValidator`), and "sent to a model" is counted at the model port.
 - **Slots are compared after normalisation:** order of a list, spaces and Unicode form do not count (letter case only in free text); everything else does.
+- **Live variants** are wired in `apps/core/src/evals/live.ts` for the cutover runner (`preflight:live-cutover`, P17) and have no command of their own. They replace `eval:intake-live`. They were never run in T8.
