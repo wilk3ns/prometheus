@@ -31,6 +31,8 @@ import {
   type TelemetryRecord,
   type TelemetrySink,
 } from '../src/modules/tel/index.js';
+import type { JobClaimPort } from '../src/modules/ops/index.js';
+import { freeClaims, OnceClaims } from './support/job-claims.js';
 
 const NOW = new Date('2027-01-10T10:00:00Z');
 const SESSION = '0190a4f2-7b3c-7cde-8f12-0123456789ab';
@@ -495,14 +497,14 @@ function drainOf(
   stream: StreamPort,
   sink: TelemetrySink,
   over: {
-    rateLimit?: RateLimitPort;
+    claims?: JobClaimPort;
     log?: (event: Record<string, unknown>) => void;
   } = {},
 ): TelemetryDrain {
   return new TelemetryDrain({
     stream,
     sink,
-    rateLimit: over.rateLimit ?? allowAll,
+    claims: over.claims ?? freeClaims,
     now: () => NOW,
     log: over.log ?? (() => undefined),
   });
@@ -600,11 +602,10 @@ describe('[T6-M-B2] drain and upkeep', () => {
   });
 
   it('[reviewer N-6] a stuck drain raises the lag P2 once per 5 minutes, not on every 3 s tick', async () => {
-    const claimed = new Set<string>();
-    const rateLimit: RateLimitPort = {
-      ...allowAll,
-      startCooldown: (k) =>
-        Promise.resolve(k === 'telemetry:drain' || (!claimed.has(k) && (claimed.add(k), true))),
+    const once = new OnceClaims();
+    const claims: JobClaimPort = {
+      ...freeClaims,
+      claim: (job) => (job === 'telemetry:drain' ? Promise.resolve(true) : once.claim(job)),
     };
     const logged: Array<Record<string, unknown>> = [];
     const stuck = new MemoryStream();
@@ -613,7 +614,7 @@ describe('[T6-M-B2] drain and upkeep', () => {
       fields: { p: '{not json' },
     });
     const sink: TelemetrySink = { write: () => Promise.reject(new Error('sink down')) };
-    const drain = drainOf(stuck, sink, { rateLimit, log: (e) => logged.push(e) });
+    const drain = drainOf(stuck, sink, { claims, log: (e) => logged.push(e) });
     for (let tick = 0; tick < 5; tick += 1) {
       stuck.entries.push({
         id: `${NOW.getTime() - DRAIN_LAG_ALERT_MS - 5_000 + tick}-${tick + 1}`,
@@ -674,22 +675,18 @@ describe('[T6-M-B2] drain and upkeep', () => {
       stream,
       { write: () => Promise.resolve({ rejected: 0, erased: 0 }) },
       {
-        rateLimit: { ...allowAll, startCooldown: () => Promise.resolve(false) },
+        claims: { ...freeClaims, claim: () => Promise.resolve(false) },
       },
     );
     expect(await busy.drainOnce()).toEqual({ written: 0, dropped: 0 });
     expect(stream.entries).toHaveLength(10);
   });
 
-  it('upkeep: partitions ahead, purge and refresh each claim their own cluster-wide cooldown', async () => {
+  it('upkeep: partitions ahead, purge and refresh are each claimed on their own', async () => {
     const h = harness();
-    const claimed = new Set<string>();
     const upkeep = new TelemetryUpkeep({
       maintenance: h.maintenance,
-      rateLimit: {
-        ...allowAll,
-        startCooldown: (k) => Promise.resolve(!claimed.has(k) && (claimed.add(k), true)),
-      },
+      claims: new OnceClaims(),
     });
     expect(await upkeep.run()).toEqual({ partitionsCreated: 1, partitionsDropped: 2, refreshed: true });
     expect(await upkeep.run()).toEqual({ partitionsCreated: 0, partitionsDropped: 0, refreshed: false });

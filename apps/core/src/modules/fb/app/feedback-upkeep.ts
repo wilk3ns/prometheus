@@ -1,12 +1,12 @@
-import type { RateLimitPort } from '@prometheus/infra-ports';
+import type { JobClaimPort } from '../../ops/index.js';
 import type { FeedbackStore } from './ports.js';
 
 const HOUR_MS = 3_600_000;
 
 export interface FeedbackUpkeepDeps {
   readonly store: Pick<FeedbackStore, 'purgeParentTokens'>;
-  /** The cluster-wide throttle of the task (`SET NX PX`): replicas never repeat each other's pass. */
-  readonly rateLimit: RateLimitPort;
+  /** The cluster-wide claim of the task: replicas never repeat each other's pass. */
+  readonly claims: JobClaimPort;
 }
 
 /**
@@ -17,8 +17,7 @@ export class FeedbackUpkeep {
   constructor(private readonly d: FeedbackUpkeepDeps) {}
 
   async run(): Promise<{ readonly tokensPurged: number }> {
-    if (!(await this.d.rateLimit.startCooldown('fb:upkeep:parent-tokens', HOUR_MS)))
-      return { tokensPurged: 0 };
+    if (!(await this.d.claims.claim('fb:upkeep:parent-tokens', HOUR_MS))) return { tokensPurged: 0 };
     return { tokensPurged: await this.d.store.purgeParentTokens() };
   }
 }

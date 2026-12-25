@@ -13,6 +13,7 @@ import {
   SweepStaleGuard,
   incidentKey,
   type IncidentSinkPort,
+  type JobClaimPort,
 } from '../modules/ops/index.js';
 import type { RouteSpec } from '../http/context.js';
 import {
@@ -97,6 +98,7 @@ export function wireVault(deps: {
   readonly adapters: CoreAdapters;
   readonly router: ModelRouter;
   readonly rateLimit: RateLimitPort;
+  readonly claims: JobClaimPort;
   readonly notices: NoticePort;
   readonly referrals: MrzReferralPort;
   readonly mrzPepper: string;
@@ -111,7 +113,7 @@ export function wireVault(deps: {
   const season = config.commerce.seasonCode;
   const watermarks = new KyselySweepWatermark(db);
   const documentStore = new KyselyDocumentStore(db, ids, watermarks);
-  const staleGuard = new SweepStaleGuard(watermarks, adapters.rateLimit, log);
+  const staleGuard = new SweepStaleGuard(watermarks, deps.claims, log);
   const watchSweeps = async (): Promise<{ readonly stale: boolean }> => ({
     stale: await staleGuard.check(SWEEP_KEYS.VAULT_RETENTION_RECOMPUTE, config.sweepIntervalMs),
   });

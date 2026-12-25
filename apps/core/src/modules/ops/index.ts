@@ -12,6 +12,8 @@ export type {
   IncidentSinkPort,
   RefundRequestSummary,
 } from './app/incident.js';
+export type { JobClaimPort } from './app/job-claim.js';
+export { KyselyJobClaims } from './infra/kysely-job-claims.js';
 export { TicketIncidentSink } from './infra/ticket-incident-sink.js';
 export {
   ALERT_CLAIM_MS,

@@ -6,6 +6,7 @@ import { fileClock, retireStateSince } from './support/it-isolation.js';
 import { KyselyDocumentStore } from '../src/modules/vault/infra/kysely-document-store.js';
 import { testIds } from './support/ids.js';
 import { asMigrator } from './support/migrator-sql.js';
+import { OnceClaims } from './support/job-claims.js';
 
 /**
  * [T6-M-A4][F-17][architect M-A3b C1 carry] the retention clocks are RECOMPUTED, not only filled: an application that changes after the clock was
@@ -269,22 +270,8 @@ describe('[T6-M-A4][F-17] retention clock recompute', () => {
   it('[C-1] the stale-success alarm: P2 SWEEP_STALE:{key} when the last success is older than two periods; deduped; silent while fresh (the row is seeded by the migration, so a sweep that never ran goes stale too)', async () => {
     const { KyselySweepWatermark, SweepStaleGuard, SWEEP_KEYS } = await import('../src/modules/ops/index.js');
     const events: Array<Record<string, unknown>> = [];
-    const cooldowns = new Set<string>();
-    const guard = new SweepStaleGuard(
-      new KyselySweepWatermark(db()),
-      {
-        hit: () => Promise.resolve({ allowed: true, retryAfterSeconds: 0 }),
-        peek: () => Promise.resolve({ allowed: true, retryAfterSeconds: 0 }),
-        startCooldown: (name: string) => {
-          if (cooldowns.has(name)) return Promise.resolve(false);
-          cooldowns.add(name);
-          return Promise.resolve(true);
-        },
-        cooldownActive: () => Promise.resolve(false),
-        endCooldown: () => Promise.resolve(),
-        close: () => Promise.resolve(),
-      },
-      (e) => events.push(e),
+    const guard = new SweepStaleGuard(new KyselySweepWatermark(db()), new OnceClaims(), (e) =>
+      events.push(e),
     );
     const period = 60_000;
     await store().recomputeClocks(100_000, new Date()); // a fresh success

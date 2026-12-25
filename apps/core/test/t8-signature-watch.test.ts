@@ -1,14 +1,14 @@
 // T8 P6-4: the alert on the age of the malware signatures (P2 after 3 days, P1 after 7), one ticket per cooldown, closed by fresh signatures.
-import type { RateLimitPort, ScannerStatusPort } from '@prometheus/infra-ports';
+import type { ScannerStatusPort } from '@prometheus/infra-ports';
 import { describe, expect, it } from 'vitest';
 import { SignatureWatch, type IncidentSinkPort } from '../src/modules/ops/index.js';
+import { OnceClaims } from './support/job-claims.js';
 
 const NOW = new Date('2026-12-22T12:00:00Z');
 
 function watch(ageDays: number | undefined) {
   const raised: unknown[] = [];
   const resolved: unknown[] = [];
-  let claimed = false;
   const scanner: ScannerStatusPort = {
     signatureDatabase: () =>
       Promise.resolve(
@@ -21,10 +21,7 @@ function watch(ageDays: number | undefined) {
     raise: (incident: unknown) => Promise.resolve(void raised.push(incident)),
     resolve: (key: unknown) => Promise.resolve(void resolved.push(key)),
   } as unknown as IncidentSinkPort;
-  const rateLimit = {
-    startCooldown: () => Promise.resolve(!claimed && (claimed = true)),
-  } as unknown as RateLimitPort;
-  const job = new SignatureWatch({ scanner, incidents, rateLimit, now: () => NOW });
+  const job = new SignatureWatch({ scanner, incidents, claims: new OnceClaims(), now: () => NOW });
   return { job, raised, resolved };
 }
 

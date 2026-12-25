@@ -18,7 +18,7 @@ import {
   type SpecSignal,
 } from '../src/modules/econ/index.js';
 import { TicketIncidentSink, incidentKey } from '../src/modules/ops/index.js';
-import { allowAllLimiter } from './support/ops-api-it.js';
+import { freeClaims } from './support/job-claims.js';
 import { fileClock, retireStateSince } from './support/it-isolation.js';
 import { releaseOneSql } from './support/refund-release.js';
 import { QUIET_AI_SPEND, QUIET_EXPERIMENTS, QUIET_ONCE } from './support/ai-spend-fakes.js';
@@ -352,7 +352,7 @@ describe('[T6-M-C3][WF-15] breakers over the real database', () => {
         onceIncidents: QUIET_ONCE,
         aiSpend: QUIET_AI_SPEND,
         experiments: QUIET_EXPERIMENTS,
-        rateLimit: allowAllLimiter,
+        claims: freeClaims,
         uahPerEur: null,
         now: () => new Date(),
         log: () => undefined,
@@ -527,7 +527,7 @@ describe('[T6-M-C3][WF-15] breakers over the real database', () => {
         onceIncidents: QUIET_ONCE,
         aiSpend: QUIET_AI_SPEND,
         experiments: QUIET_EXPERIMENTS,
-        rateLimit: allowAllLimiter,
+        claims: freeClaims,
         uahPerEur: null,
         now: () => new Date(),
         log: () => undefined,

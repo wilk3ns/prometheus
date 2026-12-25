@@ -24,6 +24,7 @@ import {
 } from '../src/modules/fb/index.js';
 import { PARENT_COOKIE } from '../src/modules/fb/index.js';
 import { isParentTokenShape, newParentToken } from '../src/modules/fb/domain/parent-token.js';
+import { OnceClaims } from './support/job-claims.js';
 
 const KEY = 'k'.repeat(10) + 'Zx9'.repeat(12);
 const NOW = new Date('2027-01-10T10:00:00Z');
@@ -646,19 +647,11 @@ describe('[T6-M-C1][reviewer N-1] scrubFeedbackRoute reads a percent-encoded rou
 });
 
 describe('[T6-M-B2-C1][reviewer M-6] FeedbackUpkeep', () => {
-  it('purges expired parent tokens once per cluster-hour (the cooldown is claimed first)', async () => {
+  it('purges expired parent tokens once per cluster-hour (the job is claimed first)', async () => {
     const store = new MemoryStore();
-    const claimed = new Set<string>();
     const upkeep = new FeedbackUpkeep({
       store,
-      rateLimit: {
-        hit: () => Promise.resolve({ allowed: true, retryAfterSeconds: 0 }),
-        peek: () => Promise.resolve({ allowed: true, retryAfterSeconds: 0 }),
-        startCooldown: (k) => Promise.resolve(!claimed.has(k) && (claimed.add(k), true)),
-        cooldownActive: () => Promise.resolve(false),
-        endCooldown: () => Promise.resolve(),
-        close: () => Promise.resolve(),
-      },
+      claims: new OnceClaims(),
     });
     expect(await upkeep.run()).toEqual({ tokensPurged: 3 });
     expect(await upkeep.run()).toEqual({ tokensPurged: 0 });

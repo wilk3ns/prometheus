@@ -83,7 +83,12 @@ import { ClientAddressGate, clientAddressPolicyOf } from './http/client-address.
 import type { SweepJobTable } from './serve/sweep-jobs.js';
 import type { RouteSpec } from './http/context.js';
 import { BlobErasureDrainer, type DocumentWorkflowOptions } from './modules/vault/index.js';
-import { TicketIncidentSink, readInstanceEpoch, type IncidentSinkPort } from './modules/ops/index.js';
+import {
+  KyselyJobClaims,
+  TicketIncidentSink,
+  readInstanceEpoch,
+  type IncidentSinkPort,
+} from './modules/ops/index.js';
 import { CachedCatalogueReader, KyselyPublicWikiReader, PublicWikiService } from './modules/wikipub/index.js';
 import { publicReadThrottle, type PublicReadThrottle } from './http/public-read-throttle.js';
 import type { BootChecks } from '@prometheus/boot';
@@ -279,8 +284,10 @@ export async function openCoreRuntime(
   );
   // T6 M-B2: the two engines the counselor reports to; the parent's pay link is bound once commerce exists. Telemetry is wired BEFORE the modules that tell it the funnel steps (T7 M-0.1).
   const parentOrders = new CommerceParentOrders(() => clock.now());
+  const claims = new KyselyJobClaims(db);
   const telemetry = wireTelemetry({
     db,
+    claims,
     config,
     ids,
     clock,
@@ -322,6 +329,7 @@ export async function openCoreRuntime(
   );
   const feedback = await wireFeedback({
     db,
+    claims,
     ids,
     clock,
     adapters,
@@ -353,7 +361,7 @@ export async function openCoreRuntime(
     log,
   });
   const { opsAlerts } = await wireOps({ db, adapters, log });
-  const scheduled = wireScheduledJobs({ db, ids, config, adapters, incidents, log });
+  const scheduled = wireScheduledJobs({ db, ids, config, adapters, claims, incidents, log });
   const watchDb = await connectAs('app_core', {
     ...config.postgres,
     password,
@@ -412,6 +420,7 @@ export async function openCoreRuntime(
   // ENG-T5 M-C: WF-04 is registered before DBOS launches too
   const vault = wireVault({
     db,
+    claims,
     ids,
     clock,
     config,

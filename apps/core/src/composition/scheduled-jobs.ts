@@ -20,6 +20,7 @@ import {
   SignatureWatch,
   TicketIncidentSink,
   type IncidentSinkPort,
+  type JobClaimPort,
 } from '../modules/ops/index.js';
 import { ExperimentGuard, KyselyExperimentHealth } from '../modules/tel/index.js';
 import type { CoreAdapters } from './adapters.js';
@@ -37,13 +38,14 @@ export interface ScheduledJobs {
 
 /**
  * The scheduled jobs of T6 M-C3 part 2, run by the core's 60 s sweep as `app_core` (the sweep is this codebase's scheduler: DBOS owns durable workflows, a periodic
- * pass is an isolated sweep job claimed cluster-wide through the rate-limit cooldown, like `tel` upkeep). Nothing here is reachable from a request.
+ * pass is an isolated sweep job claimed cluster-wide in `ops.core_job_claim`, like `tel` upkeep). Nothing here is reachable from a request.
  */
 export function wireScheduledJobs(deps: {
   readonly db: Database;
   readonly ids: IdGen;
   readonly config: Pick<CoreConfig, 'commerce' | 'opsWebAuthn'>;
-  readonly adapters: Pick<CoreAdapters, 'rateLimit' | 'scanner'>;
+  readonly adapters: Pick<CoreAdapters, 'scanner'>;
+  readonly claims: JobClaimPort;
   readonly incidents: IncidentSinkPort;
   readonly log: (event: Record<string, unknown>) => void;
 }): ScheduledJobs {
@@ -54,7 +56,7 @@ export function wireScheduledJobs(deps: {
     signatures: new SignatureWatch({
       scanner: deps.adapters.scanner,
       incidents: deps.incidents,
-      rateLimit: deps.adapters.rateLimit,
+      claims: deps.claims,
       now: () => new Date(),
     }),
     breakers: new Wf15({
@@ -66,7 +68,7 @@ export function wireScheduledJobs(deps: {
       onceIncidents: new TicketIncidentSink(deps.db, deps.ids),
       aiSpend: new KyselyAiSpendInputs(deps.db),
       experiments: new ExperimentGuard(new KyselyExperimentHealth(deps.db, deps.incidents), deps.log),
-      rateLimit: deps.adapters.rateLimit,
+      claims: deps.claims,
       uahPerEur: deps.config.commerce.uahPerEur ?? null,
       now: () => new Date(),
       log: deps.log,

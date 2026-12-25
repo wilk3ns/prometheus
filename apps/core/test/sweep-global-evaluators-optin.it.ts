@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { SWEEP_JOB_NAMES } from '../src/bootstrap.js';
 import { openHarness, type Harness } from './support/core-it.js';
-import { cb06State, scalePause, trippingRows, WF15_CLAIM_KEY } from './support/wf15-tripping-rows.js';
+import { cb06State, scalePause, trippingRows, wf15ClaimDue } from './support/wf15-tripping-rows.js';
 
 /**
  * [R1 cycle 2] The opt-in half of `sweep-global-evaluators.it.ts`: a file that NAMES the global evaluators (`sweepJobs`) gets them in `sweep()`, so the same rows trip CB-06 and its kill switch
@@ -22,7 +22,7 @@ describe('[R1 cycle 2] a file that names WF-15 and the assertion auditor gets th
   });
 
   it('the due claim and the tripping rows turn CB-06 RED and enable scale_pause through sweep(), and every production job is in the report', async () => {
-    await h.runtime.adapters.rateLimit.endCooldown(WF15_CLAIM_KEY);
+    wf15ClaimDue();
     const report = await h.runtime.sweep();
     expect(cb06State()).toBe('RED');
     expect(scalePause()).toBe('true|BREAKER');

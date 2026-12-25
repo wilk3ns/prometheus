@@ -29,16 +29,7 @@ import {
 import { commerceIt, seedCatalog, type Catalog } from './support/commerce-it.js';
 import { Vendor, said } from './support/scripted-vendor.js';
 import { fileClock, retireStateSince } from './support/it-isolation.js';
-
-/** A limiter that never refuses and never holds a cooldown: the upkeep and the drain are driven by hand in these tests. */
-const allowAllLimiter = {
-  hit: () => Promise.resolve({ allowed: true, retryAfterSeconds: 0 }),
-  peek: () => Promise.resolve({ allowed: true, retryAfterSeconds: 0 }),
-  startCooldown: () => Promise.resolve(true),
-  cooldownActive: () => Promise.resolve(false),
-  endCooldown: () => Promise.resolve(),
-  close: () => Promise.resolve(),
-};
+import { freeClaims } from './support/job-claims.js';
 
 /**
  * [T6-M-B2][ENG-T6 5.2 `fb` + `tel`][G6, G7] the feedback engine and the telemetry engine on real Postgres and real Valkey, through the real HTTP
@@ -684,7 +675,7 @@ describe('[T6-M-B2] fb + tel over real persistence', () => {
       );
       const upkeep = new FeedbackUpkeep({
         store: new KyselyFeedbackStore(db()),
-        rateLimit: { ...allowAllLimiter },
+        claims: freeClaims,
       });
       expect((await upkeep.run()).tokensPurged).toBeGreaterThanOrEqual(2);
       expect(SQL(`SELECT count(*) FROM fb.parent_feedback_token WHERE order_id = '${p.orderId}'`)).toBe('3');
@@ -774,14 +765,6 @@ describe('[T6-M-B2] fb + tel over real persistence', () => {
         password: telPassword(),
         maxConnections: 2,
       });
-    const openLimiter = {
-      hit: () => Promise.resolve({ allowed: true, retryAfterSeconds: 0 }),
-      peek: () => Promise.resolve({ allowed: true, retryAfterSeconds: 0 }),
-      startCooldown: () => Promise.resolve(true),
-      cooldownActive: () => Promise.resolve(false),
-      endCooldown: () => Promise.resolve(),
-      close: () => Promise.resolve(),
-    };
     let drain: TelemetryDrain;
     const stream = () => {
       const s = h.runtime.adapters.telemetryStream;
@@ -792,7 +775,7 @@ describe('[T6-M-B2] fb + tel over real persistence', () => {
       drain = new TelemetryDrain({
         stream: stream(),
         sink: new KyselyTelemetrySink(connectTel),
-        rateLimit: openLimiter,
+        claims: freeClaims,
         now: () => new Date(),
         log: () => undefined,
       });
@@ -949,7 +932,7 @@ describe('[T6-M-B2] fb + tel over real persistence', () => {
       const poisonDrain = new TelemetryDrain({
         stream: stream(),
         sink: poisoning,
-        rateLimit: openLimiter,
+        claims: freeClaims,
         now: () => new Date(),
         log: () => undefined,
       });

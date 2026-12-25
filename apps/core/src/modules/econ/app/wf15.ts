@@ -1,5 +1,4 @@
-import type { RateLimitPort } from '@prometheus/infra-ports';
-import type { IncidentOncePort, IncidentSinkPort } from '../../ops/index.js';
+import type { IncidentOncePort, IncidentSinkPort, JobClaimPort } from '../../ops/index.js';
 import { incidentKey } from '../../ops/index.js';
 import {
   overspentCalls,
@@ -34,7 +33,7 @@ import type {
 
 /** WF-15 runs every five minutes (ENG-T6 section 6 M2/M6). */
 export const WF15_PERIOD_MS = 5 * 60_000;
-const COOLDOWN_KEY = 'wf15:breakers';
+const JOB = 'wf15:breakers';
 
 export interface Wf15Deps {
   readonly inputs: BreakerInputsPort;
@@ -49,8 +48,8 @@ export interface Wf15Deps {
   readonly aiSpend: AiSpendInputsPort;
   /** The halts of the RUNNING experiments, decided after the breakers of the same pass. */
   readonly experiments: ExperimentGuardPort;
-  /** The cluster-wide claim of one pass (`SET NX PX`): N replicas evaluate once per period. */
-  readonly rateLimit: RateLimitPort;
+  /** The cluster-wide claim of one pass: N replicas evaluate once per period. */
+  readonly claims: JobClaimPort;
   /** UAH per EUR for the CB-05 UA line; `null` when none is configured (the line then reports itself unmeasurable). */
   readonly uahPerEur: number | null;
   /** Names the UTC day of a flood summary's key (M-7). */
@@ -79,7 +78,7 @@ export class Wf15 {
   constructor(private readonly d: Wf15Deps) {}
 
   async run(): Promise<Wf15Report> {
-    if (!(await this.d.rateLimit.startCooldown(COOLDOWN_KEY, WF15_PERIOD_MS)))
+    if (!(await this.d.claims.claim(JOB, WF15_PERIOD_MS)))
       return {
         ran: false,
         states: {},
@@ -109,7 +108,7 @@ export class Wf15 {
       BREAKER_IDS.filter((id) => (states[id] ?? before.get(id)) === 'RED'),
     );
     if (failed.length > 0 || aiSpend === 'FAILED' || experimentsHalted === 'FAILED')
-      await this.d.rateLimit.endCooldown(COOLDOWN_KEY);
+      await this.d.claims.release(JOB);
     return { ran: true, states, failed, aiSpend, experimentsHalted };
   }
 

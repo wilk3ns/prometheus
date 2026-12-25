@@ -8,7 +8,11 @@ import { asMigrator } from './migrator-sql.js';
  * The fixture of the two `sweep-global-evaluators*.it.ts` files (R1 cycle 2): rows that make WF-15 trip CB-06 (enough disputes past the inquiry stage, whatever book of paid orders the earlier files left) and the reads and
  * the repair of what the trip changes (the breaker and its kill switch `scale_pause`). `trippingRows()` returns the repair, to be run in `afterAll`.
  */
-export const WF15_CLAIM_KEY = 'wf15:breakers';
+const WF15_JOB = 'wf15:breakers';
+
+/** The next sweep of any replica may run WF-15: nobody holds its claim. */
+export const wf15ClaimDue = (): string =>
+  adminSql(`DELETE FROM ops.core_job_claim WHERE job = '${WF15_JOB}'`);
 
 const hex = (n: number): string => randomUUID().replaceAll('-', '').repeat(3).slice(0, n);
 

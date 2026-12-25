@@ -38,6 +38,7 @@ import {
   aiSpendInputs,
   onceIncidents,
 } from './support/ai-spend-fakes.js';
+import { freeClaims } from './support/job-claims.js';
 
 /**
  * [T6-M-C3][P2 item 1][ENG-T6 section 6 M2/M6: CB-01..CB-06 thresholds, minimum samples, Yellow / Red, actions] the breaker table, one row per edge: the sample one below its
@@ -335,10 +336,10 @@ function harness(
     onceIncidents: once.port,
     aiSpend: over.aiSpend ?? QUIET_AI_SPEND,
     experiments: QUIET_EXPERIMENTS,
-    rateLimit: {
-      startCooldown: () => Promise.resolve(over.claim ?? true),
-      endCooldown: () => ((released += 1), Promise.resolve()),
-    } as never,
+    claims: {
+      claim: () => Promise.resolve(over.claim ?? true),
+      release: () => ((released += 1), Promise.resolve()),
+    },
     uahPerEur: 40,
     now: () => over.now ?? new Date('2027-01-10T23:59:00.000Z'),
     log: (e) => logs.push(e),
@@ -398,10 +399,7 @@ describe('[WF-15] one pass', () => {
       onceIncidents: QUIET_ONCE,
       aiSpend: QUIET_AI_SPEND,
       experiments: QUIET_EXPERIMENTS,
-      rateLimit: {
-        startCooldown: () => Promise.resolve(true),
-        endCooldown: () => Promise.resolve(),
-      } as never,
+      claims: freeClaims,
       uahPerEur: null,
       now: () => new Date(),
       log: () => undefined,

@@ -5,7 +5,7 @@ import {
   cleanBreakersAndKillSwitch,
   scalePause,
   trippingRows,
-  WF15_CLAIM_KEY,
+  wf15ClaimDue,
 } from './support/wf15-tripping-rows.js';
 
 /**
@@ -32,7 +32,7 @@ describe('[R1 cycle 2] a harness sweep() does not run the jobs that evaluate the
   });
 
   it('CONTROL: the rows are tripping rows (WF-15 over the same database, run directly with its claim due, turns CB-06 RED and enables scale_pause)', async () => {
-    await h.runtime.adapters.rateLimit.endCooldown(WF15_CLAIM_KEY);
+    wf15ClaimDue();
     const report = await h.runtime.scheduled.breakers.run();
     expect(report.ran).toBe(true);
     expect(cb06State()).toBe('RED');
@@ -41,7 +41,7 @@ describe('[R1 cycle 2] a harness sweep() does not run the jobs that evaluate the
   });
 
   it('with the claim DUE and the tripping rows present, h.runtime.sweep() runs neither WF-15 nor the assertion auditor, and leaves breakers and kill switches as they were', async () => {
-    await h.runtime.adapters.rateLimit.endCooldown(WF15_CLAIM_KEY);
+    wf15ClaimDue();
     const report = await h.runtime.sweep();
     expect(report).not.toHaveProperty('breakers');
     expect(report).not.toHaveProperty('assertionAudit');

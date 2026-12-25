@@ -13,7 +13,7 @@ import {
   type BreakerInputsPort,
 } from '../src/modules/econ/index.js';
 import { TicketIncidentSink } from '../src/modules/ops/index.js';
-import { allowAllLimiter } from './support/ops-api-it.js';
+import { freeClaims } from './support/job-claims.js';
 import { seedBlueprintCatalog, SEASON, type BlueprintCatalog } from './support/blueprint-it.js';
 import { setBreakerGreen } from './support/global-state.js';
 import { fileClock, retireStateSince } from './support/it-isolation.js';
@@ -173,7 +173,7 @@ describe('[T7-M-0.1][CB-04 paid-flag] fb WRONG_WIKI_RULE -> program_season_spec 
       onceIncidents: QUIET_ONCE,
       aiSpend: QUIET_AI_SPEND,
       experiments: QUIET_EXPERIMENTS,
-      rateLimit: allowAllLimiter,
+      claims: freeClaims,
       uahPerEur: null,
       now: () => new Date(),
       log: () => undefined,
