@@ -1,5 +1,5 @@
 // [T8 R2 B6] One break-glass document view on the RUNNING rehearsal deployment `prometheus-selfhost`, through the edge: refused without a grant, a passkey step-up opens it, the link on blob.<domain>
-// downloads as an attachment and is refused after its lifetime. It writes scratch rows and one administrator: a rehearsal proof only, `pnpm selfhost:purge` afterwards.
+// downloads as an attachment and is refused after its lifetime. It writes scratch rows and one administrator: a rehearsal only (any other deployment is refused before the first write). Afterwards remove the deployment: `pnpm selfhost:down --purge-data --no-erasures-export --confirm prometheus-selfhost`.
 // Run from the repository root: node --conditions=@prometheus/source --import tsx deploy/selfhost/proof/break-glass.ts
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync, rmSync } from 'node:fs';
@@ -12,10 +12,12 @@ import { runHelper } from '../cli/helper.js';
 import { pathsFor, postgresImage } from '../cli/layout.js';
 import { main } from '../cli/main.js';
 import { openStack } from '../cli/stack.js';
+import { assertRehearsal } from './rehearsal-only.js';
 
 const PROJECT = 'prometheus-selfhost';
 const paths = pathsFor(PROJECT);
 const stack = await openStack({ docker: new DockerCli(), project: PROJECT, paths, say: console.log });
+assertRehearsal(stack.state);
 const domain = stack.state.domain;
 const suffix = stack.settings.get('PUBLIC_PORT_SUFFIX') ?? '';
 const port = suffix === '' ? 443 : Number(suffix.slice(1));
