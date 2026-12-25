@@ -2,11 +2,13 @@ import type { CoreConfig } from '@prometheus/config';
 import type { CoreRuntime } from '../bootstrap.js';
 import type { BackgroundJob } from '@prometheus/serve';
 import { OPS_LOCK_WATCHDOG_INTERVAL_MS, STEP_UP_VERIFY_INTERVAL_MS } from '../modules/ops/index.js';
+import { WATCH_JOB_DEADLINE_MS, withDeadline } from './watch-deadline.js';
 
 /**
  * The recurring jobs of the core process (one schedule for the dev entry and the production entry): the 60 s sweep (voice reconcile / re-drive, TTL and tombstone purges, WF-21 due timers,
  * WF-15, the ops alert sweep), the e-mail outbox dispatcher, the telemetry stream drain, and the two of T8 P13b: the check of submitted step-ups (without it no step-up action of the back office works) and
- * the ops lock watchdog. The last two have no setting: an operator must not be able to turn them off by an environment variable. Each job logs its own failure under the event name the alerts already match.
+ * the ops lock watchdog. The last two are the watch jobs: they have no setting (an operator must not be able to turn them off by an environment variable) and a run that takes longer than
+ * {@link WATCH_JOB_DEADLINE_MS} is a failure. Each job logs its own failure under the event name the alerts already match.
  */
 export function coreJobs(
   runtime: Pick<CoreRuntime, 'sweep' | 'msg' | 'telemetry' | 'securityWatch'>,
@@ -34,12 +36,12 @@ export function coreJobs(
       run: () => runtime.telemetry.drain.drainOnce(),
       onError: failed('TELEMETRY_DRAIN_FAILED', 'P3'),
     },
-    loggedOnChange('STEP_UP_VERIFY', {
+    watchJob('STEP_UP_VERIFY', {
       name: 'step-up-verify',
       intervalMs: STEP_UP_VERIFY_INTERVAL_MS,
       run: () => runtime.securityWatch.stepUps.run(),
     }),
-    loggedOnChange('OPS_LOCK_WATCHDOG', {
+    watchJob('OPS_LOCK_WATCHDOG', {
       name: 'ops-lock-watchdog',
       intervalMs: OPS_LOCK_WATCHDOG_INTERVAL_MS,
       run: () => runtime.securityWatch.opsLocks.run(),
@@ -59,6 +61,10 @@ const failed =
       }),
     );
 const nameOf = (error: unknown): string => (error instanceof Error ? error.name : 'unknown');
+
+/** A job of the security watch: every run has a deadline, and its failures are logged on change. */
+const watchJob = (event: string, job: Omit<BackgroundJob, 'onError'>): BackgroundJob =>
+  loggedOnChange(event, { ...job, run: withDeadline(() => job.run(), WATCH_JOB_DEADLINE_MS) });
 
 /** How long a job of {@link loggedOnChange} that keeps failing stays silent after a line. */
 const STILL_FAILING_MS = 5 * 60_000;
