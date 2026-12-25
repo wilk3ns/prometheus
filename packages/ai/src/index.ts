@@ -63,6 +63,7 @@ export {
   type RateLookup,
 } from './econ/kysely-econ-ledger.js';
 export { KyselyEconomics } from './econ/kysely-economics.js';
+export { MemoryEconomics } from './econ/memory-economics.js';
 export { buildAdapters, type AdapterMode } from './factory.js';
 export {
   HedgedExecutor,
