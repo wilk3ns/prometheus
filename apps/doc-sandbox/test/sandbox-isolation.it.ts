@@ -5,7 +5,7 @@ import { crc32, deflateSync } from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { SandboxBusyError } from '@prometheus/infra-ports';
 import { signJob } from '@prometheus/infra-adapters/sandbox';
-import type { SandboxJobRequest, SandboxJobResponse } from '@prometheus/contracts';
+import { type SandboxJobRequest, type SandboxJobResponse, SandboxPutHeaders } from '@prometheus/contracts';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import jpegJs from 'jpeg-js';
@@ -407,6 +407,7 @@ describe('[T5-M-C][gate 5] air-gapped doc-sandbox', () => {
         declared_mime: 'application/pdf',
         declared_type: 'TRANSCRIPT',
         clean_put_url: clean.url,
+        clean_put_headers: SandboxPutHeaders.parse(clean.headers),
         want_text: false,
         max_pages: 50,
       };
@@ -484,6 +485,7 @@ describe('[T5-M-C][gate 5] air-gapped doc-sandbox', () => {
           declared_mime: 'application/pdf',
           declared_type: 'TRANSCRIPT',
           clean_put_url: `http://host.docker.internal:${port}/clean`,
+          clean_put_headers: {},
           want_text: false,
           max_pages: 50,
         };

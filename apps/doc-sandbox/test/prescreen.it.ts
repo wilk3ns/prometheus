@@ -98,6 +98,7 @@ describe('[T6-G3][F-05] universal pre-screen of GENERAL previews (real sandbox)'
     const noPreview = await run(plainPdf(), 'MOTIVATION_LETTER', 'application/pdf', {
       want_text: true,
       preview_put_url: undefined,
+      preview_put_headers: undefined,
     });
     expect(noPreview.r).toMatchObject({ outcome: 'OK', preview_screen: 'NOT_APPLICABLE', preview_pages: 0 });
   });

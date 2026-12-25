@@ -52,6 +52,7 @@ describe('[T6-M-A1][A-2] WF-04 recovery across a registry change', () => {
     const fresh = build({ type: 'TRANSCRIPT_OF_RECORDS', handling: { kind: 'HUMAN_ONLY' } });
     await run(fresh, replayingIo(new Map()));
     expect(fresh.jobs[0]?.preview_put_url).toBeUndefined();
+    expect(fresh.jobs[0]?.preview_put_headers).toBeUndefined();
     expect(fresh.calls).not.toContain('vlm');
   });
 });

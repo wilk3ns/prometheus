@@ -14,7 +14,9 @@ const sample = (): SandboxJobRequest => ({
   declared_mime: 'application/pdf',
   declared_type: 'TRANSCRIPT',
   clean_put_url: 'http://minio:9000/clean-vault/doc/x/c?X-Amz-Signature=abc',
+  clean_put_headers: { 'x-ms-blob-type': 'BlockBlob' },
   preview_put_url: 'http://minio:9000/clean-vault/doc/x/p?X-Amz-Signature=abc',
+  preview_put_headers: { 'content-type': 'image/jpeg', 'x-ms-blob-type': 'BlockBlob' },
   want_text: false,
   max_pages: 50,
 });
@@ -69,6 +71,7 @@ describe('[T5-M-C] the hand-written envelope validator equals the contract', () 
     expect(parseJob(JSON.parse(JSON.stringify(full)))).toMatchObject({ job_id: full.job_id, max_pages: 50 });
     const bare: Partial<SandboxJobRequest> = { ...full };
     delete bare.preview_put_url;
+    delete bare.preview_put_headers;
     expect(SandboxJobRequest.safeParse(bare).success).toBe(true);
     expect(parseJob(bare)?.preview_put_url).toBeUndefined();
   });

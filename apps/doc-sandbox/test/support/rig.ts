@@ -5,7 +5,7 @@ import { expect } from 'vitest';
 import { SandboxBusyError, SandboxJobFailedError, SandboxUnavailableError } from '@prometheus/infra-ports';
 import { HttpSandboxClient } from '@prometheus/infra-adapters/sandbox';
 import { S3VaultBlobStore } from '@prometheus/infra-adapters/local';
-import type { SandboxJobRequest, SandboxJobResponse } from '@prometheus/contracts';
+import { type SandboxJobRequest, type SandboxJobResponse, SandboxPutHeaders } from '@prometheus/contracts';
 
 /** The real stack a sandbox IT talks to (`doc-sandbox` through `sbx-gateway`, MinIO): shared by `sandbox-isolation.it` and `prescreen.it`. */
 export const REPO = join(import.meta.dirname, '..', '..', '..', '..');
@@ -67,7 +67,9 @@ export function createRig() {
       declared_mime: mime,
       declared_type: type,
       clean_put_url: clean.url,
+      clean_put_headers: SandboxPutHeaders.parse(clean.headers),
       preview_put_url: preview.url,
+      preview_put_headers: SandboxPutHeaders.parse(preview.headers),
       want_text: false,
       max_pages: 50,
       ...over,

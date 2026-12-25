@@ -19,7 +19,12 @@ import {
   type Cassette,
 } from '@prometheus/ai';
 import { loadCoreConfig } from '@prometheus/config/dev';
-import type { DocVlmResult, EssayReviewResult, PreviewFraming } from '@prometheus/contracts';
+import {
+  type DocVlmResult,
+  type EssayReviewResult,
+  type PreviewFraming,
+  SandboxPutHeaders,
+} from '@prometheus/contracts';
 import { HttpSandboxClient } from '@prometheus/infra-adapters/sandbox';
 import {
   FileSecretsAdapter,
@@ -323,7 +328,13 @@ export async function measureThroughSandbox(
       declared_mime: entry.mime,
       declared_type: sandboxDeclaredType(entry.requirement_code, handling),
       clean_put_url: cleanLink.url,
-      ...(previewLink === undefined ? {} : { preview_put_url: previewLink.url }),
+      clean_put_headers: SandboxPutHeaders.parse(cleanLink.headers),
+      ...(previewLink === undefined
+        ? {}
+        : {
+            preview_put_url: previewLink.url,
+            preview_put_headers: SandboxPutHeaders.parse(previewLink.headers),
+          }),
       want_text: handling.kind === 'TEXT',
       max_pages: 50,
     };

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import type { DocClass, SandboxJobResponse } from '@prometheus/contracts';
+import { type DocClass, type SandboxJobResponse, SandboxPutHeaders } from '@prometheus/contracts';
 import {
   SandboxJobFailedError,
   type SandboxClientPort,
@@ -405,7 +405,7 @@ export class DocumentValidator {
     return { kind: 'OK', facts, textPresent: text !== null && text.trim() !== '' };
   }
 
-  /** Builds the job (presigned URLs for the sandbox endpoint) and sends it. */
+  /** Builds the job (presigned URLs for the sandbox endpoint, each upload with the headers its store requires) and sends it. */
   private async sendJob(work: DocumentWork, handling: RegistryHandling): Promise<SandboxJobResponse> {
     const forSandbox = { ttlSeconds: URL_TTL_SECONDS, audience: 'SANDBOX' } as const;
     const input = await this.d.blobs.presignGet({
@@ -433,7 +433,13 @@ export class DocumentValidator {
       declared_mime: work.mime,
       declared_type: sandboxDeclaredType(work.documentType, handling),
       clean_put_url: clean.url,
-      ...(preview === undefined ? {} : { preview_put_url: preview.url }),
+      clean_put_headers: SandboxPutHeaders.parse(clean.headers),
+      ...(preview === undefined
+        ? {}
+        : {
+            preview_put_url: preview.url,
+            preview_put_headers: SandboxPutHeaders.parse(preview.headers),
+          }),
       want_text: handling.kind === 'TEXT',
       max_pages: 50,
     });

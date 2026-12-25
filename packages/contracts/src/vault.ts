@@ -165,20 +165,37 @@ export const SandboxRejectCode = z.enum([
 ]);
 export type SandboxRejectCode = z.infer<typeof SandboxRejectCode>;
 
-export const SandboxJobRequest = z.strictObject({
-  job_id: z.uuid(),
-  /** Presigned GET of the quarantined object (sandbox endpoint). Never logged. */
-  input_url: HttpUrl,
-  declared_sha256: Sha256Hex,
-  declared_mime: DocumentMime,
-  declared_type: RequirementCode,
-  /** Presigned PUT targets in `clean-vault` (sandbox endpoint). `preview_put_url` is absent when no preview is wanted. */
-  clean_put_url: HttpUrl,
-  preview_put_url: HttpUrl.optional(),
-  /** Extract bounded text (essay / CV types). */
-  want_text: z.boolean(),
-  max_pages: z.int().min(1).max(50),
+/**
+ * The headers a store requires on an upload link, as the sandbox may send them (ADR-S-T8-17 decisions 2 and 4): a closed list of names, each with its closed list of values. They are covered by the signature of
+ * the job, so nobody but the core can add, change or remove one. A new name is an amendment of that ADR.
+ */
+export const SandboxPutHeaders = z.strictObject({
+  'content-type': DocumentMime.optional(),
+  'x-ms-blob-type': z.literal('BlockBlob').optional(),
 });
+export type SandboxPutHeaders = z.infer<typeof SandboxPutHeaders>;
+
+export const SandboxJobRequest = z
+  .strictObject({
+    job_id: z.uuid(),
+    /** Presigned GET of the quarantined object (sandbox endpoint). Never logged. */
+    input_url: HttpUrl,
+    declared_sha256: Sha256Hex,
+    declared_mime: DocumentMime,
+    declared_type: RequirementCode,
+    /** Presigned PUT targets in `clean-vault` (sandbox endpoint), each with its headers. The preview pair is absent when no preview is wanted. */
+    clean_put_url: HttpUrl,
+    clean_put_headers: SandboxPutHeaders,
+    preview_put_url: HttpUrl.optional(),
+    preview_put_headers: SandboxPutHeaders.optional(),
+    /** Extract bounded text (essay / CV types). */
+    want_text: z.boolean(),
+    max_pages: z.int().min(1).max(50),
+  })
+  .refine((job) => (job.preview_put_url === undefined) === (job.preview_put_headers === undefined), {
+    path: ['preview_put_headers'],
+    message: 'present exactly when preview_put_url is',
+  });
 export type SandboxJobRequest = z.infer<typeof SandboxJobRequest>;
 
 /** How the page-1 preview of a PASSPORT_BIO was framed (TECH_CONSULT-9 M8). */
