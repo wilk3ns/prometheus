@@ -7,6 +7,7 @@ import {
   FileSecretsAdapter,
   SecretAccessError,
   isPlaceholderSecret,
+  isRedrawnSecret,
   isSecureSecretMode,
   minimumSecretChars,
 } from '../file-secrets/index.js';
@@ -66,6 +67,12 @@ describe('isPlaceholderSecret', () => {
     ['a-dev_value', false],
   ])('%j -> %s', (value, expected) => {
     expect(isPlaceholderSecret(value)).toBe(expected);
+    expect(isRedrawnSecret(value)).toBe(expected);
+  });
+
+  it('[ENG-T8 P17.0] a value that begins with `-` is drawn again by a generator, but not refused by the reader: it may be in use', () => {
+    expect([isRedrawnSecret('-device_key'), isPlaceholderSecret('-device_key')]).toEqual([true, false]);
+    expect(isRedrawnSecret('a-device_key')).toBe(false);
   });
 });
 

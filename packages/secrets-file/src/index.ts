@@ -2,10 +2,11 @@ export {
   SecretAccessError,
   SecretsLocationUnavailableError,
   isPlaceholderSecret,
+  isRedrawnSecret,
   minimumSecretChars,
   secretStrength,
   MIN_STRONG_SECRET_CHARS,
-  PLACEHOLDER_PREFIX_PATTERN,
+  REDRAW_PREFIX_PATTERN,
   type SecretsAccessCode,
   type SecretStrength,
 } from './rules.js';

@@ -5,7 +5,7 @@ import {
   randomBytes as cryptoRandomBytes,
 } from 'node:crypto';
 import type { ProdCoreConfig } from '@prometheus/config';
-import { isPlaceholderSecret, minimumSecretChars } from '@prometheus/infra-adapters/file-secrets';
+import { isRedrawnSecret, minimumSecretChars } from '@prometheus/infra-adapters/file-secrets';
 import { assertMsgKey, isMsgKeyName } from './msg-secrets.js';
 import { coreSecretNames, LISTENER_TLS_SECRETS, OPS_API_SECRETS } from './prod-secrets.js';
 import { WeakSecretError } from './weak-secret.js';
@@ -121,11 +121,11 @@ function checkedRandom(name: string, random: RandomBytes): RandomBytes {
 }
 
 /**
- * Would a process refuse this value at boot? `FileSecretsAdapter` refuses one that starts `dev_`, `changeme` or `placeholder` (a random value does so about once in two million), and the msg keys are
- * also refused when they spell a placeholder word anywhere (about once in 400,000 keys), so those are read here by the msg module's own check.
+ * Is this value drawn again? `FileSecretsAdapter` refuses one that starts `dev_`, `changeme` or `placeholder` (a random value does so about once in two million), a leading `-` reads as an option on a
+ * command line, and the msg keys are also refused when they spell a placeholder word anywhere (about once in 400,000 keys), so those are read here by the msg module's own check.
  */
-function isRefusedAtBoot(name: string, value: string): boolean {
-  if (isPlaceholderSecret(value)) return true;
+function isDrawnAgain(name: string, value: string): boolean {
+  if (isRedrawnSecret(value)) return true;
   if (!isMsgKeyName(name)) return false;
   try {
     assertMsgKey(name, value);
@@ -136,18 +136,20 @@ function isRefusedAtBoot(name: string, value: string): boolean {
   }
 }
 
-/** A generated value that no process refuses: drawn again while one would. */
+/** A generated value that no process refuses and no command line misreads: drawn again until it is one. */
 function freshValue(name: string, format: Format, random: RandomBytes): string | undefined {
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
     const value = format(checkedRandom(name, random));
-    if (value === undefined || !isRefusedAtBoot(name, value)) {
+    if (value === undefined || !isDrawnAgain(name, value)) {
       const minimum = minimumSecretChars(name);
       if (value !== undefined && minimum !== undefined && value.length < minimum)
         throw new RangeError(`secret ${name}: generated ${value.length} characters, the rule is ${minimum}`);
       return value;
     }
   }
-  throw new RangeError(`secret ${name}: the random source keeps producing placeholder-looking values`);
+  throw new RangeError(
+    `secret ${name}: the random source keeps producing placeholder-looking values or a leading '-'`,
+  );
 }
 
 export function generateSecretSet(

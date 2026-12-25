@@ -30,6 +30,13 @@ describe.skipIf(!hasSh)('[T8 R2 1d] a rotated secret is never one the reader tak
     });
   });
 
+  it('[ENG-T8 P17.0] a draw that would begin with `-` is drawn again: a program takes such an argument for an option', () => {
+    expect(draw('+/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', 'ordinaryAAAAAAAAAAAAAAAAAAAAAAAA')).toEqual({
+      status: 0,
+      out: 'ordinaryAAAAAAAAAAAAAAAAAAAAAAAA',
+    });
+  });
+
   it('CONTROL: an ordinary first draw is the value', () => {
     expect(draw('ordinaryAAAAAAAAAAAAAAAAAAAAAAAA', 'other').out).toBe('ordinaryAAAAAAAAAAAAAAAAAAAAAAAA');
   });

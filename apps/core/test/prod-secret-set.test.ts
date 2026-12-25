@@ -5,6 +5,7 @@ import { SecretNotFoundError, type SecretsPort } from '@prometheus/infra-ports';
 import { readPromptKey } from '../src/composition/feedback.js';
 import { readMsgSecrets } from '../src/composition/msg-secrets.js';
 import {
+  drawToken,
   generateSecretSet,
   type RandomBytes,
   type SecretSetEntry,
@@ -182,6 +183,23 @@ describe('[P4/P5 c4] database passwords and every generated value are never deve
     expect(() => generateSecretSet(rehearsal, (size) => devBytes.subarray(0, size))).toThrow(
       /placeholder-looking/,
     );
+  });
+
+  it('[ENG-T8 P17.0] a value that would begin with `-` is asked again (a program takes such an argument for an option); a source that yields no other is refused', () => {
+    const dashBytes = Buffer.from(`-${'A'.repeat(42)}`, 'base64url');
+    expect(dashBytes.toString('base64url')).toMatch(/^-/);
+    let asked = 0;
+    const value = drawToken('pg_admin_password', 24, (size) => {
+      asked += 1;
+      return asked === 1 ? dashBytes.subarray(0, size) : Buffer.from(`b${'A'.repeat(31)}`, 'base64url');
+    });
+    expect([asked, value]).toEqual([2, `b${'A'.repeat(31)}`]);
+    expect(() => drawToken('pg_admin_password', 24, (size) => dashBytes.subarray(0, size))).toThrow(
+      /leading '-'/,
+    );
+    // one base64url value in 64 begins with it: without the rule 2,000 draws hold about 31
+    const drawn = Array.from({ length: 2_000 }, () => drawToken('pg_admin_password', 24));
+    expect(drawn.filter((v) => v.startsWith('-'))).toEqual([]);
   });
 });
 

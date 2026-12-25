@@ -36,9 +36,15 @@ export class SecretsLocationUnavailableError extends Error {
 }
 
 const SECRET_NAME = /^[a-z0-9_]{1,64}$/;
-/** Also the pattern a generator that runs in a shell redraws on (`grep -E`), so it cannot drift from the reader's rule. */
-export const PLACEHOLDER_PREFIX_PATTERN = '^(dev_|changeme|placeholder)';
-const PLACEHOLDER = new RegExp(PLACEHOLDER_PREFIX_PATTERN, 'i');
+const PLACEHOLDER_PREFIXES = 'dev_|changeme|placeholder';
+const PLACEHOLDER = new RegExp(`^(${PLACEHOLDER_PREFIXES})`, 'i');
+
+/**
+ * What every generator draws again: a value the reader refuses, and one that begins with `-` (one base64url value in 64), which a program that is handed it as an argument takes for an option. The reader
+ * does NOT refuse the second kind: such a value may be in use. Written for both `RegExp` and `grep -E`, so the generator that runs in a shell cannot drift from the others.
+ */
+export const REDRAW_PREFIX_PATTERN = `^(-|${PLACEHOLDER_PREFIXES})`;
+const REDRAW = new RegExp(REDRAW_PREFIX_PATTERN, 'i');
 
 /**
  * R1 early read M-3: the secrets whose value is the whole protection (database and cache passwords, peppers, HMAC keys, the object-store keys) must be at least this many characters. The stack's own generator
@@ -117,6 +123,9 @@ export function minimumSecretChars(name: string): number | undefined {
 export function isPlaceholderSecret(value: string): boolean {
   return value === '' || PLACEHOLDER.test(value);
 }
+
+/** Would a generator draw this value again ({@link REDRAW_PREFIX_PATTERN})? */
+export const isRedrawnSecret = (value: string): boolean => value === '' || REDRAW.test(value);
 
 /** The name rules, before anything is read: a name outside the charset does not exist, one outside the allow-list is refused even when the store holds it. */
 export function assertSecretName(name: string, allowed: ReadonlySet<string> | undefined): void {
