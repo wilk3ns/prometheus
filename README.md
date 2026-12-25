@@ -1116,14 +1116,14 @@ Task Scheduler, once a day (run it yourself if you want it): `schtasks /Create /
 
 **`deploy/tofu`**: `envs/prod` is the root; the mode facts are one map in `envs/prod/main.tf` (`VENDOR_MODE` is the literal `live`); images are the variables of `deploy/selfhost/compose.yaml`, pinned by digest. Six Container Apps environments, because traffic inside one may not cross a network rule:
 
-| Environment | Runs | May start a connection to |
-|---|---|---|
-| `cae-front` (the only public one, port 8443, Cloudflare's ranges only) | edge, web-ssr | core, ops-api, the vault account, their key vaults |
-| `cae-core` | core | its stores, the sandbox, vendors |
-| `cae-ops-api` | ops-api | its stores, vendors |
-| `cae-migrate` | the migrate job | Postgres, its key vault |
-| `cae-wiki-curator` | the curator, the egress probe job | any public host on TCP 443, its three stores, its key vault |
-| `cae-sandbox` (its own VNet, names blocked) | doc-sandbox, clamd with its guard | the vault account |
+| Environment                                                            | Runs                              | May start a connection to                                   |
+| ---------------------------------------------------------------------- | --------------------------------- | ----------------------------------------------------------- |
+| `cae-front` (the only public one, port 8443, Cloudflare's ranges only) | edge, web-ssr                     | core, ops-api, the vault account, their key vaults          |
+| `cae-core`                                                             | core                              | its stores, the sandbox, vendors                            |
+| `cae-ops-api`                                                          | ops-api                           | its stores, vendors                                         |
+| `cae-migrate`                                                          | the migrate job                   | Postgres, its key vault                                     |
+| `cae-wiki-curator`                                                     | the curator, the egress probe job | any public host on TCP 443, its three stores, its key vault |
+| `cae-sandbox` (its own VNet, names blocked)                            | doc-sandbox, clamd with its guard | the vault account                                           |
 
 ```sh
 pnpm tofu:check                 # policy rules with failing controls, env contract, then in a container without network: fmt, init, validate, the whole plan against mocked providers
@@ -1135,6 +1135,7 @@ The first run builds `prometheus/tofu-check:<hash>` (OpenTofu by digest, three p
 **Certificates.** The listeners keep the stack CA of the self-hosted target. Their leaves must name `core.prometheus.internal`, `ops-api.prometheus.internal` and `web-ssr`. `edge-tls-cert` is a Cloudflare origin certificate for the domain and `*.` of it.
 
 **Only a real account can prove (the cutover, P17):**
+
 - Azure accepts the plan at all; quotas, SKUs and regions; that key vaults and the registry are reachable by the platform with public access off.
 - TCP ingress passes TLS through untouched; an `HTTPS` probe does not verify the certificate; IP restrictions apply to TCP ingress and see the real client; the peer the edge sees is inside `snet-front`. Until a forged `cf-ipcountry` from outside Cloudflare is seen to be dropped, treat the client address as unproven.
 - The rules of `nsg-curator` are enforced (`--egress-probe`, and the same canaries CONNECTED from the core's environment).
