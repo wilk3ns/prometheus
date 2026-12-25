@@ -139,7 +139,7 @@ describe('[ENG-T8 P8a] the spend inputs and the once-ever page', () => {
       ).toEqual(flood.summary);
     });
 
-    it('concurrent passes raise one ticket (the advisory lock serialises the check and the insert)', async () => {
+    it('concurrent passes raise one ticket (the unique index, not an advisory lock, keeps the check and the insert to one ticket)', async () => {
       const incident = spend(`baseline:it-once-par-${randomUUID().slice(0, 8)}`);
       await Promise.all(Array.from({ length: 8 }, () => sink().raiseOnce(incident)));
       expect(count(incident.dedupeKey)).toBe(1);

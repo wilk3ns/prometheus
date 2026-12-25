@@ -8,7 +8,7 @@ import type { RequirementCode } from '../../../durable/durable-types.js';
  */
 export type IncidentKey = string & { readonly __brand: 'IncidentKey' };
 
-/** The only constructor of a dedupe key: `<KIND>:<subject>`, one OPEN ticket per key (`uq_ops_ticket_open_dedupe`). */
+/** The only constructor of a dedupe key: `<KIND>:<subject>`, one OPEN ticket per key and origin, the core's or the ops-api's (`uq_ops_ticket_open_dedupe`). */
 export function incidentKey(kind: 'REQ_UNCLASSIFIED', requirementCode: RequirementCode): IncidentKey;
 export function incidentKey(kind: 'DOC_REDRIVE', documentId: string): IncidentKey;
 export function incidentKey(kind: 'NOTICE_EXHAUSTED', dedupeKey: string): IncidentKey;

@@ -11,7 +11,7 @@ import {
 
 /**
  * The production incident sink: `ops.raise_ticket` (SECURITY DEFINER, EXECUTE granted to app_core) inserts one OPEN ticket per
- * `dedupeKey` and rolls the digest counter on a repeat (INSERT ... ON CONFLICT on the open-dedupe index), so a periodic sweep that
+ * `dedupeKey` (and one more when the ops-api raised the same key, 0045) and rolls the digest counter on a repeat (INSERT ... ON CONFLICT on the open-dedupe index), so a periodic sweep that
  * finds the same problem again pages once. Priority mapping (TC-20 M-12): P0, P1 and P2 are tickets; a P3 category (none exists yet) would be a log line only.
  */
 export class TicketIncidentSink implements IncidentSinkPort, IncidentOncePort {

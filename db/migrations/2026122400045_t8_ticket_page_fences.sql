@@ -2,12 +2,13 @@
 -- T8, before P15 (ARCHITECT-0045-RULING and its ADDENDUM). 0001-0044 are FROZEN; this only adds. A page about a problem is cancelled only by a party it is not about: the ops-api login could claim or close a
 -- P0 before the 60 s sweep paged it, or hold its dedupe key with a P2 of its own. Every refusal is 42501; a session that is not the ops-api's is never judged.
 --   1  ops.discrepancy_ticket: who raised it, and when the ops-api moved it unpaged. The login may write neither.
---   2  ops.raise_ticket, ops.raise_ticket_once: a raise of another login takes over a ticket the ops-api raised under its key.
+--   2  uq_ops_ticket_open_dedupe, ops.raise_ticket, ops.raise_ticket_once: a ticket of the ops-api and one of the core share no key and no lock; ops.ticket_mark_alerted waits 1 s at most;
+--      ops.alert_throttle_bucket has a page budget for the tickets of the ops-api.
 --   3  ops.guard_ticket_ops_update: moving a ticket whose page is owed leaves the page owed (kysely-ticket-alert-store.ts reads the stamp).
 --   5  ops.guard_webauthn_challenge_delete: only what the purge deletes (4 is the predicate, in code).
 --   6  compliance.guard_attestation_ops_insert: one row per submission, its keys and nothing else.
 --   7  apps.guard_application_ops: a check-in at most 8 days ahead.
--- Deploy 0045 before the new core (its query names the columns); on a rollback, the core first.
+-- Deploy 0045 before the new core (its query names the columns); on a rollback, the core and the ops-api together first, then this.
 SET LOCAL ROLE migrator;
 
 -- 1. ---------------------------------------------------------------------------------------------------------------------------
@@ -15,28 +16,41 @@ ALTER TABLE ops.discrepancy_ticket ADD COLUMN raised_by_ops boolean NOT NULL DEF
 ALTER TABLE ops.discrepancy_ticket ADD COLUMN ops_moved_unpaged_at timestamptz;
 
 -- 2. ---------------------------------------------------------------------------------------------------------------------------
+-- One open ticket per key AND origin: whatever the ops-api does with its own ticket, a raise of the core inserts another row and waits for nobody.
+DROP INDEX ops.uq_ops_ticket_open_dedupe;
+CREATE UNIQUE INDEX uq_ops_ticket_open_dedupe ON ops.discrepancy_ticket (dedupe_key, raised_by_ops) WHERE status IN ('OPEN','IN_PROGRESS');
+
 CREATE OR REPLACE FUNCTION ops.raise_ticket(p_id uuid, p_priority text, p_category text, p_dedupe_key text, p_applicant_id uuid, p_application_id uuid, p_wiki_node_id text, p_official_deadline_at timestamp with time zone, p_summary jsonb, p_auto_resolvable boolean) RETURNS uuid
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'ops', 'pg_temp'
+    SET lock_timeout TO '1s'
     AS $$
 DECLARE v_id uuid; v_ops boolean := ops.session_is_ops_api();
 BEGIN
+  BEGIN
+    INSERT INTO ops.discrepancy_ticket AS t (id, priority, category, dedupe_key, applicant_id, application_id, wiki_node_id,
+                                             official_deadline_at, summary_struct, auto_resolvable, raised_by_ops)
+    VALUES (p_id, p_priority, p_category, p_dedupe_key, p_applicant_id, p_application_id, p_wiki_node_id,
+            p_official_deadline_at, p_summary, coalesce(p_auto_resolvable, false), v_ops)
+    ON CONFLICT (dedupe_key, raised_by_ops) WHERE status IN ('OPEN','IN_PROGRESS')
+    DO UPDATE SET tg_digest_roll_count = t.tg_digest_roll_count + 1, updated_at = now()
+    RETURNING t.id INTO v_id;
+    RETURN v_id;
+  EXCEPTION WHEN lock_not_available THEN
+    -- somebody holds the open ticket of this origin (the ops-api may, by claiming or closing it): it exists, so its page is owed or sent, and only the counter is lost
+    SELECT t.id INTO v_id FROM ops.discrepancy_ticket t
+     WHERE t.dedupe_key = p_dedupe_key AND t.raised_by_ops = v_ops AND t.status IN ('OPEN','IN_PROGRESS');
+    IF v_id IS NOT NULL THEN RETURN v_id; END IF;
+  END;
+  -- no such ticket is visible, so one of the same origin is being raised by a transaction that has not ended: that one is worth the wait
+  PERFORM set_config('lock_timeout', '10s', true);
   INSERT INTO ops.discrepancy_ticket AS t (id, priority, category, dedupe_key, applicant_id, application_id, wiki_node_id,
                                            official_deadline_at, summary_struct, auto_resolvable, raised_by_ops)
   VALUES (p_id, p_priority, p_category, p_dedupe_key, p_applicant_id, p_application_id, p_wiki_node_id,
           p_official_deadline_at, p_summary, coalesce(p_auto_resolvable, false), v_ops)
-  ON CONFLICT (dedupe_key) WHERE status IN ('OPEN','IN_PROGRESS')
-  DO UPDATE SET tg_digest_roll_count = t.tg_digest_roll_count + 1, updated_at = now() WHERE v_ops OR NOT t.raised_by_ops
+  ON CONFLICT (dedupe_key, raised_by_ops) WHERE status IN ('OPEN','IN_PROGRESS')
+  DO UPDATE SET tg_digest_roll_count = t.tg_digest_roll_count + 1, updated_at = now()
   RETURNING t.id INTO v_id;
-  IF v_id IS NULL THEN
-    -- the open ticket is the ops-api's and the caller is not: it becomes the caller's, unpaged and unclaimed. The statement above holds its row lock.
-    UPDATE ops.discrepancy_ticket t
-       SET priority = p_priority, category = p_category, summary_struct = p_summary, applicant_id = p_applicant_id, application_id = p_application_id, wiki_node_id = p_wiki_node_id,
-           official_deadline_at = p_official_deadline_at, auto_resolvable = coalesce(p_auto_resolvable, false),
-           status = 'OPEN', assignee_admin_id = NULL, tg_alert_sent_at = NULL, ops_moved_unpaged_at = NULL, raised_by_ops = false, tg_digest_roll_count = 1, updated_at = now()
-     WHERE t.dedupe_key = p_dedupe_key AND t.status IN ('OPEN','IN_PROGRESS') AND t.raised_by_ops
-    RETURNING t.id INTO v_id;
-  END IF;
   RETURN v_id;
 END $$;
 
@@ -45,10 +59,18 @@ CREATE OR REPLACE FUNCTION ops.raise_ticket_once(p_id uuid, p_priority text, p_c
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
 BEGIN
-  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('ticket-once:' || p_dedupe_key, 0));
+  -- no lock on the key: anybody could hold it. Two raises at the same moment meet on the unique index.
   IF EXISTS (SELECT 1 FROM ops.discrepancy_ticket t WHERE t.dedupe_key = p_dedupe_key AND NOT t.raised_by_ops) THEN RETURN NULL; END IF;
   RETURN ops.raise_ticket(p_id, p_priority, p_category, p_dedupe_key, NULL, NULL, NULL, NULL, p_summary, false);
 END $$;
+
+-- the stamp of the dispatcher waits for a ticket the ops-api holds, but not the 10 s of its statement timeout
+ALTER FUNCTION ops.ticket_mark_alerted(uuid[]) SET lock_timeout TO '1s';
+
+-- the page budget of the tickets the ops-api raises is not the one of the core (kysely-alert-throttle.ts)
+ALTER TABLE ops.alert_throttle_bucket DROP CONSTRAINT chk_throttle_scope_key;
+ALTER TABLE ops.alert_throttle_bucket ADD CONSTRAINT chk_throttle_scope_key CHECK (
+  (scope = 'GLOBAL_NON_P0' AND scope_key IN ('*', 'ops')) OR (scope = 'APPLICANT' AND scope_key ~ '^[0-9a-f-]{36}$'));
 
 -- 3. ---------------------------------------------------------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION ops.guard_ticket_ops_update() RETURNS trigger
@@ -162,6 +184,20 @@ BEGIN
    WHERE t.tg_alert_sent_at IS NULL AND t.priority IN ('P0', 'P1') AND t.status <> 'OPEN' AND t.ops_moved_unpaged_at > now() - interval '24 hours';
   RAISE WARNING 'SECURITY_DOWNGRADE: 0045 down drops % owed pages', v_owed;
 END $owed$;
+
+ALTER TABLE ops.alert_throttle_bucket DROP CONSTRAINT chk_throttle_scope_key;
+DELETE FROM ops.alert_throttle_bucket WHERE scope_key = 'ops';
+ALTER TABLE ops.alert_throttle_bucket ADD CONSTRAINT chk_throttle_scope_key CHECK ((scope = 'GLOBAL_NON_P0' AND scope_key = '*')
+    OR (scope = 'APPLICANT' AND scope_key ~ '^[0-9a-f-]{36}$'));
+
+ALTER FUNCTION ops.ticket_mark_alerted(uuid[]) RESET lock_timeout;
+
+-- one open ticket per key again: where both origins have one, the core's stays
+UPDATE ops.discrepancy_ticket t SET status = 'DISMISSED', resolution_note = 'DOWN_0045_TWIN', resolved_at = now(), updated_at = now()
+ WHERE t.raised_by_ops AND t.status IN ('OPEN','IN_PROGRESS')
+   AND EXISTS (SELECT 1 FROM ops.discrepancy_ticket c WHERE c.dedupe_key = t.dedupe_key AND NOT c.raised_by_ops AND c.status IN ('OPEN','IN_PROGRESS'));
+DROP INDEX ops.uq_ops_ticket_open_dedupe;
+CREATE UNIQUE INDEX uq_ops_ticket_open_dedupe ON ops.discrepancy_ticket (dedupe_key) WHERE status IN ('OPEN','IN_PROGRESS');
 
 CREATE OR REPLACE FUNCTION apps.guard_application_ops() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER

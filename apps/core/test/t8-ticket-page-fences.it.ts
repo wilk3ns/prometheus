@@ -1,12 +1,15 @@
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { sql } from 'kysely';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { connectAs, type Database } from '@prometheus/db';
 import { adminSql, itConnection, withSuperuserSessions } from '@prometheus/db/testing';
 import { createUuidV7Generator, sha256Hex, systemClock } from '@prometheus/kernel';
 import { KyselyTicketStore } from '../src/modules/admin/index.js';
 import {
   CuratorRejectionWatch,
+  KyselyAlertThrottle,
   KyselyRejectedRequestSource,
   KyselyTicketAlertStore,
   TicketAlertDispatcher,
@@ -60,18 +63,27 @@ afterAll(async () => {
 const run = async (db: Database, statement: string): Promise<void> => {
   await sql.raw(statement).execute(db);
 };
-/** The newest ticket of a key, as text. */
-const ticket = (key: string): string =>
+/** The id a raise answers with. */
+const raisedId = async (db: Database, statement: string): Promise<string> => {
+  const id = (await sql.raw<{ raise_ticket: string | null }>(statement).execute(db)).rows[0]?.raise_ticket;
+  if (id == null) throw new Error('the raise answered no id');
+  return id;
+};
+type Origin = 'core' | 'ops';
+const raisedBy = (origin?: Origin): string =>
+  origin === undefined ? 'true' : origin === 'ops' ? 'raised_by_ops' : 'NOT raised_by_ops';
+/** The newest ticket of a key (and origin), as text. */
+const ticket = (key: string, origin?: Origin): string =>
   adminSql(
     `SELECT concat_ws(' ', priority, category, status, coalesce(assignee_admin_id::text, '-'), tg_digest_roll_count, CASE WHEN raised_by_ops THEN 'ops' ELSE 'core' END, summary_struct->>'by')
-       FROM ops.discrepancy_ticket WHERE dedupe_key = '${key}' ORDER BY created_at DESC, id DESC LIMIT 1`,
+       FROM ops.discrepancy_ticket WHERE dedupe_key = '${key}' AND ${raisedBy(origin)} ORDER BY created_at DESC, id DESC LIMIT 1`,
   );
-const idOf = (key: string): string =>
+const idOf = (key: string, origin?: Origin): string =>
   adminSql(
-    `SELECT id FROM ops.discrepancy_ticket WHERE dedupe_key = '${key}' ORDER BY created_at DESC, id DESC LIMIT 1`,
+    `SELECT id FROM ops.discrepancy_ticket WHERE dedupe_key = '${key}' AND ${raisedBy(origin)} ORDER BY created_at DESC, id DESC LIMIT 1`,
   );
-const owed = async (key: string): Promise<boolean> => {
-  const id = idOf(key);
+const owed = async (key: string, origin?: Origin): Promise<boolean> => {
+  const id = idOf(key, origin);
   return (await alerts.unalerted(100_000)).some((t) => t.id === id);
 };
 const owedBefore = (key: string): string =>
@@ -182,51 +194,56 @@ describe('[ENG-T8][0045-1][0045-2][0045-3][0045-8] what cancels a page', () => {
   });
 });
 
+/** `ops.raise_ticket` and its index as they were before 0045, for a control inside a rolled-back transaction (the older index cannot hold the twins of this file). */
+const RAISE_BEFORE = [
+  `DELETE FROM ops.discrepancy_ticket; DROP INDEX ops.uq_ops_ticket_open_dedupe`,
+  `CREATE UNIQUE INDEX uq_ops_ticket_open_dedupe ON ops.discrepancy_ticket (dedupe_key) WHERE status IN ('OPEN','IN_PROGRESS')`,
+  functionBefore(V, 'ops.raise_ticket'),
+].join('; ');
+
 describe('[ENG-T8][0045-4][0045-5][0045-6][0045-7] a dedupe key the ops-api holds', () => {
-  it('test 4: the P0 of the core takes over the P2 the ops-api raised under its key: one open ticket, the core’s, owed; CONTROL: before 0045 it stays a P2 that nobody is told about', async () => {
+  it('test 4: the P0 of the core stands beside the P2 the ops-api raised under its key, OPEN and owed, and the P2 stays as it was; CONTROL: before 0045 there is only the P2 that nobody is told about', async () => {
     const key = keyFor('ops-l0-hogged');
     await run(it$.db, raiseSql(key, 'P2', 'IT_OPS', true));
-    const id = idOf(key);
     await sink.raise({
       priority: 'P0',
       category: 'OPS_L0_HOGGED',
       dedupeKey: key as IncidentKey,
       summary: { heldSamples: 9, windowSamples: 10 },
     });
-    expect(ticket(key)).toBe('P0 OPS_L0_HOGGED OPEN - 1 core');
-    expect(idOf(key)).toBe(id);
-    expect(
-      adminSql(
-        `SELECT summary_struct->>'heldSamples', auto_resolvable FROM ops.discrepancy_ticket WHERE dedupe_key = '${key}'`,
-      ),
-    ).toBe('9|f');
-    expect(await owed(key)).toBe(true);
+    expect(ticket(key, 'core')).toBe('P0 OPS_L0_HOGGED OPEN - 1 core');
+    expect(ticket(key, 'ops')).toBe('P2 IT_OPS OPEN - 1 ops IT_OPS');
+    expect(await owed(key, 'core')).toBe(true);
 
     const squat = keyFor('ops-l0-hogged');
     await withSuperuserSessions(1, async ([s]) => {
       if (s === undefined) throw new Error('no session');
       const setup = [
-        functionBefore(V, 'ops.raise_ticket'),
+        RAISE_BEFORE,
         by('ops_api_server', raiseSql(squat, 'P2', 'IT_OPS')),
         by('app_core', raiseSql(squat, 'P0', 'OPS_L0_HOGGED')),
       ].join('; ');
       const after = (what: string): string =>
         `SELECT ${what} AS v FROM ops.discrepancy_ticket WHERE dedupe_key = '${squat}'`;
-      expect(await as(s, 'app_core', after(`priority || ' ' || category`), { setup })).toBe('P2 IT_OPS');
+      expect(await as(s, 'app_core', after(`string_agg(priority || ' ' || category, ',')`), { setup })).toBe(
+        'P2 IT_OPS',
+      );
       expect(await as(s, 'app_core', after(`count(*) FILTER (WHERE ${OWED_BEFORE})::text`), { setup })).toBe(
         '0',
       );
     });
   });
 
-  it('test 5: a squatted ticket the ops-api also claimed is OPEN and nobody’s after the raise of the core', async () => {
+  it('test 5: a squatted ticket the ops-api also claimed stays its own; the raise of the core answers with the id of a new one, OPEN, nobody’s and owed', async () => {
     const key = keyFor('claimed-squat');
-    await run(it$.db, raiseSql(key, 'P1', 'IT_OPS'));
+    const squat = await raisedId(it$.db, raiseSql(key, 'P1', 'IT_OPS'));
     await run(it$.db, claimSql(key));
-    expect(ticket(key)).toBe(`P1 IT_OPS IN_PROGRESS ${adminId} 1 ops IT_OPS`);
-    await run(core, raiseSql(key, 'P1', 'IT_CORE'));
-    expect(ticket(key)).toBe('P1 IT_CORE OPEN - 1 core IT_CORE');
-    expect(await owed(key)).toBe(true);
+    const id = await raisedId(core, raiseSql(key, 'P1', 'IT_CORE'));
+    expect(id).not.toBe(squat);
+    expect(idOf(key, 'core')).toBe(id);
+    expect(ticket(key, 'core')).toBe('P1 IT_CORE OPEN - 1 core IT_CORE');
+    expect(ticket(key, 'ops')).toBe(`P1 IT_OPS IN_PROGRESS ${adminId} 1 ops IT_OPS`);
+    expect(await owed(key, 'core')).toBe(true);
   });
 
   it('test 6: ops.raise_ticket_once is not silenced by a closed ticket of the ops-api; CONTROLS: a closed ticket of the core still silences it, and before 0045 the ops-api’s did too', async () => {
@@ -250,13 +267,14 @@ describe('[ENG-T8][0045-4][0045-5][0045-6][0045-7] a dedupe key the ops-api hold
     expect(await answer(key)).toBe('NULL');
   });
 
-  it('test 7: a raise of the ops-api on a ticket of the core only counts: its priority, category and summary stay', async () => {
+  it('test 7: a raise of the ops-api under the key of a core ticket is a ticket of its own: the counter, priority, category and summary of the core’s stay', async () => {
     const key = keyFor('rolled');
     await run(core, raiseSql(key, 'P0', 'IT_CORE'));
     await run(it$.db, raiseSql(key, 'P2', 'IT_OPS'));
-    expect(ticket(key)).toBe('P0 IT_CORE OPEN - 2 core IT_CORE');
-    expect(await owed(key)).toBe(true);
-    // two raises of one side only count as well
+    expect(ticket(key, 'core')).toBe('P0 IT_CORE OPEN - 1 core IT_CORE');
+    expect(ticket(key, 'ops')).toBe('P2 IT_OPS OPEN - 1 ops IT_OPS');
+    expect(await owed(key, 'core')).toBe(true);
+    // two raises of one side are one ticket, counted
     const own = keyFor('rolled-own');
     await run(it$.db, raiseSql(own, 'P1', 'IT_OPS'));
     await run(it$.db, raiseSql(own, 'P0', 'IT_AGAIN'));
@@ -368,7 +386,7 @@ describe('[ENG-T8][0045-16] the curator rejection watch, in the core', () => {
       `SELECT count(*) || ' ' || count(*) FILTER (WHERE NOT raised_by_ops AND status = 'OPEN') FROM ops.discrepancy_ticket WHERE dedupe_key = '${key}'`,
     );
 
-  it('test 16: a ticket the ops-api raised under the key, open or closed, does not stop the page about it: one ticket of the core, OPEN and owed; CONTROL: a ticket of the core does, and the query of before 0045 finds neither', async () => {
+  it('test 16: a ticket the ops-api raised under the key, open or closed, does not stop the page about it: one ticket of the core, OPEN and owed, and the ops-api’s stays as it was; CONTROL: a ticket of the core does, and the query of before 0045 finds neither', async () => {
     await watch().tick(); // what earlier files left
     const open = rejected();
     await run(it$.db, raiseSql(open.key, 'P2', 'WIKI_STEP_UP_REJECTED'));
@@ -385,8 +403,10 @@ describe('[ENG-T8][0045-16] the curator rejection watch, in the core', () => {
       ).toBe('0');
 
     expect(await watch().tick()).toBe(2);
-    expect(count(open.key)).toBe('1 1');
+    expect(count(open.key)).toBe('2 1');
     expect(count(closed.key)).toBe('2 1');
+    expect(ticket(open.key, 'ops')).toBe('P2 WIKI_STEP_UP_REJECTED OPEN - 1 ops WIKI_STEP_UP_REJECTED');
+    expect(ticket(closed.key, 'ops')).toBe('P2 WIKI_STEP_UP_REJECTED RESOLVED - 1 ops WIKI_STEP_UP_REJECTED');
     for (const { key } of [open, closed]) {
       expect(
         adminSql(
@@ -407,5 +427,265 @@ describe('[ENG-T8][0045-16] the curator rejection watch, in the core', () => {
       adminSql(`SELECT tg_digest_roll_count FROM ops.discrepancy_ticket WHERE dedupe_key = '${known.key}'`),
     ).toBe('1');
     expect(await watch().tick()).toBe(0);
+  });
+});
+
+describe('[ENG-T8][0045-18][0045-22] a lock the ops-api holds does not keep the core from paging', () => {
+  /** `during`, while a session of the real ops-api login holds what `hold` took and never commits. */
+  const whileOpsHolds = <T>(hold: string, during: () => Promise<T>): Promise<T> =>
+    it$.db.connection().execute(async (session) => {
+      await run(session, 'BEGIN');
+      try {
+        await run(session, hold);
+        return await during();
+      } finally {
+        await run(session, 'ROLLBACK; SELECT pg_advisory_unlock_all()');
+      }
+    });
+  const openOfCore = (key: string): string =>
+    adminSql(
+      `SELECT count(*) FROM ops.discrepancy_ticket WHERE dedupe_key = '${key}' AND NOT raised_by_ops AND status = 'OPEN'`,
+    );
+  const once = (key: string): string =>
+    `SELECT ops.raise_ticket_once(gen_random_uuid(), 'P0', 'IT_CORE', '${key}', '{}') AS raise_ticket`;
+  const lockRow = (key: string): string =>
+    `SELECT 1 FROM ops.discrepancy_ticket WHERE dedupe_key = '${key}' FOR UPDATE`;
+
+  // CONTROL (.f45-logs/lock-probe-95259fb7.txt): at 95259fb7 each of the four ended with 57014 after 3 s, and the first three left no ticket of the core
+  it.each([
+    [
+      'P-A: an uncommitted raise under the key',
+      undefined,
+      (k: string) => raiseSql(k, 'P2', 'IT_OPS'),
+      undefined,
+    ],
+    [
+      'P-B: the row of its own ticket under the key',
+      ['ops', (k: string) => raiseSql(k, 'P2', 'IT_OPS')],
+      lockRow,
+      undefined,
+    ],
+    [
+      'P-C: the advisory lock of the older raise_ticket_once',
+      undefined,
+      (k: string) => `SELECT pg_advisory_lock(hashtextextended('ticket-once:${k}', 0))`,
+      once,
+    ],
+    [
+      'P-D: an uncommitted close of the core’s ticket',
+      ['core', (k: string) => raiseSql(k, 'P0', 'IT_CORE')],
+      closeSql,
+      undefined,
+    ],
+  ] as const)(
+    'test 18, %s: the raise of the core answers within 3 s, and its ticket is open',
+    async (_form, before, hold, raise) => {
+      const key = keyFor('held');
+      if (before !== undefined) await run(before[0] === 'ops' ? it$.db : core, before[1](key));
+      const id = await whileOpsHolds(hold(key), async () => {
+        const answered = await core.transaction().execute(async (tx) => {
+          await run(tx, `SET LOCAL statement_timeout = '3s'`);
+          return raisedId(tx, (raise ?? ((k: string) => raiseSql(k, 'P0', 'IT_CORE')))(key));
+        });
+        expect(openOfCore(key)).toBe('1');
+        return answered;
+      });
+      expect(idOf(key, 'core')).toBe(id);
+      expect(await owed(key, 'core')).toBe(true);
+    },
+  );
+
+  it('test 18, P-E: a raise of the core waits for another one of the core that commits after 2 s: one ticket, counted twice, and the lock_timeout of the caller is what it was', async () => {
+    const key = keyFor('two-cores');
+    const first = core.connection().execute(async (session) => {
+      await run(session, `BEGIN; ${raiseSql(key, 'P0', 'IT_CORE')}`);
+      await sleep(2000);
+      await run(session, 'COMMIT');
+    });
+    await sleep(300);
+    const second = await core.transaction().execute(async (tx) => {
+      await run(tx, `SET LOCAL lock_timeout = '200ms'`);
+      const id = await raisedId(tx, raiseSql(key, 'P0', 'IT_CORE'));
+      const shown = await sql.raw<{ lock_timeout: string }>('SHOW lock_timeout').execute(tx);
+      return { id, lockTimeout: shown.rows[0]?.lock_timeout };
+    });
+    await first;
+    expect(second).toEqual({ id: idOf(key), lockTimeout: '200ms' });
+    expect(openOfCore(key)).toBe('1');
+    expect(ticket(key)).toBe('P0 IT_CORE OPEN - 2 core IT_CORE');
+  });
+
+  it('test 22: the stamp of a ticket whose row the ops-api holds gives up with 55P03 after about 1 s (CONTROL: 10.3 s at 95259fb7, the statement timeout), and stamps it once the lock is gone', async () => {
+    const key = keyFor('stamp');
+    const id = await raisedId(core, raiseSql(key, 'P0', 'IT_CORE'));
+    const waited = await whileOpsHolds(lockRow(key), async () => {
+      const from = performance.now();
+      await expect(alerts.markAlerted([id])).rejects.toMatchObject({ code: '55P03' });
+      return performance.now() - from;
+    });
+    expect(waited).toBeGreaterThan(900);
+    expect(waited).toBeLessThan(3000);
+    await alerts.markAlerted([id]);
+    expect(await owed(key)).toBe(false);
+  });
+});
+
+describe('[ENG-T8][0045-20] the page budget of the ops-api', () => {
+  const emptyBuckets = (): string => adminSql('DELETE FROM ops.alert_throttle_bucket');
+  const student = randomUUID();
+  const other = randomUUID();
+  beforeAll(() => {
+    for (const id of [student, other]) {
+      const hex = id.replaceAll('-', '');
+      adminSql(
+        `INSERT INTO identity.applicant (id, personal_email, email_canonical_hmac, identity_anchor_hmac)
+           VALUES ('${id}', 'it45.${hex}@example.test', '${hex}${'c'.repeat(32)}', '${hex}${'d'.repeat(32)}')`,
+      );
+    }
+  });
+  beforeEach(emptyBuckets);
+  afterAll(() => {
+    emptyBuckets();
+    for (const table of ['ops.discrepancy_ticket WHERE applicant_id', 'identity.applicant WHERE id'])
+      adminSql(`DELETE FROM ${table} IN ('${student}', '${other}')`);
+  });
+
+  /** Raises a P1 as `origin` (about `applicantId`) and asks the throttle about it as the dispatcher does: the row of the store, whole. */
+  const verdictOn = async (origin: Origin, applicantId?: string): Promise<string> => {
+    const key = keyFor('budget');
+    const id = await raisedId(
+      origin === 'ops' ? it$.db : core,
+      raiseSql(key, 'P1', 'IT_BUDGET').replace(
+        'NULL',
+        applicantId === undefined ? 'NULL' : `'${applicantId}'`,
+      ),
+    );
+    const asked = (await alerts.unalerted(100_000)).find((t) => t.id === id);
+    if (asked === undefined) throw new Error('the page is not owed');
+    return new KyselyAlertThrottle(core).decide(asked);
+  };
+  const bucket = (scopeKey: string): string =>
+    adminSql(
+      `SELECT sent_count || '/' || suppressed_count FROM ops.alert_throttle_bucket WHERE scope = 'GLOBAL_NON_P0' AND scope_key = '${scopeKey}'`,
+    );
+
+  it('test 20: five P1 of the ops-api leave the budget of the core whole; CONTROL: five of the core use it up', async () => {
+    for (let n = 0; n < 5; n += 1) expect(await verdictOn('ops')).toBe('SEND');
+    expect(await verdictOn('ops')).toBe('SUPPRESS');
+    expect(await verdictOn('core')).toBe('SEND');
+    expect([bucket('ops'), bucket('*')]).toEqual(['5/1', '1/0']);
+
+    emptyBuckets();
+    for (let n = 0; n < 5; n += 1) expect(await verdictOn('core')).toBe('SEND');
+    expect(await verdictOn('core')).toBe('SUPPRESS');
+  });
+
+  it('test 20: a P1 of the ops-api about a student does not hold back the next one of the core about them; CONTROL: one of the core does', async () => {
+    expect(await verdictOn('ops', student)).toBe('SEND');
+    expect(await verdictOn('core', student)).toBe('SEND');
+    expect(await verdictOn('core', other)).toBe('SEND');
+    expect(await verdictOn('core', other)).toBe('SUPPRESS');
+  });
+
+  it('test 20: a failed page and a sent digest change the bucket of the ticket, not the other one', async () => {
+    const throttle = new KyselyAlertThrottle(core);
+    expect(await verdictOn('ops')).toBe('SEND');
+    expect(await verdictOn('core')).toBe('SEND');
+    await throttle.giveBack({ id: randomUUID(), priority: 'P1', raisedByOps: true });
+    expect([bucket('ops'), bucket('*')]).toEqual(['0/0', '1/0']);
+
+    adminSql(
+      `UPDATE ops.alert_throttle_bucket SET suppressed_count = 3, digest_due_at = CASE scope_key WHEN 'ops' THEN now() - interval '1 second' ELSE now() + interval '1 hour' END`,
+    );
+    const digests: string[] = [];
+    const send = (text: string): Promise<void> => (digests.push(text), Promise.resolve());
+    expect(await throttle.sendDueDigests(send)).toBe(1);
+    expect(await throttle.sendDueDigests(send)).toBe(0);
+    expect(digests).toHaveLength(1);
+    expect(
+      adminSql(
+        `SELECT string_agg(scope_key, ',') FROM ops.alert_throttle_bucket WHERE digest_sent_at IS NOT NULL`,
+      ),
+    ).toBe('ops');
+  });
+
+  it('test 20: the table takes the global budgets of the two origins and no third', async () => {
+    const add = (scopeKey: string): Promise<void> =>
+      run(
+        core,
+        `INSERT INTO ops.alert_throttle_bucket (scope, scope_key, window_start) VALUES ('GLOBAL_NON_P0', '${scopeKey}', now())`,
+      );
+    await add('*');
+    await add('ops');
+    for (const third of ['OPS', '', randomUUID()])
+      await expect(add(third), third).rejects.toMatchObject({
+        code: '23514',
+        constraint: 'chk_throttle_scope_key',
+      });
+  });
+});
+
+describe('[ENG-T8][0045-21] down and up again', () => {
+  const [up = '', down = ''] = readFileSync(
+    new URL('../../../db/migrations/2026122400045_t8_ticket_page_fences.sql', import.meta.url),
+    'utf8',
+  ).split('-- migrate:down');
+
+  it('test 21: with an open ticket of each origin under one key the down succeeds: the ops-api’s is DISMISSED, its bucket is gone and the older constraint is back; CONTROL: the older index alone refuses the pair', async () => {
+    const key = keyFor('twins');
+    const alone = keyFor('alone');
+    await run(it$.db, raiseSql(key, 'P2', 'IT_OPS'));
+    await run(core, raiseSql(key, 'P0', 'IT_CORE'));
+    await run(it$.db, raiseSql(alone, 'P2', 'IT_OPS'));
+    await withSuperuserSessions(1, async ([s]) => {
+      if (s === undefined) throw new Error('no session');
+      const one = async (query: string): Promise<string | undefined> =>
+        (await s.query<{ v: string }>(query))[0]?.v;
+      const state = (k: string): Promise<string | undefined> =>
+        one(
+          `SELECT string_agg(concat_ws(' ', category, status, resolution_note), ', ' ORDER BY category) AS v FROM ops.discrepancy_ticket WHERE dedupe_key = '${k}'`,
+        );
+      const addBucket = (scopeKey: string): Promise<unknown> =>
+        s.query(
+          `INSERT INTO ops.alert_throttle_bucket (scope, scope_key, window_start) VALUES ('GLOBAL_NON_P0', '${scopeKey}', '2001-01-01')`,
+        );
+      const refused = async (action: () => Promise<unknown>): Promise<unknown> => {
+        await s.query('SAVEPOINT refused');
+        const error = await action().then(
+          () => undefined,
+          (e: unknown) => e,
+        );
+        await s.query('ROLLBACK TO SAVEPOINT refused');
+        return error;
+      };
+      await s.query('BEGIN');
+      try {
+        await addBucket('ops');
+        await addBucket('*');
+        expect(
+          await refused(() =>
+            s.query(
+              `CREATE UNIQUE INDEX older ON ops.discrepancy_ticket (dedupe_key) WHERE status IN ('OPEN','IN_PROGRESS') AND dedupe_key = '${key}'`,
+            ),
+          ),
+        ).toMatchObject({ code: '23505' });
+
+        await s.query(down);
+        expect(await state(key)).toBe('IT_CORE OPEN, IT_OPS DISMISSED DOWN_0045_TWIN');
+        expect(await state(alone)).toBe('IT_OPS OPEN');
+        expect(
+          await one(
+            `SELECT string_agg(scope_key, ',') AS v FROM ops.alert_throttle_bucket WHERE window_start = '2001-01-01'`,
+          ),
+        ).toBe('*');
+        expect(await refused(() => addBucket('ops'))).toMatchObject({ constraint: 'chk_throttle_scope_key' });
+
+        await s.query(up);
+        await addBucket('ops');
+        expect(await state(key)).toBe('IT_CORE OPEN, IT_OPS DISMISSED DOWN_0045_TWIN');
+      } finally {
+        await s.query('ROLLBACK');
+      }
+    });
   });
 });

@@ -14,7 +14,7 @@ const URGENT_RERAISE_AFTER = '24 hours';
 
 /**
  * `wiki.curator_request_outcome`, `apps.wiki_curator_request` and `ops.discrepancy_ticket` (SELECT, app_core): a rejection whose key never had a ticket. A ticket the ops-api raised does not
- * count (`raised_by_ops`): it would silence the page about itself. The raise that follows takes it over (`ops.raise_ticket`). Run as the ops-api's login this would raise again on every tick.
+ * count (`raised_by_ops`): it would silence the page about itself. The raise that follows adds the core's own beside it (`ops.raise_ticket`). Run as the ops-api's login this would raise again on every tick.
  */
 export class KyselyRejectedRequestSource implements RejectedRequestSource {
   constructor(private readonly db: Database) {}

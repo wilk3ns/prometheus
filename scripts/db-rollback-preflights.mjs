@@ -493,7 +493,7 @@ function check0042(psql, database) {
  * 0036, 0038, 0041, 0043, 0044 and 0045: a rollback of these has nothing to refuse, and says so by name. 0036 replaces functions and adds two indexes. 0038 adds `uq_order_open_cart` (a constraint, no data) and
  * `commerce.campaign_hold_signal` (a transient abuse signal the settlement audit deletes after 7 days; no order, price or seat is decided from history). 0041 adds
  * submissions and verifications that live 60 seconds at most in any decision: the evidence of a consumed step-up is `ops.admin_webauthn_assertion`, which the `down` keeps. 0043 adds one
- * function and tighter fences, and no data; 0044 fences only. 0045 adds fences and two columns that only say who raised a ticket and until when a page is owed: roll the core back first, its query names them.
+ * function and tighter fences, and no data; 0044 fences only. 0045 adds fences and two columns that only say who raised a ticket and until when a page is owed: roll the core and the ops-api back first, the core's query names them. Its `down` dismisses an open ticket of the ops-api that has an open twin of the core.
  */
 const nothingToRefuse = () => undefined;
 

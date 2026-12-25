@@ -8,6 +8,8 @@ export interface UnalertedTicket {
   readonly rollCount: number;
   /** The applicant the ticket is about (the per-applicant page rule); absent or `null` for a ticket about nothing personal. */
   readonly applicantId?: string | null;
+  /** Raised by the ops-api login (0045): its page has its own budget, so it cannot hold back one of the core. */
+  readonly raisedByOps: boolean;
 }
 
 /** The open P0 / P1 tickets nobody was told about yet, and the stamp that says they were. */
@@ -20,6 +22,8 @@ export interface TicketAlertStore {
 export interface AlertSink {
   send(text: string): Promise<void>;
 }
+
+const errorName = (error: unknown): string => (error instanceof Error ? error.name : 'unknown');
 
 /** How long one replica's claim on a ticket's page lasts: a replica that dies mid-send frees the page for the next sweep after this. */
 export const ALERT_CLAIM_MS = 2 * 60_000;
@@ -36,6 +40,8 @@ export interface AlertReport {
  *
  * Several replicas sweep at once: each ticket is CLAIMED (`claim` returns true for exactly one caller within `ALERT_CLAIM_MS`) before it is sent, so two
  * replicas cannot page the same ticket twice (TC-19 architect F6). The stamp, not the claim, is the record that the page happened.
+ *
+ * A ticket whose verdict or stamp fails does not stop the others (the ops-api login can hold the lock of one): the pass goes on and then fails with the first such error.
  */
 export class TicketAlertDispatcher {
   constructor(
@@ -55,10 +61,20 @@ export class TicketAlertDispatcher {
 
   async run(): Promise<AlertReport> {
     let sent = 0;
+    const errors: unknown[] = [];
+    const ticketFailed = (error: unknown): void => {
+      errors.push(error);
+      this.d.log({ event: 'OPS_ALERT_TICKET_FAILED', severity: 'P2', error: errorName(error) });
+    };
     for (const ticket of await this.d.store.unalerted(this.batch)) {
       if (!(await this.d.claim(ticket.id))) continue;
-      if (this.d.throttle !== undefined && (await this.decide(this.d.throttle, ticket)) === 'SUPPRESS')
+      try {
+        if (this.d.throttle !== undefined && (await this.decide(this.d.throttle, ticket)) === 'SUPPRESS')
+          continue;
+      } catch (error) {
+        ticketFailed(error);
         continue;
+      }
       try {
         await this.d.sink.send(renderTicketAlert(ticket));
       } catch (error) {
@@ -68,14 +84,20 @@ export class TicketAlertDispatcher {
         this.d.log({
           event: 'OPS_ALERT_SEND_FAILED',
           severity: 'P2',
-          error: error instanceof Error ? error.name : 'unknown',
+          error: errorName(error),
         });
         return { sent, failed: 1 };
       }
-      await this.d.store.markAlerted([ticket.id]);
       sent += 1;
+      try {
+        await this.d.store.markAlerted([ticket.id]);
+      } catch (error) {
+        // the page is out: the claim stays, so it is not repeated before the claim window ends
+        ticketFailed(error);
+      }
     }
     await this.sendDigests();
+    if (errors.length > 0) throw errors[0];
     return { sent, failed: 0 };
   }
 
@@ -103,7 +125,7 @@ export class TicketAlertDispatcher {
       this.d.log({
         event: 'OPS_ALERT_DIGEST_FAILED',
         severity: 'P2',
-        error: error instanceof Error ? error.name : 'unknown',
+        error: errorName(error),
       });
     }
   }

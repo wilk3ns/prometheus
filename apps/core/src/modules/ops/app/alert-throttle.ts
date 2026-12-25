@@ -5,6 +5,7 @@ export interface ThrottleSubject {
   readonly id: string;
   readonly priority: string;
   readonly applicantId?: string | null;
+  readonly raisedByOps: boolean;
 }
 
 /**

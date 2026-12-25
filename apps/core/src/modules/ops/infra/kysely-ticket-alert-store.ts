@@ -25,8 +25,9 @@ export class KyselyTicketAlertStore implements TicketAlertStore {
       category: string;
       tg_digest_roll_count: number;
       applicant_id: string | null;
+      raised_by_ops: boolean;
     }>`
-      SELECT id, priority, category, tg_digest_roll_count, applicant_id FROM ops.discrepancy_ticket
+      SELECT id, priority, category, tg_digest_roll_count, applicant_id, raised_by_ops FROM ops.discrepancy_ticket
        WHERE ${PAGE_OWED}
        ORDER BY raised_by_ops, created_at, id LIMIT ${limit}`.execute(this.db);
     return r.rows.map((t) => ({
@@ -35,6 +36,7 @@ export class KyselyTicketAlertStore implements TicketAlertStore {
       category: t.category,
       rollCount: t.tg_digest_roll_count,
       applicantId: t.applicant_id,
+      raisedByOps: t.raised_by_ops,
     }));
   }
 

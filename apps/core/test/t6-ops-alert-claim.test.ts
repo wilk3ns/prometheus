@@ -10,6 +10,7 @@ const ticket = (n: number): UnalertedTicket => ({
   priority: 'P0',
   category: 'PAYMENT_STUCK',
   rollCount: 1,
+  raisedByOps: false,
 });
 
 /** One shared store and claim set, as two replicas sweeping the same table at the same moment would see them. */

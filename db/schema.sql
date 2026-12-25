@@ -3759,25 +3759,34 @@ END $$;
 CREATE FUNCTION ops.raise_ticket(p_id uuid, p_priority text, p_category text, p_dedupe_key text, p_applicant_id uuid, p_application_id uuid, p_wiki_node_id text, p_official_deadline_at timestamp with time zone, p_summary jsonb, p_auto_resolvable boolean) RETURNS uuid
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'ops', 'pg_temp'
+    SET lock_timeout TO '1s'
     AS $$
 DECLARE v_id uuid; v_ops boolean := ops.session_is_ops_api();
 BEGIN
+  BEGIN
+    INSERT INTO ops.discrepancy_ticket AS t (id, priority, category, dedupe_key, applicant_id, application_id, wiki_node_id,
+                                             official_deadline_at, summary_struct, auto_resolvable, raised_by_ops)
+    VALUES (p_id, p_priority, p_category, p_dedupe_key, p_applicant_id, p_application_id, p_wiki_node_id,
+            p_official_deadline_at, p_summary, coalesce(p_auto_resolvable, false), v_ops)
+    ON CONFLICT (dedupe_key, raised_by_ops) WHERE status IN ('OPEN','IN_PROGRESS')
+    DO UPDATE SET tg_digest_roll_count = t.tg_digest_roll_count + 1, updated_at = now()
+    RETURNING t.id INTO v_id;
+    RETURN v_id;
+  EXCEPTION WHEN lock_not_available THEN
+    -- somebody holds the open ticket of this origin (the ops-api may, by claiming or closing it): it exists, so its page is owed or sent, and only the counter is lost
+    SELECT t.id INTO v_id FROM ops.discrepancy_ticket t
+     WHERE t.dedupe_key = p_dedupe_key AND t.raised_by_ops = v_ops AND t.status IN ('OPEN','IN_PROGRESS');
+    IF v_id IS NOT NULL THEN RETURN v_id; END IF;
+  END;
+  -- no such ticket is visible, so one of the same origin is being raised by a transaction that has not ended: that one is worth the wait
+  PERFORM set_config('lock_timeout', '10s', true);
   INSERT INTO ops.discrepancy_ticket AS t (id, priority, category, dedupe_key, applicant_id, application_id, wiki_node_id,
                                            official_deadline_at, summary_struct, auto_resolvable, raised_by_ops)
   VALUES (p_id, p_priority, p_category, p_dedupe_key, p_applicant_id, p_application_id, p_wiki_node_id,
           p_official_deadline_at, p_summary, coalesce(p_auto_resolvable, false), v_ops)
-  ON CONFLICT (dedupe_key) WHERE status IN ('OPEN','IN_PROGRESS')
-  DO UPDATE SET tg_digest_roll_count = t.tg_digest_roll_count + 1, updated_at = now() WHERE v_ops OR NOT t.raised_by_ops
+  ON CONFLICT (dedupe_key, raised_by_ops) WHERE status IN ('OPEN','IN_PROGRESS')
+  DO UPDATE SET tg_digest_roll_count = t.tg_digest_roll_count + 1, updated_at = now()
   RETURNING t.id INTO v_id;
-  IF v_id IS NULL THEN
-    -- the open ticket is the ops-api's and the caller is not: it becomes the caller's, unpaged and unclaimed. The statement above holds its row lock.
-    UPDATE ops.discrepancy_ticket t
-       SET priority = p_priority, category = p_category, summary_struct = p_summary, applicant_id = p_applicant_id, application_id = p_application_id, wiki_node_id = p_wiki_node_id,
-           official_deadline_at = p_official_deadline_at, auto_resolvable = coalesce(p_auto_resolvable, false),
-           status = 'OPEN', assignee_admin_id = NULL, tg_alert_sent_at = NULL, ops_moved_unpaged_at = NULL, raised_by_ops = false, tg_digest_roll_count = 1, updated_at = now()
-     WHERE t.dedupe_key = p_dedupe_key AND t.status IN ('OPEN','IN_PROGRESS') AND t.raised_by_ops
-    RETURNING t.id INTO v_id;
-  END IF;
   RETURN v_id;
 END $$;
 
@@ -3791,7 +3800,7 @@ CREATE FUNCTION ops.raise_ticket_once(p_id uuid, p_priority text, p_category tex
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
 BEGIN
-  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('ticket-once:' || p_dedupe_key, 0));
+  -- no lock on the key: anybody could hold it. Two raises at the same moment meet on the unique index.
   IF EXISTS (SELECT 1 FROM ops.discrepancy_ticket t WHERE t.dedupe_key = p_dedupe_key AND NOT t.raised_by_ops) THEN RETURN NULL; END IF;
   RETURN ops.raise_ticket(p_id, p_priority, p_category, p_dedupe_key, NULL, NULL, NULL, NULL, p_summary, false);
 END $$;
@@ -3898,6 +3907,7 @@ END $_$;
 CREATE FUNCTION ops.ticket_mark_alerted(p_ids uuid[]) RETURNS integer
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'ops', 'pg_temp'
+    SET lock_timeout TO '1s'
     AS $$
 DECLARE v_n integer;
 BEGIN
@@ -6140,7 +6150,7 @@ CREATE TABLE ops.alert_throttle_bucket (
     CONSTRAINT alert_throttle_bucket_scope_check CHECK ((scope = ANY (ARRAY['GLOBAL_NON_P0'::text, 'APPLICANT'::text]))),
     CONSTRAINT alert_throttle_bucket_sent_count_check CHECK ((sent_count >= 0)),
     CONSTRAINT alert_throttle_bucket_suppressed_count_check CHECK ((suppressed_count >= 0)),
-    CONSTRAINT chk_throttle_scope_key CHECK ((((scope = 'GLOBAL_NON_P0'::text) AND (scope_key = '*'::text)) OR ((scope = 'APPLICANT'::text) AND (scope_key ~ '^[0-9a-f-]{36}$'::text))))
+    CONSTRAINT chk_throttle_scope_key CHECK ((((scope = 'GLOBAL_NON_P0'::text) AND (scope_key = ANY (ARRAY['*'::text, 'ops'::text]))) OR ((scope = 'APPLICANT'::text) AND (scope_key ~ '^[0-9a-f-]{36}$'::text))))
 );
 
 
@@ -9493,7 +9503,7 @@ CREATE UNIQUE INDEX uq_instance_epoch_singleton ON ops.instance_epoch USING btre
 -- Name: uq_ops_ticket_open_dedupe; Type: INDEX; Schema: ops; Owner: -
 --
 
-CREATE UNIQUE INDEX uq_ops_ticket_open_dedupe ON ops.discrepancy_ticket USING btree (dedupe_key) WHERE (status = ANY (ARRAY['OPEN'::text, 'IN_PROGRESS'::text]));
+CREATE UNIQUE INDEX uq_ops_ticket_open_dedupe ON ops.discrepancy_ticket USING btree (dedupe_key, raised_by_ops) WHERE (status = ANY (ARRAY['OPEN'::text, 'IN_PROGRESS'::text]));
 
 
 --
