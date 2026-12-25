@@ -42,7 +42,7 @@ const PLACEHOLDER = new RegExp(PLACEHOLDER_PREFIX_PATTERN, 'i');
 
 /**
  * R1 early read M-3: the secrets whose value is the whole protection (database and cache passwords, peppers, HMAC keys, the object-store keys) must be at least this many characters. The stack's own generator
- * writes 32 characters (24 random bytes in base64url) or more, so a shorter value is an operator's typed word, not a key. JWKs are checked by their loaders; vendor secrets by their vendors' formats.
+ * writes 32 characters (24 random bytes in base64url) or more, so a shorter value is an operator's typed word, not a key.
  */
 export const MIN_STRONG_SECRET_CHARS = 32;
 const STRONG_SECRETS: ReadonlySet<string> = new Set([
@@ -70,11 +70,47 @@ const STRONG_SECRETS: ReadonlySet<string> = new Set([
   'telegram_webhook_secret',
   'telegram_callback_hmac_key',
   'voice_tool_shared_secret',
+  'minio_root_password',
 ]);
+
+/** The secrets that deliberately carry no length rule here, and who judges their value instead. */
+const JUDGED_ELSEWHERE: Readonly<Record<string, 'loader' | 'vendor'>> = Object.freeze({
+  // the loader reads the key's own format (JWK, PEM, 32 bytes in hex, `whsec_`)
+  jwt_es256_private_jwk: 'loader',
+  ops_session_es256_private_jwk: 'loader',
+  sandbox_job_signing_private_jwk: 'loader',
+  http_tls_cert_pem: 'loader',
+  http_tls_key_pem: 'loader',
+  msg_recipient_seal_key_1: 'loader',
+  resend_webhook_secret: 'loader',
+  // the vendor or the mail provider chose the value and its length; a wrong one is refused by them
+  resend_api_key: 'vendor',
+  smtp_password: 'vendor',
+  turnstile_secret_key: 'vendor',
+  elevenlabs_api_key: 'vendor',
+  voice_webhook_hmac_secret: 'vendor',
+  stripe_secret_key: 'vendor',
+  stripe_webhook_secret: 'vendor',
+  stripe_ops_read_key: 'vendor',
+  telegram_bot_token: 'vendor',
+  ops_alert_bot_token: 'vendor',
+  ops_alert_chat_id: 'vendor',
+  openai_api_key: 'vendor',
+  gemini_api_key: 'vendor',
+});
+
+/** What was decided about the strength of `name`: a minimum length, somebody else's check, or nothing yet. Every name a process or the command line handles must have a decision (registry test). */
+export type SecretStrength = { readonly minimumChars: number } | { readonly judgedBy: 'loader' | 'vendor' };
+export function secretStrength(name: string): SecretStrength | undefined {
+  if (STRONG_SECRETS.has(name)) return { minimumChars: MIN_STRONG_SECRET_CHARS };
+  const judgedBy = Object.hasOwn(JUDGED_ELSEWHERE, name) ? JUDGED_ELSEWHERE[name] : undefined;
+  return judgedBy === undefined ? undefined : { judgedBy };
+}
 
 /** The minimum length the strength rule demands of `name`, or `undefined` when the name carries no such rule. */
 export function minimumSecretChars(name: string): number | undefined {
-  return STRONG_SECRETS.has(name) ? MIN_STRONG_SECRET_CHARS : undefined;
+  const strength = secretStrength(name);
+  return strength !== undefined && 'minimumChars' in strength ? strength.minimumChars : undefined;
 }
 
 /** A value that is a development leftover or an empty template line must never reach a production process. */

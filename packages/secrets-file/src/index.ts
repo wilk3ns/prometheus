@@ -3,9 +3,11 @@ export {
   SecretsLocationUnavailableError,
   isPlaceholderSecret,
   minimumSecretChars,
+  secretStrength,
   MIN_STRONG_SECRET_CHARS,
   PLACEHOLDER_PREFIX_PATTERN,
   type SecretsAccessCode,
+  type SecretStrength,
 } from './rules.js';
 export { FileSecretsAdapter, isSecureSecretMode, type FileSecretsOptions } from './file-secrets.js';
 export {
