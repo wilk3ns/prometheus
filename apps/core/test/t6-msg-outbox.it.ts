@@ -1377,9 +1377,10 @@ describe('[T6-M-A1] msg outbox, dispatcher and delivery webhooks', () => {
       const other = applicant(`other.${randomUUID().slice(0, 8)}@example.test`);
       chatOf.set(other, 9_100_000_001n);
       const key = `test:${randomUUID()}`;
+      // due since the epoch, as the product stamps a fresh row (`FRESH_ROW_DUE`): the database's `now()` can be ahead of the clock the dispatcher claims by, and the row is then not due yet
       adminSql(
         `INSERT INTO msg.outbox (id, idempotency_key, applicant_id, channel, purpose, recipient_hmac, template_key, locale, payload_json, next_attempt_at)
-         VALUES ('${randomUUID()}', '${key}', '${other}', 'TELEGRAM', 'TRANSACTIONAL', '${'c'.repeat(64)}', 'msg.portal_check_reminder', 'en', '{}'::jsonb, now())`,
+         VALUES ('${randomUUID()}', '${key}', '${other}', 'TELEGRAM', 'TRANSACTIONAL', '${'c'.repeat(64)}', 'msg.portal_check_reminder', 'en', '{}'::jsonb, 'epoch'::timestamptz)`,
       );
       tgSent.length = 0;
       await drain();
