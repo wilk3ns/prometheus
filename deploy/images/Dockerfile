@@ -22,8 +22,8 @@ COPY tests/ tests/
 COPY scripts/copy-assets.mjs scripts/copy-assets.mjs
 COPY deploy/images/image-allowlist.json deploy/images/prune-package-tree.mjs /prune/
 RUN pnpm install --frozen-lockfile --filter "@prometheus/core..."
-# 2. the packages the core depends on, then the production build of its two entries (only the files reachable from them are emitted)
-RUN pnpm --filter "@prometheus/core^..." build && pnpm --filter "@prometheus/core" build:prod
+# 2. the packages the core depends on AT RUN TIME (a dev dependency, such as the evals, is neither in this context nor in the image), then the production build of its two entries (only the files reachable from them are emitted)
+RUN pnpm --filter-prod "@prometheus/core^..." build && pnpm --filter "@prometheus/core" build:prod
 # 3. the pruned production tree: `files` in each package.json lists dist only, so no source, test or fixture is copied
 RUN pnpm --filter "@prometheus/core" deploy --prod /out
 # the local adapters, the test adapters and the dev config loader are compiled into the package builds and exported by their manifests: the prune script keeps of each listed package only what
