@@ -192,13 +192,16 @@ export class Stack {
     IMPRINT_VAT_NUMBER: 'NOT_VAT_REGISTERED',
   } as const;
 
-  /** The azure profile in front of the stub account. It verifies that upstream with the SYSTEM roots, so the test's CA takes their place (Go reads SSL_CERT_FILE). */
+  /** The azure edge verifies the account with the SYSTEM roots, so the test's CA takes their place (Go reads SSL_CERT_FILE). */
+  static readonly AZURE_ROOTS = { SSL_CERT_FILE: '/run/prometheus/pki/stack-ca.pem' };
+
+  /** The azure profile in front of the stub account. */
   static readonly AZURE = {
     ...Stack.LIVE,
     INFRA_PROFILE: 'azure',
     EDGE_TRUSTED_PROXY_CIDRS: SUBNET,
     EDGE_UPSTREAM_BLOB: `https://${AZURE_BLOB_HOST}:443`,
-    SSL_CERT_FILE: '/run/prometheus/pki/stack-ca.pem',
+    ...Stack.AZURE_ROOTS,
   } as const;
 
   private runArgs(o: EdgeOptions, detach: boolean): string[] {
@@ -277,13 +280,13 @@ export class Stack {
   }
 
   /** the same image's own caddy, running a Caddyfile the test mutated (the failing control of a rule) */
-  mutant(name: string, caddyfile: string, publish?: number): void {
+  mutant(name: string, caddyfile: string, publish?: number, env: Record<string, string> = {}): void {
     const dir = join(this.work, name);
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, 'Caddyfile'), caddyfile);
     this.start({
       name,
-      env: {},
+      env,
       ...(publish === undefined ? {} : { publish }),
       extra: ['-v', `${hostPath(dir)}:/mutant:ro`],
       entrypoint: ['caddy', 'run', '--config', '/mutant/Caddyfile', '--adapter', 'caddyfile'],

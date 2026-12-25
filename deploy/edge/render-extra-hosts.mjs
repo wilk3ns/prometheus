@@ -109,7 +109,8 @@ function hooks(prod) {
 /**
  * `blob.`: the object store's presigned URLs (path style, `/<bucket>/<key>?X-Amz-...`). Reads (GET, HEAD, and the CORS preflight) pass; a PUT passes only into the `quarantine` bucket and is capped at
  * the upload limit (413 above it, A1 M-6); every other method is a 405, and the store's own administrative paths are a 404. An S3 upstream sees the Host the browser signed, port included.
- * An Azure account also has operations behind `?comp=` (blocks, tags, properties) that a write link would open: none passes, so an upload is one whole Put Blob under the cap.
+ * An Azure account also has operations behind `?comp=` (blocks, tags, properties) and behind `x-ms-*` request headers (another stored type, a copy from a URL) that a write link would open. None passes: the
+ * first are a 400, every one of the second is deleted, so an upload is one whole Put Blob under the cap with the headers the edge sets (ADR-S-T8-17 decision 7).
  * @param {Prod} prod
  */
 function blob(prod) {
@@ -118,6 +119,7 @@ function blob(prod) {
     azure ? azureBlobProxyLines(prod, { put }) : proxyLines(prod, 'blob', { hostPort: true });
   return httpsSite(prod, hostFor(EXTRA_HOSTS.blob, prod.domain), [
     ...clientHeaderLines(prod, { setClientIp: false }),
+    ...(azure ? ['request_header -x-ms-*'] : []),
     '',
     ...unsafeHandle(),
     ...privateHandle([...PRIVATE_PATHS, '/minio/*']),

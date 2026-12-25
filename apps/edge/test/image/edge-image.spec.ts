@@ -566,6 +566,56 @@ describe('[ADR-S-T8-07] hosts, redirects, the 404 list', () => {
     expect(seen(wires[1]!).headers['x-ms-blob-type']).toBeUndefined();
   });
 
+  describe('[ADR-S-T8-17] in front of an Azure account a client sets no x-ms-* header at all', () => {
+    // what a browser that holds a write link could add: another stored type, a copy from a URL, another blob type, metadata, a header this file does not know, and the same name in another case
+    const CLIENT = {
+      'x-ms-blob-content-type': 'text/html',
+      'x-ms-copy-source': 'https://a.example/b',
+      'X-MS-Blob-Type': 'PageBlob',
+      'x-ms-meta-a': 'b',
+      'x-ms-tags': 'a=b',
+      'x-ms-version': '2026-10-06',
+      'x-ms-': 'bare',
+      'X-Ms-Something-New': '1',
+    };
+    const vendorHeaders = (wire: Wire): Record<string, unknown> =>
+      Object.fromEntries(Object.entries(seen(wire).headers).filter(([name]) => name.startsWith('x-ms')));
+    const attack = (target: string): Wire[] =>
+      stack.send([
+        get(
+          target,
+          EU('blob'),
+          '/quarantine/a/b?sig=s',
+          { ...CLIENT, 'content-type': 'image/png' },
+          { method: 'PUT', bodyBytes: 5 },
+        ),
+        get(target, EU('blob'), '/clean-vault/a/b?sig=s', CLIENT, { method: 'GET' }),
+      ]);
+
+    it("a PUT reaches the account with the edge's blob type and no other, a GET with none; the content type of the link passes", () => {
+      const [put, read] = attack(D);
+      expect([put!.status, read!.status]).toEqual([200, 200]);
+      expect(vendorHeaders(put!)).toEqual({ 'x-ms-blob-type': 'BlockBlob' });
+      expect(seen(put!).headers['content-type']).toBe('image/png');
+      expect(vendorHeaders(read!)).toEqual({});
+    });
+
+    it("FAILING CONTROL: without the delete rule the type and the copy source reach the account; without the edge's own line PageBlob does", () => {
+      const rendered = stack.rendered(D);
+      const rule = /^\t+request_header -x-ms-\*\n/gm;
+      expect(rendered.match(rule)).toHaveLength(1);
+      const undeleted = rendered.replace(rule, '');
+      stack.mutant(`${PREFIX}-m-xms`, undeleted, undefined, Stack.AZURE_ROOTS);
+      expect(vendorHeaders(attack(`${PREFIX}-m-xms`)[0]!)).toMatchObject({
+        'x-ms-blob-content-type': 'text/html',
+        'x-ms-copy-source': 'https://a.example/b',
+      });
+      const unset = undeleted.replace(/^\t+header_up x-ms-blob-type BlockBlob\n/gm, '');
+      stack.mutant(`${PREFIX}-m-xms-type`, unset, undefined, Stack.AZURE_ROOTS);
+      expect(vendorHeaders(attack(`${PREFIX}-m-xms-type`)[0]!)['x-ms-blob-type']).toBe('PageBlob');
+    });
+  });
+
   it('hooks. forwards only the registered webhooks, POST only, at most 1 MiB; blob. takes a PUT only into quarantine/ within the upload cap and signs for the Host the browser used', () => {
     const wires = stack.send([
       get(E, LOCAL('hooks'), '/api/v1/webhooks/stripe', {}, { method: 'POST', bodyBytes: 100 }),

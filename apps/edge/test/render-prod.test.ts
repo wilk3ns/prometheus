@@ -329,6 +329,9 @@ describe('[A1 M-6] hooks., blob. and www.', () => {
     expect(block.match(/header_up Host promvault\.blob\.core\.windows\.net$/gm)).toHaveLength(2);
     expect(block.match(/header_up x-ms-blob-type BlockBlob$/gm)).toHaveLength(1);
     expect(block.indexOf('x-ms-blob-type')).toBeLessThan(block.indexOf('@read method'));
+    // [ADR-S-T8-17] every x-ms-* the client sent is deleted, once, before any handler of the site
+    expect(block.match(/^\t+request_header -x-ms-\*$/gm)).toHaveLength(1);
+    expect(block.indexOf('request_header -x-ms-*')).toBeLessThan(block.indexOf('handle'));
     expect(block).not.toMatch(/tls_trust_pool|insecure|http\.request\.hostport/);
     expect(block).toMatch(/@operation query comp=\*\n\t+handle @operation \{\n\t+respond "bad request" 400/);
     expect(block.indexOf('@operation')).toBeLessThan(block.indexOf('handle @put_quarantine'));

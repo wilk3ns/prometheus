@@ -105,7 +105,8 @@ export const routed = (lines) => ['route {', ...indent(lines), '}'];
 
 /**
  * The blob host's upstream when the vault is an Azure blob account (ADR-S-T8-09). Unlike an S3 signature, a SAS does not cover the host, and the service answers only to its own name with a certificate of a
- * public CA: so the upstream gets its own Host and is verified against the system roots. `x-ms-blob-type` is the one header Put Blob demands beyond what a presigned PUT carries.
+ * public CA: so the upstream gets its own Host and is verified against the system roots. `x-ms-blob-type` is the one header Put Blob demands beyond what a presigned PUT carries;
+ * the site deletes whatever the client sent under that prefix first. `t8-put-link-headers.test.ts` holds it equal to what the Azure adapter puts beside a link.
  * @param {Prod} prod @param {{ put?: boolean }} options
  */
 export function azureBlobProxyLines(prod, { put = false } = {}) {
