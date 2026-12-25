@@ -1,9 +1,13 @@
 # The network of the Azure target (ADR-S-T8-09, ADR-S-T8-16 decision 1). One Container Apps environment per zone, each on its own subnet, because traffic inside an environment may not cross an NSG.
 # IPv4 only: there is no IPv6 address space anywhere, so there is no second family to filter.
 #
+# How a zone reaches the internet, without a NAT gateway: through the outbound public IP that Container Apps manages for every environment. The default outbound access of virtual machines, which new VNets no
+# longer have, plays no part: every zone subnet is delegated to `Microsoft.App/environments`, and in a delegated subnet the service manages the way out. The platform may change that IP, so no vendor's
+# allow-list may name it; a fixed one would be a NAT gateway on snet-core. [DERIVED from the documentation, not measured: the cutover preflight shows it]
+#
 #   zone      hosts            may start a connection to
 #   front     edge, web-ssr    core, ops-api, the vault account, its two key vaults
-#   core      core             everything the platform allows (named vendors are pinned in the application, not here)
+#   core      core             any host, through the platform's outbound IP (named vendors are pinned in the application, not here)
 #   ops-api   ops-api          the same
 #   migrate   the migrate job  Postgres, its key vault
 #   curator   the crawler      nsg-curator.tf: any public host on TCP 443, its three stores, nothing else inside

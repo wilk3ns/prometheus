@@ -1111,10 +1111,11 @@ Task Scheduler, once a day (run it yourself if you want it): `schtasks /Create /
 
 - **Secrets:** `AzureKeyVaultSecretsAdapter` (`packages/secrets-file`), one key vault per process, names with `_` as `-` (`app_core_db_password` is the secret `app-core-db-password`). The edge reads two more, mounted by the platform: `edge-tls-cert` and `edge-tls-key`.
 - **Vault:** `AzureVaultBlobStore` and `AzureVaultBlobReader` (`packages/infra-adapters/azure`): user-delegation links only, at most 5 minutes (`SAS_TTL_EXCEEDED`), https only, one exact blob, the content type signed. A browser reaches the account only through the edge (`blob.<domain>`). One contract suite runs against S3 and Azure (`packages/infra-adapters/test/support/*-contract.ts`).
+- **Uploads (ADR-S-T8-17):** `presignPut` answers `{url, headers}`: the headers are what the store requires from whoever performs the PUT (S3: the signed content type; Azure: also `x-ms-blob-type`), from the closed list `PUT_LINK_HEADER_NAMES`. The core puts them in the signed job as `clean_put_headers` and `preview_put_headers`; the sandbox sends exactly those, and answers 400 to a job with any other name or value. Core and doc-sandbox images must therefore come from the same release. A browser still sends only the content type: on Azure the edge deletes every `x-ms-*` header a client sent and sets the blob type itself.
 - **Curator:** `EGRESS_DENY_CANARIES` (two or more `ip:port`) must time out before a secret is read and every 60 s after (`EGRESS_CANARY_MISSING`, `EGRESS_RULES_MISSING`). `node dist-prod/curator-server-prod.js --egress-probe` prints what the process reaches as one JSON line and exits 0 or 2; the job `wiki-curator-egress-probe` runs it.
 - **Azure variables of the processes:** `AZURE_KEY_VAULT_URL`, `AZURE_CLIENT_ID`, `AZURE_BLOB_ACCOUNT_URL`, `EGRESS_DENY_CANARIES`. `S3_*` and `SECRETS_DIR` are not inputs there.
 
-**`deploy/tofu`**: `envs/prod` is the root; the mode facts are one map in `envs/prod/main.tf` (`VENDOR_MODE` is the literal `live`); images are the variables of `deploy/selfhost/compose.yaml`, pinned by digest. Six Container Apps environments, because traffic inside one may not cross a network rule:
+**`deploy/tofu`**: `envs/prod` is the root; the mode facts are one map in `envs/prod/main.tf` (`VENDOR_MODE` is the literal `live`); images are the variables of `deploy/selfhost/compose.yaml`, pinned by digest. Six Container Apps environments, because traffic inside one may not cross a network rule. Core and ops-api reach their vendors through the outbound public IP that Container Apps manages for each environment, not through the default outbound access of virtual machines: the zone subnets are delegated, so the service manages the way out and no NAT gateway is needed. The platform may change that IP, so no vendor's allow-list may name it.
 
 | Environment                                                            | Runs                              | May start a connection to                                   |
 | ---------------------------------------------------------------------- | --------------------------------- | ----------------------------------------------------------- |
@@ -1142,9 +1143,11 @@ The first run builds `prometheus/tofu-check:<hash>` (OpenTofu by digest, three p
 - The DNS block of the sandbox does not stop its environment from starting (the allowed names are a guess), and four replicas really take one job each.
 - An `EmptyDir` is writable by the user of the edge image (the 0400 copy of its key).
 - `GRANT pg_signal_backend` by the server admin (migration 0041, `modules/postgres`): unproven. If Azure refuses it, the migrate job stops there.
-- The signed `content-length` and `x-ms-blob-type` headers behave as documented.
+- A PUT with exactly the headers of its link is a 201, and one without `x-ms-blob-type` is refused; the signed `content-length` and content type are enforced; one document goes clean end to end.
+- Core reaches a named vendor on 443 with no NAT gateway.
+- The curator's container gets no token of the image-pull identity (`identitySettings`, lifecycle `None`).
 
-**Open on this target:** the document sandbox's upload lacks a header Azure needs (`05-refactor-proposals.md`, 2026-12-25), so documents cannot be checked there yet; `prod-restore-replay` takes its request on standard input, which a Container Apps job does not have; the daily export of erasures is a host command of the self-hosted CLI and has no Azure form.
+**Open on this target:** `prod-restore-replay` takes its request on standard input, which a Container Apps job does not have; the daily export of erasures is a host command of the self-hosted CLI and has no Azure form.
 
 ## T8 P15: the offline evals
 

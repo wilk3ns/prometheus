@@ -1,5 +1,5 @@
 # The rules of every zone but the curator's. Outbound: what the table names, then nothing. `core` and `ops-api` call vendors by name; the network does not filter those (ADR-S-T8-16, egress map), so they
-# carry no Internet rule of their own and only lose the metadata address. Inbound: only the zone that is meant to call.
+# carry no Internet rule of their own and only lose the metadata address: the NSG default rule lets them out, and main.tf says through which address. Inbound: only the zone that is meant to call.
 
 locals {
   all_zones    = ["front", "core", "ops-api", "migrate", "sandbox"]

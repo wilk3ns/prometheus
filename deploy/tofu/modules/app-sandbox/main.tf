@@ -1,9 +1,6 @@
 # The document sandbox and the virus scanner, in their own environment and VNet: no secret, no identity the code can use, no name to resolve, no route out.
 # The app resources are azapi because they need two things azurerm 5.16 cannot say: `identitySettings.lifecycle = "None"` (the pull identity exists for the platform and gives the container no token) and the
 # file name of a mounted secret.
-#
-# UPLOAD GAP: the sandbox writes its result with a PUT to the signed link, and Azure needs the header `x-ms-blob-type` on that PUT. The image does not send it (05-refactor-proposals.md, 2026-12-25); until
-# the architect decides, a document check on Azure is refused by the store.
 terraform {
   required_providers {
     azapi = {
