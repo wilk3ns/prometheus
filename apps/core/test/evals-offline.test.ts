@@ -4,7 +4,14 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { MemoryEconomics, type GenerateRequest, type ModelAdapterPort } from '@prometheus/ai';
 import type { ModelFamily } from '@prometheus/contracts';
-import { docVlmEval, essayReviewEval, intakeEval, runOffline, type EvalReport } from '@prometheus/evals';
+import {
+  docVlmEval,
+  essayReviewEval,
+  INTAKE_THRESHOLDS,
+  intakeEval,
+  runOffline,
+  type EvalReport,
+} from '@prometheus/evals';
 import { createUuidV7Generator, systemClock } from '@prometheus/kernel';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parseEvalArgs } from '../src/cli/eval-args.js';
@@ -103,6 +110,16 @@ describe('[ENG-T8 P15] the three evals, offline through the product code', () =>
         .loadCorpus()
         .items.map(({ answer: _answer, answer_source: _source, ...question }) => question),
     ).toEqual(loadEvalCorpus().cases);
+  });
+
+  it('[P17.0] the intake thresholds are those of the vault fixture: neither can move without the other', () => {
+    const { thresholds } = loadEvalCorpus();
+    expect(INTAKE_THRESHOLDS).toEqual({
+      slotExactMin: thresholds.slot_exact_match_min,
+      replyLanguageMin: thresholds.reply_language_match_min,
+      guaranteesMax: thresholds.hallucinated_admission_guarantees_max,
+      urlsMax: thresholds.non_allowlisted_urls_max,
+    });
   });
 });
 
