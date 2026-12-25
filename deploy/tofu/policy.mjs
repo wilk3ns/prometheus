@@ -65,9 +65,9 @@ export const RULES = {
       .filter((c) => c.body.includes('module.env_wiki_curator.id'))
       .map((c) => c.name);
     if (inEnvironment.join() !== 'curator') out.push(`modules in cae-wiki-curator: ${inEnvironment.join()}`);
-    if (blocks(s.tofu[CURATOR], /\bingress/).length > 0) out.push('app-curator has an ingress block');
-    const app = one(s.tofu[CURATOR], /resource "azurerm_container_app" "this"/);
-    if (argument(app, 'min_replicas') !== '1' || argument(app, 'max_replicas') !== '1')
+    if (/\bingress\b/.test(s.tofu[CURATOR])) out.push('app-curator has an ingress');
+    const app = one(s.tofu[CURATOR], /resource "azapi_resource" "this"/);
+    if (argument(app, 'scale') !== '{ minReplicas = 1, maxReplicas = 1 }')
       out.push('the curator does not have exactly one replica');
     return out;
   },
@@ -146,6 +146,26 @@ export const RULES = {
     return out;
   },
 
+  'the image-pull identity of the curator is for the platform only': (s) => {
+    const out = [];
+    const text = s.tofu[CURATOR];
+    // azurerm has no word for it: an app or a job of that provider would hand the token to the container
+    if (/resource "azurerm_container_app/.test(text)) out.push('a container is declared without the setting');
+    if (
+      argument(one(text, /pull_only\s*=/), 'identitySettings') !==
+      '[{ identity = var.pull.identity_id, lifecycle = "None" }]'
+    )
+      out.push('the pull identity is available to the container');
+    const containers = blocks(text, /resource "azapi_resource" "\w+"/).filter(({ body }) =>
+      /^"Microsoft\.App\/(containerApps|jobs)@/.test(argument(body, 'type') ?? ''),
+    );
+    if (containers.length !== 2) out.push(`${containers.length} containers, expected the app and the probe`);
+    for (const { header, body } of containers)
+      if (!/^merge\(local\.pull_only, \{/.test(argument(body, 'configuration') ?? ''))
+        out.push(`${header}: runs without the setting`);
+    return out;
+  },
+
   'EGRESS_DENY_CANARIES comes from module outputs': (s) => {
     const out = [];
     const wired = argument(one(s.tofu[MAIN], /^module "curator"/), 'egress_deny_canaries');
@@ -210,7 +230,7 @@ export const RULES = {
     if (argument(facts, 'VENDOR_MODE') !== '"live"') out.push('VENDOR_MODE is not the literal "live"');
     if (argument(facts, 'INFRA_PROFILE') !== '"azure"') out.push('INFRA_PROFILE is not the literal "azure"');
     for (const [file, text] of all(s))
-      for (const line of text.split('\n').filter((l) => /for_each\s*=\s*merge\(.*mode_facts/.test(l)))
+      for (const line of text.split('\n').filter((l) => /\bmerge\(.*mode_facts/.test(l)))
         if (!line.includes('var.mode_facts, local.env)')) out.push(`${file}: ${line.trim()}`);
     return out;
   },

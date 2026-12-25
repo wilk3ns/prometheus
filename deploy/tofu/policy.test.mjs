@@ -38,14 +38,21 @@ const swap = (from, to) => (source) => {
 /** rule -> [what the mistake is, file, edit][] */
 const MISTAKES = {
   'the curator is alone in its environment and its subnet, and has no ingress': [
-    ['an ingress block', CURATOR, append('ingress {\n target_port = 1\n}')],
+    [
+      'an ingress',
+      CURATOR,
+      swap(
+        'activeRevisionsMode = "Single"',
+        'activeRevisionsMode = "Single", ingress = { external = false }',
+      ),
+    ],
     ['the core moves into its environment', MAIN, swap('module.env_core.id', 'module.env_wiki_curator.id')],
     [
       'another environment on its subnet',
       MAIN,
       swap('zone_subnet_ids["core"]', 'zone_subnet_ids["curator"]'),
     ],
-    ['a second replica', CURATOR, swap(/max_replicas\s*= 1/, 'max_replicas = 2')],
+    ['a second replica', CURATOR, swap('maxReplicas = 1', 'maxReplicas = 2')],
   ],
   'nsg-curator is the rule set of the decision, with a deny-all at 4096': [
     ['no deny-all', NSG, swap(/^\s*deny-all .*$/m, '')],
@@ -99,6 +106,23 @@ const MISTAKES = {
     ['a wider role', CURATOR, swap('"Storage Blob Data Contributor"', '"Storage Blob Data Owner"')],
     ['the identity handed to the core', MAIN, swap('service["core"]', 'service["curator"]')],
   ],
+  'the image-pull identity of the curator is for the platform only': [
+    ['a token for the container', CURATOR, swap('lifecycle = "None"', 'lifecycle = "All"')],
+    ['no setting at all', CURATOR, swap(/^\s*identitySettings = .*$/m, '')],
+    [
+      'the probe job runs without it',
+      CURATOR,
+      swap(
+        'merge(local.pull_only, {\n        triggerType',
+        'merge(local.registry_only, {\n        triggerType',
+      ),
+    ],
+    [
+      'the provider that cannot say it',
+      CURATOR,
+      append('resource "azurerm_container_app" "x" {\n image = var.image\n}'),
+    ],
+  ],
   'EGRESS_DENY_CANARIES comes from module outputs': [
     ['a literal address', MAIN, swap('${module.env_core.static_ip}:443', '10.0.0.1:443')],
     ['not handed on', CURATOR, swap(/EGRESS_DENY_CANARIES\s*=.*/, '')],
@@ -137,6 +161,14 @@ const MISTAKES = {
       swap(
         'merge(var.settings, var.mode_facts, local.env)',
         'merge(var.mode_facts, local.env, var.settings)',
+      ),
+    ],
+    [
+      'settings that win in the curator',
+      CURATOR,
+      swap(
+        'merge(var.ai_settings, var.mode_facts, local.env)',
+        'merge(var.mode_facts, local.env, var.ai_settings)',
       ),
     ],
   ],

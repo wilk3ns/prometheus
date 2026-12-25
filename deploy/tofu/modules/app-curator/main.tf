@@ -1,9 +1,18 @@
 # The wiki-curator (ADR-S-T8-16): alone in its environment, no ingress, exactly one replica. The process proves its own network before it reads a secret and every 60 s after: each canary below is an
 # address that answers if the rules of nsg-curator are missing. A breach ends the process, the platform starts it again, and the crash loop is the alarm.
 #
-# Its identity holds the two grants of this file and nothing else. [ASSUMPTION] The image-pull identity is attached to the app as well; the provider cannot mark it "platform only" yet
-# (`identitySettings.lifecycle = None`), so code in the container could ask for a token that may pull images and do nothing else.
-variable "resource_group_name" { type = string }
+# Its identity holds the two grants of this file and nothing else. The image-pull identity is attached for the platform alone (`identitySettings.lifecycle = "None"`): this process reads hostile pages and
+# has a route to the registry, so a token for it would be usable. azurerm 5.16 cannot say that, which is why both resources are azapi, as in app-sandbox. That the platform then refuses the container a token is
+# documented, not measured. [ASSUMPTION]
+terraform {
+  required_providers {
+    azapi = {
+      source = "azure/azapi"
+    }
+  }
+}
+
+variable "resource_group_id" { type = string }
 variable "location" { type = string }
 variable "environment_id" { type = string }
 variable "image" { type = string }
@@ -49,6 +58,13 @@ locals {
     AZURE_BLOB_ACCOUNT_URL = var.wiki.url
     EGRESS_DENY_CANARIES   = join(",", var.egress_deny_canaries)
   }
+  # what the app and the probe job have in common
+  container_env = [for name, value in merge(var.ai_settings, var.mode_facts, local.env) : { name = name, value = value }]
+  identity_ids  = [var.identity.id, var.pull.identity_id]
+  pull_only = {
+    registries       = [{ server = var.pull.server, identity = var.pull.identity_id }]
+    identitySettings = [{ identity = var.pull.identity_id, lifecycle = "None" }]
+  }
 }
 
 resource "azurerm_role_assignment" "secrets" {
@@ -65,38 +81,29 @@ resource "azurerm_role_assignment" "wiki_snapshots" {
   principal_type       = "ServicePrincipal"
 }
 
-resource "azurerm_container_app" "this" {
-  name                         = "wiki-curator"
-  resource_group_name          = var.resource_group_name
-  container_app_environment_id = var.environment_id
-  revision_mode                = "Single"
-  workload_profile_name        = "Consumption"
-
+resource "azapi_resource" "this" {
+  type      = "Microsoft.App/containerApps@2025-01-01"
+  name      = "wiki-curator"
+  parent_id = var.resource_group_id
+  location  = var.location
   identity {
     type         = "UserAssigned"
-    identity_ids = [var.identity.id, var.pull.identity_id]
+    identity_ids = local.identity_ids
   }
-  registry {
-    server   = var.pull.server
-    identity = var.pull.identity_id
-  }
-
-  template {
-    min_replicas                     = 1
-    max_replicas                     = 1
-    termination_grace_period_seconds = 30
-
-    container {
-      name   = "wiki-curator"
-      image  = var.image
-      cpu    = 1
-      memory = "2Gi"
-      dynamic "env" {
-        for_each = merge(var.ai_settings, var.mode_facts, local.env)
-        content {
-          name  = env.key
-          value = env.value
-        }
+  body = {
+    properties = {
+      environmentId       = var.environment_id
+      workloadProfileName = "Consumption"
+      configuration       = merge(local.pull_only, { activeRevisionsMode = "Single" })
+      template = {
+        terminationGracePeriodSeconds = 30
+        scale                         = { minReplicas = 1, maxReplicas = 1 }
+        containers = [{
+          name      = "wiki-curator"
+          image     = var.image
+          resources = { cpu = 1, memory = "2Gi" }
+          env       = local.container_env
+        }]
       }
     }
   }
@@ -106,37 +113,33 @@ resource "azurerm_container_app" "this" {
 }
 
 # The same image and settings, run by hand: prints the matrix of what this subnet reaches and exits 0 or 2 (the cutover preflight requires it).
-resource "azurerm_container_app_job" "egress_probe" {
-  name                         = "wiki-curator-egress-probe"
-  resource_group_name          = var.resource_group_name
-  location                     = var.location
-  container_app_environment_id = var.environment_id
-  workload_profile_name        = "Consumption"
-  replica_timeout_in_seconds   = 120
-  replica_retry_limit          = 0
-  manual_trigger_config {}
-
+resource "azapi_resource" "egress_probe" {
+  type      = "Microsoft.App/jobs@2025-01-01"
+  name      = "wiki-curator-egress-probe"
+  parent_id = var.resource_group_id
+  location  = var.location
   identity {
     type         = "UserAssigned"
-    identity_ids = [var.identity.id, var.pull.identity_id]
+    identity_ids = local.identity_ids
   }
-  registry {
-    server   = var.pull.server
-    identity = var.pull.identity_id
-  }
-  template {
-    container {
-      name    = "wiki-curator"
-      image   = var.image
-      command = ["node", "dist-prod/curator-server-prod.js", "--egress-probe"]
-      cpu     = 0.5
-      memory  = "1Gi"
-      dynamic "env" {
-        for_each = merge(var.ai_settings, var.mode_facts, local.env)
-        content {
-          name  = env.key
-          value = env.value
-        }
+  body = {
+    properties = {
+      environmentId       = var.environment_id
+      workloadProfileName = "Consumption"
+      configuration = merge(local.pull_only, {
+        triggerType         = "Manual"
+        manualTriggerConfig = { parallelism = 1, replicaCompletionCount = 1 }
+        replicaTimeout      = 120
+        replicaRetryLimit   = 0
+      })
+      template = {
+        containers = [{
+          name      = "wiki-curator"
+          image     = var.image
+          command   = ["node", "dist-prod/curator-server-prod.js", "--egress-probe"]
+          resources = { cpu = 0.5, memory = "1Gi" }
+          env       = local.container_env
+        }]
       }
     }
   }

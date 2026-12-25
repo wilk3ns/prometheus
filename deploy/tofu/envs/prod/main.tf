@@ -282,7 +282,7 @@ module "edge" {
 
 module "curator" {
   source               = "../../modules/app-curator"
-  resource_group_name  = azurerm_resource_group.main.name
+  resource_group_id    = azurerm_resource_group.main.id
   location             = azurerm_resource_group.main.location
   environment_id       = module.env_wiki_curator.id
   image                = var.PROMETHEUS_WIKI_CURATOR_IMAGE
