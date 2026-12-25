@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { AdminRole } from '@prometheus/contracts';
 import { payloadSha256 } from '@prometheus/kernel';
 import {
-  CoreProcess,
+  type CoreProcess,
   ROOT,
   adminQuery,
   check,
@@ -14,9 +14,8 @@ import {
   waitFor,
 } from './smoke-kit.js';
 import { enrollAdmins, loginAdmins, stepUpAs, type SmokeAdmin } from './smoke-admins.js';
-import { OpsApiProcess, opsApi } from './smoke-ops.js';
+import { OpsApiProcess, opsApi, startStepUpCore } from './smoke-ops.js';
 
-const CORE = `${ROOT}apps/core/dist/server.js`;
 const CURATOR_CLI = `${ROOT}apps/wiki-curator/dist/cli.js`;
 const FIXTURE_ORIGIN = process.env['FIXTURE_SITES_ORIGIN'] ?? 'http://localhost:8088';
 const FIXTURE_HOST = new URL(FIXTURE_ORIGIN).hostname;
@@ -104,8 +103,7 @@ export async function stageS8(): Promise<void> {
     await step(
       's8.1 start the core and the ops-api (fixture exemption on) and log all five roles in',
       async () => {
-        core = await CoreProcess.start(CORE, '1000');
-        await core.waitHealthy(60_000);
+        core = await startStepUpCore();
         await ops.waitHealthy(30_000);
         await loginAdmins(admins);
       },
