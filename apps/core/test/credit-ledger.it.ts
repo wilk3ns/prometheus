@@ -124,6 +124,8 @@ describe('[T4-G4] credit ledger: append-only, leaf conservation, concurrency, se
     const outcomes = await Promise.all(Array.from({ length: 9 }, (_, i) => earnPromo(i)));
     const committed = outcomes.filter((o) => o === 'OK').length;
     expect(committed).toBeLessThanOrEqual(6);
+    // the cap refuses only what would cross it: a 23514 while a seat under the cap was still free would be a false refusal
+    if (outcomes.includes('23514')) expect(committed).toBe(6);
     expect(
       outcomes
         .filter((o) => o !== 'OK')

@@ -1929,14 +1929,11 @@ async function stageS7(): Promise<void> {
           'role and amr',
           me.body,
         );
+        // the core runs since s7.2: a failed fetch fails the step, it is not a proof that the route is absent
         const publicCore = await fetch(`${BASE}/api/v1/admin/me`, {
           headers: { cookie: `__Host-ops_session=${token}` },
-        }).catch(() => undefined);
-        check(
-          publicCore === undefined || publicCore.status === 404,
-          'a public core (if running) has no /api/v1/admin route',
-          publicCore?.status,
-        );
+        });
+        check(publicCore.status === 404, 'the public core has no /api/v1/admin route', publicCore.status);
       },
     );
     await step(
