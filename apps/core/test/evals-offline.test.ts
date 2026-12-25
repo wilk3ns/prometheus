@@ -2,8 +2,14 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { MemoryEconomics, type GenerateRequest, type ModelAdapterPort } from '@prometheus/ai';
+import {
+  HedgedRouteNotServableError,
+  MemoryEconomics,
+  type GenerateRequest,
+  type ModelAdapterPort,
+} from '@prometheus/ai';
 import type { ModelFamily } from '@prometheus/contracts';
+import type { Database } from '@prometheus/db';
 import {
   docVlmEval,
   essayReviewEval,
@@ -18,6 +24,7 @@ import { parseEvalArgs } from '../src/cli/eval-args.js';
 import { docVlmSubject } from '../src/evals/doc-vlm-subject.js';
 import { essayReviewSubject } from '../src/evals/essay-review-subject.js';
 import { EVAL_NAMES, runEvalWithModels, runOfflineEval, type EvalName } from '../src/evals/index.js';
+import { runLiveEval } from '../src/evals/live.js';
 import { loadEvalCorpus } from './support/intake-eval.js';
 
 const CORE = fileURLToPath(new URL('../', import.meta.url));
@@ -198,6 +205,46 @@ describe('[ENG-T8 P15][A1 H-10] the live variant: wired, tested against fakes, n
       });
       expect(report.pass, name).toBe(false);
     }
+  });
+
+  describe('[P17.0] the hedged-route guard of the live boot stands before the first vendor call', () => {
+    const run = async (name: EvalName, geminiApproved: boolean) => {
+      const asked: string[] = [];
+      const vendor = fakeVendor(() => {
+        asked.push('call');
+        return '{}';
+      });
+      const error: unknown = await runLiveEval(name, {
+        ai: {
+          mode: 'live',
+          openai: { baseURL: undefined, piiApproved: true },
+          gemini: { mode: 'direct', piiApproved: false },
+        },
+        secrets: { getSecret: () => Promise.reject(new Error('no key is read here')) },
+        db: new Proxy({} as Database, {
+          get: () => {
+            throw new Error('the ledger was reached');
+          },
+        }),
+        buildAdapters: () =>
+          Promise.resolve({
+            ...vendor,
+            'google-gemini': { ...vendor['google-gemini'], piiApproved: geminiApproved },
+          }),
+      }).catch((e: unknown) => e);
+      return { error, asked };
+    };
+
+    it.each(EVAL_NAMES)('%s: a leg that may not receive applicant data ends the run', async (name) => {
+      const { error, asked } = await run(name, false);
+      expect(error).toBeInstanceOf(HedgedRouteNotServableError);
+      expect(asked).toEqual([]);
+    });
+
+    it('CONTROL: with both legs approved the same run goes on past the guard, to the ledger', async () => {
+      const { error } = await run('intake', true);
+      expect(error).toMatchObject({ message: 'the ledger was reached' });
+    });
   });
 
   it('nothing in core starts it: no source file imports it and no script names it (the cutover runner of P17 is its caller)', () => {
