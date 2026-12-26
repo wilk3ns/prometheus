@@ -10,17 +10,9 @@ import { classifyPades } from './pades-runner.js';
 import { classifyPadesSafely, decidePades, padesLogLine } from './pades-verdict.js';
 import type { UploadLink } from './put-headers.js';
 import { inspectPdf, pageOneText, pdfText } from './pdf-inspect.js';
-import { screenPreview, type PreviewScreen } from './prescreen.js';
-import {
-  decodeJpeg,
-  encodeJpeg,
-  framingOf,
-  maskTd3,
-  parsePpm,
-  PdfBuilder,
-  RasterRefused,
-  type Framing,
-} from './raster.js';
+import type { PreviewScreen } from './prescreen.js';
+import { framingFor, PASSPORT_TYPE, previewOf, type Preview } from './preview.js';
+import { decodeJpeg, encodeJpeg, parsePpm, PdfBuilder, RasterRefused, type Framing } from './raster.js';
 import { runTool, ToolFailure } from './tools.js';
 
 /** The job envelope as the sandbox sees it (validated by hand: this app imports nothing from the monorepo). */
@@ -66,7 +58,6 @@ export type JobResult =
   | { readonly outcome: 'REJECTED'; readonly reject_code: RejectCode; readonly input_sha256: string | null };
 
 export const MAX_INPUT_BYTES = 15_728_640;
-export const PASSPORT_TYPE = 'PASSPORT_BIO';
 const PASSPORT_MAX_PAGES = 4;
 const MAX_TEXT_BYTES = 65_536;
 const DPI = 200;
@@ -242,19 +233,13 @@ interface Raster {
 /** Builds the preview (page 1, masked for a passport; screened for anything else), uploads both objects and reports hashes. */
 async function finishRaster(config: SandboxConfig, job: JobRequest, r: Raster): Promise<JobResult> {
   let previewSha: string | null = null;
-  let framing: 'NOT_APPLICABLE' | Framing = 'NOT_APPLICABLE';
-  let previewBytes: Buffer | undefined;
-  let screen: PreviewScreen = 'NOT_APPLICABLE';
-  if (job.declared_type === PASSPORT_TYPE) {
-    framing = framingOf(r.first.width, r.first.height);
-    // ID-1 is a domestic ID card, any other shape is unreadable for our purposes: NO preview exists, so no model can see the page
-    if (framing === 'TD3_MRZ_BAND' && job.preview_put !== undefined)
-      previewBytes = encodeJpeg(maskTd3(r.first), 95);
-  } else if (job.preview_put !== undefined) {
-    // a page that looks like an ID card, or whose text layer carries a machine readable zone, gets NO preview: no model can see it
-    screen = screenPreview(r.first.width, r.first.height, r.pageOneText);
-    if (screen === 'CLEAR') previewBytes = encodeJpeg(r.first, 85);
-  }
+  const {
+    framing,
+    screen,
+    bytes: previewBytes,
+  }: Preview = job.preview_put === undefined
+    ? { framing: framingFor(job.declared_type, r.first), screen: 'NOT_APPLICABLE', bytes: undefined }
+    : previewOf(job.declared_type, r.first, r.pageOneText);
   const previewLink = previewBytes === undefined ? undefined : job.preview_put;
   assertProducedType(job.clean_put, r.cleanMime);
   if (previewLink !== undefined) assertProducedType(previewLink, 'image/jpeg');
