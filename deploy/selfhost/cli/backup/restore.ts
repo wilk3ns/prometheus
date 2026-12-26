@@ -416,6 +416,7 @@ export async function runRestore(ctx: RestoreContext, options: RestoreOptions): 
   writeSettings(ctx.paths.settings, kept);
   const volumes = new StackVolumes(ctx.docker, ctx.project, postgresImage());
   let stack: OpenStack | undefined;
+  let checklist: readonly string[];
   try {
     // only what is outdated is built: an image of an older program would be refused at the start, after all the work
     await pinImages(ctx, kept, true);
@@ -455,20 +456,17 @@ export async function runRestore(ctx: RestoreContext, options: RestoreOptions): 
     ctx.say(
       `Erasures applied from ${String(replayed.exports)} newer export(s): ${String(replayed.accounts)} account(s), ${String(replayed.documents)} document(s), ${String(replayed.requestsWaiting)} request(s) still waiting. Compliance records verified.`,
     );
-    for (const account of replayed.requestsToCheck)
-      ctx.say(
-        `Check in the back office: account ${account} asked for erasure before the backup, and the newest export does not say so. It will be erased when its time is up.`,
-      );
     for (const { account, warnings } of replayed.paymentWarnings)
       ctx.say(
         `Check in the back office: erased account ${account} had ${warnings.join(', ')} in the restored data.`,
       );
+    checklist = postRestoreChecklist(mode, replayed.requestsToCheck);
     const report = writeRestoreReport(ctx.paths, {
       restoredAt: now(),
       backupCreatedAt: manifest.createdAt,
       erasuresKnownUntil: knownUntil,
       replayed,
-      mode,
+      checklist,
     });
     ctx.say(`Restore report written: ${report}`);
     // a rehearsal sends and charges nothing, so nobody has to read the list before it runs; a live core refuses to start until somebody says they did
@@ -486,7 +484,7 @@ export async function runRestore(ctx: RestoreContext, options: RestoreOptions): 
     throw error;
   }
   ctx.say('Do this now:');
-  for (const line of postRestoreChecklist(mode)) ctx.say(`  - ${line}`);
+  for (const line of checklist) ctx.say(`  - ${line}`);
   // a restored deployment has a backup somewhere: a purge asks for its record of erasures, as on the machine it came from. Outside the `try`: the restore is complete, a host file that cannot be written must
   // not undo it
   recordInstant(ctx.paths, LAST_BACKUP_FILE, new Date(manifest.createdAt));

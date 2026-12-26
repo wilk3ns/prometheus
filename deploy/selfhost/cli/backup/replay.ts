@@ -10,6 +10,13 @@ export interface PaymentWarning {
   readonly warnings: readonly string[];
 }
 
+/** A person whose request for erasure is in the restored data and not in the newest export. It WILL be executed, so an operator resolves it before the restore is confirmed. */
+export interface UnlistedRequest {
+  readonly account: string;
+  /** An export newer than the backup was read: the request was probably taken back. `false`: there was none, so nobody can tell. */
+  readonly exportSeen: boolean;
+}
+
 export interface ReplayOutcome {
   /** Exports newer than the backup that were read. */
   readonly exports: number;
@@ -17,8 +24,7 @@ export interface ReplayOutcome {
   readonly documents: number;
   /** People who had asked for erasure and were still waiting: their request stands again, with its first date. */
   readonly requestsWaiting: number;
-  /** People whose request is in the restored data and not in the newest export: it was taken back since, or never exported. It WILL be executed. */
-  readonly requestsToCheck: readonly string[];
+  readonly requestsToCheck: readonly UnlistedRequest[];
   readonly paymentWarnings: readonly PaymentWarning[];
 }
 
@@ -36,7 +42,10 @@ export function parseReplay(stdout: string): ReplayOutcome & { readonly done: bo
     accounts: having('account').length,
     documents: having('document').length,
     requestsWaiting: having('pending').filter((line) => line['requeued'] === true).length,
-    requestsToCheck: having('unlisted').map((line) => String(line['unlisted'])),
+    requestsToCheck: having('unlisted').map((line) => ({
+      account: String(line['unlisted']),
+      exportSeen: line['exportSeen'] === true,
+    })),
     paymentWarnings: having('account').flatMap((line) =>
       Array.isArray(line['warnings']) && line['warnings'].length > 0
         ? [{ account: String(line['account']), warnings: line['warnings'].map(String) }]

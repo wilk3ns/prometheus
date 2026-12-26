@@ -56,6 +56,8 @@ describe.skipIf(process.env['SELFHOST_LIVE_RESTORE'] !== '1')(
     const erased = randomUUID();
     const waiting = randomUUID();
     const keeper = randomUUID();
+    /** Had asked for erasure when the backup was made, and took it back afterwards. */
+    const takenBack = randomUUID();
 
     const cli = async (...args: string[]): Promise<string> => {
       const lines: string[] = [];
@@ -136,7 +138,7 @@ describe.skipIf(process.env['SELFHOST_LIVE_RESTORE'] !== '1')(
       rmSync(work, { recursive: true, force: true });
     });
 
-    it('is set up with live settings, and its database holds three people', async () => {
+    it('is set up with live settings, and its database holds four people', async () => {
       const init = [
         ...['init', '--no-rehearsal', '--domain', DOMAIN, '--edge-mode', 'acme'],
         ...['--erasures-dir', exports],
@@ -155,7 +157,7 @@ describe.skipIf(process.env['SELFHOST_LIVE_RESTORE'] !== '1')(
       await (await openStack(ops)).compose(['run', '--rm', '--no-deps', 'migrate']);
       const hex = (): string => randomBytes(32).toString('hex');
       await psql(
-        [erased, waiting, keeper]
+        [erased, waiting, keeper, takenBack]
           .map(
             (id) =>
               `INSERT INTO identity.applicant (id, personal_email, email_canonical_hmac, identity_anchor_hmac) VALUES ('${id}', '${id}@p17.example', '${hex()}', '${hex()}');`,
@@ -169,9 +171,13 @@ describe.skipIf(process.env['SELFHOST_LIVE_RESTORE'] !== '1')(
     }, 300_000);
 
     it('is backed up, one person is erased and one asks for it, and everything is lost', async () => {
+      const asks = (id: string, at: 'now()' | 'NULL'): string =>
+        `UPDATE identity.applicant SET deletion_requested_at = ${at}, first_deletion_requested_at = ${at} WHERE id = '${id}';`;
+      await psql(asks(takenBack, 'now()'));
       await cli('backup', '--out', backups, '--passphrase-file', passphraseFile);
-      await psql(`SELECT identity.delete_account_cascade('${erased}');
-UPDATE identity.applicant SET deletion_requested_at = now(), first_deletion_requested_at = now() WHERE id = '${waiting}';`);
+      await psql(
+        `SELECT identity.delete_account_cascade('${erased}');\n${asks(waiting, 'now()')}\n${asks(takenBack, 'NULL')}`,
+      );
       await cli('down', '--purge-data', '--confirm', PROJECT);
       expect(readdirSync(exports).length).toBeGreaterThan(0);
     }, 900_000);
@@ -183,10 +189,17 @@ UPDATE identity.applicant SET deletion_requested_at = now(), first_deletion_requ
         ...['--confirm', PROJECT, '--erasures', exports],
       );
       expect(output).toContain('1 account(s), 0 document(s), 1 request(s) still waiting');
+      // the request that was taken back is in the backup only: an item of the list; CONTROL: the one the export lists is none
+      const toResolve = output.split('\n').filter((line) => line.includes('RESOLVE before the restore'));
+      expect(toResolve).toHaveLength(1);
+      expect(toResolve[0]).toContain(`account ${takenBack}`);
+      expect(toResolve[0]).toContain('probably taken back');
       const running = await (await openStack(ops)).running();
       for (const service of ['core', 'edge', 'ops-api', 'curator']) expect(running).not.toContain(service);
       await databaseUp();
-      expect(await psql(`SELECT id FROM identity.applicant ORDER BY id;`)).toEqual([waiting, keeper].sort());
+      expect(await psql(`SELECT id FROM identity.applicant ORDER BY id;`)).toEqual(
+        [waiting, keeper, takenBack].sort(),
+      );
 
       const refused = await startCore();
       expect(refused.code).toBe(2);

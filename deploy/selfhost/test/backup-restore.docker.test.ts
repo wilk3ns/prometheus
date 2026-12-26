@@ -198,6 +198,33 @@ describe('[T8-P7] the running stack: seed, secrets, admin', () => {
     expect(result.stdout).toContain('"refused":"RESTORE_WINDOW_CLOSED"');
   }, 120_000);
 
+  it('[T8-P17.3-A] while the erasures of a restore are not applied no process starts; while it only waits for its confirmation the back office, the curator and the seed do (CONTROL)', async () => {
+    const stack = await openStack(ops);
+    /** One more process of the service, in its running container. A start that is not refused would serve for ever: `timeout` ends it. */
+    const start = (service: string, entry: string) =>
+      stack.tryCompose(['exec', '-T', service, 'timeout', '60', 'node', `dist-prod/${entry}`]);
+    try {
+      await psql(`INSERT INTO compliance.restore_window (backup_created_at) VALUES (now());`);
+      for (const [service, entry] of [
+        ['core', 'server-prod.js'],
+        ['ops-api', 'ops-server-prod.js'],
+        ['curator', 'curator-server-prod.js'],
+        ['curator', 'seed-prod.js'],
+      ] as const) {
+        const refused = await start(service, entry);
+        expect(refused.code, `${entry}: ${refused.stdout}${refused.stderr}`).toBe(2);
+        expect(`${refused.stdout}${refused.stderr}`, entry).toContain('RESTORE_REPLAY_PENDING');
+      }
+      await psql('UPDATE compliance.restore_window SET replayed_at = now();');
+      await stack.compose(['restart', 'ops-api', 'curator']);
+      await stack.compose(['up', '-d', '--wait', '--no-deps', '--no-recreate', 'ops-api', 'curator']);
+      const seeded = await start('curator', 'seed-prod.js');
+      expect(seeded.code, seeded.stderr).toBe(0);
+    } finally {
+      await psql('DELETE FROM compliance.restore_window;');
+    }
+  }, 600_000);
+
   it('makes four people with a document and its files', async () => {
     const hex = (): string => randomBytes(32).toString('hex');
     await psql(

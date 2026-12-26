@@ -2,13 +2,21 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Mode, Paths } from '../layout.js';
 import { timestampName } from './format.js';
-import type { ReplayOutcome } from './replay.js';
+import type { ReplayOutcome, UnlistedRequest } from './replay.js';
 
 export const RESTORE_REPORT = /^restore-report-.*\.json$/;
 
-/** What a restore cannot bring forward (R2-M-3): everything done after the backup, except the erasures, which are applied again. */
-export function postRestoreChecklist(mode: Mode): string[] {
+const unlistedItem = ({ account, exportSeen }: UnlistedRequest): string =>
+  `RESOLVE before the restore is confirmed: account ${account} asked for erasure before the backup, and ${
+    exportSeen
+      ? 'the newest export does not list the request, so it was probably taken back'
+      : 'no newer export was read, so nobody can tell whether it was taken back'
+  }. Find out which: if nothing is done, the account is erased for good when its time is up.`;
+
+/** What a restore cannot bring forward (R2-M-3): everything done after the backup, except the erasures, which are applied again. The requests nobody can place come first, one item each. */
+export function postRestoreChecklist(mode: Mode, unlisted: readonly UnlistedRequest[]): string[] {
   return [
+    ...unlisted.map(unlistedItem),
     'Consent withdrawals and unsubscribes made after the backup are undone: record them again before any mail is sent.',
     'Administrators suspended and sign-in keys revoked after the backup are active again: repeat it (pnpm selfhost:admin suspend | revoke-credential).',
     'Secrets rotated or set after the backup are the old ones again: rotate or set them again, and revoke the old value at the vendor.',
@@ -27,7 +35,8 @@ export interface RestoreReport {
   /** Erasures made after this instant are unknown to the restore. */
   readonly erasuresKnownUntil: string;
   readonly replayed: ReplayOutcome;
-  readonly mode: Mode;
+  /** `postRestoreChecklist`, as it is also printed. */
+  readonly checklist: readonly string[];
 }
 
 /** Ids, codes and instants only: the report stays on this computer. */
@@ -46,7 +55,7 @@ export function writeRestoreReport(paths: Paths, report: RestoreReport): string 
         erasureRequestsStillWaiting: report.replayed.requestsWaiting,
         erasureRequestsToCheck: report.replayed.requestsToCheck,
         paymentWarnings: report.replayed.paymentWarnings,
-        checklist: postRestoreChecklist(report.mode),
+        checklist: report.checklist,
       },
       null,
       2,

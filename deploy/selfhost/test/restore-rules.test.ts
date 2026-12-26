@@ -1,10 +1,14 @@
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { exportAgeLines } from '../cli/backup/export-age.js';
 import { parseReplay, replayErasures } from '../cli/backup/replay.js';
 import { assertErasuresCurrent } from '../cli/backup/restore.js';
-import { postRestoreChecklist } from '../cli/backup/restore-report.js';
+import { postRestoreChecklist, writeRestoreReport } from '../cli/backup/restore-report.js';
 import type { CommandResult } from '../cli/docker.js';
 import { SelfhostError } from '../cli/errors.js';
+import type { Paths } from '../cli/layout.js';
 import type { OpenStack } from '../cli/stack.js';
 
 const NOW = new Date('2026-12-22T12:00:00.000Z');
@@ -60,7 +64,8 @@ describe('[R2 rulings 6, R2-M-3] what a restore tells the operator', () => {
           { document: 'd1', kind: 'WITHDRAWN' },
           { pending: 'p1', requeued: true },
           { pending: 'p2', requeued: false },
-          { unlisted: 'u1' },
+          { unlisted: 'u1', exportSeen: true },
+          { unlisted: 'u2', exportSeen: false },
           { chain: { ok: true } },
           { done: true },
         ),
@@ -72,7 +77,10 @@ describe('[R2 rulings 6, R2-M-3] what a restore tells the operator', () => {
       accounts: 2,
       documents: 1,
       requestsWaiting: 1,
-      requestsToCheck: ['u1'],
+      requestsToCheck: [
+        { account: 'u1', exportSeen: true },
+        { account: 'u2', exportSeen: false },
+      ],
       paymentWarnings: [{ account: 'a1', warnings: ['OPEN_REFUND'] }],
     });
     expect(parseReplay(lines({ account: 'a1', warnings: [] })).done).toBe(false);
@@ -120,10 +128,45 @@ describe('[R2 rulings 6, R2-M-3] what a restore tells the operator', () => {
   });
 
   it('the checklist names what the restore undid; a live deployment is told that nothing was started and how to confirm', () => {
-    expect(postRestoreChecklist('rehearsal').join(' ')).toMatch(
+    expect(postRestoreChecklist('rehearsal', []).join(' ')).toMatch(
       /Consent withdrawals.*revoked.*Secrets rotated/s,
     );
-    expect(postRestoreChecklist('rehearsal').join(' ')).not.toContain('NOT started');
-    expect(postRestoreChecklist('live').join(' ')).toMatch(/was NOT started.*selfhost:restore --confirm/s);
+    expect(postRestoreChecklist('rehearsal', []).join(' ')).not.toContain('NOT started');
+    expect(postRestoreChecklist('live', []).join(' ')).toMatch(
+      /was NOT started.*selfhost:restore --confirm/s,
+    );
+  });
+
+  it('[T8 P17.3-A][ARCHITECT-P17-3-RULING Q1] every request the newest export does not list is an item of its own, to resolve before the confirmation, and the report says the same', () => {
+    const unlisted = [
+      { account: 'u1', exportSeen: true },
+      { account: 'u2', exportSeen: false },
+    ];
+    const list = postRestoreChecklist('live', unlisted);
+    const items = list.filter((line) => line.startsWith('RESOLVE before the restore is confirmed'));
+    expect(items).toHaveLength(2);
+    expect(items[0]).toMatch(/account u1 .*probably taken back/);
+    expect(items[1]).toMatch(/account u2 .*nobody can tell/);
+    // above the line that says how to confirm
+    expect(list.indexOf(items[1] ?? '')).toBeLessThan(list.findIndex((line) => line.startsWith('LIVE:')));
+    // CONTROL: with none there is no such item, and nothing else of the list changes
+    expect(postRestoreChecklist('live', [])).toEqual(list.slice(2));
+
+    const generated = mkdtempSync(join(tmpdir(), 'restore-rules-'));
+    try {
+      const path = writeRestoreReport({ generated } as Paths, {
+        restoredAt: NOW,
+        backupCreatedAt: ago(10),
+        erasuresKnownUntil: ago(1),
+        replayed: { ...parseReplay(''), requestsToCheck: unlisted },
+        checklist: list,
+      });
+      expect(JSON.parse(readFileSync(path, 'utf8'))).toMatchObject({
+        erasureRequestsToCheck: unlisted,
+        checklist: list,
+      });
+    } finally {
+      rmSync(generated, { recursive: true, force: true });
+    }
   });
 });
