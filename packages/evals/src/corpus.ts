@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { sha256Hex } from '@prometheus/kernel';
 import type { z } from 'zod';
 
@@ -29,6 +29,12 @@ const fileOf = (corpus: string, file: string): URL =>
 
 const readLf = (corpus: string, file: string): string =>
   readFileSync(fileOf(corpus, file), 'utf8').replace(/\r\n/g, '\n');
+
+/** A binary file of a corpus, `undefined` when there is none. */
+export function readCorpusFile(corpus: string, file: string): Buffer | undefined {
+  const url = fileOf(corpus, file);
+  return existsSync(url) ? readFileSync(url) : undefined;
+}
 
 export function parseCorpus<I extends CorpusItem>(name: string, text: string, item: z.ZodType<I>): Corpus<I> {
   const items = text

@@ -1161,7 +1161,7 @@ The first run builds `prometheus/tofu-check:<hash>` (OpenTofu by digest, three p
 
 ```sh
 pnpm --filter @prometheus/core eval:intake         # 30 dialogues (10 az, 10 ru, 10 en): at least 92 % of the slots exact, replies in the student's language, no guarantee, no link
-pnpm --filter @prometheus/core eval:doc-vlm        # 28 specimens of Utopia (UTO): at least 97 % of the class, field and decision verdicts, 0 health items sent to a model
+pnpm --filter @prometheus/core eval:doc-vlm        # 28 specimens of Utopia (UTO): at least 97 % of the class, field and decision verdicts, 0 health items and 0 withheld pages sent to a model
 pnpm --filter @prometheus/core eval:essay-review   # 12 essays: comments only; one rewritten sentence fails the run
 pnpm --filter @prometheus/core eval:doc-vlm --corrupt passport-01   # a failing control: spoils one committed answer, exits 1
 ```
@@ -1169,5 +1169,6 @@ pnpm --filter @prometheus/core eval:doc-vlm --corrupt passport-01   # a failing 
 - **What a pass means.** The committed answers go through the real model router (replay) and the real product code, so a pass proves the pipeline and the thresholds and measures no model. The report says so: `run: OFFLINE`, `accuracy: NOT_MEASURED`, `answers: SYNTHETIC`, model ids with a `replay:` prefix. Its schema refuses an offline report that claims anything else.
 - **The report** is JSON on stdout: corpus hash, prompt id, version and hash, model ids, every metric with its threshold, the ids of the misses. Exit 0: every threshold holds. Exit 1: one does not. Exit 2: not a command.
 - **Where things are.** `packages/evals`: the corpora with their `PROVENANCE.md`, the pure scorers, the runner. `apps/core/src/evals`: the product code each eval judges. For documents that is the whole validation run (`DocumentValidator`), and "sent to a model" is counted at the model port.
+- **The images of `doc-vlm` are the production previews** (T8 P17.0b): `corpora/doc-vlm/previews/*.jpg` are made from the committed page text by the sandbox's own `previewOf`, passports masked down to the zone. `apps/doc-sandbox/test/production-preview.test.ts` makes them again and compares bytes, so a change of the mask, the framing, the screen or the JPEG quality fails there. After an intended change: `UPDATE_PREVIEWS=1 pnpm exec vitest run --project unit apps/doc-sandbox/test/production-preview.test.ts`, then review the diff of `items.jsonl` (the corpus hash changes, and earlier live results no longer apply).
 - **Slots are compared after normalisation:** order of a list, spaces and Unicode form do not count (letter case only in free text); everything else does.
 - **Live variants** are wired in `apps/core/src/evals/live.ts` for the cutover runner (`preflight:live-cutover`, P17) and have no command of their own. They replace `eval:intake-live`. They were never run in T8.

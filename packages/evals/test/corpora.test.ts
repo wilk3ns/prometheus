@@ -31,7 +31,7 @@ describe('[ENG-T8 P15] the corpora', () => {
       expect(i.page[0], i.id).toBe('SPECIMEN - NOT A REAL DOCUMENT');
       expect(i.page.join('\n'), i.id).toContain('UTO');
       const { mrz_lines: zone, printed_name_latin: name } = i.expected.fields;
-      for (const line of zone ?? []) expect(i.page, i.id).toContain(line);
+      for (const line of zone ?? []) expect([...i.page, ...(i.band ?? [])], i.id).toContain(line);
       for (const word of (name ?? '').split(' ')) expect(i.page.join('\n'), i.id).toContain(word);
       if (i.answer !== null && !i.id.startsWith('wrong-class'))
         expect(i.answer.doc_class, i.id).toBe(i.expected.doc_class);
@@ -68,12 +68,31 @@ describe('[ENG-T8 P15] the corpora', () => {
 });
 
 describe('[ENG-T8 P15] the specimen page', () => {
-  it('is a PNG sized by its text, the same for the same text, and refuses a character it cannot draw', () => {
-    const page = renderSpecimenPage(['P<UTO', 'AB']);
+  const a4 = (...page: string[]) => renderSpecimenPage({ canvas: 'A4', page });
+
+  it('is a PNG as wide as its text, the same for the same text, and refuses a character it cannot draw', () => {
+    const page = a4('P<UTO', 'AB');
     expect(page.subarray(1, 4).toString('latin1')).toBe('PNG');
-    expect([page.readUInt32BE(16), page.readUInt32BE(20)]).toEqual([2 * 48 + 5 * 24, 2 * 48 + 2 * 44]);
-    expect(renderSpecimenPage(['P<UTO', 'AB']).equals(page)).toBe(true);
-    expect(renderSpecimenPage(['P<UTO', 'AC']).equals(page)).toBe(false);
-    expect(() => renderSpecimenPage(['é'])).toThrow(RangeError);
+    const width = 2 * 48 + 5 * 24;
+    expect([page.readUInt32BE(16), page.readUInt32BE(20)]).toEqual([width, Math.ceil(width * 1.4142)]);
+    expect(a4('P<UTO', 'AB').equals(page)).toBe(true);
+    expect(a4('P<UTO', 'AC').equals(page)).toBe(false);
+    expect(() => a4('é')).toThrow(RangeError);
+  });
+
+  it('[P17.0b] refuses lines that do not fit instead of cutting them; CONTROL: one line, or one character, fewer fits', () => {
+    const lines = (n: number): string[] => Array.from({ length: n }, () => 'A');
+    const bio = (page: string[], band: string[]) => () =>
+      renderSpecimenPage({ canvas: 'BIO_PAGE', page, band });
+    const card = (page: string[]) => () => renderSpecimenPage({ canvas: 'CARD', page });
+    expect(bio(lines(12), lines(4))).not.toThrow();
+    expect(bio(lines(13), lines(1))).toThrow(RangeError);
+    expect(bio(lines(1), lines(5))).toThrow(RangeError);
+    expect(bio(['A'.repeat(44)], ['A'.repeat(44)])).not.toThrow();
+    expect(bio(lines(1), ['A'.repeat(45)])).toThrow(RangeError);
+    expect(card(lines(9))).not.toThrow();
+    expect(card(lines(10))).toThrow(RangeError);
+    expect(() => a4(...lines(9))).toThrow(RangeError);
+    expect(() => renderSpecimenPage({ canvas: 'A4', page: ['A'], band: ['A'] })).toThrow(RangeError);
   });
 });

@@ -12,6 +12,7 @@ import type { ModelFamily } from '@prometheus/contracts';
 import type { Database } from '@prometheus/db';
 import {
   docVlmEval,
+  docVlmPreview,
   essayReviewEval,
   INTAKE_THRESHOLDS,
   intakeEval,
@@ -25,6 +26,7 @@ import { docVlmSubject } from '../src/evals/doc-vlm-subject.js';
 import { essayReviewSubject } from '../src/evals/essay-review-subject.js';
 import { EVAL_NAMES, runEvalWithModels, runOfflineEval, type EvalName } from '../src/evals/index.js';
 import { runLiveEval } from '../src/evals/live.js';
+import { registryHandlingOf } from '../src/modules/requirements/index.js';
 import { loadEvalCorpus } from './support/intake-eval.js';
 
 const CORE = fileURLToPath(new URL('../', import.meta.url));
@@ -109,6 +111,78 @@ describe('[ENG-T8 P15] the three evals, offline through the product code', () =>
     );
     expect(failed(report)).toEqual(['health_items_sent']);
     expect(report.misses).toContain('health-01-medical.HEALTH_ITEM_SENT');
+  });
+
+  describe('[P17.0b] doc-vlm shows the model what production shows it', () => {
+    const ids = createUuidV7Generator(systemClock);
+    /** One offline run with the number of requests each item caused. */
+    const runWith = async (
+      def: typeof docVlmEval,
+      subject: ReturnType<typeof docVlmSubject>,
+    ): Promise<{ report: EvalReport; calls: Map<string, number> }> => {
+      const calls = new Map<string, number>();
+      const report = await runOffline(
+        {
+          ...def,
+          score: (results) => {
+            for (const r of results) calls.set(r.item.id, r.modelCalls);
+            return def.score(results);
+          },
+        },
+        subject,
+        { clock: systemClock },
+      );
+      return { report, calls };
+    };
+
+    it('test 4: the card on the passport slot is refused with zero model calls; every page with an answer causes one', async () => {
+      const { report, calls } = await runWith(docVlmEval, docVlmSubject(ids));
+      expect(report.pass).toBe(true); // its verdict is the committed one: REJECTED, a domestic identity card
+      expect(calls.get('id-card-01')).toBe(0);
+      for (const i of docVlmEval.loadCorpus().items) expect(calls.get(i.id), i.id).toBe(i.answer ? 1 : 0);
+    });
+
+    it('CONTROL 4: a preview forced for that card reaches the model port, and that alone fails the run', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const corpus = docVlmEval.loadCorpus();
+      const other = corpus.items.find((i) => i.id === 'id-card-02');
+      if (other === undefined) throw new Error('no id-card-02');
+      const { report, calls } = await runWith(
+        {
+          ...docVlmEval,
+          loadCorpus: () => ({
+            ...corpus,
+            items: corpus.items.map((i) => (i.id === 'id-card-01' ? { ...i, framing: 'TD3_MRZ_BAND' } : i)),
+          }),
+        },
+        docVlmSubject(ids, (i) => docVlmPreview(i.id === 'id-card-01' ? other : i)),
+      );
+      expect(calls.get('id-card-01')).toBeGreaterThan(0);
+      expect(failed(report)).toEqual(['withheld_items_sent']);
+      expect(report.misses).toContain('id-card-01.WITHHELD_ITEM_SENT');
+    });
+
+    it('test 6: every image is a JPEG, the committed one byte for byte; only the passport slot of the registry is framed', () => {
+      const subject = docVlmSubject(ids);
+      for (const item of docVlmEval.loadCorpus().items) {
+        const preview = docVlmPreview(item);
+        expect(subject.callInput(item).images, item.id).toEqual(
+          preview === null
+            ? []
+            : [
+                {
+                  mime: 'image/jpeg',
+                  base64: preview.toString('base64'),
+                  sha256: item.preview?.sha256,
+                },
+              ],
+        );
+        expect(preview?.subarray(0, 3).toString('hex') ?? 'ffd8ff', item.id).toBe('ffd8ff');
+        expect(item.framing !== 'NOT_APPLICABLE', item.id).toBe(
+          registryHandlingOf(item.requirement_code).kind === 'PASSPORT',
+        );
+      }
+    });
   });
 
   it('the intake questions are the ENG-T4 Q6 corpus of the vault, value for value', () => {

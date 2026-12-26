@@ -1,9 +1,9 @@
 import { crc32, deflateSync } from 'node:zlib';
 
 /**
- * Draws a synthetic page as a black and white PNG from the lines a corpus item prints: no scan, no photograph and no portrait can enter
- * the corpus, and the raster a live model reads is a pure function of the committed text. Capitals, digits and the punctuation of the
- * corpus only; any other character is an error, never a blank.
+ * Draws a synthetic page as an 8-bit greyscale PNG (an upload the sandbox decodes) from the lines a corpus item prints: no scan, no
+ * photograph and no portrait can enter the corpus, and the page is a pure function of the committed text. Capitals, digits and the
+ * punctuation of the corpus only; any other character, a line too wide and a line that does not fit are errors, never a blank or a cut.
  */
 const SCALE = 4;
 const GLYPH_WIDTH = 5;
@@ -11,6 +11,24 @@ const GLYPH_HEIGHT = 7;
 const ADVANCE = (GLYPH_WIDTH + 1) * SCALE;
 const LINE_HEIGHT = (GLYPH_HEIGHT + 4) * SCALE;
 const MARGIN = 12 * SCALE;
+const A4_RATIO = 1.4142;
+
+/**
+ * The shape of the page. `BIO_PAGE`: a passport data page of 1152 x 816 (aspect 1.41). Its `page` lines end above row `maskEnd`, the first
+ * row the sandbox's passport mask keeps, and its `band` lines (the machine readable zone) start below it. `CARD`: an ID-1 card. `A4`:
+ * portrait, as wide as its longest line.
+ */
+export type SpecimenCanvas = 'BIO_PAGE' | 'CARD' | 'A4';
+export const BIO_PAGE = { width: 1152, height: 816, maskEnd: 592, bandFrom: 604, bandLines: 4 } as const;
+const CARD = { width: 816, height: 512 } as const;
+
+export interface SpecimenPage {
+  readonly canvas: SpecimenCanvas;
+  /** Lines from the top of the page. */
+  readonly page: readonly string[];
+  /** The lines of a `BIO_PAGE` below the mask; no other canvas has them. */
+  readonly band?: readonly string[] | undefined;
+}
 
 /** 5 x 7 dot matrix, one byte per column, the lowest bit is the top row. */
 const GLYPHS: Readonly<Record<string, readonly number[]>> = {
@@ -71,36 +89,71 @@ function chunk(type: string, data: Buffer): Buffer {
   return out;
 }
 
-export function renderSpecimenPage(lines: readonly string[]): Buffer {
-  const columns = Math.max(...lines.map((l) => l.length));
-  const width = 2 * MARGIN + columns * ADVANCE;
-  const height = 2 * MARGIN + lines.length * LINE_HEIGHT;
-  // 1 bit per pixel, 1 = white; every row starts with its filter byte (0: none)
-  const stride = 1 + Math.ceil(width / 8);
+const widthOf = (lines: readonly string[]): number =>
+  2 * MARGIN + Math.max(...lines.map((l) => l.length)) * ADVANCE;
+
+function sizeOf(specimen: SpecimenPage): { readonly width: number; readonly height: number } {
+  switch (specimen.canvas) {
+    case 'BIO_PAGE':
+      return BIO_PAGE;
+    case 'CARD':
+      return CARD;
+    case 'A4': {
+      const width = widthOf(specimen.page);
+      return { width, height: Math.ceil(width * A4_RATIO) };
+    }
+  }
+}
+
+/** Lines of text from row `top`; the ink of the last one ends above row `end`. */
+interface Block {
+  readonly lines: readonly string[];
+  readonly top: number;
+  readonly end: number;
+}
+
+function blocksOf({ canvas, page, band = [] }: SpecimenPage, height: number): readonly Block[] {
+  if (canvas !== 'BIO_PAGE') {
+    if (band.length > 0) throw new RangeError(`a ${canvas} specimen has no band`);
+    return [{ lines: page, top: MARGIN, end: height - MARGIN }];
+  }
+  if (band.length > BIO_PAGE.bandLines) throw new RangeError('the band of a specimen page is full');
+  return [
+    { lines: page, top: MARGIN, end: BIO_PAGE.maskEnd },
+    { lines: band, top: BIO_PAGE.bandFrom, end: height },
+  ];
+}
+
+export function renderSpecimenPage(specimen: SpecimenPage): Buffer {
+  const { width, height } = sizeOf(specimen);
+  // one byte per pixel, 255 = white; every row starts with its filter byte (0: none)
+  const stride = 1 + width;
   const pixels = Buffer.alloc(stride * height, 0xff);
   for (let y = 0; y < height; y += 1) pixels[y * stride] = 0;
-  const ink = (x: number, y: number): void => {
-    const at = y * stride + 1 + (x >> 3);
-    pixels[at] = (pixels[at] ?? 0) & ~(0x80 >> (x & 7));
-  };
-  lines.forEach((line, row) => {
-    [...line].forEach((ch, column) => {
-      const glyph = GLYPHS[ch];
-      if (glyph === undefined) throw new RangeError(`a specimen page cannot print ${JSON.stringify(ch)}`);
-      glyph.forEach((bits, gx) => {
-        for (let gy = 0; gy < GLYPH_HEIGHT; gy += 1) {
-          if ((bits & (1 << gy)) === 0) continue;
-          for (let dy = 0; dy < SCALE; dy += 1)
-            for (let dx = 0; dx < SCALE; dx += 1)
-              ink(MARGIN + column * ADVANCE + gx * SCALE + dx, MARGIN + row * LINE_HEIGHT + gy * SCALE + dy);
-        }
+  for (const { lines, top, end } of blocksOf(specimen, height)) {
+    if (lines.length === 0) continue;
+    if (widthOf(lines) > width || top + (lines.length - 1) * LINE_HEIGHT + GLYPH_HEIGHT * SCALE > end)
+      throw new RangeError(`the lines do not fit a ${specimen.canvas} specimen page`);
+    lines.forEach((line, row) => {
+      [...line].forEach((ch, column) => {
+        const glyph = GLYPHS[ch];
+        if (glyph === undefined) throw new RangeError(`a specimen page cannot print ${JSON.stringify(ch)}`);
+        glyph.forEach((bits, gx) => {
+          const x = MARGIN + column * ADVANCE + gx * SCALE;
+          for (let gy = 0; gy < GLYPH_HEIGHT; gy += 1) {
+            if ((bits & (1 << gy)) === 0) continue;
+            const y = top + row * LINE_HEIGHT + gy * SCALE;
+            for (let dy = 0; dy < SCALE; dy += 1)
+              pixels.fill(0, (y + dy) * stride + 1 + x, (y + dy) * stride + 1 + x + SCALE);
+          }
+        });
       });
     });
-  });
+  }
   const header = Buffer.alloc(13);
   header.writeUInt32BE(width, 0);
   header.writeUInt32BE(height, 4);
-  header[8] = 1; // bit depth; colour type, compression, filter and interlace stay 0 (greyscale, deflate, none)
+  header[8] = 8; // bit depth; colour type, compression, filter and interlace stay 0 (greyscale, deflate, none)
   return Buffer.concat([
     Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
     chunk('IHDR', header),

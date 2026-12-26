@@ -1,5 +1,11 @@
 import { createHash } from 'node:crypto';
-import { renderSpecimenPage, type DocOutcome, type DocVlmItem, type EvalSubject } from '@prometheus/evals';
+import {
+  docVlmPreview,
+  renderSpecimenPage,
+  type DocOutcome,
+  type DocVlmItem,
+  type EvalSubject,
+} from '@prometheus/evals';
 import type { BlobEraserPort } from '@prometheus/infra-ports';
 import type { IdGen } from '@prometheus/kernel';
 import { toRequirementCode, toSha256Hex, toUuid } from '../durable/durable-types.js';
@@ -23,43 +29,41 @@ const NO_OBJECTS: BlobEraserPort = {
 };
 const unused = (port: string) => (): Promise<never> => Promise.reject(new Error(`the eval has no ${port}`));
 
-/** The page as the model gets it. The pipeline labels every preview a JPEG (the sandbox makes no other); this one is a PNG. */
-function pageImage(item: DocVlmItem) {
-  const bytes = renderSpecimenPage(item.page);
-  return {
-    bytes,
-    image: {
-      mime: 'image/png' as const,
-      base64: bytes.toString('base64'),
-      sha256: sha256(bytes),
-    },
-  };
-}
-
 /**
  * One document through the REAL validation run (WF-04, `DocumentValidator`), so that whether a page reaches a model is decided by the
- * product and not by the eval. Around it: a sandbox that hands over a preview for EVERY document, health pages included, and a store that
- * remembers one verdict. Nothing is persisted.
+ * product and not by the eval. Around it: a sandbox that measured the page as the production one does (the committed facts and preview of
+ * the item) and hands the preview over for EVERY document it does not withhold, health pages included, and a store that remembers one
+ * verdict. Nothing is persisted. `previewFor` is where the images come from (a failing control forces one).
  */
-export const docVlmSubject = (ids: IdGen): EvalSubject<DocVlmItem, DocOutcome> => ({
-  callInput: (item) => ({
-    vars: {
-      declared_class: sandboxDeclaredType(item.requirement_code, registryHandlingOf(item.requirement_code)),
-      slot: item.requirement_code,
-    },
-    images: [pageImage(item).image],
-  }),
+export const docVlmSubject = (
+  ids: IdGen,
+  previewFor: (item: DocVlmItem) => Buffer | null = docVlmPreview,
+): EvalSubject<DocVlmItem, DocOutcome> => ({
+  callInput: (item) => {
+    const preview = previewFor(item);
+    return {
+      vars: {
+        declared_class: sandboxDeclaredType(item.requirement_code, registryHandlingOf(item.requirement_code)),
+        slot: item.requirement_code,
+      },
+      images:
+        preview === null
+          ? []
+          : [{ mime: 'image/jpeg', base64: preview.toString('base64'), sha256: sha256(preview) }],
+    };
+  },
   async run(item, router) {
-    const { bytes, image } = pageImage(item);
+    const upload = renderSpecimenPage(item);
+    const preview = previewFor(item);
     const documentId = toUuid(ids.next());
-    const inputSha256 = toSha256Hex(sha256(Buffer.from(`input:${item.id}`)));
+    const inputSha256 = toSha256Hex(sha256(upload));
     let read: DocOutcome['read'] = null;
     let verdict: DocOutcome['verdict'] | undefined;
 
     const model = new RouterDocVlm(router);
     const vlm: DocVlmPort = {
       read: async (args) => {
-        const out = await model.read({ ...args, images: [image] });
+        const out = await model.read(args);
         if (out.kind === 'RESULT') read = out.result;
         return out;
       },
@@ -70,8 +74,8 @@ export const docVlmSubject = (ids: IdGen): EvalSubject<DocVlmItem, DocOutcome> =
           documentId,
           slotGroupId: toUuid(ids.next()),
           documentType: toRequirementCode(item.requirement_code),
-          mime: 'application/pdf',
-          sizeBytes: bytes.length,
+          mime: 'image/png',
+          sizeBytes: upload.length,
           declaredSha256: inputSha256,
           quarantineKey: documentObjectKey('q', documentId),
           constraints:
@@ -108,7 +112,7 @@ export const docVlmSubject = (ids: IdGen): EvalSubject<DocVlmItem, DocOutcome> =
         presignPut: unused('object store'),
         head: unused('object store'),
       },
-      fetchBytes: () => Promise.resolve(bytes),
+      fetchBytes: () => (preview === null ? unused('preview of this page')() : Promise.resolve(preview)),
       erasers: { quarantine: NO_OBJECTS, cleanVault: NO_OBJECTS, exports: NO_OBJECTS },
       referrals: { reconcile: unused('referral') },
       incidents: { raise: done, raiseIn: done, resolve: unused('ticket'), resolveIn: unused('ticket') },
@@ -128,13 +132,13 @@ export const docVlmSubject = (ids: IdGen): EvalSubject<DocVlmItem, DocOutcome> =
             facts: {
               inputSha256,
               outSha256: toSha256Hex(sha256(Buffer.from(`output:${item.id}`))),
-              previewSha256: toSha256Hex(image.sha256),
-              outMime: 'application/pdf',
-              outSizeBytes: bytes.length,
+              previewSha256: preview === null ? null : toSha256Hex(sha256(preview)),
+              outMime: 'image/png',
+              outSizeBytes: upload.length,
               padesPresent: false,
               pages: 1,
               framing: item.framing,
-              previewScreen: 'CLEAR',
+              previewScreen: item.preview_screen,
             },
           }),
       },

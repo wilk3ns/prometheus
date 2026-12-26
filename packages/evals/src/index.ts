@@ -24,7 +24,7 @@ export {
   type Score,
 } from './runner.js';
 export { INTAKE_THRESHOLDS, IntakeItem, intakeEval } from './definitions/intake.js';
-export { DOC_VLM_THRESHOLDS, DocVlmItem, docVlmEval } from './definitions/doc-vlm.js';
+export { DOC_VLM_THRESHOLDS, DocVlmItem, docVlmEval, docVlmPreview } from './definitions/doc-vlm.js';
 export { ESSAY_THRESHOLDS, EssayReviewItem, essayReviewEval } from './definitions/essay-review.js';
 export {
   normalizeSlotValue,
@@ -47,4 +47,4 @@ export {
   type EssayOutcome,
   type EssayScore,
 } from './scorers/essay-review.js';
-export { renderSpecimenPage } from './specimen-page.js';
+export { BIO_PAGE, renderSpecimenPage, type SpecimenCanvas, type SpecimenPage } from './specimen-page.js';

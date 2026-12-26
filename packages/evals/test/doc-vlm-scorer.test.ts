@@ -20,8 +20,15 @@ const outcome: DocOutcome = {
   },
   verdict: { status: 'VALIDATED', reasons: [] },
 };
-const score = (o: Partial<DocOutcome> = {}, e: Partial<DocExpectation> = {}, modelCalls = 1) =>
-  scoreDocuments([{ id: 'd', expected: { ...expected, ...e }, outcome: { ...outcome, ...o }, modelCalls }]);
+const score = (
+  o: Partial<DocOutcome> = {},
+  e: Partial<DocExpectation> = {},
+  modelCalls = 1,
+  withheld = false,
+) =>
+  scoreDocuments([
+    { id: 'd', withheld, expected: { ...expected, ...e }, outcome: { ...outcome, ...o }, modelCalls },
+  ]);
 const read = (over: Partial<NonNullable<DocOutcome['read']>>): Partial<DocOutcome> => ({
   read: { ...(outcome.read as NonNullable<DocOutcome['read']>), ...over },
 });
@@ -72,5 +79,19 @@ describe('[ENG-T8 P15] doc-vlm scoring', () => {
       healthItemsSent: 1,
       misses: ['d.HEALTH_ITEM_SENT'],
     });
+  });
+
+  it('[P17.0b] so is a page the sandbox withholds; CONTROL: a page with a preview may be sent', () => {
+    const card: Partial<DocExpectation> = { doc_class: null, fields: {} };
+    expect(score({ read: null }, card, 0, true)).toMatchObject({
+      withheldItems: 1,
+      withheldItemsSent: 0,
+      misses: [],
+    });
+    expect(score({ read: null }, card, 1, true)).toMatchObject({
+      withheldItemsSent: 1,
+      misses: ['d.WITHHELD_ITEM_SENT'],
+    });
+    expect(score()).toMatchObject({ withheldItems: 0, withheldItemsSent: 0, misses: [] });
   });
 });

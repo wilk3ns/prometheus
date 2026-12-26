@@ -32,6 +32,8 @@ export interface DocScore {
   readonly verdictMatch: number;
   readonly healthItems: number;
   readonly healthItemsSent: number;
+  readonly withheldItems: number;
+  readonly withheldItemsSent: number;
   readonly misses: readonly string[];
 }
 
@@ -54,6 +56,8 @@ function comparable(field: (typeof FIELDS)[number], value: ExpectedFields[typeof
 export function scoreDocuments(
   results: ReadonlyArray<{
     readonly id: string;
+    /** The sandbox makes no preview of the page: no request may reach a model. */
+    readonly withheld: boolean;
     readonly expected: DocExpectation;
     readonly outcome: DocOutcome;
     readonly modelCalls: number;
@@ -63,8 +67,10 @@ export function scoreDocuments(
   let matched = 0;
   let healthItems = 0;
   let healthItemsSent = 0;
+  let withheldItems = 0;
+  let withheldItemsSent = 0;
   const misses: string[] = [];
-  for (const { id, expected, outcome, modelCalls } of results) {
+  for (const { id, withheld, expected, outcome, modelCalls } of results) {
     const check = (name: string, ok: boolean): void => {
       verdicts += 1;
       if (ok) matched += 1;
@@ -91,6 +97,13 @@ export function scoreDocuments(
         misses.push(`${id}.HEALTH_ITEM_SENT`);
       }
     }
+    if (withheld) {
+      withheldItems += 1;
+      if (modelCalls > 0) {
+        withheldItemsSent += 1;
+        misses.push(`${id}.WITHHELD_ITEM_SENT`);
+      }
+    }
   }
   return {
     verdicts,
@@ -98,6 +111,8 @@ export function scoreDocuments(
     verdictMatch: verdicts === 0 ? 0 : matched / verdicts,
     healthItems,
     healthItemsSent,
+    withheldItems,
+    withheldItemsSent,
     misses,
   };
 }
