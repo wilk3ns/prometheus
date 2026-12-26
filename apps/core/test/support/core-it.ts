@@ -76,6 +76,7 @@ export const GLOBAL_EVALUATOR_JOBS: readonly SweepJobName[] = [
   'breakers',
   'assertionAudit',
   'curatorRejections',
+  'curatorDown',
 ];
 
 /**

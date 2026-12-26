@@ -65,7 +65,7 @@ export function incidentKey(kind: 'ops-lock-terminated', session: string): Incid
 export function incidentKey(kind: 'ops-lock-hogged', login: 'ops_api_server'): IncidentKey;
 export function incidentKey(kind: 'admin-refusal-spike', securityEventKind: string): IncidentKey;
 export function incidentKey(kind: 'scanner-signatures', level: 'P1' | 'P2'): IncidentKey;
-export function incidentKey(kind: 'curator-down', backlog: 'wiki-verification'): IncidentKey;
+export function incidentKey(kind: 'curator-down', level: 'P0' | 'P1'): IncidentKey;
 export function incidentKey(kind: 'experiment-halted', experimentKey: string): IncidentKey;
 export function incidentKey(kind: 'minor-paid-order', orderId: string): IncidentKey;
 export function incidentKey(kind: string, subject: string, extra?: string): IncidentKey {
@@ -468,11 +468,20 @@ export type Incident =
       readonly summary: { readonly databaseVersion: number; readonly ageDays: number };
     }
   | {
-      /** The oldest answerable Wiki verification request is unanswered for 15 minutes: the wiki-curator is stopped, cut off or stuck, or its runs of that node fail; buyers wait for their checklist. */
-      readonly priority: 'P1';
+      /**
+       * Wiki work is not progressing: the oldest answerable verification request waits for 15 minutes (buyers wait for their checklist), or the oldest back-office request for 5. The wiki-curator is stopped,
+       * cut off or stuck, or its verification runs fail. `late` names the queue. P0 when the oldest late back-office request is an urgent quarantine.
+       */
+      readonly priority: 'P0' | 'P1';
       readonly category: 'CURATOR_DOWN';
       readonly dedupeKey: IncidentKey;
-      readonly summary: { readonly pending: number; readonly oldestAgeS: number };
+      readonly summary: {
+        readonly late: readonly ('verification' | 'inbox')[];
+        readonly verificationPending: number;
+        readonly verificationOldestAgeS: number;
+        readonly inboxPending: number;
+        readonly inboxOldestAgeS: number;
+      };
     }
   | {
       /** WF-15 stopped a RUNNING experiment without a human (T8 P13): a broken split, abandonment above the control, or a RED economics breaker. Counts and thresholds only. */

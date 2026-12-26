@@ -2,57 +2,100 @@ import { incidentKey, type IncidentSinkPort } from './incident.js';
 import type { JobClaimPort } from './job-claim.js';
 
 /**
- * How old the oldest unanswered verification request may be. The curator takes a request within seconds, and a run is at most two rounds of two model calls of 3 minutes each, so an older one means
- * that nothing works on it. It is half the 30 minutes after which every waiting application pages on its own (`WIKI_COLD_STALL`).
+ * How old the oldest request of each queue of the curator may be (studio defaults, ruled for ENG-T8 P17.2b).
+ * - `verification`: the curator takes a request within seconds, and a run is at most two rounds of two model calls of 3 minutes each, so an older one means that nothing works on it. It is half the 30
+ *   minutes after which every waiting application pages on its own (`WIKI_COLD_STALL`).
+ * - `inbox`: the back-office requests are read every 2 s, so one that is still pending after minutes is not being served. The urgent quarantine and the allow-list kill switch wait there.
  */
-export const CURATOR_DOWN_AFTER_MS = 15 * 60_000;
-/** The page is raised at most once per this long (a staff member who resolves it while requests still wait sees it again after it). */
+export const CURATOR_DOWN_AFTER_MS = { verification: 15 * 60_000, inbox: 5 * 60_000 } as const;
+/** The page is raised at most once per this long and level (a staff member who resolves it while requests still wait sees it again after it). */
 export const CURATOR_DOWN_COOLDOWN_MS = 60 * 60_000;
-const JOB = 'curator-down-watch';
-const KEY = incidentKey('curator-down', 'wiki-verification');
 
-export interface VerificationBacklog {
+export type CuratorQueue = keyof typeof CURATOR_DOWN_AFTER_MS;
+type Level = 'P0' | 'P1';
+const LEVELS: readonly Level[] = ['P0', 'P1'];
+const keyOf = (level: Level) => incidentKey('curator-down', level);
+const claimOf = (level: Level): string => `curator-down-watch:${level.toLowerCase()}`;
+
+export interface QueueBacklog {
   readonly pending: number;
   /** 0 when nothing is pending. */
   readonly oldestAgeS: number;
 }
 
-export interface VerificationBacklogSource {
+export interface CuratorBacklog {
   /** The Wiki verification requests a working curator would have answered by now or be working on. */
-  backlog(): Promise<VerificationBacklog>;
+  readonly verification: QueueBacklog;
+  /** The back-office and breaker requests the curator would still pick up. */
+  readonly inbox: QueueBacklog & {
+    /** The oldest of them is an urgent quarantine. */
+    readonly oldestIsUrgent: boolean;
+  };
 }
+
+export interface CuratorBacklogSource {
+  backlog(): Promise<CuratorBacklog>;
+}
+
+const lateQueues = (b: CuratorBacklog): readonly CuratorQueue[] =>
+  (['verification', 'inbox'] as const).filter(
+    (queue) => b[queue].oldestAgeS * 1_000 >= CURATOR_DOWN_AFTER_MS[queue],
+  );
 
 /**
  * The curator-down alarm (ADR-S-T8-16 Decision 3): the one alert for a wiki-curator that is stopped, cut off or stuck, the same on both targets because it reads the work left undone and nothing of the
- * platform. The curator has no listener and writes no ticket, so the core notices. The ticket closes by itself when the backlog is gone.
+ * platform. The curator has no listener and writes no ticket, so the core notices. P1; P0 when the oldest late request of the inbox is an urgent quarantine. It is one ticket: an open one cannot change its
+ * priority, so when the level changes the ticket of the new level replaces the other. It closes by itself when no queue is late.
  */
 export class CuratorDownWatch {
   constructor(
     private readonly d: {
-      readonly source: VerificationBacklogSource;
+      readonly source: CuratorBacklogSource;
       readonly incidents: IncidentSinkPort;
       readonly claims: JobClaimPort;
     },
   ) {}
 
-  async run(): Promise<VerificationBacklog> {
+  async run(): Promise<CuratorBacklog> {
     const backlog = await this.d.source.backlog();
-    if (backlog.oldestAgeS * 1_000 < CURATOR_DOWN_AFTER_MS) {
-      await this.d.incidents.resolve(KEY, 'BACKLOG_CLEARED');
-      await this.d.claims.release(JOB); // the next outage pages at once, not an hour after the last one
-    } else if (await this.d.claims.claim(JOB, CURATOR_DOWN_COOLDOWN_MS)) {
-      try {
-        await this.d.incidents.raise({
-          priority: 'P1',
-          category: 'CURATOR_DOWN',
-          dedupeKey: KEY,
-          summary: backlog,
-        });
-      } catch (error) {
-        await this.d.claims.release(JOB);
-        throw error;
-      }
+    const late = lateQueues(backlog);
+    if (late.length === 0) {
+      for (const level of LEVELS) await this.close(level, 'BACKLOG_CLEARED');
+      return backlog;
     }
+    const level: Level = late.includes('inbox') && backlog.inbox.oldestIsUrgent ? 'P0' : 'P1';
+    await this.page(level, late, backlog); // first: if it fails, the ticket of the other level is still open
+    for (const other of LEVELS) if (other !== level) await this.close(other, 'LEVEL_CHANGED');
     return backlog;
+  }
+
+  private async page(
+    level: Level,
+    late: readonly CuratorQueue[],
+    { verification, inbox }: CuratorBacklog,
+  ): Promise<void> {
+    if (!(await this.d.claims.claim(claimOf(level), CURATOR_DOWN_COOLDOWN_MS))) return;
+    try {
+      await this.d.incidents.raise({
+        priority: level,
+        category: 'CURATOR_DOWN',
+        dedupeKey: keyOf(level),
+        summary: {
+          late,
+          verificationPending: verification.pending,
+          verificationOldestAgeS: verification.oldestAgeS,
+          inboxPending: inbox.pending,
+          inboxOldestAgeS: inbox.oldestAgeS,
+        },
+      });
+    } catch (error) {
+      await this.d.claims.release(claimOf(level));
+      throw error;
+    }
+  }
+
+  private async close(level: Level, reason: 'BACKLOG_CLEARED' | 'LEVEL_CHANGED'): Promise<void> {
+    await this.d.incidents.resolve(keyOf(level), reason);
+    await this.d.claims.release(claimOf(level)); // the next outage pages at once, not an hour after the last one
   }
 }

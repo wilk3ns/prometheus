@@ -80,8 +80,8 @@ export { KyselyOpsLockHolders } from './infra/kysely-ops-lock-holders.js';
 export {
   CURATOR_DOWN_AFTER_MS,
   CuratorDownWatch,
-  type VerificationBacklog,
-  type VerificationBacklogSource,
+  type CuratorBacklog,
+  type CuratorBacklogSource,
 } from './app/curator-down-watch.js';
 export { KyselyAssertionAuditStore } from './infra/kysely-assertion-audit-store.js';
 export { CuratorRejectionWatch, type RejectedRequestSource } from './app/curator-rejection-watch.js';
