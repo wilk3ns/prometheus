@@ -552,6 +552,13 @@ export interface CompliancePrivilegedRedactionGuard {
   table_name: string;
 }
 
+export interface ComplianceRestoreWindow {
+  backup_created_at: Timestamp;
+  confirmed_at: Timestamp | null;
+  opened_at: Generated<Timestamp>;
+  replayed_at: Timestamp | null;
+}
+
 export interface EconAiUsageLedger {
   call_key: string | null;
   cost_basis: Generated<string>;
@@ -1815,6 +1822,7 @@ export interface DB {
   "compliance.erasure_ledger": ComplianceErasureLedger;
   "compliance.non_eu_vat_evidence": ComplianceNonEuVatEvidence;
   "compliance.privileged_redaction_guard": CompliancePrivilegedRedactionGuard;
+  "compliance.restore_window": ComplianceRestoreWindow;
   "econ.ai_usage_ledger": EconAiUsageLedger;
   "econ.breaker_event": EconBreakerEvent;
   "econ.breaker_state": EconBreakerState;

@@ -6,7 +6,7 @@ import { PREFLIGHTS, runPreflight } from '../../../scripts/db-rollback-preflight
 
 /**
  * [ENG-T8 P13] The migration registry, without a database: every migration from 0034 on answers the rollback preflight by name (a migration with nothing to protect says so explicitly), and the
- * shipped migrations 0017-0044 are byte-frozen (0001-0016 are pinned in `rollback-preflight.it.ts`).
+ * shipped migrations 0017-0046 are byte-frozen (0001-0016 are pinned in `rollback-preflight.it.ts`).
  */
 const DIR = fileURLToPath(new URL('../../../db/migrations/', import.meta.url));
 const FILES = readdirSync(DIR)
@@ -40,20 +40,20 @@ describe('[ENG-T8 P13] rollback preflights are total', () => {
 });
 
 describe('[ENG-T8 P13] shipped migrations are frozen', () => {
-  it('0017-0044 are byte-frozen: one sha256 per file (a failure names the edited file)', () => {
+  it('0017-0046 are byte-frozen: one sha256 per file (a failure names the edited file)', () => {
     const actual = Object.fromEntries(
-      FILES.filter((f) => versionOf(f) >= '2026120800017' && versionOf(f) <= '2026122400044').map((f) => [
+      FILES.filter((f) => versionOf(f) >= '2026120800017' && versionOf(f) <= '2026122500046').map((f) => [
         f,
         createHash('sha256')
           .update(readFileSync(`${DIR}${f}`, 'utf8').replaceAll('\r\n', '\n'))
           .digest('hex'),
       ]),
     );
-    expect(actual).toEqual(FROZEN_0017_0044);
+    expect(actual).toEqual(FROZEN_0017_0046);
   });
 });
 
-const FROZEN_0017_0044: Readonly<Record<string, string>> = {
+const FROZEN_0017_0046: Readonly<Record<string, string>> = {
   '2026120800017_t6_msg_ops_tel_fb.sql': 'd3e40b62c420dd7146ab55da9478fa938a9946d755c411aa99dce47477d7e39e',
   '2026120800018_t6_refund_approval_and_corrections.sql':
     'fd5307a21bd75bff027f104aff6f6e4cf29436edbb15ca75bd16b1d5034ce2ed',
@@ -96,4 +96,8 @@ const FROZEN_0017_0044: Readonly<Record<string, string>> = {
     '485f4d688c3b6593bfeec759f72b9e4152c1a4baf07c2bb2e5cfdd950ff83a8f',
   '2026122400044_t8_ops_write_surface_fences.sql':
     '798d1c5a3a0e9f4bf691d117b64d03d1f09d43f6fdf1aa1cef64c57f82a405c9',
+  '2026122400045_t8_ticket_page_fences.sql':
+    '7d06b16cee3f95d5d7864de8d513ba8c5e48246d8f0754937d3a6e7fc997d082',
+  '2026122500046_t8_page_record_core_claims.sql':
+    '8c21192e29f5f88ed0d47df121ef2046c458505282bbcd8e1e8a7489b5827ac6',
 };

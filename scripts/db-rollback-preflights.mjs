@@ -490,6 +490,21 @@ function check0042(psql, database) {
 }
 
 /**
+ * 0047: a restore that was not replayed or not confirmed is known only by its row; without it the older core would serve people who were erased. Its second section only puts back
+ * the function of 0041 that ends an L0 holder, which nothing calls: nothing to refuse there.
+ */
+function check0047(psql, database) {
+  const n = Number(
+    psql(
+      database,
+      'SELECT count(*) FROM compliance.restore_window WHERE replayed_at IS NULL OR confirmed_at IS NULL',
+    ),
+  );
+  if (n === 0) return undefined;
+  return { code: 'ROLLBACK_PREFLIGHT_0047_RESTORE_IN_PROGRESS', detail: `UNFINISHED_RESTORES=${n}` };
+}
+
+/**
  * 0036, 0038, 0041, 0043, 0044, 0045 and 0046: a rollback of these has nothing to refuse, and says so by name. 0036 replaces functions and adds two indexes. 0038 adds `uq_order_open_cart` (a constraint, no data) and
  * `commerce.campaign_hold_signal` (a transient abuse signal the settlement audit deletes after 7 days; no order, price or seat is decided from history). 0041 adds
  * submissions and verifications that live 60 seconds at most in any decision: the evidence of a consumed step-up is `ops.admin_webauthn_assertion`, which the `down` keeps. 0043 adds one
@@ -527,6 +542,7 @@ export const PREFLIGHTS = {
   2026122400044: nothingToRefuse,
   2026122400045: nothingToRefuse,
   2026122500046: nothingToRefuse,
+  2026122600047: check0047,
 };
 
 /** `undefined` when the rollback of `version` may proceed (no check registered, or the check passed). */
@@ -548,6 +564,8 @@ const NOTICES = {
   2026122400045: (count) => `0045 down drops ${count(OWED_PAGES_0045_SQL)} owed pages`,
   2026122500046: (count) =>
     `DOWN_0046_PAGE_RECORD SECURITY_DOWNGRADE: 0046 down forgets ${count(SENT_UNSTAMPED_0046_SQL)} sent pages, which go out again`,
+  2026122600047: () =>
+    '0047 down puts back the function of 0041 that ends an L0 holder, which nothing calls, and forgets the finished restores',
 };
 
 /** What a rollback that may proceed takes with it, for the operator to read before it runs; `undefined` when nothing needs saying. It refuses nothing: that is `runPreflight`. */

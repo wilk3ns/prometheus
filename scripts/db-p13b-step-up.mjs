@@ -1,10 +1,10 @@
 /**
- * The checks of `db.mjs verify` for migrations 0041 and 0046 (T8 P13b, P17.1): who may say that a step-up was verified, who may read what was submitted, and what the L0 watchdog's role holds.
+ * The checks of `db.mjs verify` for migrations 0041, 0046 and 0047 (T8 P13b, P17.1, P17.3): who may say that a step-up was verified, who may read what was submitted, and what the L0 watchdog's role holds.
  * `query(sql)` answers one statement as psql's unaligned, tuple-only text.
  */
 const WATCHDOG = 'ops_l0_watchdog';
-/** The functions that end a session of the ops-api login: the only definers the migrator does not own. */
-export const TERMINATE_FNS = ['ops.terminate_ops_l0_holder(integer)', 'ops.terminate_ops_session(integer)'];
+/** The function that ends a session of the ops-api login: the only definer the migrator does not own. */
+export const TERMINATE_FNS = ['ops.terminate_ops_session(integer)'];
 
 /** [what must be true, the SQL that says so] */
 const FACTS = [

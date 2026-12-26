@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { connectAs, type Database } from '@prometheus/db';
-import { adminSql, itConnection, withRawLogin, withSuperuserSessions } from '@prometheus/db/testing';
+import { adminSql, itConnection, withRawLogin } from '@prometheus/db/testing';
 import { createUuidV7Generator, systemClock } from '@prometheus/kernel';
 import { startBackgroundJobs } from '@prometheus/serve';
 import { sql } from 'kysely';
@@ -373,7 +373,7 @@ describe('[ENG-T8 P13b][D-1][P17.2] the ops lock watchdog', () => {
           (
             await sql<{
               ended: boolean;
-            }>`SELECT ops.terminate_ops_l0_holder(${pid}::integer) AS ended`.execute(appDb)
+            }>`SELECT ops.terminate_ops_session(${pid}::integer) AS ended`.execute(appDb)
           ).rows[0]?.ended === true,
       },
       incidents: { raise: () => Promise.resolve() } as unknown as IncidentSinkPort,
@@ -415,7 +415,7 @@ describe('[ENG-T8 P13b][D-1][P17.2] the ops lock watchdog', () => {
         expect(await watch.run()).toEqual({ holders: 0, terminated: 0 });
       expect(
         (
-          await sql<{ ended: boolean }>`SELECT ops.terminate_ops_l0_holder(${pid}::integer) AS ended`.execute(
+          await sql<{ ended: boolean }>`SELECT ops.terminate_ops_session(${pid}::integer) AS ended`.execute(
             appDb,
           )
         ).rows,
@@ -425,42 +425,11 @@ describe('[ENG-T8 P13b][D-1][P17.2] the ops lock watchdog', () => {
     });
   });
 
-  it('the definer of 0041, which the core no longer calls, ends only a session of the ops-api that holds L0 now: not one that holds nothing, not one that waits for it, not one that holds another lock', async () => {
-    const end = async (pid: number): Promise<boolean | undefined> =>
-      (
-        await sql<{ ended: boolean }>`SELECT ops.terminate_ops_l0_holder(${pid}::integer) AS ended`.execute(
-          appDb,
-        )
-      ).rows[0]?.ended;
-    await withRawLogin(OPS, async (s) => {
-      const pid = await pidOf(s);
-      expect(await end(pid)).toBe(false);
-      await s.query('SELECT pg_advisory_lock(7401, 2), pg_advisory_lock(7402, 1)');
-      expect(await end(pid)).toBe(false);
-      await withSuperuserSessions(1, async ([holder]) => {
-        if (holder === undefined) throw new Error('no session');
-        await holder.query('BEGIN');
-        await holder.query(TAKE);
-        const waiting = s.query(TAKE);
-        await expect
-          .poll(() => Number(adminSql(`SELECT count(*) FROM pg_locks WHERE pid = ${pid} AND NOT granted`)))
-          .toBe(1);
-        expect(await end(pid)).toBe(false);
-        await holder.query('ROLLBACK');
-        await waiting;
-      });
-      expect(await alive(s)).toBe(true);
-      await s.query('SELECT pg_advisory_lock_shared(7401, 1)');
-      expect(await end(pid)).toBe(true); // a shared hold stops every checkout too
-      expect(await alive(s)).toBe(false);
-    });
-  });
-
   it('neither the ops-api login nor a direct pg_terminate_backend by the core can end a session', async () => {
     await withRawLogin(OPS, async (victim) => {
       const pid = await pidOf(victim);
       await withRawLogin(OPS, async (s) => {
-        await expect(s.query(`SELECT ops.terminate_ops_l0_holder(${pid})`)).rejects.toThrow(
+        await expect(s.query(`SELECT ops.terminate_ops_session(${pid})`)).rejects.toThrow(
           'permission denied',
         );
       });

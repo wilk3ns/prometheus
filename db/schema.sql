@@ -2449,6 +2449,20 @@ END $$;
 
 
 --
+-- Name: assert_restore_window_open(); Type: FUNCTION; Schema: compliance; Owner: -
+--
+
+CREATE FUNCTION compliance.assert_restore_window_open() RETURNS void
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  PERFORM 1 FROM compliance.restore_window WHERE replayed_at IS NULL FOR SHARE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'RESTORE_WINDOW_CLOSED' USING ERRCODE = '42501'; END IF;
+END $$;
+
+
+--
 -- Name: chain_before_insert(); Type: FUNCTION; Schema: compliance; Owner: -
 --
 
@@ -2554,6 +2568,18 @@ END $$;
 
 
 --
+-- Name: read_erasure_ledger(); Type: FUNCTION; Schema: compliance; Owner: -
+--
+
+CREATE FUNCTION compliance.read_erasure_ledger() RETURNS TABLE(kind text, subject_id uuid, erased_at timestamp with time zone)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT l.kind, l.subject_id, l.erased_at FROM compliance.erasure_ledger l ORDER BY l.erased_at, l.kind, l.subject_id;
+$$;
+
+
+--
 -- Name: redact_for_account_delete(uuid); Type: FUNCTION; Schema: compliance; Owner: -
 --
 
@@ -2625,6 +2651,53 @@ BEGIN
     v_count := v_count + 1;
   END LOOP;
   RETURN v_count;
+END $$;
+
+
+--
+-- Name: restore_redate_art9(uuid, timestamp with time zone); Type: FUNCTION; Schema: compliance; Owner: -
+--
+
+CREATE FUNCTION compliance.restore_redate_art9(p_document_id uuid, p_erased_at timestamp with time zone) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  PERFORM compliance.assert_restore_window_open();
+  IF p_erased_at > pg_catalog.now() THEN RAISE EXCEPTION 'RESTORE_ERASED_AT_INVALID' USING ERRCODE = '22023'; END IF;
+  PERFORM pg_catalog.set_config('prometheus.erasure_ledger_purge', 'on', true);
+  DELETE FROM compliance.erasure_ledger WHERE kind = 'ART9_DOCUMENT' AND subject_id = p_document_id;
+  PERFORM pg_catalog.set_config('prometheus.erasure_ledger_purge', 'off', true);
+  INSERT INTO compliance.erasure_ledger (kind, subject_id, erased_at) VALUES ('ART9_DOCUMENT', p_document_id, p_erased_at);
+END $$;
+
+
+--
+-- Name: restore_seed_account(uuid, timestamp with time zone); Type: FUNCTION; Schema: compliance; Owner: -
+--
+
+CREATE FUNCTION compliance.restore_seed_account(p_applicant_id uuid, p_erased_at timestamp with time zone) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  PERFORM compliance.assert_restore_window_open();
+  IF p_erased_at > pg_catalog.now() THEN RAISE EXCEPTION 'RESTORE_ERASED_AT_INVALID' USING ERRCODE = '22023'; END IF;
+  INSERT INTO compliance.erasure_ledger (kind, subject_id, erased_at) VALUES ('ACCOUNT', p_applicant_id, p_erased_at) ON CONFLICT DO NOTHING;
+END $$;
+
+
+--
+-- Name: restore_window_replayed(); Type: FUNCTION; Schema: compliance; Owner: -
+--
+
+CREATE FUNCTION compliance.restore_window_replayed() RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  PERFORM compliance.assert_restore_window_open();
+  UPDATE compliance.restore_window SET replayed_at = pg_catalog.now() WHERE replayed_at IS NULL;
 END $$;
 
 
@@ -3862,24 +3935,6 @@ CREATE FUNCTION ops.session_is_ops_api() RETURNS boolean
     AS $$
   SELECT pg_has_role(session_user, 'ops_api', 'MEMBER')
      AND NOT EXISTS (SELECT 1 FROM pg_roles r WHERE r.rolname = session_user AND r.rolsuper) $$;
-
-
---
--- Name: terminate_ops_l0_holder(integer); Type: FUNCTION; Schema: ops; Owner: -
---
-
-CREATE FUNCTION ops.terminate_ops_l0_holder(p_pid integer) RETURNS boolean
-    LANGUAGE plpgsql SECURITY DEFINER
-    SET search_path TO 'pg_catalog', 'pg_temp'
-    AS $$
-BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
-                  WHERE l.pid = p_pid AND l.locktype = 'advisory' AND l.classid = 7401 AND l.objid = 1 AND l.objsubid = 2 AND l.granted
-                    AND l.database = (SELECT d.oid FROM pg_database d WHERE d.datname = current_database())
-                    AND a.usename = 'ops_api_server') THEN
-    RETURN false; END IF;
-  RETURN pg_terminate_backend(p_pid);
-END $$;
 
 
 --
@@ -5179,6 +5234,20 @@ CREATE TABLE compliance.non_eu_vat_evidence (
 CREATE TABLE compliance.privileged_redaction_guard (
     table_name text NOT NULL,
     row_id uuid NOT NULL
+);
+
+
+--
+-- Name: restore_window; Type: TABLE; Schema: compliance; Owner: -
+--
+
+CREATE TABLE compliance.restore_window (
+    opened_at timestamp with time zone DEFAULT now() NOT NULL,
+    backup_created_at timestamp with time zone NOT NULL,
+    replayed_at timestamp with time zone,
+    confirmed_at timestamp with time zone,
+    CONSTRAINT chk_restore_window_backup_first CHECK ((backup_created_at <= opened_at)),
+    CONSTRAINT chk_restore_window_confirmed_after_replay CHECK (((confirmed_at IS NULL) OR (replayed_at IS NOT NULL)))
 );
 
 
@@ -7951,6 +8020,14 @@ ALTER TABLE ONLY compliance.privileged_redaction_guard
 
 
 --
+-- Name: restore_window restore_window_pkey; Type: CONSTRAINT; Schema: compliance; Owner: -
+--
+
+ALTER TABLE ONLY compliance.restore_window
+    ADD CONSTRAINT restore_window_pkey PRIMARY KEY (opened_at);
+
+
+--
 -- Name: ai_usage_ledger ai_usage_ledger_idempotency_key_key; Type: CONSTRAINT; Schema: econ; Owner: -
 --
 
@@ -9310,6 +9387,13 @@ CREATE INDEX idx_vat_evidence_link_applicant ON compliance.applicant_vat_evidenc
 --
 
 CREATE INDEX idx_vat_evidence_order ON compliance.non_eu_vat_evidence USING btree (order_id);
+
+
+--
+-- Name: uq_restore_window_open; Type: INDEX; Schema: compliance; Owner: -
+--
+
+CREATE UNIQUE INDEX uq_restore_window_open ON compliance.restore_window USING btree ((true)) WHERE (replayed_at IS NULL);
 
 
 --
@@ -12273,6 +12357,13 @@ GRANT ALL ON FUNCTION compliance.api_redact_order_pii(p_admin_id uuid, p_challen
 
 
 --
+-- Name: FUNCTION assert_restore_window_open(); Type: ACL; Schema: compliance; Owner: -
+--
+
+REVOKE ALL ON FUNCTION compliance.assert_restore_window_open() FROM PUBLIC;
+
+
+--
 -- Name: FUNCTION guard_attestation_ops_insert(); Type: ACL; Schema: compliance; Owner: -
 --
 
@@ -12294,6 +12385,14 @@ REVOKE ALL ON FUNCTION compliance.purge_erasure_ledger(p_backup_retention_days i
 
 
 --
+-- Name: FUNCTION read_erasure_ledger(); Type: ACL; Schema: compliance; Owner: -
+--
+
+REVOKE ALL ON FUNCTION compliance.read_erasure_ledger() FROM PUBLIC;
+GRANT ALL ON FUNCTION compliance.read_erasure_ledger() TO app_core;
+
+
+--
 -- Name: FUNCTION redact_for_account_delete(p_applicant_id uuid); Type: ACL; Schema: compliance; Owner: -
 --
 
@@ -12307,6 +12406,30 @@ GRANT ALL ON FUNCTION compliance.redact_for_account_delete(p_applicant_id uuid) 
 
 REVOKE ALL ON FUNCTION compliance.redact_order_pii(p_order_id uuid, p_reason text) FROM PUBLIC;
 GRANT ALL ON FUNCTION compliance.redact_order_pii(p_order_id uuid, p_reason text) TO ops_admin;
+
+
+--
+-- Name: FUNCTION restore_redate_art9(p_document_id uuid, p_erased_at timestamp with time zone); Type: ACL; Schema: compliance; Owner: -
+--
+
+REVOKE ALL ON FUNCTION compliance.restore_redate_art9(p_document_id uuid, p_erased_at timestamp with time zone) FROM PUBLIC;
+GRANT ALL ON FUNCTION compliance.restore_redate_art9(p_document_id uuid, p_erased_at timestamp with time zone) TO app_core;
+
+
+--
+-- Name: FUNCTION restore_seed_account(p_applicant_id uuid, p_erased_at timestamp with time zone); Type: ACL; Schema: compliance; Owner: -
+--
+
+REVOKE ALL ON FUNCTION compliance.restore_seed_account(p_applicant_id uuid, p_erased_at timestamp with time zone) FROM PUBLIC;
+GRANT ALL ON FUNCTION compliance.restore_seed_account(p_applicant_id uuid, p_erased_at timestamp with time zone) TO app_core;
+
+
+--
+-- Name: FUNCTION restore_window_replayed(); Type: ACL; Schema: compliance; Owner: -
+--
+
+REVOKE ALL ON FUNCTION compliance.restore_window_replayed() FROM PUBLIC;
+GRANT ALL ON FUNCTION compliance.restore_window_replayed() TO app_core;
 
 
 --
@@ -12653,14 +12776,6 @@ GRANT ALL ON FUNCTION ops.role_may(p_role text, p_capability text) TO wiki_write
 --
 
 REVOKE ALL ON FUNCTION ops.session_is_ops_api() FROM PUBLIC;
-
-
---
--- Name: FUNCTION terminate_ops_l0_holder(p_pid integer); Type: ACL; Schema: ops; Owner: -
---
-
-REVOKE ALL ON FUNCTION ops.terminate_ops_l0_holder(p_pid integer) FROM PUBLIC;
-GRANT ALL ON FUNCTION ops.terminate_ops_l0_holder(p_pid integer) TO app_core;
 
 
 --
@@ -13873,6 +13988,13 @@ GRANT SELECT,INSERT ON TABLE compliance.checkout_attestation_log TO ops_api;
 --
 
 GRANT SELECT,INSERT ON TABLE compliance.non_eu_vat_evidence TO app_core;
+
+
+--
+-- Name: TABLE restore_window; Type: ACL; Schema: compliance; Owner: -
+--
+
+GRANT SELECT ON TABLE compliance.restore_window TO app_core;
 
 
 --
@@ -15447,3 +15569,4 @@ ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA wiki GRANT SELECT,INSERT,UP
 -- 2026122400044
 -- 2026122400045
 -- 2026122500046
+-- 2026122600047
