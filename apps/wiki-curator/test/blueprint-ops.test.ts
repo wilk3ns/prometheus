@@ -166,7 +166,7 @@ describe('[T5-M-B] VerifyRequestServer', () => {
     ]);
   });
 
-  it('a failing row is reported (P2) and does not stop the batch; serve() stops on abort', async () => {
+  it('a failing row is reported (P2) and does not stop the batch', async () => {
     const events: Array<Record<string, unknown>> = [];
     let calls = 0;
     const server = new VerifyRequestServer({
@@ -181,12 +181,6 @@ describe('[T5-M-B] VerifyRequestServer', () => {
     });
     expect(await server.tick()).toMatchObject({ started: 1, failed: 1 });
     expect(events[0]).toMatchObject({ event: 'WIKI_VERIFY_REQUEST_FAILED', severity: 'P2', node_id: 'a' });
-    const stop = new AbortController();
-    const done = server.serve(stop.signal, 5);
-    await new Promise((r) => setTimeout(r, 30));
-    stop.abort();
-    await done;
-    expect(calls).toBeGreaterThan(2);
   });
 });
 

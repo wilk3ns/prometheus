@@ -26,8 +26,11 @@ import { logEvent } from './curator/log.js';
 import { InboxProcessor } from './inbox/request-processor.js';
 import { CrawlRunExecutor, type CrawlRunWork } from './ops/crawl-run-executor.js';
 import { CrawlRunGate } from './ops/crawl-run-gate.js';
+import { serveLoops, type ServeLoops } from './ops/serve-loops.js';
+import { VerifyRequestServer } from './ops/verify-requests.js';
 import { KyselyCrawlRunStore } from './persistence/kysely-crawl-run-store.js';
 import { KyselyInboxStore } from './persistence/kysely-inbox-store.js';
+import { KyselyVerifyRequestSource } from './persistence/kysely-verify-request-source.js';
 import { launchDurable, shutdownDurable } from './curator/durable.js';
 import { registerCuratorWorkflows, type BaselineGate, type CuratorWorkflows } from './curator/workflows.js';
 import {
@@ -200,10 +203,12 @@ export async function openCrawlSession(runtime: CuratorRuntime): Promise<CrawlSe
 export interface RequestServices {
   readonly processor: InboxProcessor;
   readonly executor: CrawlRunExecutor;
+  readonly verify: VerifyRequestServer;
 }
 
 /**
- * The backoffice request server: the inbox processor (re-verifies and applies what the ops-api queued) and the crawl-run executor (drives the runs it queued).
+ * The request server: the inbox processor (re-verifies and applies what the ops-api queued), the crawl-run executor (drives the runs it queued) and the verification
+ * server (starts WF-03 for the BASELINE nodes the core's Blueprint compiler waits on; it never waits for a run, the deterministic workflow id is the single-flight).
  * The WebAuthn relying party is the ops one, `ops.<publicBaseDomain>` (ADR-020); a crawl gets a fresh session per target, so an allow-list change made
  * through the backoffice is in force on the very next fetch (no stale cache).
  */
@@ -248,14 +253,26 @@ export function openRequestServices(
       now: () => runtime.clock.now(),
       log: logEvent,
     }),
+    verify: new VerifyRequestServer({
+      source: new KyselyVerifyRequestSource(runtime.db),
+      layers: services.layers,
+      targets: runtime.repo,
+      start: (target, version) => durable.workflows.startVerify(target, version),
+      log: logEvent,
+    }),
   };
 }
 
 export interface RequestServer extends RequestServices {
+  /** What `serveRequestLoops` runs. */
+  readonly loops: ServeLoops;
   close(): Promise<void>;
 }
 
-/** What `serve-requests` runs, in the CLI and in production alike: the gated durable curator, the inbox processor and the crawl-run executor. */
+/**
+ * What `serve-requests` runs, in the CLI and in production alike: ONE gated durable curator, and over it the inbox processor, the crawl-run executor and the
+ * verification server.
+ */
 export async function openRequestServer(
   runtime: CuratorRuntime,
   services: WikiServices,
@@ -264,5 +281,6 @@ export async function openRequestServer(
   const durable = await openDurableCurator(runtime, services, router, {
     baselineGate: openCrawlRunGate(runtime),
   });
-  return { ...openRequestServices(runtime, services, durable), close: () => durable.close() };
+  const requests = openRequestServices(runtime, services, durable);
+  return { ...requests, loops: serveLoops(requests), close: () => durable.close() };
 }

@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import { mkdtempSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,7 +15,13 @@ import {
 import { proveEgressIsolation } from '../src/composition/egress.js';
 import type { GuardOutcome, IsolationProbes } from '../src/ops/egress-isolation.js';
 import { Heartbeat, HEARTBEAT_PATH } from '../src/ops/heartbeat.js';
-import { SERVE_LOOPS, serveRequestLoops, type ServeLoopName } from '../src/ops/serve-loops.js';
+import {
+  SERVE_LOOPS,
+  serveLoops,
+  serveRequestLoops,
+  type ServeLoop,
+  type ServeLoopName,
+} from '../src/ops/serve-loops.js';
 
 /** [T8 P6-5][C171] the curator's production composition: its secret allow-list, the boot proof of the snapshot store, and the heartbeat of a process without a listener. */
 const work = mkdtempSync(join(tmpdir(), 'curator-beat-'));
@@ -106,6 +113,8 @@ describe('the heartbeat', () => {
     beat.passed('inbox');
     expect(existsSync(path)).toBe(false);
     beat.passed('runs');
+    expect(existsSync(path)).toBe(false);
+    beat.passed('verify');
     expect(existsSync(path)).toBe(true);
     rmSync(path);
     beat.passed('runs');
@@ -126,27 +135,122 @@ describe('the heartbeat', () => {
     const passed: ServeLoopName[] = [];
     let inboxPasses = 0;
     await serveRequestLoops({
-      inbox: {
-        tick: () => {
-          inboxPasses += 1;
-          if (inboxPasses === 3) stop.abort();
-          return Promise.reject(new Error('database gone'));
+      loops: {
+        inbox: {
+          pass: () => {
+            inboxPasses += 1;
+            if (inboxPasses === 3) stop.abort();
+            return Promise.reject(new Error('database gone'));
+          },
+          intervalMs: 1,
         },
+        runs: passing,
+        verify: passing,
       },
-      runs: { poll: () => Promise.resolve(), settled: () => Promise.resolve() },
+      settled: () => Promise.resolve(),
       signal: stop.signal,
-      intervalMs: 1,
       onPass: (loop) => passed.push(loop),
       log: () => undefined,
     });
-    expect(new Set(passed)).toEqual(new Set(['runs']));
+    expect(new Set(passed)).toEqual(new Set(['runs', 'verify']));
   });
 
+  const passing: ServeLoop = { pass: () => Promise.resolve(), intervalMs: 1 };
+  const script = readFileSync(
+    fileURLToPath(new URL('../../../deploy/images/heartbeat-check.mjs', import.meta.url)),
+    'utf8',
+  );
+  const MAX_AGE = 'MAX_AGE_MS = 120_000';
+
   it('the image health script reads the path the process writes', () => {
-    const script = readFileSync(
-      fileURLToPath(new URL('../../../deploy/images/heartbeat-check.mjs', import.meta.url)),
-      'utf8',
-    );
     expect(script).toContain(`'${HEARTBEAT_PATH}'`);
+  });
+
+  it('[ENG-T8 P17.2b] the file may be as old as three passes of the slowest loop before the container counts as unhealthy', () => {
+    const maxAgeMs = Number(/MAX_AGE_MS = ([\d_]+);/.exec(script)?.[1]?.replaceAll('_', ''));
+    const none = { tick: () => Promise.resolve(), poll: () => Promise.resolve() };
+    const loops = serveLoops({ processor: none, executor: none, verify: none });
+    const slowest = Math.max(...SERVE_LOOPS.map((name) => loops[name].intervalMs));
+    expect(slowest).toBe(10_000);
+    expect(maxAgeMs).toBeGreaterThanOrEqual(3 * slowest);
+  });
+
+  /** Serves for `ms` with the given verify loop and asks the image's health script about the file at the end (its own text, over a file and an age of this test). */
+  async function healthAfter(verify: ServeLoop, name: string, ms: number): Promise<number | null> {
+    const path = join(work, name);
+    const check = join(work, `${name}.mjs`);
+    expect(script).toContain(MAX_AGE);
+    writeFileSync(
+      check,
+      script.replace(`'${HEARTBEAT_PATH}'`, JSON.stringify(path)).replace(MAX_AGE, 'MAX_AGE_MS = 1_500'),
+    );
+    const beat = new Heartbeat(path, SERVE_LOOPS);
+    const stop = new AbortController();
+    void serveRequestLoops({
+      loops: { inbox: passing, runs: passing, verify },
+      settled: () => Promise.resolve(),
+      signal: stop.signal,
+      onPass: (loop) => beat.passed(loop),
+      log: () => undefined,
+    });
+    await new Promise((r) => setTimeout(r, ms));
+    expect(existsSync(path)).toBe(true); // it was healthy once: what is judged is the age
+    const code = await new Promise<number | null>((resolve) =>
+      spawn(process.execPath, [check], { stdio: 'ignore' }).once('exit', resolve),
+    );
+    stop.abort();
+    return code;
+  }
+
+  it('[ENG-T8 P17.2b] a verify loop that hangs lets the file age although the other two pass: the health script says unhealthy; CONTROL: while it passes, healthy', async () => {
+    let passes = 0;
+    const hanging: ServeLoop = {
+      pass: () => {
+        passes += 1;
+        return passes < 3 ? Promise.resolve() : new Promise<void>(() => undefined);
+      },
+      intervalMs: 1,
+    };
+    expect(await healthAfter(hanging, 'hanging', 3_000)).toBe(1);
+    expect(await healthAfter(passing, 'passing', 3_000)).toBe(0);
+  });
+});
+
+describe('[ENG-T8 P17.2b] who serves runs what `openRequestServer` opened, and names no loop itself', () => {
+  /** The argument of the one `serveRequestLoops({ ... })` call of a source. */
+  const servingCall = (source: string): string => {
+    const calls = [...source.matchAll(/serveRequestLoops\(\{([\s\S]*?)\n\s*\}\);/g)];
+    if (calls.length !== 1) throw new Error(`${String(calls.length)} serving calls`);
+    return calls[0]?.[1] ?? '';
+  };
+  const servesAll = (source: string): boolean => {
+    const call = servingCall(source);
+    return (
+      /\bloops: server\.loops,/.test(call) &&
+      SERVE_LOOPS.every((name) => !new RegExp(`['"\\s]${name}['"]?\\s*[:,]`).test(call))
+    );
+  };
+
+  it.each(['curator-server-prod.ts', 'cli.ts'])('%s', (file) => {
+    expect(servesAll(readFileSync(fileURLToPath(new URL(`../src/${file}`, import.meta.url)), 'utf8'))).toBe(
+      true,
+    );
+  });
+
+  it('CONTROL: the call of a564f601, which left the verification out, fails', () => {
+    expect(
+      servesAll(`  await serveRequestLoops({
+    inbox: server.processor,
+    runs: server.executor,
+    signal: stop.signal,
+    intervalMs: SERVE_INTERVAL_MS,
+  });`),
+    ).toBe(false);
+    expect(
+      servesAll(`  await serveRequestLoops({
+    loops: { ...server.loops, verify: idle },
+    signal: stop.signal,
+  });`),
+    ).toBe(false);
   });
 });

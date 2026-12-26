@@ -17,7 +17,7 @@ import type { BlueprintLayer, BlueprintSources, NodeDepth, NodeRef } from '../do
 
 /**
  * `BlueprintWikiPort` over `app_core` (SELECT on `wiki.*`, INSERT on the core-owned `apps.wiki_verify_request` inbox).
- * The core never writes the wiki: a BASELINE node is only ever REQUESTED here; the curator (`serve-verify-requests`)
+ * The core never writes the wiki: a BASELINE node is only ever REQUESTED here; the curator (the `verify` loop of `serve-requests`)
  * reads the inbox and is the single writer (ENG-T5 ADR-S-T5-01).
  *
  * Node keys follow the curator's layer descriptors: COUNTRY `{iso2}:{season}`, CITY `{city_id}`, ORIGIN_EQUIVALENCY

@@ -8,10 +8,10 @@ import { curatorSecretNames, openProdRuntime } from './composition/prod.js';
 import { logEvent } from './curator/log.js';
 import { runEgressProbe } from './ops/egress-probe.js';
 import { Heartbeat, HEARTBEAT_PATH } from './ops/heartbeat.js';
-import { SERVE_LOOPS, SERVE_INTERVAL_MS, SHUTDOWN_GRACE_MS, serveRequestLoops } from './ops/serve-loops.js';
+import { SERVE_LOOPS, SHUTDOWN_GRACE_MS, serveRequestLoops } from './ops/serve-loops.js';
 
 /**
- * The PRODUCTION wiki-curator entry (the one process of the `curator` image): `serve-requests` and nothing else. It loads `loadProdCuratorConfig`, first proves it runs behind its egress
+ * The PRODUCTION wiki-curator entry (the one process of the `curator` image): every loop of `serve-requests` and nothing else. It loads `loadProdCuratorConfig`, first proves it runs behind its egress
  * rules (and ends at once when that stops being true), reads its secrets only through the production reader with its own allow-list, proves Postgres, the snapshot store and
  * Valkey over TLS, refuses a deployment marker that contradicts `VENDOR_MODE`, then serves until SIGTERM. It has no listener: liveness is the heartbeat file.
  *
@@ -63,10 +63,9 @@ async function main(): Promise<void> {
 
   logEvent({ service: 'wiki-curator', event: 'CURATOR_SERVING' });
   await serveRequestLoops({
-    inbox: server.processor,
-    runs: server.executor,
+    loops: server.loops,
+    settled: () => server.executor.settled(),
     signal: stop.signal,
-    intervalMs: SERVE_INTERVAL_MS,
     onPass: (loop) => heartbeat.passed(loop),
     log: logEvent,
   });

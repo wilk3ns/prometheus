@@ -4,9 +4,9 @@ import type { WikiLayerStore } from '../persistence/wiki-layer-repository.js';
 import type { WikiRepository } from '../persistence/wiki-repository.js';
 
 /**
- * `wiki-curator serve-verify-requests` (ENG-T5 ADR-S-T5-01): the curator is the SOLE Wiki writer, so the core never calls
+ * The `verify` loop of `serve-requests` (ENG-T5 ADR-S-T5-01): the curator is the SOLE Wiki writer, so the core never calls
  * it; the core leaves a PII-free row in `apps.wiki_verify_request` for every BASELINE node a Blueprint compile is waiting
- * on, and the curator reads that inbox. Every `intervalMs` it walks the requests of the last 24 h oldest-first BY KEYSET
+ * on, and the curator reads that inbox. Every `VERIFY_POLL_MS` it walks the requests of the last 24 h oldest-first BY KEYSET
  * (`(requested_at, layer, node_key, season, expected_version)`), 50 per page, up to 500 rows examined per tick, keeps those whose
  * node is STILL BASELINE at the requested version, resolves the crawl target (`target_key = node_key`; none -> P1
  * `WIKI_VERIFY_UNBOUND`, a model never picks a target) and starts WF-03 under its deterministic id WITHOUT waiting. The cap is on
@@ -75,7 +75,7 @@ export interface VerifyServerDeps {
   readonly source: VerifyRequestSource;
   readonly layers: Pick<WikiLayerStore, 'findNode'>;
   readonly targets: Pick<WikiRepository, 'findTargetByKey'>;
-  /** `startVerify` in the long-running server, `verify` (awaited) in `--once` mode. */
+  /** `startVerify` in the server, `verify` (awaited) in the manual drain (`serve-verify-requests --once`). */
   readonly start: (target: NodeTarget, version: number) => Promise<VerifyStartOutcome>;
   readonly log: (event: Record<string, unknown>) => void;
   /** Overrides of the scan bounds (tests; production uses the constants). */
@@ -177,31 +177,5 @@ export class VerifyRequestServer {
     if (at - this.reportedSince < DAY_MS) return;
     this.reportedUnbound = new Set();
     this.reportedSince = at;
-  }
-
-  /** Polls until `signal` aborts. A failing tick is logged and the loop continues. */
-  async serve(signal: AbortSignal, intervalMs: number = VERIFY_POLL_MS): Promise<void> {
-    while (!signal.aborted) {
-      try {
-        await this.tick();
-      } catch (error) {
-        this.d.log({
-          event: 'WIKI_VERIFY_TICK_FAILED',
-          severity: 'P1',
-          error: error instanceof Error ? error.name : 'unknown',
-        });
-      }
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, intervalMs);
-        signal.addEventListener(
-          'abort',
-          () => {
-            clearTimeout(timer);
-            resolve();
-          },
-          { once: true },
-        );
-      });
-    }
   }
 }
