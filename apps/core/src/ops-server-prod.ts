@@ -3,7 +3,7 @@ import { ConfigError, loadOpsApiConfig } from '@prometheus/config';
 import { openSecrets } from '@prometheus/infra-adapters/file-secrets';
 import { openOpsApi } from './composition/ops-api.js';
 import { opsApiSecretNames } from './composition/prod-secrets.js';
-import { deploymentMarkerCheck } from '@prometheus/boot';
+import { nonCoreBootChecks } from '@prometheus/boot';
 import { runEntry } from '@prometheus/boot';
 import { databaseCheck, valkeyCheck } from './serve/readiness.js';
 import { withValkeyPassword } from '@prometheus/boot';
@@ -11,7 +11,7 @@ import { endProcessOnSignals, fetchApp, productionListener, startManagedServer }
 
 /**
  * The PRODUCTION ops-api entry (ADR-S-T8-05): a SECOND process, never the public core. Its own login `ops_api_server` takes its password from the `ops_api_server_db_password` secret FILE (the database
- * URL carries no password), its secrets are the closed allow-list of `prod-secrets.ts`, its Valkey password is the `valkey_password` secret file (the URL carries none), and it refuses to start when the database's deployment marker contradicts `VENDOR_MODE` (both directions).
+ * URL carries no password), its secrets are the closed allow-list of `prod-secrets.ts`, its Valkey password is the `valkey_password` secret file (the URL carries none), and it refuses to start when the database's deployment marker contradicts `VENDOR_MODE` (both directions) or the database was restored and the erasures made since its backup are not applied yet.
  */
 async function main(): Promise<void> {
   const loaded = loadOpsApiConfig(process.env);
@@ -35,7 +35,7 @@ async function main(): Promise<void> {
     bindAddress: process.env['HTTP_BIND_ADDRESS'],
     secrets,
   });
-  const runtime = await openOpsApi(config, secrets, deploymentMarkerCheck(deployment.vendorMode));
+  const runtime = await openOpsApi(config, secrets, nonCoreBootChecks(deployment.vendorMode));
   const server = await startManagedServer({
     service: 'ops-api',
     app: fetchApp(runtime.fetch),

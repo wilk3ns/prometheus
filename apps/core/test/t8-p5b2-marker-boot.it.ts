@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { ConfigError, loadAiConfig, loadOpsApiConfig, type VendorMode } from '@prometheus/config';
 import { loadCoreConfig } from '@prometheus/config/dev';
 import { KyselyDeploymentMarker, connectAs } from '@prometheus/db';
@@ -6,8 +6,9 @@ import { adminSqlOn, createScratchDatabase, itConnection } from '@prometheus/db/
 import { FileSecretsAdapter } from '@prometheus/infra-adapters/local';
 import { openDevRuntime } from '../src/composition/dev.js';
 import { openOpsApi } from '../src/composition/ops-api.js';
-import { deploymentMarkerCheck } from '@prometheus/boot';
+import { deploymentMarkerCheck, nonCoreBootChecks, type BootChecks } from '@prometheus/boot';
 import { opsApiLoginOptions } from './support/ops-api-it.js';
+import { restoreWindows } from './support/restore-window-it.js';
 
 /**
  * [P5b-2 H-1][A1 H-2][P4/P5 s2] the two-way deployment marker through the REAL runtimes. `openCoreRuntime` (via the dev composition) and `openOpsApi` are opened over migrated scratch
@@ -53,11 +54,12 @@ function opsApiConfig(database: string) {
   });
 }
 
-async function openOps(database: string, mode: VendorMode) {
+async function openOpsWith(database: string, checks: BootChecks) {
   const config = opsApiConfig(database);
   if (config.secrets.kind !== 'dir') throw new Error('the dev-test profile reads a secrets directory');
-  return openOpsApi(config, new FileSecretsAdapter(config.secrets.dir), deploymentMarkerCheck(mode));
+  return openOpsApi(config, new FileSecretsAdapter(config.secrets.dir), checks);
 }
+const openOps = (database: string, mode: VendorMode) => openOpsWith(database, deploymentMarkerCheck(mode));
 
 const refusal = async (open: () => Promise<{ close(): Promise<void> }>): Promise<unknown> => {
   try {
@@ -104,6 +106,34 @@ describe('[P5b-2 H-1][A1 H-2] the marker check through the real core and ops-api
       expect(await refusal(() => open(TRUE_DB, 'rehearsal'))).toBeUndefined();
     });
   });
+
+  // the core's own rows are in t8-restore-replay.it.ts, the curator's in apps/wiki-curator/test/restore-boot.it.ts
+  describe.each([
+    ['live', FALSE_DB],
+    ['rehearsal', TRUE_DB],
+  ] as const)(
+    '[ENG-T8 P17.3-A][GDPR Art. 17] the ops-api over a restored database, VENDOR_MODE=%s',
+    (mode, database) => {
+      const sql = (text: string): string => adminSqlOn(database, text);
+      const windows = restoreWindows(sql);
+      const start = (): Promise<unknown> => refusal(() => openOpsWith(database, nonCoreBootChecks(mode)));
+      afterEach(() => windows.closeAll());
+
+      it('refuses to start while the erasures are not applied: RESTORE_REPLAY_PENDING, and the pool is closed', async () => {
+        windows.open('2026-12-01T00:00:00Z');
+        expect(await start()).toMatchObject({ codes: ['RESTORE_REPLAY_PENDING'] });
+        expect(sessionsOf(database, 'ops-api')).toBe(0);
+      });
+
+      it('CONTROL: it starts with no restore, and while one only waits for its confirmation (the operator needs the back office to do the list)', async () => {
+        expect(await start()).toBeUndefined();
+        windows.open('2026-12-01T00:00:00Z');
+        sql('SELECT compliance.restore_window_replayed()');
+        expect(windows.rows()).toBe('true|false');
+        expect(await start()).toBeUndefined();
+      });
+    },
+  );
 });
 
 describe('[P5b-2 H-1] KyselyDeploymentMarker on a real database', () => {

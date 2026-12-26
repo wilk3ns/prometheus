@@ -1,7 +1,7 @@
 -- migrate:up
 SET LOCAL ROLE migrator;
 -- T8 P17.3 (ARCHITECT-P17-SPEC section 3, ARCHITECT-P17-2-RULING). 0001-0046 are FROZEN.
---   1  compliance.restore_window: a restore is under way or waits for its confirmation. Only the administrator opens one; only while one is open may the core write the erasure ledger with an instant of its own.
+--   1  compliance.restore_window: a restore is under way or waits for its confirmation. Only the administrator opens one; only while one is open may the core write the erasure ledger with an instant of its own. ops.restore_state() says so to every process that serves the database.
 --   2  ops.terminate_ops_l0_holder (0041) goes: the watchdog of P17.2 calls ops.terminate_ops_session (0046) and nothing calls the older one.
 -- Deploy the core of P17.2 or later before 0047. On a rollback the core goes back first, then this.
 
@@ -78,6 +78,19 @@ $$;
 REVOKE ALL ON FUNCTION compliance.read_erasure_ledger() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION compliance.read_erasure_ledger() TO app_core;
 
+-- What every process that reads ops.deployment_marker asks before it serves. It lives in ops because the curator has no USAGE on compliance, and is for exactly the readers of the marker.
+CREATE FUNCTION ops.restore_state() RETURNS text
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT CASE WHEN bool_or(w.replayed_at IS NULL) THEN 'REPLAY_PENDING'
+              WHEN bool_or(w.confirmed_at IS NULL) THEN 'AWAITING_CONFIRMATION'
+              ELSE 'NONE' END
+    FROM compliance.restore_window w;
+$$;
+REVOKE ALL ON FUNCTION ops.restore_state() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION ops.restore_state() TO app_core, ops_api, wiki_writer;
+
 -- 2. ---------------------------------------------------------------------------------------------------------------------------
 DROP FUNCTION ops.terminate_ops_l0_holder(integer);   -- by the owner of the schema
 RESET ROLE;
@@ -118,6 +131,7 @@ REVOKE ops_l0_watchdog FROM CURRENT_USER;
 SET LOCAL ROLE migrator;
 
 -- 1.
+DROP FUNCTION ops.restore_state();
 DROP FUNCTION compliance.read_erasure_ledger();
 DROP FUNCTION compliance.restore_window_replayed();
 DROP FUNCTION compliance.restore_redate_art9(uuid, timestamptz);

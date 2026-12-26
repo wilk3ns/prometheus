@@ -105,6 +105,23 @@ describe('[R2 M-3] no process of the curator opens anything without a proof of i
   });
 });
 
+describe('[ENG-T8 P17.3-A] both processes of the curator ask the database about its marker and about a restore', () => {
+  const asks = (source: string): boolean =>
+    /openProdRuntime\(\s*config,\s*secrets,\s*nonCoreBootChecks\(config\.deployment\.vendorMode\),\s*egress,?\s*\)/.test(
+      source,
+    );
+
+  it.each(['curator-server-prod.ts', 'seed-prod.ts'])('%s', (file) => {
+    expect(asks(readFileSync(fileURLToPath(new URL(`../src/${file}`, import.meta.url)), 'utf8'))).toBe(true);
+  });
+
+  it('CONTROL: the call before P17.3-A, with the marker check alone, fails', () => {
+    expect(
+      asks('openProdRuntime(config, secrets, deploymentMarkerCheck(config.deployment.vendorMode), egress)'),
+    ).toBe(false);
+  });
+});
+
 describe('the heartbeat', () => {
   it('is written only after every loop has passed since the last write', () => {
     const path = join(work, 'a');

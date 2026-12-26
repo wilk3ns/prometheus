@@ -71,6 +71,7 @@ export {
 export { L0_ADVISORY_KEY, L0_ACQUIRE_SQL } from './advisory-locks.js';
 export { pingDatabase } from './ping.js';
 export { KyselyDeploymentMarker } from './deployment-marker.js';
+export { readRestoreState, type RestoreState } from './restore-state.js';
 export {
   pgErrorCode,
   pgErrorConstraint,

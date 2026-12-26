@@ -59,10 +59,14 @@ export interface RestoreReplayDeps {
 
 const keyOf = (row: LedgerRow): string => `${row.kind}|${row.subjectId}`;
 
-/** Applies `erasures` and closes the window; `false`, with the window still open, when the compliance records of the restored data do not verify. */
+/**
+ * Applies `erasures` and closes the window; `false`, with the window still open, when the compliance records of the restored data do not verify. `exportSeen`: an export newer than the backup was read, so
+ * a request it does not name was probably taken back; without one nobody can tell.
+ */
 export async function replayRestoredErasures(
   deps: RestoreReplayDeps,
   erasures: ErasuresPayload,
+  exportSeen: boolean,
 ): Promise<boolean> {
   const { db, emit } = deps;
   const source = new KyselyErasuresSource(db);
@@ -80,9 +84,9 @@ export async function replayRestoredErasures(
       pending: applicantId,
       requeued: await requeueErasureRequest(db, applicantId, requestedAt),
     });
-  // a request the restored data still has and the newest export does not: taken back since, or never exported. Whoever starts the service must know, because it will be executed.
+  // a request the restored data still has and the newest export does not: a person resolves it before the restore is confirmed, because the core's sweep will execute it
   for (const { applicantId } of (await source.read()).pending)
-    if (!waiting.has(applicantId)) emit({ unlisted: applicantId });
+    if (!waiting.has(applicantId)) emit({ unlisted: applicantId, exportSeen });
   const reports = await verifyComplianceChains(new KyselyComplianceStore(db), deps.digester);
   for (const report of reports) emit({ chain: report });
   if (!reports.every((report) => report.ok)) return false;
@@ -173,11 +177,11 @@ export async function runRestoreReplay(
   try {
     const digester = new FieldDigester(await secrets.getSecret('compliance_digest_key'));
     const deps = { db, ids: createUuidV7Generator(systemClock), digester, emit };
-    if (options.given !== undefined) return await replayRestoredErasures(deps, options.given);
+    if (options.given !== undefined) return await replayRestoredErasures(deps, options.given, true);
     const access = await openErasuresExport(config.erasuresExport, secrets);
     const since = await erasuresToReplay(db, access, options, new Date());
     emit({ exports: since.files, newest: since.newest ?? null });
-    return await replayRestoredErasures(deps, since);
+    return await replayRestoredErasures(deps, since, since.newest !== undefined);
   } finally {
     await db.destroy();
   }

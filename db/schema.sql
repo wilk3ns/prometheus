@@ -3880,6 +3880,21 @@ END $$;
 
 
 --
+-- Name: restore_state(); Type: FUNCTION; Schema: ops; Owner: -
+--
+
+CREATE FUNCTION ops.restore_state() RETURNS text
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT CASE WHEN bool_or(w.replayed_at IS NULL) THEN 'REPLAY_PENDING'
+              WHEN bool_or(w.confirmed_at IS NULL) THEN 'AWAITING_CONFIRMATION'
+              ELSE 'NONE' END
+    FROM compliance.restore_window w;
+$$;
+
+
+--
 -- Name: revoke_admin_credential(bytea); Type: FUNCTION; Schema: ops; Owner: -
 --
 
@@ -12746,6 +12761,16 @@ GRANT ALL ON FUNCTION ops.raise_ticket(p_id uuid, p_priority text, p_category te
 
 REVOKE ALL ON FUNCTION ops.raise_ticket_once(p_id uuid, p_priority text, p_category text, p_dedupe_key text, p_summary jsonb) FROM PUBLIC;
 GRANT ALL ON FUNCTION ops.raise_ticket_once(p_id uuid, p_priority text, p_category text, p_dedupe_key text, p_summary jsonb) TO app_core;
+
+
+--
+-- Name: FUNCTION restore_state(); Type: ACL; Schema: ops; Owner: -
+--
+
+REVOKE ALL ON FUNCTION ops.restore_state() FROM PUBLIC;
+GRANT ALL ON FUNCTION ops.restore_state() TO app_core;
+GRANT ALL ON FUNCTION ops.restore_state() TO ops_api;
+GRANT ALL ON FUNCTION ops.restore_state() TO wiki_writer;
 
 
 --

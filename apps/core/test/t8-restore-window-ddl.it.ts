@@ -60,8 +60,24 @@ describe('[ENG-T8 P17.3] `pnpm db:verify` holds who may touch a restore window',
       'EXECUTE ON FUNCTION compliance.assert_restore_window_open() TO app_core',
       'assert_restore_window_open is for those definers only',
     ],
+    [
+      'EXECUTE ON FUNCTION ops.restore_state() TO PUBLIC',
+      'ops.restore_state() is a definer of the migrator with a pinned search_path, granted to app_core, ops_api and wiki_writer and to nobody else',
+    ],
+    ['EXECUTE ON FUNCTION ops.restore_state() TO ops_admin', 'and to nobody else'],
+    // the readers of the marker and those who may ask are one set: a new reader needs the question too
+    [
+      'SELECT ON ops.deployment_marker TO ops_admin',
+      'whoever reads ops.deployment_marker may ask ops.restore_state()',
+    ],
   ])('CONTROL: GRANT %s fails it by name', (grant, fact) => {
     expect(() => assertT8RestoreWindow(after(`GRANT ${grant}`))).toThrow(fact);
+  });
+
+  it('CONTROL: a reader of the marker who may no longer ask fails it by name', () => {
+    expect(() =>
+      assertT8RestoreWindow(after('REVOKE EXECUTE ON FUNCTION ops.restore_state() FROM wiki_writer')),
+    ).toThrow('ops.restore_state()');
   });
 
   it('the core itself opens, confirms and removes none', async () => {
@@ -156,6 +172,42 @@ describe('[ENG-T8 P17.3] the functions that act on a window', () => {
     }));
 });
 
+describe('[ENG-T8 P17.3-A] ops.restore_state(), what a process asks before it serves', () => {
+  it('names each state of a restore, to each role that reads the deployment marker; the last one that is not over decides', () =>
+    inTx(async (s) => {
+      const asked = async (): Promise<string[]> => {
+        const answers: string[] = [];
+        for (const role of ['app_core', 'ops_api', 'wiki_writer']) {
+          await s.query(`SET LOCAL ROLE ${role}`);
+          answers.push((await s.query<{ v: string }>('SELECT ops.restore_state() AS v'))[0]?.v ?? '');
+          await s.query('RESET ROLE');
+        }
+        return answers;
+      };
+      const all = (state: string): string[] => [state, state, state];
+      expect(await asked()).toEqual(all('NONE'));
+      await s.query(OPEN);
+      expect(await asked()).toEqual(all('REPLAY_PENDING'));
+      await s.query('SELECT compliance.restore_window_replayed()');
+      expect(await asked()).toEqual(all('AWAITING_CONFIRMATION'));
+      // a second restore over one that nobody confirmed
+      await s.query(
+        `INSERT INTO compliance.restore_window (opened_at, backup_created_at) VALUES (now() + interval '1 second', now())`,
+      );
+      expect(await asked()).toEqual(all('REPLAY_PENDING'));
+      await s.query(
+        'UPDATE compliance.restore_window SET replayed_at = coalesce(replayed_at, now()), confirmed_at = now()',
+      );
+      expect(await asked()).toEqual(all('NONE'));
+    }));
+
+  it('CONTROL: a role that does not read the marker is refused', () =>
+    inTx(async (s) => {
+      await s.query('SET LOCAL ROLE telemetry_writer');
+      await expect(s.query('SELECT ops.restore_state()')).rejects.toMatchObject({ code: '42501' });
+    }));
+});
+
 describe('[ENG-T8 P17.3] a rollback of 0047', () => {
   const read = (file: string): string =>
     readFileSync(new URL(`../../../db/migrations/${file}`, import.meta.url), 'utf8');
@@ -193,11 +245,11 @@ describe('[ENG-T8 P17.3] a rollback of 0047', () => {
       const facts = async (): Promise<string | undefined> =>
         (
           await s.query<{ v: string }>(
-            `SELECT concat_ws(' ', to_regclass('compliance.restore_window') IS NOT NULL, to_regprocedure('compliance.read_erasure_ledger()') IS NOT NULL, to_regprocedure('${dropped}(integer)') IS NOT NULL) AS v`,
+            `SELECT concat_ws(' ', to_regclass('compliance.restore_window') IS NOT NULL, to_regprocedure('compliance.read_erasure_ledger()') IS NOT NULL, to_regprocedure('ops.restore_state()') IS NOT NULL, to_regprocedure('${dropped}(integer)') IS NOT NULL) AS v`,
           )
         )[0]?.v;
       await s.query(down);
-      expect(await facts()).toBe('f f t');
+      expect(await facts()).toBe('f f f t');
       const body = (
         await s.query<{ src: string }>(
           `SELECT prosrc AS src FROM pg_proc WHERE oid = to_regprocedure('${dropped}(integer)')`,
@@ -207,6 +259,6 @@ describe('[ENG-T8 P17.3] a rollback of 0047', () => {
       expect(body?.length).toBeGreaterThan(100);
       expect(of0041).toContain(body?.replaceAll('\r\n', '\n'));
       await s.query(up);
-      expect(await facts()).toBe('t t f');
+      expect(await facts()).toBe('t t t f');
     }));
 });

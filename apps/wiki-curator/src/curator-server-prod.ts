@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { deploymentMarkerCheck, runEntry } from '@prometheus/boot';
+import { nonCoreBootChecks, runEntry } from '@prometheus/boot';
 import { loadProdCuratorConfig } from '@prometheus/config';
 import { openSecrets } from '@prometheus/secrets-file';
 import { openModelRouter, openRequestServer, openWikiServices } from './bootstrap.js';
@@ -13,7 +13,7 @@ import { SERVE_LOOPS, SHUTDOWN_GRACE_MS, serveRequestLoops } from './ops/serve-l
 /**
  * The PRODUCTION wiki-curator entry (the one process of the `curator` image): every loop of `serve-requests` and nothing else. It loads `loadProdCuratorConfig`, first proves it runs behind its egress
  * rules (and ends at once when that stops being true), reads its secrets only through the production reader with its own allow-list, proves Postgres, the snapshot store and
- * Valkey over TLS, refuses a deployment marker that contradicts `VENDOR_MODE`, then serves until SIGTERM. It has no listener: liveness is the heartbeat file.
+ * Valkey over TLS, refuses a deployment marker that contradicts `VENDOR_MODE` and a restored database whose later erasures are not applied, then serves until SIGTERM. It has no listener: liveness is the heartbeat file.
  *
  * With `--egress-probe` it opens nothing and serves nothing: it prints what this place in the network can reach and exits 0 (as required) or 2 (ADR-S-T8-16).
  */
@@ -54,7 +54,7 @@ async function main(): Promise<void> {
   const { runtime, cache } = await openProdRuntime(
     config,
     secrets,
-    deploymentMarkerCheck(config.deployment.vendorMode),
+    nonCoreBootChecks(config.deployment.vendorMode),
     egress,
   );
   const services = openWikiServices(runtime, cache);

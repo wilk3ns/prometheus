@@ -495,6 +495,11 @@
       "guard": "raised_by_ops"
     },
     {
+      "function": "ops.restore_state()",
+      "accepted": "answers one word about a restore, takes no argument and writes nothing; the ops-api refuses to start on REPLAY_PENDING",
+      "ruling": "ARCHITECT-P17-3-RULING question Q3"
+    },
+    {
       "function": "ops.role_may(text,text)",
       "accepted": "computes or reads with the login's own privileges, writes nothing",
       "ruling": "ARCHITECT-0045-RULING question A"

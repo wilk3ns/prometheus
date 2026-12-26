@@ -9,7 +9,7 @@ import { connectAs, type Database } from '@prometheus/db';
 import { adminSqlOn, createScratchDatabase, itConnection } from '@prometheus/db/testing';
 import { FsErasuresExportStore } from '@prometheus/infra-adapters/fs-erasures';
 import { openDevRuntime } from '../src/composition/dev.js';
-import { restoreCheck } from '../src/composition/restore-check.js';
+import { restoreCheck } from '@prometheus/boot';
 import { erasuresToReplay, replayRestoredErasures } from '../src/composition/restore-replay.js';
 import {
   FieldDigester,
@@ -74,6 +74,7 @@ describe('[ENG-T8 P17.3] the replay of a restore from the exports', () => {
     const verified = await replayRestoredErasures(
       { db, ids: testIds(), digester, emit: (line) => emitted.push(line) },
       since,
+      since.newest !== undefined,
     );
     return { verified, emitted };
   };
@@ -155,13 +156,45 @@ describe('[ENG-T8 P17.3] the replay of a restore from the exports', () => {
     expect([exists(second), instantOf(second)]).toEqual([false, '2026-12-20 10:00:00.123456']);
   });
 
-  it('a request the restored data has and the newest export does not is named: the service would execute it', async () => {
-    folder();
-    const takenBack = applicant();
-    q(`UPDATE identity.applicant SET first_deletion_requested_at = '${ASKED}' WHERE id = '${takenBack}'`);
-    await writeErasuresExport(payload([]), access, ago(1));
-    windows.open(ago(30).toISOString());
-    expect((await run()).emitted).toContainEqual({ unlisted: takenBack });
+  describe('a request the restored data has and the newest export does not is named, because the service would execute it', () => {
+    /** A person who had asked when the backup was made. */
+    const askedBefore = (): string => {
+      const id = applicant();
+      q(
+        `UPDATE identity.applicant SET deletion_requested_at = '${ASKED}', first_deletion_requested_at = '${ASKED}' WHERE id = '${id}'`,
+      );
+      return id;
+    };
+    const unlistedOf = (emitted: Record<string, unknown>[], id: string): Record<string, unknown>[] =>
+      emitted.filter((line) => line['unlisted'] === id);
+
+    it('[P17.3-A] taken back after the backup, with a newer export: `exportSeen: true`, and it is not executed here', async () => {
+      folder();
+      const takenBack = askedBefore();
+      await writeErasuresExport(payload([]), access, ago(1));
+      windows.open(ago(30).toISOString());
+      const { emitted } = await run();
+      expect(unlistedOf(emitted, takenBack)).toEqual([{ unlisted: takenBack, exportSeen: true }]);
+      expect(exists(takenBack)).toBe(true);
+    });
+
+    it('[P17.3-A] CONTROL: the same request listed as waiting in that export is no unlisted line', async () => {
+      folder();
+      const waits = askedBefore();
+      await writeErasuresExport(payload([], [waits]), access, ago(1));
+      windows.open(ago(30).toISOString());
+      const { emitted } = await run();
+      expect(unlistedOf(emitted, waits)).toEqual([]);
+      expect(emitted).toContainEqual({ pending: waits, requeued: true });
+    });
+
+    it('[P17.3-A] a restore that was accepted without any newer export says so: `exportSeen: false`', async () => {
+      folder();
+      const unknown = askedBefore();
+      windows.open(ago(30).toISOString());
+      const { emitted } = await run({ ...accept, acceptMissing: true });
+      expect(unlistedOf(emitted, unknown)).toEqual([{ unlisted: unknown, exportSeen: false }]);
+    });
   });
 
   it('no window, no export, an export too old, one that cannot be read: each is refused by name and nobody is erased', async () => {

@@ -1,23 +1,14 @@
-import type { Database, DB } from '@prometheus/db';
+import { readRestoreState, type Database, type DB, type RestoreState } from '@prometheus/db';
 import type { LedgerRow } from '@prometheus/erasures-export';
 import { sql, type Kysely } from 'kysely';
-
-/** A restore the administrator began (migration 0047): `REPLAY_PENDING` until the erasures made after the backup are applied, `AWAITING_CONFIRMATION` until a person says the service may start. */
-export type RestoreState = 'NONE' | 'REPLAY_PENDING' | 'AWAITING_CONFIRMATION';
 
 /** `compliance.restore_window` as the core may use it: it reads the rows, and while one is open it may write the ledger with the instants of an export. */
 export class KyselyRestoreWindow {
   constructor(private readonly db: Database) {}
 
-  async state(): Promise<RestoreState> {
-    const r = await sql<{ pending: boolean; unconfirmed: boolean }>`
-      SELECT coalesce(bool_or(replayed_at IS NULL), false) AS pending,
-             coalesce(bool_or(confirmed_at IS NULL), false) AS unconfirmed
-        FROM compliance.restore_window`.execute(this.db);
-    const row = r.rows[0];
-    if (row === undefined) throw new Error('compliance.restore_window did not answer');
-    if (row.pending) return 'REPLAY_PENDING';
-    return row.unconfirmed ? 'AWAITING_CONFIRMATION' : 'NONE';
+  /** The same answer every process gets at its start. */
+  state(): Promise<RestoreState> {
+    return readRestoreState(this.db);
   }
 
   /** The instant of the backup whose restore waits for its erasures; `undefined` when no window is open. */

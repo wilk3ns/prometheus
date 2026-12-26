@@ -1,4 +1,14 @@
+import {
+  DummyDriver,
+  Kysely,
+  PostgresAdapter,
+  PostgresIntrospector,
+  PostgresQueryCompiler,
+  type DatabaseConnection,
+} from 'kysely';
 import { describe, expect, it } from 'vitest';
+import { restoreCheck } from '@prometheus/boot';
+import type { Database } from '@prometheus/db';
 import { decodeErasures, erasuresFileName, type ErasuresPayload } from '@prometheus/erasures-export';
 import {
   ErasuresExportRefusedError,
@@ -8,7 +18,6 @@ import {
 import { ErasuresExporter } from '../src/modules/compliance/index.js';
 import { AUTO_RESOLVABLE_CATEGORIES } from '../src/modules/ops/app/incident.js';
 import type { Incident, IncidentSinkPort } from '../src/modules/ops/index.js';
-import { restoreCheck } from '../src/composition/restore-check.js';
 import { OnceClaims } from './support/job-claims.js';
 
 /** [ENG-T8 P17.3][ADR-S-T8-08][GDPR Art. 17] the daily export of the erasure ledger as a job of the core, and the page when it is late. */
@@ -158,11 +167,29 @@ describe('[ENG-T8 P17.3] ERASURES_EXPORT_STALE', () => {
 });
 
 describe('[ENG-T8 P17.3][R2C2-M-1] a restored database is not served too early', () => {
-  const start = async (
-    mode: 'live' | 'rehearsal',
-    state: 'NONE' | 'REPLAY_PENDING' | 'AWAITING_CONFIRMATION',
-  ) =>
-    restoreCheck(mode, () => Promise.resolve(state))(undefined as never).then(
+  /** A database whose `ops.restore_state()` answers `state`; the function itself is asked in t8-restore-window-ddl.it.ts. */
+  const answering = (state: string): Database => {
+    class AnsweringDriver extends DummyDriver {
+      override acquireConnection(): Promise<DatabaseConnection> {
+        return Promise.resolve({
+          executeQuery: <R>() => Promise.resolve({ rows: [{ state }] as R[] }),
+          streamQuery: () => {
+            throw new Error('the check streams nothing');
+          },
+        });
+      }
+    }
+    return new Kysely({
+      dialect: {
+        createAdapter: () => new PostgresAdapter(),
+        createDriver: () => new AnsweringDriver(),
+        createIntrospector: (k) => new PostgresIntrospector(k),
+        createQueryCompiler: () => new PostgresQueryCompiler(),
+      },
+    });
+  };
+  const start = async (mode: 'live' | 'rehearsal', state: string) =>
+    restoreCheck(mode)(answering(state)).then(
       () => 'STARTS',
       (error: { codes?: readonly string[] }) => error.codes?.join() ?? 'NO_CODE',
     );
@@ -173,6 +200,8 @@ describe('[ENG-T8 P17.3][R2C2-M-1] a restored database is not served too early',
     ['live', 'AWAITING_CONFIRMATION', 'RESTORE_AWAITING_CONFIRMATION'],
     ['rehearsal', 'AWAITING_CONFIRMATION', 'STARTS'],
     ['live', 'NONE', 'STARTS'],
+    // an answer this program does not know is no "NONE"
+    ['live', 'SOMETHING_NEW', 'NO_CODE'],
   ] as const)('%s with %s: %s', async (mode, state, answer) => {
     expect(await start(mode, state)).toBe(answer);
   });

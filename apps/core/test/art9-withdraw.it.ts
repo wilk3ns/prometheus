@@ -264,6 +264,7 @@ describe('[ENG-T8 P8a][H-4] Art. 9 consent withdrawal', () => {
           ],
           pending: [],
         },
+        true,
       );
       return { verified, emitted };
     };

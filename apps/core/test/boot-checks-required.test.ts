@@ -35,12 +35,12 @@ const SRC = join(dirname(fileURLToPath(import.meta.url)), '..', 'src');
 const read = (file: string): string => readFileSync(join(SRC, file), 'utf8');
 
 describe('[R1 H-1 residual] the production entries pass the deployment-marker check', () => {
-  it('server-prod.ts and ops-server-prod.ts hand deploymentMarkerCheck(<vendor mode>) to the runtime (the core with the restore check, T8 P17.3), and neither can reach the dev no-op', () => {
+  it('server-prod.ts and ops-server-prod.ts hand the marker check and the restore check of T8 P17.3 to the runtime (the ops-api the one that lets it start before the confirmation), and neither can reach the dev no-op', () => {
     expect(read('server-prod.ts')).toMatch(
       /openCoreRuntime\(\s*config,\s*config\.ai,\s*adapters,\s*allBootChecks\(\s*deploymentMarkerCheck\(config\.deployment\.vendorMode\),\s*restoreCheck\(config\.deployment\.vendorMode\),?\s*\),?\s*\)/,
     );
     expect(read('ops-server-prod.ts')).toMatch(
-      /openOpsApi\(\s*config,\s*secrets,\s*deploymentMarkerCheck\(deployment\.vendorMode\),?\s*\)/,
+      /openOpsApi\(\s*config,\s*secrets,\s*nonCoreBootChecks\(deployment\.vendorMode\),?\s*\)/,
     );
     for (const entry of ['server-prod.ts', 'ops-server-prod.ts'])
       expect(read(entry), entry).not.toContain('noBootChecks');

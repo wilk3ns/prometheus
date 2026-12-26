@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { readFile } from 'node:fs/promises';
-import { deploymentMarkerCheck, runEntry } from '@prometheus/boot';
+import { nonCoreBootChecks, runEntry } from '@prometheus/boot';
 import { loadProdCuratorConfig } from '@prometheus/config';
 import { createUuidV7Generator, systemClock } from '@prometheus/kernel';
 import { openSecrets } from '@prometheus/secrets-file';
@@ -30,7 +30,7 @@ async function main(): Promise<void> {
   const { runtime } = await openProdRuntime(
     config,
     secrets,
-    deploymentMarkerCheck(config.deployment.vendorMode),
+    nonCoreBootChecks(config.deployment.vendorMode),
     egress,
   );
   try {
