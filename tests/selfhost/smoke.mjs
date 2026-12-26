@@ -992,12 +992,41 @@ function inSubnet(address, subnet) {
   return Math.floor(value(address) / block) === Math.floor(value(base) / block);
 }
 
+/** T8 P17.2b: the image serves the verification requests of the core. A BASELINE city with a crawl target is requested as the core requests it; its WF-03 run must appear by itself. */
+async function servesVerification() {
+  const sql = (statement) =>
+    docker(['exec', container('postgres'), 'psql', '-U', 'postgres', '-d', 'prometheus', '-tAc', statement]);
+  const node = 'PL-SMOKE-VERIFY';
+  const season = '2027-FALL';
+  const inserted = sql(
+    `insert into wiki.city_profile (id, country_iso2, city_name_en, attributes_json, verification_depth) values ('${node}', 'PL', 'Smoke City', '{}', 'BASELINE');
+     insert into wiki.crawl_target (id, target_key, country_iso2, layer_hint, seed_urls_json) values (gen_random_uuid(), '${node}', 'PL', 'CITY', '["https://example.edu.pl/"]');
+     insert into apps.wiki_verify_request (layer, node_key, season, expected_version) select 'CITY', id, '${season}', version from wiki.city_profile where id = '${node}'`,
+  );
+  const start = now();
+  const run = () =>
+    sql(
+      `select workflow_uuid || ' ' || status from dbos.workflow_status where workflow_uuid like 'wiki-verify:CITY:${node}:${season}:%'`,
+    ).out;
+  const started = inserted.code === 0 && (await waitFor(() => run() !== '', 30, 'the verification run'));
+  const seconds = (now() - start) / 1000;
+  check(
+    'the curator starts the verification of a requested BASELINE node with a bound target within 30 s',
+    started && seconds <= 30,
+    inserted.code === 0 ? `${seconds.toFixed(1)}s ${run()}` : inserted.err,
+  );
+  sql(
+    `delete from apps.wiki_verify_request where node_key = '${node}'; delete from wiki.crawl_target where target_key = '${node}'`,
+  );
+}
+
 async function curator() {
   check(
     'curator-net loaded the rules and passed its self-test; the curator proved the isolation, then serves',
     logOf('curator-net').includes('EGRESS_SELF_TEST_PASSED') &&
       /EGRESS_ISOLATION_PROVEN[\s\S]*CURATOR_SERVING/.test(logOf('curator')),
   );
+  await servesVerification();
   check(
     'the curator shares the sidecar’s network namespace and holds no capability',
     namespaceOf('curator') === namespaceOf('curator-net') &&
