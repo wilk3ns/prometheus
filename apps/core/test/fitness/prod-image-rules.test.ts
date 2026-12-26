@@ -494,10 +494,16 @@ describe('[R1 early read M-10] what the check no longer takes on trust', () => {
     >;
     const entry = rows['core'];
     expect(entry?.oneShots).toContain('dist-prod/prod-restore-replay.js');
-    const paths = ['app/dist-prod/prod-ticket-counts.js', './app/dist-prod/prod-restore-replay.js'];
+    expect(entry?.oneShots).toContain('dist-prod/prod-erasures-export.js');
+    const paths = [
+      'app/dist-prod/prod-ticket-counts.js',
+      './app/dist-prod/prod-restore-replay.js',
+      'app/dist-prod/prod-erasures-export.js',
+    ];
     expect(checkOneShots({ entry, paths })).toEqual([]);
     expect(checkOneShots({ entry, paths: paths.slice(0, 1) }).map((v) => [v.rule, v.path])).toEqual([
       ['one-shot-missing', 'app/dist-prod/prod-restore-replay.js'],
+      ['one-shot-missing', 'app/dist-prod/prod-erasures-export.js'],
     ]);
   });
 
@@ -606,6 +612,34 @@ describe('[R1 early read M-11] the allow-list of what an image carries (one list
         expect(listed, `${manifest.name} ${key} -> ${target.default}`).toContain(entry);
       }
     }
+  });
+
+  it('[T8-P17.3] every workspace package the images of core, curator and migrate are built from is in the build context', () => {
+    const packagesOf = (dir: string): string[] => {
+      const manifest = JSON.parse(readFileSync(join(REPO, dir, 'package.json'), 'utf8')) as {
+        dependencies?: Record<string, string>;
+      };
+      return Object.entries(manifest.dependencies ?? {})
+        .filter(([, version]) => version.startsWith('workspace:'))
+        .map(([name]) => `packages/${name.replace('@prometheus/', '')}`);
+    };
+    const needed = new Set<string>();
+    const visit = (dir: string): void => {
+      for (const next of packagesOf(dir))
+        if (!needed.has(next)) {
+          needed.add(next);
+          visit(next);
+        }
+    };
+    for (const app of ['apps/core', 'apps/wiki-curator', 'apps/migrate']) visit(app);
+    const context = readFileSync(join(REPO, 'deploy/images/Dockerfile.dockerignore'), 'utf8').split(/\r?\n/);
+    const missing = (lines: readonly string[]): string[] =>
+      [...needed].filter((dir) => !lines.includes(`!/${dir}`));
+    expect(missing(context)).toEqual([]);
+    // CONTROL: a package forgotten in the list is named
+    expect(missing(context.filter((line) => line !== '!/packages/erasures-export'))).toEqual([
+      'packages/erasures-export',
+    ]);
   });
 
   it('a package manifest that still exports a local key is refused', () => {

@@ -36,6 +36,7 @@ export const liveSelfHostedEnv = (
   PG_SSLMODE: 'verify-full',
   PG_SSLROOTCERT: CA,
   SECRETS_DIR: abs('secrets'),
+  ERASURES_EXPORT_DIR: abs('erasures-export'),
   VALKEY_URL: 'rediss://valkey:6379',
   VALKEY_CA_PATH: CA,
   S3_ENDPOINT: 'https://blob.prometheusedu.eu',

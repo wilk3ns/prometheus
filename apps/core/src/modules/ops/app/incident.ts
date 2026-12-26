@@ -66,6 +66,7 @@ export function incidentKey(kind: 'ops-lock-hogged', login: 'ops_api_server'): I
 export function incidentKey(kind: 'admin-refusal-spike', securityEventKind: string): IncidentKey;
 export function incidentKey(kind: 'scanner-signatures', level: 'P1' | 'P2'): IncidentKey;
 export function incidentKey(kind: 'curator-down', level: 'P0' | 'P1'): IncidentKey;
+export function incidentKey(kind: 'erasures-export', state: 'stale'): IncidentKey;
 export function incidentKey(kind: 'experiment-halted', experimentKey: string): IncidentKey;
 export function incidentKey(kind: 'minor-paid-order', orderId: string): IncidentKey;
 export function incidentKey(kind: string, subject: string, extra?: string): IncidentKey {
@@ -87,6 +88,7 @@ export const AUTO_RESOLVABLE_CATEGORIES: ReadonlySet<Incident['category']> = new
   'TELEGRAM_UNDELIVERABLE_SPIKE',
   'SCANNER_SIGNATURES_STALE',
   'CURATOR_DOWN',
+  'ERASURES_EXPORT_STALE',
 ]);
 
 export interface VestStalledSummary {
@@ -482,6 +484,13 @@ export type Incident =
         readonly inboxPending: number;
         readonly inboxOldestAgeS: number;
       };
+    }
+  | {
+      /** The daily export of the erasure ledger is older than 36 hours, or none can be found (T8 P17.3): a restore made now could not tell who was erased since. `newest` is an instant, no identifier. */
+      readonly priority: 'P1';
+      readonly category: 'ERASURES_EXPORT_STALE';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: { readonly newest: string | null; readonly ageHours: number | null };
     }
   | {
       /** WF-15 stopped a RUNNING experiment without a human (T8 P13): a broken split, abandonment above the control, or a RED economics breaker. Counts and thresholds only. */

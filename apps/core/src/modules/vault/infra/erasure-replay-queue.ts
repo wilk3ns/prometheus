@@ -1,5 +1,5 @@
 import { sql } from 'kysely';
-import { toKysely, type TxScope } from '@prometheus/db';
+import { toKysely, type Database, type TxScope } from '@prometheus/db';
 
 /**
  * A restore brings back the files AND the rows of the backup, so an erasure that is applied again must queue every object a document can have, not only those its restored row happens to name (a
@@ -13,6 +13,13 @@ export async function nameEveryObjectOfApplicantIn(tx: TxScope, applicantId: str
            clean_blob = 'doc/' || id::text || '/c',
            preview_blob = 'doc/' || id::text || '/p'
      WHERE applicant_id = ${applicantId}::uuid`.execute(toKysely(tx));
+}
+
+/** Whose document this is; `undefined` when the restored data has none by that id (its account was erased, or it was uploaded after the backup). */
+export async function applicantOfDocument(db: Database, documentId: string): Promise<string | undefined> {
+  const rows = await sql<{ applicant_id: string }>`
+    SELECT applicant_id FROM vault.document WHERE id = ${documentId}::uuid`.execute(db);
+  return rows.rows[0]?.applicant_id;
 }
 
 /** The ids of an applicant's documents, read while the rows exist. */

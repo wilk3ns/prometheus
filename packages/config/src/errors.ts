@@ -34,7 +34,9 @@ export type RefusalCode =
   | 'DOCUMENT_CHECKING_UNCOMPOSED'
   | 'EGRESS_RULES_MISSING'
   | 'EGRESS_CANARY_MISSING'
-  | 'VAULT_READER_REQUIRED';
+  | 'VAULT_READER_REQUIRED'
+  | 'RESTORE_REPLAY_PENDING'
+  | 'RESTORE_AWAITING_CONFIRMATION';
 
 export class ConfigError extends Error {
   override readonly name = 'ConfigError';

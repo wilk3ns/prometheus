@@ -3,6 +3,7 @@ import type { Database } from '@prometheus/db';
 import { SimpleWebAuthnVerifier } from '@prometheus/infra-adapters/webauthn';
 import type { IdGen } from '@prometheus/kernel';
 import { KyselyCuratorBacklog } from '../modules/apps/index.js';
+import { ErasuresExporter, KyselyErasuresSource } from '../modules/compliance/index.js';
 import {
   CB05,
   KyselyAiSpendInputs,
@@ -38,6 +39,8 @@ export interface ScheduledJobs {
   readonly curatorDown: CuratorDownWatch;
   /** T8 P6-4: the age of the malware signatures (P2 after 3 days, P1 after 7); does nothing without a scanner. */
   readonly signatures: SignatureWatch;
+  /** T8 P17.3: the daily export of the erasure ledger (P1 after 36 hours without one); does nothing without a store. */
+  readonly erasuresExport: ErasuresExporter;
 }
 
 /**
@@ -48,7 +51,7 @@ export function wireScheduledJobs(deps: {
   readonly db: Database;
   readonly ids: IdGen;
   readonly config: Pick<CoreConfig, 'commerce' | 'opsWebAuthn'>;
-  readonly adapters: Pick<CoreAdapters, 'scanner'>;
+  readonly adapters: Pick<CoreAdapters, 'scanner' | 'erasuresExport'>;
   readonly claims: JobClaimPort;
   readonly incidents: IncidentSinkPort;
   readonly log: (event: Record<string, unknown>) => void;
@@ -61,6 +64,13 @@ export function wireScheduledJobs(deps: {
       scanner: deps.adapters.scanner,
       incidents: deps.incidents,
       claims: deps.claims,
+      now: () => new Date(),
+    }),
+    erasuresExport: new ErasuresExporter({
+      access: deps.adapters.erasuresExport,
+      source: new KyselyErasuresSource(deps.db),
+      claims: deps.claims,
+      incidents: deps.incidents,
       now: () => new Date(),
     }),
     breakers: new Wf15({

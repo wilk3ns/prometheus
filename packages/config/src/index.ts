@@ -98,5 +98,11 @@ export {
   isLoopbackOrigin,
   type PublicOrigins,
 } from './public-origins.js';
-export type { AzureBlobAccount, AzureVaultConfig, S3VaultConfig, VaultConfig } from './storage.js';
+export type {
+  AzureBlobAccount,
+  AzureVaultConfig,
+  ErasuresExportConfig,
+  S3VaultConfig,
+  VaultConfig,
+} from './storage.js';
 export { resolveSecretsLocation, type SecretsLocation } from './secrets-location.js';

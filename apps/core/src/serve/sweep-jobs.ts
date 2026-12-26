@@ -26,6 +26,7 @@ export const SWEEP_JOB_NAMES = [
   'curatorDown',
   'stepUpPurge',
   'scannerSignatures',
+  'erasuresExport',
   'telemetryUpkeep',
   'feedbackUpkeep',
   'accountAutoErase',

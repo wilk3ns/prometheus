@@ -26,6 +26,7 @@ import {
   ValkeyStream,
 } from '@prometheus/infra-adapters/valkey';
 import type { CoreAdapters } from './adapters.js';
+import { openErasuresExport } from './erasures-export.js';
 import { assertBotToken } from './msg-secrets.js';
 import { openVaultAdapters } from './vault-adapters.js';
 
@@ -63,6 +64,7 @@ export async function buildProdAdapters(config: ProdCoreConfig, secrets: Secrets
   const blueprintCache = new ValkeyCacheAdapter(config.valkeyUrl, ca);
 
   const vault = await openVaultAdapters(config.vaultBlobs, secrets);
+  const erasuresExport = await openErasuresExport(config.erasuresExport, secrets);
   const sandbox =
     config.sandboxUrl === undefined
       ? undefined
@@ -122,6 +124,7 @@ export async function buildProdAdapters(config: ProdCoreConfig, secrets: Secrets
     vaultBlobs: vault.erasers,
     vaultStore: vault.store,
     vaultStreams: vault.store,
+    erasuresExport,
     ...(sandbox === undefined ? {} : { sandbox, scanner: sandbox }),
     blueprintCache,
     nonceCache,

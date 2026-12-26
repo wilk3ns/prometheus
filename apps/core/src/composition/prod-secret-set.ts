@@ -78,6 +78,7 @@ const GENERATED: Readonly<Record<string, Format>> = {
   telegram_callback_hmac_key: base64url(32),
   voice_tool_shared_secret: base64url(32),
   ops_audit_ip_hmac_key: base64url(32),
+  erasures_export_passphrase: base64url(32),
   jwt_es256_private_jwk: es256Jwk('core'),
   ops_session_es256_private_jwk: es256Jwk('ops'),
   sandbox_job_signing_private_jwk: es256Jwk('sandbox'),

@@ -77,6 +77,7 @@ const STRONG_SECRETS: ReadonlySet<string> = new Set([
   'telegram_callback_hmac_key',
   'voice_tool_shared_secret',
   'minio_root_password',
+  'erasures_export_passphrase',
 ]);
 
 /** The secrets that deliberately carry no length rule here, and who judges their value instead. */

@@ -50,6 +50,7 @@ export {
 } from './app/art9-withdrawal-service.js';
 export { KyselyArt9WithdrawalStore } from './infra/kysely-art9-withdrawal-store.js';
 export {
+  applicantOfDocument,
   documentIdsOfApplicantIn,
   makeErasureDueIn,
   nameEveryObjectOfApplicantIn,

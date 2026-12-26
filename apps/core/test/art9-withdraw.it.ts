@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { runTx } from '@prometheus/db';
 import { sql } from 'kysely';
 import { S3BlobEraserAdapter, S3BlobStoreAdapter } from '@prometheus/infra-adapters/local';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { replayRestoredErasures } from '../src/composition/restore-replay.js';
 import { FieldDigester } from '../src/modules/compliance/index.js';
 import { KyselyArt9WithdrawalStore } from '../src/modules/vault/infra/kysely-art9-withdrawal-store.js';
@@ -15,6 +15,7 @@ import { call, openHarness, type Harness, type Session } from './support/core-it
 import { testIds } from './support/ids.js';
 import { fileClock, retireStateSince } from './support/it-isolation.js';
 import { hex64 } from './support/money-fixtures.js';
+import { restoreWindows } from './support/restore-window-it.js';
 import { art9Consent, vaultIt } from './support/vault-it.js';
 import { appendHealthUploadConsentIn } from '../src/modules/identity/index.js';
 import { holdWithdrawal } from './support/art9-withdrawal-hold.js';
@@ -243,29 +244,43 @@ describe('[ENG-T8 P8a][H-4] Art. 9 consent withdrawal', () => {
   });
 
   describe('[R2 H-2] the restore replay (the entry `selfhost:restore` runs in the core image)', () => {
-    const replay = async (request: {
-      accounts: string[];
-      documents: { documentId: string; applicantId: string }[];
-    }) => {
+    const AT = '2026-12-20 10:00:00.123456+00';
+    const windows = restoreWindows(adminSql);
+    afterEach(() => windows.closeAll());
+    const replay = async (request: { accounts: string[]; documents: string[] }) => {
       const digester = new FieldDigester(await h.runtime.adapters.secrets.getSecret('compliance_digest_key'));
       const emitted: Record<string, unknown>[] = [];
-      const verified = await replayRestoredErasures(db(), testIds(), digester, request, (line) =>
-        emitted.push(line),
+      windows.open('2026-12-19T00:00:00Z');
+      const verified = await replayRestoredErasures(
+        { db: db(), ids: testIds(), digester, emit: (line) => emitted.push(line) },
+        {
+          ledger: [
+            ...request.accounts.map((id) => ({ kind: 'ACCOUNT' as const, subjectId: id, erasedAt: AT })),
+            ...request.documents.map((id) => ({
+              kind: 'ART9_DOCUMENT' as const,
+              subjectId: id,
+              erasedAt: AT,
+            })),
+          ],
+          pending: [],
+        },
       );
       return { verified, emitted };
     };
+    const instantOf = (id: string): string =>
+      q(
+        `SELECT to_char(erased_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') || '+00' FROM compliance.erasure_ledger WHERE subject_id = '${id}'`,
+      );
 
     it('a withdrawn document of a SUBMITTED application: the item reopens, the P2 ticket is raised, its three files are queued (CONTROL: before the replay none of it)', async () => {
       const b = await buyer('r-withdrawn');
       const { doc, group } = await document(b);
       q(`UPDATE apps.application SET status = 'SUBMITTED', submitted_at = now() WHERE id = '${b.app.id}'`);
       expect([itemOf(b.app.id, group), tickets(doc), queued(doc)]).toEqual([`VALIDATED|${doc}`, '', '']);
-      const out = await replay({
-        accounts: [],
-        documents: [{ documentId: doc, applicantId: b.s.applicantId }],
-      });
+      const out = await replay({ accounts: [], documents: [doc] });
       expect(out.verified).toBe(true);
       expect(docState(doc)).toBe(ERASED);
+      expect(instantOf(doc)).toBe(AT);
       expect(itemOf(b.app.id, group)).toBe('MISSING|-');
       expect(tickets(doc)).toBe(`SUBMITTED_DOCUMENT_ERASED|P2|${doc}`);
       expect(queued(doc)).toBe(`clean-vault:doc/${doc}/c,clean-vault:doc/${doc}/p,quarantine:doc/${doc}/q`);
@@ -281,13 +296,15 @@ describe('[ENG-T8 P8a][H-4] Art. 9 consent withdrawal', () => {
       expect(out.verified).toBe(true);
       expect(q(`SELECT count(*) FROM identity.applicant WHERE id = '${b.s.applicantId}'`)).toBe('0');
       expect(queued(doc)).toBe(`clean-vault:doc/${doc}/c,clean-vault:doc/${doc}/p,quarantine:doc/${doc}/q`);
+      expect(instantOf(b.s.applicantId)).toBe(AT);
     });
 
-    it('a document the database refuses to withdraw ends the replay with an error', async () => {
+    it('a document the database refuses to withdraw ends the replay with an error, the window still open', async () => {
       const b = await buyer('r-refused');
-      await expect(
-        replay({ accounts: [], documents: [{ documentId: randomUUID(), applicantId: b.s.applicantId }] }),
-      ).rejects.toThrow(/refused/);
+      // no health code and no consent record: the withdrawal finds nothing it may erase
+      const { doc } = await document(b, { code: 'TRANSCRIPT_OF_RECORDS', consent: false });
+      await expect(replay({ accounts: [], documents: [doc] })).rejects.toThrow(/refused/);
+      expect(windows.rows()).toBe('false|false');
     });
   });
 

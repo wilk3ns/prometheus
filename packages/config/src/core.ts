@@ -21,9 +21,12 @@ import {
 import { removedKeyRefusals } from './removed-keys.js';
 import {
   AzureBlobAccountUrl,
+  ErasuresExportEnvShape,
   resolveAzureBlobAccount,
+  resolveErasuresExport,
   resolveS3Endpoints,
   S3EndpointEnvShape,
+  type ErasuresExportConfig,
   type S3VaultConfig,
   type VaultConfig,
 } from './storage.js';
@@ -277,6 +280,8 @@ export interface ProdCoreConfig extends CoreConfig {
   readonly imprint: Imprint | undefined;
   /** M-13: the explicit state of the document pipeline; `enabled: false` is legal in a rehearsal only. */
   readonly documents: DocumentChecking;
+  /** T8 P17.3: the store of the erasure exports. */
+  readonly erasuresExport: ErasuresExportConfig;
 }
 
 export function issues(error: z.ZodError, fallback: string): ConfigError {
@@ -422,6 +427,7 @@ const ProdEnv = z.object({
   /** azure: the client id of this process's managed identity, and the vault's blob account. */
   AZURE_CLIENT_ID: z.guid().optional(),
   AZURE_BLOB_ACCOUNT_URL: AzureBlobAccountUrl.optional(),
+  ...ErasuresExportEnvShape,
   EDGE_MODE: EdgeModeEnv,
 });
 
@@ -456,13 +462,14 @@ export function loadProdCoreConfig(env: Readonly<Record<string, string | undefin
     profile === 'azure' && common !== undefined
       ? resolveAzureBlobAccount(e, common.publicBaseDomain, refusals)
       : undefined;
+  const erasuresExport = resolveErasuresExport(profile, e, refusals);
   const imprint = resolveImprint(
     env,
     { edgeMode: e.EDGE_MODE, domain: common?.publicBaseDomain ?? e.PUBLIC_BASE_DOMAIN ?? '' },
     refusals,
   );
   refusals.throwIfAny();
-  if (common === undefined || secrets === undefined || ai === undefined)
+  if (common === undefined || secrets === undefined || ai === undefined || erasuresExport === undefined)
     throw new ConfigError(['unreachable: a refusal is recorded whenever a part is absent']);
   return {
     ...common,
@@ -485,6 +492,7 @@ export function loadProdCoreConfig(env: Readonly<Record<string, string | undefin
     ai,
     imprint,
     documents,
+    erasuresExport,
   };
 }
 

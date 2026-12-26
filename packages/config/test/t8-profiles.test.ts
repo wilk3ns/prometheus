@@ -48,8 +48,9 @@ const live = (profile: 'self-hosted' | 'azure'): Env => ({
         AZURE_KEY_VAULT_URL: 'https://kv.vault.azure.net',
         AZURE_CLIENT_ID: '00000000-0000-4000-8000-000000000001',
         AZURE_BLOB_ACCOUNT_URL: 'https://promvault.blob.core.windows.net',
+        AZURE_ERASURES_ACCOUNT_URL: 'https://promexports.blob.core.windows.net',
       }
-    : { SECRETS_DIR: abs('secrets') }),
+    : { SECRETS_DIR: abs('secrets'), ERASURES_EXPORT_DIR: abs('erasures-export') }),
   VALKEY_URL: 'rediss://valkey:6379',
   VALKEY_CA_PATH: CA,
   ...(profile === 'self-hosted'
@@ -117,6 +118,36 @@ describe('[ADR-S-T8-01] the live environments of both production profiles parse 
     // nothing of the dev composition exists on the production type
     expect(cfg).not.toHaveProperty('mockOidcUrl');
     expect(cfg).not.toHaveProperty('mailpit');
+    expect(cfg.erasuresExport).toEqual(
+      profile === 'azure'
+        ? {
+            kind: 'azure-blob',
+            accountUrl: 'https://promexports.blob.core.windows.net',
+            identityClientId: '00000000-0000-4000-8000-000000000001',
+          }
+        : { kind: 'folder', dir: abs('erasures-export') },
+    );
+  });
+
+  it('[T8 P17.3] no production core starts without a place for the erasure exports, with the other target’s one, or with the account of the vault', () => {
+    const refusal = (profile: 'self-hosted' | 'azure', over: Record<string, string | undefined>) => () =>
+      loadProdCoreConfig({ ...live(profile), ...over });
+    const account = 'https://promexports.blob.core.windows.net';
+    expect(refusal('self-hosted', { ERASURES_EXPORT_DIR: undefined })).toThrow(
+      /ERASURES_EXPORT_DIR: required when INFRA_PROFILE=self-hosted/,
+    );
+    expect(refusal('self-hosted', { AZURE_ERASURES_ACCOUNT_URL: account })).toThrow(
+      /AZURE_ERASURES_ACCOUNT_URL: not an input of INFRA_PROFILE=self-hosted/,
+    );
+    expect(refusal('azure', { AZURE_ERASURES_ACCOUNT_URL: undefined })).toThrow(
+      /AZURE_ERASURES_ACCOUNT_URL: required when INFRA_PROFILE=azure/,
+    );
+    expect(refusal('azure', { ERASURES_EXPORT_DIR: abs('erasures-export') })).toThrow(
+      /ERASURES_EXPORT_DIR: not an input of INFRA_PROFILE=azure/,
+    );
+    expect(refusal('azure', { AZURE_ERASURES_ACCOUNT_URL: live('azure')['AZURE_BLOB_ACCOUNT_URL'] })).toThrow(
+      /must not be the account of the vault/,
+    );
   });
 
   it('INFRA_PROFILE local / dev-test are not production profiles for this loader', () => {

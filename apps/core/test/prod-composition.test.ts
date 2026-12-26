@@ -42,6 +42,7 @@ const VENDOR_VALUES: Readonly<Record<string, string>> = {
   stripe_webhook_secret: 'whsec_test_not_a_real_secret',
   stripe_secret_key: 'sk_test_never_used_offline',
   s3_secret_access_key: 'minio-test-secret-not-real',
+  erasures_export_passphrase: 'erasures-test-passphrase-not-real',
   // the live environment composes the sandbox client (DOCUMENT_CHECKING=enabled), which needs a usable private JWK; a throwaway key made for this process
   sandbox_job_signing_private_jwk: JSON.stringify(
     generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ format: 'jwk' }),
@@ -305,6 +306,8 @@ describe('[ADR-S-T8-02] azure', () => {
       S3_CA_PATH: undefined,
       S3_ACCESS_KEY_ID: undefined,
       AZURE_BLOB_ACCOUNT_URL: 'https://promvault.blob.core.windows.net',
+      ERASURES_EXPORT_DIR: undefined,
+      AZURE_ERASURES_ACCOUNT_URL: 'https://promexports.blob.core.windows.net',
     });
     const secrets = recordingSecrets();
     const adapters = await buildProdAdapters(azure, secrets);

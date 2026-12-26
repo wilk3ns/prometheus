@@ -18,6 +18,7 @@ import type {
 } from '@prometheus/infra-ports';
 import type { MailTransportPort } from '@prometheus/infra-ports/mail';
 import type { TelegramPort } from '@prometheus/infra-ports/telegram';
+import type { ErasuresExportAccess } from '../modules/compliance/index.js';
 
 /**
  * The external adapters apps/core needs (ENG-T3 §1, ENG-T4 §1). Two composition roots build them: `prod.ts` (real
@@ -60,5 +61,7 @@ export interface CoreAdapters {
   readonly sandbox?: SandboxClientPort;
   /** The age of the scanner's signatures, for the alert (T8 P6-4). Composed in production only: the dev stack's clamd keeps the database baked into its image. */
   readonly scanner?: ScannerStatusPort;
+  /** Where the exports of the erasure ledger go (T8 P17.3). Always composed in production; the dev stack has none. */
+  readonly erasuresExport?: ErasuresExportAccess;
   close(): Promise<void>;
 }

@@ -4,6 +4,7 @@ import { openSecrets } from '@prometheus/infra-adapters/file-secrets';
 import { openCoreRuntime } from './bootstrap.js';
 import { buildProdAdapters } from './composition/prod.js';
 import { coreSecretNames } from './composition/prod-secrets.js';
+import { allBootChecks, restoreCheck } from './composition/restore-check.js';
 import { buildApp } from './http/app.js';
 import { coreJobs, logSweepJobsRegistered } from './serve/core-jobs.js';
 import { deploymentMarkerCheck } from '@prometheus/boot';
@@ -36,7 +37,10 @@ async function main(): Promise<void> {
     config,
     config.ai,
     adapters,
-    deploymentMarkerCheck(config.deployment.vendorMode),
+    allBootChecks(
+      deploymentMarkerCheck(config.deployment.vendorMode),
+      restoreCheck(config.deployment.vendorMode),
+    ),
   );
   const { fetch } = buildApp({ ...runtime, devRoutes: [] });
   // COMMERCE_DRIVE: the settlement workers run in this process (4 per replica, 1 reserved for payments / disputes)

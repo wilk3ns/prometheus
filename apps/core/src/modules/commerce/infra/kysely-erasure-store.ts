@@ -136,6 +136,23 @@ export async function replayErasureIn(
   return (await identityErase(asTxScope(trx))) ? { kind: 'ERASED', warnings } : { kind: 'APPLICANT_GONE' };
 }
 
+/**
+ * A restore puts back a request that was made after the backup and was still waiting: both flags with the instant it really had, so its GDPR Art. 12(3) clock is not restarted, and the sweep of paused
+ * requests executes it like any other. An earlier instant of the restored row stays. `false` when the account is not in the restored data.
+ */
+export async function requeueErasureRequest(
+  db: Database,
+  applicantId: string,
+  requestedAt: string,
+): Promise<boolean> {
+  const r = await sql`
+    UPDATE identity.applicant
+       SET deletion_requested_at = least(deletion_requested_at, ${requestedAt}::timestamptz),
+           first_deletion_requested_at = least(first_deletion_requested_at, ${requestedAt}::timestamptz)
+     WHERE id = ${applicantId}::uuid`.execute(db);
+  return Number(r.numAffectedRows ?? 0n) > 0;
+}
+
 async function deleteQuotesIn(q: Queryable, applicantId: string): Promise<number> {
   const r = await q.deleteFrom('commerce.quote').where('applicant_id', '=', applicantId).executeTakeFirst();
   return Number(r.numDeletedRows);

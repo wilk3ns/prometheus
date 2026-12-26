@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { AbsolutePath, HttpUrl } from './env-types.js';
 import type { Refusals } from './errors.js';
-import type { InfraProfile } from './profile.js';
+import type { InfraProfile, ProductionProfile } from './profile.js';
 
 /**
  * The S3-compatible vault store (MinIO) and its three audiences (ADR-S-T8-01 `storage.ts`, F-10): a SigV4 URL is valid for the host it was signed for, so
@@ -125,6 +125,54 @@ export type VaultConfig = S3VaultConfig | AzureVaultConfig;
 export const AzureBlobAccountUrl = z.string().regex(/^https:\/\/[a-z0-9]{3,24}\.blob\.core\.windows\.net$/, {
   message: 'must be https://<account>.blob.core.windows.net',
 });
+
+/** Where the core writes and a restore reads the exports of the erasure ledger (T8 P17.3): outside the database and the vault they protect. */
+export type ErasuresExportConfig =
+  | { readonly kind: 'folder'; readonly dir: string }
+  | {
+      readonly kind: 'azure-blob';
+      readonly accountUrl: string;
+      readonly identityClientId: string;
+    };
+
+export const ErasuresExportEnvShape = {
+  /** self-hosted: the folder of the host, as the core sees it. */
+  ERASURES_EXPORT_DIR: AbsolutePath.optional(),
+  /** azure: the account that holds the container `erasures-export` (not the vault's). */
+  AZURE_ERASURES_ACCOUNT_URL: AzureBlobAccountUrl.optional(),
+};
+
+/** Required on both production profiles, and only the one of the profile is an input. */
+export function resolveErasuresExport(
+  profile: ProductionProfile,
+  e: {
+    readonly ERASURES_EXPORT_DIR?: string | undefined;
+    readonly AZURE_ERASURES_ACCOUNT_URL?: string | undefined;
+    readonly AZURE_BLOB_ACCOUNT_URL?: string | undefined;
+    readonly AZURE_CLIENT_ID?: string | undefined;
+  },
+  refusals: Refusals,
+): ErasuresExportConfig | undefined {
+  const [wanted, stray] =
+    profile === 'azure'
+      ? (['AZURE_ERASURES_ACCOUNT_URL', 'ERASURES_EXPORT_DIR'] as const)
+      : (['ERASURES_EXPORT_DIR', 'AZURE_ERASURES_ACCOUNT_URL'] as const);
+  if (e[stray] !== undefined) refusals.addPlain(`${stray}: not an input of INFRA_PROFILE=${profile}`);
+  if (e[wanted] === undefined) refusals.addPlain(`${wanted}: required when INFRA_PROFILE=${profile}`);
+  if (profile === 'self-hosted')
+    return e.ERASURES_EXPORT_DIR === undefined ? undefined : { kind: 'folder', dir: e.ERASURES_EXPORT_DIR };
+  if (e.AZURE_ERASURES_ACCOUNT_URL === undefined) return undefined;
+  if (e.AZURE_ERASURES_ACCOUNT_URL === e.AZURE_BLOB_ACCOUNT_URL)
+    refusals.addPlain('AZURE_ERASURES_ACCOUNT_URL: must not be the account of the vault');
+  // a missing AZURE_CLIENT_ID is reported once, by the secrets location
+  return e.AZURE_CLIENT_ID === undefined
+    ? undefined
+    : {
+        kind: 'azure-blob',
+        accountUrl: e.AZURE_ERASURES_ACCOUNT_URL,
+        identityClientId: e.AZURE_CLIENT_ID,
+      };
+}
 
 /** The blob account of the azure profile, or a plain refusal per missing variable. S3 variables are not inputs of that profile. */
 export function resolveAzureBlobAccount(

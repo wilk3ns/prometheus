@@ -30,6 +30,8 @@ export const CORE_BASE_SECRETS = [
   'voice_tool_shared_secret',
   /** The Valkey password: the entry joins it to the credential-free `VALKEY_URL` in memory (ruling P4/P5 correction 1). */
   'valkey_password',
+  /** What encrypts the exports of the erasure ledger (T8 P17.3). A backup carries it with the other secrets, so a restore can read them; it is never rotated: the exports of the last weeks need it. */
+  'erasures_export_passphrase',
 ] as const;
 
 /**

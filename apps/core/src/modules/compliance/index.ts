@@ -14,6 +14,20 @@ export {
 } from './app/records.js';
 export { verifyChain, verifyComplianceChains, type ChainRow, type ChainSource } from './app/chain-verify.js';
 export {
+  EXPORT_ALERT_COOLDOWN_MS,
+  EXPORT_RETRY_MS,
+  ErasuresExporter,
+  writeErasuresExport,
+  type ErasuresExportAccess,
+  type ErasuresSource,
+} from './app/erasures-exporter.js';
+export { KyselyErasuresSource } from './infra/kysely-erasures-source.js';
+export {
+  KyselyRestoreWindow,
+  seedErasedAccountIn,
+  type RestoreState,
+} from './infra/kysely-restore-window.js';
+export {
   KyselyComplianceStore,
   appendAttestationIn,
   appendVatEvidenceIn,

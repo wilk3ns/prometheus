@@ -557,6 +557,8 @@ export async function openCoreRuntime(
     stepUpPurge: () => securityWatch.stepUps.purge(),
     // T8 P6-4: the age of the malware signatures (P2 after 3 days, P1 after 7)
     scannerSignatures: () => scheduled.signatures.run(),
+    // T8 P17.3: the daily export of the erasure ledger, and the page when it is late
+    erasuresExport: () => scheduled.erasuresExport.run(),
     // T6 M-B2: monthly `tel` partitions ahead, the 90 d / 180 d purge, the Observatory views REFRESH CONCURRENTLY (each throttled cluster-wide)
     telemetryUpkeep: () => telemetry.upkeep.run(),
     // T6 M-B2: parent feedback tokens expired more than a day ago are deleted (hourly, once per cluster)
