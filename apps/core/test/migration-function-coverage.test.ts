@@ -50,6 +50,29 @@ export function createdFunctions(file: string, sql: string, triggerSource: strin
   return out;
 }
 
+/** The functions (`schema.name`) that the up part of one migration drops; a comment and the down part drop nothing. */
+export function droppedFunctions(sql: string): string[] {
+  const up = upPart(sql).replace(/--.*$/gm, '');
+  return [...up.matchAll(/DROP\s+FUNCTION\s+(?:IF\s+EXISTS\s+)?([^;]+);/gi)].flatMap((statement) =>
+    [...(statement[1] ?? '').matchAll(/([a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*)\s*\(/gi)].map((m) => m[1] ?? ''),
+  );
+}
+
+/**
+ * The functions that still exist after the last migration: nothing can execute one that a LATER migration dropped. It fails closed: a name that was created more than once (another
+ * signature, a replacement) stays in the list, because a drop by name does not say which of them is gone.
+ */
+export function existingAtHead(
+  created: readonly Created[],
+  drops: readonly { readonly file: string; readonly names: readonly string[] }[],
+): Created[] {
+  return created.filter(
+    (c) =>
+      created.filter((other) => other.name === c.name).length > 1 ||
+      !drops.some((drop) => drop.file > c.file && drop.names.includes(c.name)),
+  );
+}
+
 /** The function names of `created` that no integration test source exercises. */
 export function unexecuted(created: readonly Created[], testSources: readonly string[]): string[] {
   return created
@@ -112,9 +135,13 @@ const itSources = (): string[] =>
 const created = (): Created[] => {
   const all = readdirSync(MIGRATIONS).filter((f) => f.endsWith('.sql'));
   const triggerSource = all.map((f) => upPart(readFileSync(join(MIGRATIONS, f), 'utf8'))).join('\n');
-  return all
+  const scanned = all
     .filter((f) => Number(f.split('_')[0]) >= FROM_VERSION)
-    .flatMap((f) => createdFunctions(f, readFileSync(join(MIGRATIONS, f), 'utf8'), triggerSource));
+    .map((file) => ({ file, sql: readFileSync(join(MIGRATIONS, file), 'utf8') }));
+  return existingAtHead(
+    scanned.flatMap(({ file, sql }) => createdFunctions(file, sql, triggerSource)),
+    scanned.map(({ file, sql }) => ({ file, names: droppedFunctions(sql) })),
+  );
 };
 
 describe('[ENG-T8] every function of migration 0034 and later is executed by an integration test', () => {
@@ -143,6 +170,38 @@ describe('[ENG-T8] every function of migration 0034 and later is executed by an 
     ]);
     expect(unexecuted(fns, ['SELECT a.called(1); INSERT ... trg_x fires'])).toEqual([
       'a.never_called (0099_x.sql)',
+    ]);
+  });
+  it('[T8-P17.3] FAILING CONTROL: only a drop by a later up part excuses a function; a down part, a comment, an earlier drop and a second signature do not', () => {
+    const make = (file: string, name: string) =>
+      createdFunctions(file, `CREATE FUNCTION a.${name}(p int) RETURNS int LANGUAGE sql AS $$ SELECT 1 $$;`);
+    const fns = [
+      ...make('0002_x.sql', 'gone'),
+      ...make('0002_x.sql', 'down_only'),
+      ...make('0002_x.sql', 'comment_only'),
+      ...make('0002_x.sql', 'dropped_before'),
+      ...make('0002_x.sql', 'twice'),
+      ...make('0003_x.sql', 'twice'),
+    ];
+    const drops = [
+      { file: '0001_x.sql', names: droppedFunctions('DROP FUNCTION a.dropped_before(int);') },
+      {
+        file: '0004_x.sql',
+        names: droppedFunctions(
+          `DROP FUNCTION a.other(int), a.gone(int);
+           DROP FUNCTION a.twice(int);
+           -- DROP FUNCTION a.comment_only(int);
+-- migrate:down
+DROP FUNCTION a.down_only(int);`,
+        ),
+      },
+    ];
+    expect(existingAtHead(fns, drops).map((f) => f.name)).toEqual([
+      'a.down_only',
+      'a.comment_only',
+      'a.dropped_before',
+      'a.twice',
+      'a.twice',
     ]);
   });
   it('FAILING CONTROL (M-3): a trigger named only in a comment or in a test title is NOT executed; named in code it is', () => {
