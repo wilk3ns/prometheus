@@ -12,7 +12,7 @@ export class KyselyCuratorBacklog {
 
   async backlog(): Promise<{
     readonly verification: QueueAge;
-    readonly inbox: QueueAge & { readonly oldestIsUrgent: boolean };
+    readonly inbox: QueueAge & { readonly oldestUrgentAgeS: number };
   }> {
     return { verification: await this.verification(), inbox: await this.inbox() };
   }
@@ -53,11 +53,11 @@ export class KyselyCuratorBacklog {
   }
 
   /** A back-office request is pending until the curator has written its outcome row: the predicate of the curator's own `pendingIds`, and `t8-curator-down.it.ts` holds the two together. */
-  private async inbox(): Promise<QueueAge & { readonly oldestIsUrgent: boolean }> {
-    const { rows } = await sql<{ pending: number; oldest_age_s: number; oldest_is_urgent: boolean }>`
+  private async inbox(): Promise<QueueAge & { readonly oldestUrgentAgeS: number }> {
+    const { rows } = await sql<{ pending: number; oldest_age_s: number; oldest_urgent_age_s: number }>`
       SELECT count(*)::int AS pending,
              coalesce(floor(extract(epoch FROM now() - min(r.created_at))), 0)::int AS oldest_age_s,
-             coalesce((array_agg(r.kind = 'QUARANTINE_URGENT' ORDER BY r.created_at, r.id))[1], false) AS oldest_is_urgent
+             coalesce(floor(extract(epoch FROM now() - min(r.created_at) FILTER (WHERE r.kind = 'QUARANTINE_URGENT'))), 0)::int AS oldest_urgent_age_s
         FROM apps.wiki_curator_request r
        WHERE NOT EXISTS (SELECT 1 FROM wiki.curator_request_outcome o WHERE o.request_id = r.id)`.execute(
       this.db,
@@ -65,7 +65,7 @@ export class KyselyCuratorBacklog {
     return {
       pending: rows[0]?.pending ?? 0,
       oldestAgeS: rows[0]?.oldest_age_s ?? 0,
-      oldestIsUrgent: rows[0]?.oldest_is_urgent ?? false,
+      oldestUrgentAgeS: rows[0]?.oldest_urgent_age_s ?? 0,
     };
   }
 }

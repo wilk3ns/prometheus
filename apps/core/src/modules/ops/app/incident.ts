@@ -470,7 +470,7 @@ export type Incident =
   | {
       /**
        * Wiki work is not progressing: the oldest answerable verification request waits for 15 minutes (buyers wait for their checklist), or the oldest back-office request for 5. The wiki-curator is stopped,
-       * cut off or stuck, or its verification runs fail. `late` names the queue. P0 when the oldest late back-office request is an urgent quarantine.
+       * cut off or stuck, or its verification runs fail. `late` names the queue. P0 when any urgent quarantine has waited for 5 minutes.
        */
       readonly priority: 'P0' | 'P1';
       readonly category: 'CURATOR_DOWN';

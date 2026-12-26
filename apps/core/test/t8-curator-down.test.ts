@@ -20,6 +20,7 @@ function harness() {
   const raised: unknown[] = [];
   let backlog: CuratorBacklog;
   let failing = false;
+  const claims = new OnceClaims();
   const watch = new CuratorDownWatch({
     source: { backlog: () => Promise.resolve(backlog) },
     incidents: {
@@ -32,19 +33,20 @@ function harness() {
       resolve: (key: unknown, reason: unknown) =>
         Promise.resolve(void log.push(`close ${String(key)} ${String(reason)}`)),
     } as unknown as IncidentSinkPort,
-    claims: new OnceClaims(),
+    claims,
   });
   const empty = { pending: 0, oldestAgeS: 0 };
   return {
     log,
     raised,
+    claims,
     fail: (v: boolean) => void (failing = v),
-    /** One run of the watch over the given ages (absent: nothing pending in that queue). */
-    at: (ages: { verification?: number; inbox?: number; urgent?: boolean }) => {
+    /** One run of the watch over the given ages (absent: nothing pending in that queue); `urgent` is the age of the oldest urgent quarantine of the inbox. */
+    at: (ages: { verification?: number; inbox?: number; urgent?: number }) => {
       const queue = (age?: number) => (age === undefined ? empty : { pending: 3, oldestAgeS: age });
       backlog = {
         verification: queue(ages.verification),
-        inbox: { ...queue(ages.inbox), oldestIsUrgent: ages.urgent ?? false },
+        inbox: { ...queue(ages.inbox), oldestUrgentAgeS: ages.urgent ?? 0 },
       };
       return watch.run();
     },
@@ -118,13 +120,21 @@ describe('[ENG-T8 P17.2b] CURATOR_DOWN watches the back-office inbox', () => {
     expect(h.raised).toMatchObject([{ priority: 'P1', summary: { late: ['verification', 'inbox'] } }]);
   });
 
-  it('an urgent quarantine that is the oldest late request is a P0; CONTROL: a young urgent one does not lift the P1 of a late verification', async () => {
-    const h = harness();
-    await h.at({ inbox: LIMIT_S.inbox - 1, urgent: true, verification: LIMIT_S.verification });
-    expect(h.raised).toMatchObject([{ priority: 'P1', dedupeKey: 'curator-down:P1' }]);
-    const p0 = harness();
-    await p0.at({ inbox: LIMIT_S.inbox, urgent: true });
-    expect(p0.raised).toMatchObject([{ priority: 'P0', dedupeKey: 'curator-down:P0' }]);
+  it('an urgent quarantine of 5 minutes is a P0, alone or behind an older normal request; CONTROL: one second less stays the P1 of whatever else is late', async () => {
+    const levelOf = async (ages: Parameters<ReturnType<typeof harness>['at']>[0]) => {
+      const h = harness();
+      await h.at(ages);
+      return h.raised;
+    };
+    const p0 = [{ priority: 'P0', dedupeKey: 'curator-down:P0' }];
+    const p1 = [{ priority: 'P1', dedupeKey: 'curator-down:P1' }];
+    expect(await levelOf({ inbox: LIMIT_S.inbox, urgent: LIMIT_S.inbox })).toMatchObject(p0);
+    expect(await levelOf({ inbox: 400, urgent: LIMIT_S.inbox })).toMatchObject(p0);
+    expect(await levelOf({ inbox: 400, urgent: LIMIT_S.inbox - 1 })).toMatchObject(p1);
+    const young = LIMIT_S.inbox - 1;
+    expect(await levelOf({ inbox: young, urgent: young, verification: LIMIT_S.verification })).toMatchObject(
+      p1,
+    );
   });
 
   it('a P1 that becomes a P0 pages at once although the hour of the P1 runs, and replaces its ticket; if the P0 cannot be raised the P1 stays open', async () => {
@@ -132,10 +142,23 @@ describe('[ENG-T8 P17.2b] CURATOR_DOWN watches the back-office inbox', () => {
     await h.at({ verification: LIMIT_S.verification });
     h.log.length = 0;
     h.fail(true);
-    await expect(h.at({ verification: 1_000, inbox: 400, urgent: true })).rejects.toThrow('db busy');
+    await expect(h.at({ verification: 1_000, inbox: 400, urgent: 400 })).rejects.toThrow('db busy');
     expect(h.log).toEqual([]);
     h.fail(false);
-    await h.at({ verification: 1_000, inbox: 400, urgent: true });
+    await h.at({ verification: 1_000, inbox: 400, urgent: 400 });
+    expect(h.log).toEqual(['raise curator-down:P0', 'close curator-down:P1 LEVEL_CHANGED']);
+  });
+
+  it('the claim of the P0 is held but its ticket was never raised (a run that ended in between): the open P1 stays, so there is never no ticket', async () => {
+    const h = harness();
+    await h.at({ verification: LIMIT_S.verification });
+    await h.claims.claim('curator-down-watch:p0');
+    h.log.length = 0;
+    const urgent = { verification: 1_000, inbox: 400, urgent: 400 };
+    await h.at(urgent);
+    expect(h.log).toEqual([]);
+    await h.claims.release('curator-down-watch:p0'); // its hour is over
+    await h.at(urgent);
     expect(h.log).toEqual(['raise curator-down:P0', 'close curator-down:P1 LEVEL_CHANGED']);
   });
 });

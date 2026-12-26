@@ -28,8 +28,8 @@ export interface CuratorBacklog {
   readonly verification: QueueBacklog;
   /** The back-office and breaker requests the curator would still pick up. */
   readonly inbox: QueueBacklog & {
-    /** The oldest of them is an urgent quarantine. */
-    readonly oldestIsUrgent: boolean;
+    /** The age of the oldest urgent quarantine among them, whatever else waits before it; 0 when none is pending. */
+    readonly oldestUrgentAgeS: number;
   };
 }
 
@@ -44,8 +44,8 @@ const lateQueues = (b: CuratorBacklog): readonly CuratorQueue[] =>
 
 /**
  * The curator-down alarm (ADR-S-T8-16 Decision 3): the one alert for a wiki-curator that is stopped, cut off or stuck, the same on both targets because it reads the work left undone and nothing of the
- * platform. The curator has no listener and writes no ticket, so the core notices. P1; P0 when the oldest late request of the inbox is an urgent quarantine. It is one ticket: an open one cannot change its
- * priority, so when the level changes the ticket of the new level replaces the other. It closes by itself when no queue is late.
+ * platform. The curator has no listener and writes no ticket, so the core notices. P1; P0 when any urgent quarantine of the inbox is late, also behind an older request. It is one ticket: an open one cannot
+ * change its priority, so when the level changes the ticket of the new level replaces the other. It closes by itself when no queue is late.
  */
 export class CuratorDownWatch {
   constructor(
@@ -63,18 +63,20 @@ export class CuratorDownWatch {
       for (const level of LEVELS) await this.close(level, 'BACKLOG_CLEARED');
       return backlog;
     }
-    const level: Level = late.includes('inbox') && backlog.inbox.oldestIsUrgent ? 'P0' : 'P1';
-    await this.page(level, late, backlog); // first: if it fails, the ticket of the other level is still open
-    for (const other of LEVELS) if (other !== level) await this.close(other, 'LEVEL_CHANGED');
+    const level: Level = backlog.inbox.oldestUrgentAgeS * 1_000 >= CURATOR_DOWN_AFTER_MS.inbox ? 'P0' : 'P1';
+    // The other level is closed only after THIS run raised: when the raise fails, or the claim is held by a run that ended before its raise, its ticket may be the only open one.
+    if (await this.page(level, late, backlog))
+      for (const other of LEVELS) if (other !== level) await this.close(other, 'LEVEL_CHANGED');
     return backlog;
   }
 
+  /** True when this run raised the ticket; false while the claim of the level is held. */
   private async page(
     level: Level,
     late: readonly CuratorQueue[],
     { verification, inbox }: CuratorBacklog,
-  ): Promise<void> {
-    if (!(await this.d.claims.claim(claimOf(level), CURATOR_DOWN_COOLDOWN_MS))) return;
+  ): Promise<boolean> {
+    if (!(await this.d.claims.claim(claimOf(level), CURATOR_DOWN_COOLDOWN_MS))) return false;
     try {
       await this.d.incidents.raise({
         priority: level,
@@ -88,6 +90,7 @@ export class CuratorDownWatch {
           inboxOldestAgeS: inbox.oldestAgeS,
         },
       });
+      return true;
     } catch (error) {
       await this.d.claims.release(claimOf(level));
       throw error;

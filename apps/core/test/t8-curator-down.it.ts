@@ -260,6 +260,26 @@ describe('[ENG-T8 P17.2] CURATOR_DOWN on the database', () => {
       await watch().run();
       expect(tickets()).toBe('none');
     });
+
+    it('[P17.2b-A] an urgent quarantine behind an older normal request counts by its own age: 6 minutes is a P0; CONTROL: 4 minutes is the P1 of the normal one, and an answered one is no age', async () => {
+      const normal = request('PAID_FLAG_REAUDIT', 10);
+      const young = request('QUARANTINE_URGENT', 4);
+      await watch().run();
+      expect(tickets()).toBe('P1 curator-down:P1 ["inbox"]');
+      const late = request('QUARANTINE_URGENT', 6);
+      const { oldestAgeS, oldestUrgentAgeS } = await inbox();
+      expect(oldestAgeS).toBeGreaterThanOrEqual(10 * 60);
+      expect(oldestUrgentAgeS).toBeGreaterThanOrEqual(6 * 60);
+      expect(oldestUrgentAgeS).toBeLessThan(7 * 60);
+      await watch().run();
+      expect(tickets()).toBe('P0 curator-down:P0 ["inbox"]');
+      decide(late, 'APPLIED');
+      decide(young, 'APPLIED');
+      expect((await inbox()).oldestUrgentAgeS).toBe(0);
+      decide(normal, 'APPLIED');
+      await watch().run();
+      expect(tickets()).toBe('none');
+    });
   });
 
   it('[ENG-T8 P17.2b] while a real `serve-requests` process serves, a fresh request of the core gets its run and no ticket is raised (its control is the younger backlog above)', async () => {
