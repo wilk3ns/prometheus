@@ -1,9 +1,10 @@
 import type { SqlSession } from '@prometheus/db';
 import { MigrateRefusal } from './errors.js';
+import { LOGIN_SECRETS } from './roles.js';
 
 /**
  * T8 P17.3: the two words only the database administrator may say about a restore (`compliance.restore_window`, migration 0047). On Azure this job says them; on the self-hosted target `selfhost:restore`
- * does, through the socket of the database. Between them the core's job `restore-replay` applies the exported erasures; a core refuses to start until both are said.
+ * does, through the socket of the database. Between them the core's job `restore-replay` applies the exported erasures; no service starts before that, and a live core not until both are said.
  */
 export type MigrateCommand =
   | { readonly kind: 'migrate' }
@@ -32,9 +33,29 @@ export function parseCommand(argv: readonly string[]): MigrateCommand {
 /** The table belongs to `migrator`; the administrator of Azure's server is no superuser, so it speaks as the owner. */
 const asOwner = (client: SqlSession): Promise<unknown> => client.query('SET ROLE migrator');
 
-/** Says that the database was restored from a backup of `backupCreatedAt`. The same instant again changes nothing; another one while a restore is under way is refused. `true` when a window was opened. */
+/**
+ * A service asks about a restore only when it starts, so a window opened under one that runs would not stop it. `usename` is visible to every role in the rows of other sessions (their queries are not),
+ * so this needs no privilege.
+ */
+async function assertServicesStopped(client: SqlSession): Promise<void> {
+  const running = await client.query<{ login: string }>(
+    'SELECT DISTINCT usename::text AS login FROM pg_stat_activity WHERE datname = current_database() AND usename = ANY($1) ORDER BY 1',
+    [Object.keys(LOGIN_SECRETS)],
+  );
+  if (running.rows.length > 0)
+    throw new MigrateRefusal(
+      'RESTORE_SERVICES_RUNNING',
+      `stop every service first; this database has sessions of ${running.rows.map((row) => row.login).join(', ')}`,
+    );
+}
+
+/**
+ * Says that the database was restored from a backup of `backupCreatedAt`. The same instant again changes nothing; another one while a restore is under way is refused, and so is any while a service of
+ * the application is connected. `true` when a window was opened.
+ */
 export async function openRestoreWindow(client: SqlSession, backupCreatedAt: Date): Promise<boolean> {
   await asOwner(client);
+  await assertServicesStopped(client);
   const instant = backupCreatedAt.toISOString();
   const unconfirmed = await client.query<{ same: boolean; open: boolean }>(
     'SELECT backup_created_at = $1::timestamptz AS same, replayed_at IS NULL AS open FROM compliance.restore_window WHERE confirmed_at IS NULL',
