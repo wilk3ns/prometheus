@@ -25,6 +25,7 @@ const state = (over: Partial<InitState> = {}): InitState => ({
   volumes: volumesFor('rehearsal'),
   settingsVersion: 0,
   files: buildManifest(seen),
+  erasuresExportDir: 'D:/exports',
   ...over,
 });
 
@@ -280,6 +281,12 @@ describe('[T8-P6-1 item 2] a volume the table gained is created, never mistaken 
     expect(upgradeNeeded(OLD, GROWN)).toBe(true);
     expect(upgradeNeeded(state({ status: 'upgrading' }), LEGACY)).toBe(true);
     expect(upgradeNeeded(OLD, { ...LEGACY, settingsVersion: 2 })).toBe(true);
+  });
+
+  it('[T8 P17.3] a deployment that has no folder for the erasure exports yet is upgraded, even when nothing else is new', () => {
+    const { erasuresExportDir: _none, ...before } = OLD;
+    expect(upgradeNeeded(before, LEGACY)).toBe(true);
+    expect(planInit(observe({ state: before }), {}, LEGACY)).toMatchObject({ additions: [], upgrade: true });
   });
 });
 

@@ -4,6 +4,7 @@ import { assertDockerUsable, type Docker } from './docker.js';
 import { bundleSecretGenerator } from './bundle.js';
 import { SelfhostError } from './errors.js';
 import { edgeServedNames } from './edge-names.js';
+import { erasuresFolder, prepareErasuresFolder } from './erasures-folder.js';
 import { containerScript, runHelper } from './helper.js';
 import { planInit, validatePort, type InitFlags, type InitPlan } from './init-plan.js';
 import { INIT_STATE_FORMAT, restoreInterrupted, rotationInterrupted, type InitState } from './init-state.js';
@@ -47,6 +48,7 @@ export type InitStep =
   | 'upgrade-intent'
   | 'settings'
   | 'volumes'
+  | 'erasures-folder'
   | 'secrets'
   | 'pki'
   | 'caddy'
@@ -144,6 +146,7 @@ export async function runInit(
     flags,
     { volumesFor: layout.volumesFor, settingsVersion: latestSettingsVersion(migrations) },
   );
+  const erasuresDir = erasuresFolder(flags.erasuresDir ?? state?.erasuresExportDir ?? ctx.paths.erasures);
   const facts = plan.kind === 'fresh' ? plan.facts : plan.state;
   const mode: Mode = facts.mode;
   let changed = false;
@@ -214,6 +217,7 @@ export async function runInit(
       flags.mailpitPort === undefined
         ? Number(previous?.get('MAILPIT_PORT') ?? DEFAULT_MAILPIT_PORT)
         : validatePort('--mailpit-port', flags.mailpitPort, DEFAULT_MAILPIT_PORT),
+    erasuresDir,
   };
   const settings = initSettings(previous, request);
   const migrated = applySettingsMigrations(settings, current.settingsVersion, migrations, mode);
@@ -247,6 +251,15 @@ export async function runInit(
     ctx.say(`Volumes created: ${String(missingVolumes.length)}.`);
   }
   await after('volumes');
+  if (current.erasuresExportDir !== erasuresDir) {
+    await prepareErasuresFolder(ctx, erasuresDir);
+    ctx.say(
+      current.erasuresExportDir === undefined
+        ? `The record of erasures is exported daily to ${erasuresDir}. Keep that folder: a restore needs it.`
+        : `The record of erasures is exported to ${erasuresDir} from the next start on. Move the files of ${current.erasuresExportDir} there: a restore needs them.`,
+    );
+  }
+  await after('erasures-folder');
 
   // ---- 6. secrets and certificates, each in its own container with no network (a file that exists is kept, never overwritten)
   const secretVolumes = wanted.filter((volume) => volume in layout.owners);
@@ -291,6 +304,7 @@ export async function runInit(
     current.status === 'complete' &&
     JSON.stringify(manifest) === JSON.stringify(current.files) &&
     current.settingsVersion === migrated.version &&
+    current.erasuresExportDir === erasuresDir &&
     plan.kind === 'verify' &&
     !plan.upgrade;
   if (!sameRecord) {
@@ -302,6 +316,7 @@ export async function runInit(
       volumes: [...wanted],
       settingsVersion: migrated.version,
       files: manifest,
+      erasuresExportDir: erasuresDir,
     };
     await volumes.writeState(current);
     changed = true;

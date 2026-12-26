@@ -1,7 +1,17 @@
 // T8 P7 against REAL Docker, one scratch project (`prometheus-probe-p7-stack`), in order: up, seed twice, data and objects, rotations (with killed runs), admin enrolment, backup, the refusals of a
-// restore, a control restore without erasures (hash-equal to the source, and the erased person is back), and the real restore with them. `[T8-P7]` `[C20]` `[C62]` `[C266]`.
+// restore, a control restore without erasures (hash-equal to the source, and the erased person is back), and the real restore with them, read by the core's image from the folder of the exports (T8 P17.3).
+// `[T8-P7]` `[T8-P17.3]` `[C20]` `[C62]` `[C266]`.
 import { createHash, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
-import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  cpSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
@@ -21,6 +31,8 @@ const PROJECT = 'prometheus-probe-p7-stack';
 const work = mkdtempSync(join(tmpdir(), 'p7-proof-'));
 const passphraseFile = join(work, 'passphrase');
 const backups = join(work, 'backups');
+/** The folder of the deployment for its exports of the erasure record. */
+const exports = join(work, 'exports');
 const emptyDir = mkdtempSync(join(work, 'no-erasures-'));
 const docker = new DockerCli();
 const paths = pathsFor(PROJECT);
@@ -121,17 +133,23 @@ const volumeList = (): string[] =>
     .filter((v) => v.startsWith(`${PROJECT}_`))
     .sort();
 
-const people = ['a', 'b', 'c'].map((tag) => ({
-  tag,
-  id: randomUUID(),
-  slot: randomUUID(),
-  doc: randomUUID(),
-}));
-const [keeper, erased, withdrawer] = people as [(typeof people)[0], (typeof people)[0], (typeof people)[0]];
+const person = (tag: string) => ({ tag, id: randomUUID(), slot: randomUUID(), doc: randomUUID() });
+const keeper = person('a');
+const erased = person('b');
+const withdrawer = person('c');
+/** Asks for erasure after the backup and still waits for it when the data is lost. */
+const waiting = person('d');
+const people = [keeper, erased, withdrawer, waiting];
+/** The first instant of that request: five days ago, which no restore may shorten. */
+const askedAt = new Date(Date.now() - 5 * 86_400_000).toISOString();
 
 let backup = '';
 let before: { rows: string[]; objects: string; secrets: string[] };
 let erasedAt: string[] = [];
+const ledgerOfTheTwo = (): Promise<string[]> =>
+  psql(
+    `SET timezone = 'UTC'; SELECT kind, subject_id, erased_at FROM compliance.erasure_ledger WHERE subject_id IN ('${erased.id}', '${withdrawer.doc}') ORDER BY subject_id;`,
+  );
 
 beforeAll(() => {
   sweepStaleProbes('prometheus-probe-p7-stack');
@@ -151,7 +169,17 @@ afterAll(() => {
 
 describe('[T8-P7] the running stack: seed, secrets, admin', () => {
   it('starts, and the launch catalogue seeded twice gives the same rows', async () => {
-    await cli('init', '--https-port', '18543', '--http-port', '18180', '--mailpit-port', '18925');
+    await cli(
+      'init',
+      '--https-port',
+      '18543',
+      '--http-port',
+      '18180',
+      '--mailpit-port',
+      '18925',
+      '--erasures-dir',
+      exports,
+    );
     await cli('up', '--build', '--wait-timeout', '600');
     expect(await cli('seed-az-launch')).toContain(
       '58 official domains (58 new) and 68 crawl targets (68 new)',
@@ -162,7 +190,15 @@ describe('[T8-P7] the running stack: seed, secrets, admin', () => {
     expect(counts(await rowDigests())).toEqual(counts(first));
   }, 1_800_000);
 
-  it('makes three people with a document and its files', async () => {
+  it('[T8-P17.3] CONTROL: with no restore under way the replay entry of the core refuses, and applies nothing', async () => {
+    const result = await (
+      await openStack(ops)
+    ).tryCompose(['exec', '-T', 'core', 'node', 'dist-prod/prod-restore-replay.js']);
+    expect(result.code, result.stderr).toBe(6);
+    expect(result.stdout).toContain('"refused":"RESTORE_WINDOW_CLOSED"');
+  }, 120_000);
+
+  it('makes four people with a document and its files', async () => {
     const hex = (): string => randomBytes(32).toString('hex');
     await psql(
       people
@@ -331,7 +367,8 @@ INSERT INTO vault.document (id, applicant_id, slot_group_id, document_type, clea
         runSecret(secretContext, { action: 'set', name: 'stripe_ops_read_key', value: `sk_${value}` }),
       ),
     ).toBe('SECRET_VALUE_REFUSED');
-    expect(await refusal(() => cli('secret', 'rotate', 'kms_master_key'))).toBe('SECRET_NOT_ROTATABLE');
+    for (const name of ['kms_master_key', 'erasures_export_passphrase'])
+      expect(await refusal(() => cli('secret', 'rotate', name)), name).toBe('SECRET_NOT_ROTATABLE');
     const admin = readSecret('secrets_pg', 'pg_admin_password');
     const output = await cli('secret', 'rotate', 'pg_admin_password');
     const now = readSecret('secrets_migrate', 'pg_admin_password');
@@ -379,8 +416,31 @@ INSERT INTO vault.document (id, applicant_id, slot_group_id, document_type, clea
 });
 
 describe('[T8-P7][C20][C62] backup, purge, restore', () => {
-  const restore = (from: string, extra: string[], passphrase = passphraseFile): Promise<string> =>
-    cli('restore', '--from', from, '--passphrase-file', passphrase, '--confirm', PROJECT, ...extra);
+  /** `erasures`: the folder the exports are read from; the restored deployment goes on writing into it. */
+  const restore = (
+    from: string,
+    extra: string[],
+    passphrase = passphraseFile,
+    erasures = exports,
+  ): Promise<string> =>
+    cli(
+      'restore',
+      '--from',
+      from,
+      '--passphrase-file',
+      passphrase,
+      '--confirm',
+      PROJECT,
+      '--erasures',
+      erasures,
+      ...extra,
+    );
+  /** A copy, so that what a deployment of a control exports never mixes with the exports of the real one. */
+  const copyOfExports = (name: string): string => {
+    const copy = join(work, name);
+    cpSync(exports, copy, { recursive: true });
+    return copy;
+  };
 
   it('takes one encrypted copy and leaves the stack running', async () => {
     expect(
@@ -420,26 +480,28 @@ describe('[T8-P7][C20][C62] backup, purge, restore', () => {
       `SELECT vault.withdraw_art9_upload('${withdrawer.id}', '${withdrawer.doc}', '${randomUUID()}');`,
     );
     await psql(`SELECT identity.delete_account_cascade('${erased.id}');`);
-    erasedAt = await psql(
-      "SET timezone = 'UTC'; SELECT kind, subject_id, erased_at FROM compliance.erasure_ledger ORDER BY subject_id;",
-    );
+    erasedAt = await ledgerOfTheTwo();
     expect(erasedAt).toHaveLength(2);
+    // the application is stopped first: running, it would execute this request before the data is lost
+    await (await openStack(ops)).compose(['stop', 'core']);
+    await psql(
+      `UPDATE identity.applicant SET deletion_requested_at = '${askedAt}', first_deletion_requested_at = '${askedAt}' WHERE id = '${waiting.id}';`,
+    );
+    const daily = readdirSync(exports);
+    expect(daily.length).toBeGreaterThan(0);
     // control: a backed-up deployment is not purged without the record
+    renameSync(exports, `${exports}-away`);
     expect(await refusal(() => cli('down', '--purge-data', '--confirm', PROJECT))).toBe(
       'PURGE_NEEDS_ERASURES',
     );
+    renameSync(`${exports}-away`, exports);
     expect(volumeList().length).toBeGreaterThan(10);
-    await cli(
-      'down',
-      '--purge-data',
-      '--confirm',
-      PROJECT,
-      '--erasures-out',
-      backups,
-      '--passphrase-file',
-      passphraseFile,
-    );
+    await cli('down', '--purge-data', '--confirm', PROJECT);
     expect(volumeList()).toEqual([]);
+    // the last export is on this computer, and nobody can read a person's id in it
+    expect(readdirSync(exports)).toHaveLength(daily.length + 1);
+    for (const file of readdirSync(exports))
+      expect(readFileSync(join(exports, file)).includes(erased.id)).toBe(false);
   }, 900_000);
 
   it('refuses a wrong passphrase, a changed byte and a missing confirmation, and changes nothing', async () => {
@@ -470,12 +532,26 @@ describe('[T8-P7][C20][C62] backup, purge, restore', () => {
     // and with the sums recomputed to match: the encryption itself refuses it
     await writeSums(flipped);
     expect(await refusal(() => restore(flipped, []))).toBe('BACKUP_DECRYPT_FAILED');
-    expect(await refusal(() => restore(backup, ['--erasures', emptyDir]))).toBe('RESTORE_ERASURES_UNKNOWN');
+    expect(await refusal(() => restore(backup, [], passphraseFile, emptyDir))).toBe(
+      'RESTORE_ERASURES_UNKNOWN',
+    );
     expect(volumeList()).toEqual([]);
   }, 900_000);
 
+  it('[T8-P17.3] an export that cannot be read undoes the restore whole: no volume stays, not even an empty one that was there before', async () => {
+    const damaged = copyOfExports('damaged');
+    writeFileSync(join(damaged, 'erasures-20991231T235959Z.enc'), randomBytes(64));
+    await new StackVolumes(docker, PROJECT, postgresImage()).create('pg_data');
+    expect(volumeList()).toEqual([`${PROJECT}_pg_data`]);
+    expect(await refusal(() => restore(backup, [], passphraseFile, damaged))).toBe(
+      'RESTORE_ERASURES_UNREADABLE',
+    );
+    expect(volumeList()).toEqual([]);
+    expect(existsSync(paths.settings)).toBe(false);
+  }, 900_000);
+
   it('control restore without the erasures: rows, objects, secrets and certificates equal the source, and the erased person is back', async () => {
-    await restore(backup, ['--erasures', emptyDir, '--accept-missing-erasures']);
+    await restore(backup, ['--accept-missing-erasures'], passphraseFile, emptyDir);
     expect(await rowDigests()).toEqual(before.rows);
     expect(await objectHashes()).toBe(before.objects);
     expect(await secretFacts()).toEqual(before.secrets);
@@ -499,6 +575,8 @@ describe('[T8-P7][C20][C62] backup, purge, restore', () => {
         passphraseFile,
         '--confirm',
         PROJECT,
+        '--erasures',
+        copyOfExports('killed'),
       ],
       {
         cwd: REPO_ROOT,
@@ -544,7 +622,7 @@ describe('[T8-P7][C20][C62] backup, purge, restore', () => {
 
   it('the real restore: the erased stay erased with their original instant, and their files go again', async () => {
     const output = await restore(backup, []);
-    expect(output).toContain('1 account(s), 1 document(s)');
+    expect(output).toContain('1 account(s), 1 document(s), 1 request(s) still waiting');
     expect(output).toContain('Consent withdrawals and unsubscribes made after the backup are undone');
     // the newest: the control restore before this one left its own report in the folder (the names carry the instant)
     const report =
@@ -555,7 +633,12 @@ describe('[T8-P7][C20][C62] backup, purge, restore', () => {
     expect(JSON.parse(readFileSync(join(paths.generated, report), 'utf8'))).toMatchObject({
       accountsErasedAgain: 1,
       documentsWithdrawnAgain: 1,
+      erasureRequestsStillWaiting: 1,
     });
+    // the window of the restore is closed and, in a rehearsal, confirmed by the restore itself
+    expect(
+      await psql('SELECT replayed_at IS NOT NULL, confirmed_at IS NOT NULL FROM compliance.restore_window;'),
+    ).toEqual(['t|t']);
     expect(await psql(`SELECT count(*) FROM identity.applicant WHERE id = '${erased.id}';`)).toEqual(['0']);
     expect(
       await psql(`SELECT count(*) FROM identity.applicant WHERE id IN ('${keeper.id}', '${withdrawer.id}');`),
@@ -565,14 +648,13 @@ describe('[T8-P7][C20][C62] backup, purge, restore', () => {
         `SELECT validation_status, coalesce(clean_blob, '-') FROM vault.document WHERE id = '${withdrawer.doc}';`,
       ),
     ).toEqual(['REJECTED|-']);
-    expect(
-      await psql(
-        "SET timezone = 'UTC'; SELECT kind, subject_id, erased_at FROM compliance.erasure_ledger ORDER BY subject_id;",
-      ),
-    ).toEqual(erasedAt);
-    // queued again, and the application's own drain removes them
+    expect(await ledgerOfTheTwo()).toEqual(erasedAt);
+    // queued again, and the application's own drain removes them; the request that was still waiting is executed by the application like any other
     await vi.waitFor(
       async () => {
+        expect(await psql(`SELECT count(*) FROM identity.applicant WHERE id = '${waiting.id}';`)).toEqual([
+          '0',
+        ]);
         const objects = await objectHashes();
         expect(objects).not.toContain(erased.doc);
         expect(objects).not.toContain(withdrawer.doc);
@@ -591,6 +673,9 @@ describe('[T8-P7][C20][C62] backup, purge, restore', () => {
     expect(volumeList()).toEqual([]);
     expect(EVERY_VOLUME.length).toBeGreaterThan(10);
     expect(existsSync(paths.settings)).toBe(false);
+    // the reports of the restores name people; the exports are what the backups still need
+    expect(readdirSync(paths.generated).filter((name) => name.startsWith('restore-report-'))).toEqual([]);
+    expect(readdirSync(exports).length).toBeGreaterThan(0);
   }, 600_000);
 });
 

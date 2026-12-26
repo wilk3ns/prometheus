@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable, Writable } from 'node:stream';
@@ -13,13 +13,7 @@ import {
   parseHeader,
   serialiseHeader,
   type BackupKey,
-} from '../cli/backup/crypto.js';
-import {
-  erasuresSince,
-  readErasuresFile,
-  writeErasuresFile,
-  type LedgerRow,
-} from '../cli/backup/erasures.js';
+} from '@prometheus/erasures-export';
 import {
   assertOutsideProgram,
   assertPassphrase,
@@ -146,33 +140,5 @@ describe('[T8-P7] the backup folder', () => {
     );
     expect(() => assertUsable(manifest, at, '2026121900034')).toThrow('newer version');
     expect(countDifferences({ a: 1, b: 2 }, { a: 1, b: 3 })).toEqual(['b: 2 in the backup, 3 restored']);
-  });
-});
-
-describe('[T8-P7][C20] the daily erasures export', () => {
-  const row = (n: number): LedgerRow => ({
-    kind: 'ACCOUNT',
-    subjectId: `00000000-0000-4000-8000-00000000000${String(n)}`,
-    erasedAt: '2027-01-11 10:00:00.123456+00',
-  });
-
-  it('keeps the original instant, and only files newer than the backup count', async () => {
-    const dir = join(work, 'erasures');
-    const old = await writeErasuresFile(dir, PASSPHRASE, [row(1)], new Date('2027-01-09T00:00:00Z'));
-    await writeErasuresFile(dir, PASSPHRASE, [row(2)], new Date('2027-01-11T00:00:00Z'));
-    await writeErasuresFile(dir, PASSPHRASE, [row(2), row(3)], new Date('2027-01-12T00:00:00Z'));
-    expect(readFileSync(old).includes(row(1).subjectId)).toBe(false);
-    expect(await erasuresSince(dir, PASSPHRASE, at.toISOString())).toEqual({
-      files: 2,
-      newest: '2027-01-12T00:00:00.000Z',
-      rows: [row(2), row(3)],
-    });
-    expect(await erasuresSince(join(work, 'nowhere'), PASSPHRASE, at.toISOString())).toEqual({
-      files: 0,
-      rows: [],
-    });
-    await expect(readErasuresFile(old, 'a different passphrase!!')).rejects.toMatchObject({
-      code: 'BACKUP_DECRYPT_FAILED',
-    });
   });
 });

@@ -12,6 +12,8 @@ export interface InitFlags {
   readonly httpsPort?: number;
   readonly httpPort?: number;
   readonly mailpitPort?: number;
+  /** Where the exports of the erasure record go; it may change during the life of a deployment. */
+  readonly erasuresDir?: string;
 }
 
 export interface ResolvedFacts {
@@ -85,10 +87,11 @@ export interface PlanTarget {
   readonly settingsVersion: number;
 }
 
-/** The volumes the table declares that the record does not list, and whether a recorded deployment has anything to upgrade (a volume, an interrupted upgrade, a settings migration). Pure: `up` asks it too. */
+/** Whether a recorded deployment has anything to upgrade: a volume the table declares and the record does not list, an interrupted upgrade, a settings migration, no folder for the erasure exports yet. Pure: `up` asks it too. */
 export function upgradeNeeded(state: InitState, target: PlanTarget): boolean {
   return (
     state.status === 'upgrading' ||
+    state.erasuresExportDir === undefined ||
     target.volumesFor(state.mode).some((volume) => !state.volumes.includes(volume)) ||
     state.settingsVersion < target.settingsVersion
   );

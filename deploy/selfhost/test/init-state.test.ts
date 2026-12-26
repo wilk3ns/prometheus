@@ -54,6 +54,16 @@ describe('[T8-P6-1 item 2] reading the records of both formats', () => {
     expect(parseInitState(serialiseInitState(upgrading))?.status).toBe('upgrading');
   });
 
+  it('[T8 P17.3] the folder of the erasure exports round-trips; an earlier record has none, and one that is not a text is not a record', () => {
+    const read = parseInitState(text(FORMAT_1)) as InitState;
+    expect(read.erasuresExportDir).toBeUndefined();
+    const kept = parseInitState(serialiseInitState({ ...read, erasuresExportDir: 'D:/exports' }));
+    expect(kept?.erasuresExportDir).toBe('D:/exports');
+    expect(() => parseInitState(text({ ...FORMAT_1, erasuresExportDir: 7 }))).toThrow(
+      /not a valid init state/,
+    );
+  });
+
   it('control: a format-1 record cannot say "upgrading" (only a format-2 program writes that), and a format-2 record without its volume set is not a record', () => {
     expect(() => parseInitState(text({ ...FORMAT_1, status: 'upgrading' }))).toThrow(
       /not a valid init state/,

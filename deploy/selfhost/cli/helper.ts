@@ -8,11 +8,18 @@ import { CONTAINER_SCRIPTS, volumeName } from './layout.js';
  * and a mode on files it does not own are added back when it writes), no new privileges, and is removed when it ends. Scripts and the secret generator travel on standard input, so nothing is
  * written to the Windows disk. A helper's output names files and actions; it never prints a value.
  */
-export interface HelperMount {
-  /** The volume's short name (`secrets_core`); the project prefix is added here. */
-  readonly volume: string;
-  readonly readOnly: boolean;
-}
+export type HelperMount =
+  | {
+      /** The volume's short name (`secrets_core`); the project prefix is added here. */
+      readonly volume: string;
+      readonly readOnly: boolean;
+    }
+  | {
+      /** A folder of this computer that exists, seen as `/vol/<as>`. */
+      readonly hostDir: string;
+      readonly as: string;
+      readonly readOnly: boolean;
+    };
 
 export interface HelperSpec {
   readonly project: string;
@@ -25,9 +32,19 @@ export interface HelperSpec {
   readonly input?: string;
   /** True for a helper that writes files it does not own (needs CHOWN, FOWNER and DAC_OVERRIDE); false for a reader. */
   readonly writes: boolean;
+  /** `<uid>:<gid>`: root unless the point is what another user can do. */
+  readonly user?: string;
 }
 
 export const HELPER_LABEL = 'com.prometheus.selfhost.helper';
+
+const mountArguments = (project: string, mount: HelperMount): string[] =>
+  'volume' in mount
+    ? ['-v', `${volumeName(project, mount.volume)}:/vol/${mount.volume}${mount.readOnly ? ':ro' : ''}`]
+    : [
+        '--mount',
+        `type=bind,source=${mount.hostDir},target=/vol/${mount.as}${mount.readOnly ? ',readonly' : ''}`,
+      ];
 
 export function helperArguments(spec: HelperSpec): string[] {
   return [
@@ -52,14 +69,11 @@ export function helperArguments(spec: HelperSpec): string[] {
     '--memory',
     '512m',
     '--user',
-    '0:0',
+    spec.user ?? '0:0',
     '--label',
     `${HELPER_LABEL}=${spec.project}`,
     ...Object.entries(spec.env ?? {}).flatMap(([key, value]) => ['-e', `${key}=${value}`]),
-    ...spec.mounts.flatMap((mount) => [
-      '-v',
-      `${volumeName(spec.project, mount.volume)}:/vol/${mount.volume}${mount.readOnly ? ':ro' : ''}`,
-    ]),
+    ...spec.mounts.flatMap((mount) => mountArguments(spec.project, mount)),
     '--entrypoint',
     spec.entrypoint,
     spec.image,

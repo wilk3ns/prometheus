@@ -20,6 +20,9 @@ export const PUBLISHABLE = Object.freeze({ edge: [8443, 8080], mailpit: [8025] }
 /** The secret volume each service may mount (ADR-S-T8-05: "each service mounts only its own"): derived from the table. A service not listed mounts none. */
 export const OWN_SECRET_VOLUME = Object.freeze(ownSecretVolumes(SERVICE_TABLE));
 
+/** The one folder of the host a service may WRITE (T8 P17.3), by the service and the path it has inside: the exports of the erasure record. A missing folder must stop the start, never be made by the engine as root. */
+export const WRITABLE_BINDS = Object.freeze({ core: '/run/prometheus/erasures' });
+
 /** The networks a service may join (ADR-S-T8-07 service table with the SSR-TLS ruling and A1 M-5; `mail_net` comes with the rehearsal overlay): derived from the table. A network a service is not listed for is refused. */
 export const ALLOWED_NETWORKS = Object.freeze(allowedNetworks(SERVICE_TABLE));
 
@@ -204,6 +207,12 @@ export function checkRenderedCompose(config, options = {}) {
         add('SECRET_MOUNT_WRITABLE', name, `${source} is not read-only`);
       if (named && mayRead && !owned && volume.read_only !== true)
         add('READ_VOLUME_WRITABLE', name, `${source} is read-only for this service in the table`);
+      if (!named && raw.type === 'bind') {
+        if (volume.read_only !== true && WRITABLE_BINDS[name] !== raw.target)
+          add('HOST_FOLDER_WRITABLE', name, `may write the host folder ${source} (${String(raw.target)})`);
+        if (WRITABLE_BINDS[name] === raw.target && raw.bind?.create_host_path !== false)
+          add('HOST_FOLDER_CREATED', name, `${String(raw.target)} must set create_host_path: false`);
+      }
       if (/docker\.sock/.test(source)) add('SERVICE_ESCAPES_ISOLATION', name, 'mounts the engine socket');
     }
 

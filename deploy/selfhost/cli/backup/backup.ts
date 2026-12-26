@@ -8,11 +8,13 @@ import { LAYOUT, postgresImage, type Mode } from '../layout.js';
 import { lastLines } from '../redact.js';
 import { WRITERS, openStack, type OpenStack, type OpsContext } from '../stack.js';
 import { assertFilesIntact } from '../up.js';
-import { deriveKey, newHeader, serialiseHeader, type BackupKey } from './crypto.js';
-import { readLedger, writeErasuresFile } from './erasures.js';
+import { deriveKey, newHeader, serialiseHeader, type BackupKey } from '@prometheus/erasures-export';
+import { assertErasuresFolder, pruneErasures } from '../erasures-folder.js';
+import { ERASURES_SETTING } from '../settings.js';
 import { BACKUP_MARKER } from './marker.js';
-import { LAST_BACKUP_FILE, LAST_EXPORT_FILE, recordInstant } from './export-age.js';
+import { LAST_BACKUP_FILE, recordInstant } from './export-age.js';
 import {
+  BACKUP_RETENTION_DAYS,
   HEADER_FILE,
   MANIFEST_FILE,
   assertOutsideProgram,
@@ -184,7 +186,8 @@ export async function runBackup(ctx: OpsContext, options: BackupOptions): Promis
     let counts: Record<string, number> = {};
     let migration = '';
     await quiesced(ctx, stack, async () => {
-      await readLedger(stack); // the purge of rows no backup can need, before the copy
+      // rows no backup can need any more go before the copy (executable by the cluster administrator only)
+      await stack.psql(`SELECT compliance.purge_erasure_ledger(${String(BACKUP_RETENTION_DAYS)});`);
       counts = await tableCounts(stack);
       migration = (await stack.psql('SELECT max(version) FROM public.schema_migrations;'))[0] ?? '';
       files[DATABASE_FILE] = await dump(ctx, stack, dir, DATABASE_FILE, key, [
@@ -248,26 +251,47 @@ export async function runBackup(ctx: OpsContext, options: BackupOptions): Promis
   recordInstant(ctx.paths, LAST_BACKUP_FILE, now);
   ctx.say(`Backup written: ${final}`);
   ctx.say(
-    `Keep it for ${'30'} days at most, and keep the passphrase somewhere else: without it the backup cannot be read.`,
+    `Keep it for ${String(BACKUP_RETENTION_DAYS)} days at most, and keep the passphrase somewhere else: without it the backup cannot be read.`,
   );
+  const pruned = await pruneErasures(ctx, settings.require(ERASURES_SETTING), now);
+  if (pruned > 0) ctx.say(`Old exports of erasures removed: ${String(pruned)} (no backup can need them).`);
   return final;
 }
 
-/** The daily export. Works with the stack running or stopped; nothing is stopped. */
-export async function runErasuresExport(ctx: OpsContext, options: BackupOptions): Promise<string> {
-  assertPassphrase(options.passphrase);
-  assertOutsideProgram(options.out);
+/** The entry inside the core image that writes one export and ends (`apps/core/src/prod-erasures-export.ts`): what the core's own daily job does. */
+export const ERASURES_EXPORT_ENTRY = 'dist-prod/prod-erasures-export.js';
+
+/**
+ * One export of the erasure record now, by the application itself, into the folder of the deployment (the running core does it once a day). Works with the stack running or stopped; nothing is stopped.
+ * Inside the running core when there is one: a second container could not have its fixed address.
+ */
+export async function runErasuresExport(ctx: OpsContext): Promise<void> {
   await assertDockerUsable(ctx.docker);
   const stack = await openStack(ctx);
-  const wasUp = (await stack.running()).includes('postgres');
+  // Docker Desktop makes a missing folder of a mount in silence, whatever the definition says: a disk that is not connected would leave the record where nobody looks for it
+  assertErasuresFolder(stack.settings.require(ERASURES_SETTING));
+  const running = await stack.running();
+  const wasUp = running.includes('postgres');
   if (!wasUp) await stack.compose(['up', '-d', '--wait', '--no-deps', 'postgres']);
   try {
-    const rows = await readLedger(stack);
-    const at = (ctx.now ?? ((): Date => new Date()))();
-    const path = await writeErasuresFile(options.out, options.passphrase, rows, at);
-    recordInstant(ctx.paths, LAST_EXPORT_FILE, at);
-    ctx.say(`Erasures written: ${path} (${String(rows.length)} on record).`);
-    return path;
+    const result = await stack.tryCompose([
+      ...(running.includes('core') ? ['exec', '-T'] : ['run', '--rm', '--no-deps', '-T']),
+      'core',
+      'node',
+      ERASURES_EXPORT_ENTRY,
+    ]);
+    const written = result.stdout.split(/\r?\n/).find((line) => line.startsWith('{"exported"'));
+    if (result.code !== 0 || written === undefined)
+      throw new SelfhostError(
+        'BACKUP_FAILED',
+        'The record of erasures could not be exported.',
+        'Read the lines below. Images older than this command are brought up to date by pnpm selfhost:up --build.',
+        lastLines(result.stderr, 6),
+      );
+    const { exported, erasures } = JSON.parse(written) as { exported: string; erasures: number };
+    ctx.say(
+      `Erasures written: ${stack.settings.require(ERASURES_SETTING)}/${exported} (${String(erasures)} on record).`,
+    );
   } finally {
     if (!wasUp) await stack.compose(['rm', '-s', '-f', 'postgres']);
   }

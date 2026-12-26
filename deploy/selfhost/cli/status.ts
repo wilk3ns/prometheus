@@ -3,6 +3,8 @@ import { join } from 'node:path';
 import { BACKUP_MARKER } from './backup/marker.js';
 import { exportAgeLines } from './backup/export-age.js';
 import { assertDockerUsable, type Docker } from './docker.js';
+import { exportsIn } from './erasures-folder.js';
+import { ERASURES_SETTING } from './settings.js';
 import { restoreInterrupted } from './init-state.js';
 import { EXIT, type ExitStatus } from './errors.js';
 import { IMAGE_ROLES, settingKey } from './images.js';
@@ -71,7 +73,7 @@ export async function runStatus(ctx: StatusContext): Promise<ExitStatus> {
     return EXIT.unhealthy;
   }
   say(`Set up       ${state.completedAt ?? state.createdAt} (generation ${state.generation})`);
-  for (const line of exportAgeLines(ctx.paths, now)) say(line);
+  for (const line of exportAgeLines(exportsIn(settings.get(ERASURES_SETTING) ?? ''), now)) say(line);
   if (existsSync(join(ctx.paths.generated, BACKUP_MARKER)))
     say(
       'Backup       a backup is running, or one was killed and left the application stopped: then run pnpm selfhost:up',

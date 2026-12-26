@@ -67,7 +67,10 @@ describe('[T8-P5c] missing or stopped Docker is DOCKER_UNAVAILABLE, in words, be
       ),
     );
     await attempt((docker) =>
-      runDown({ docker, project, paths, say }, { purgeData: false, confirm: undefined }),
+      runDown(
+        { docker, project, paths, say },
+        { purgeData: false, confirm: undefined, exportErasures: () => Promise.resolve() },
+      ),
     );
     await attempt((docker) => runStatus({ docker, project, paths, say }));
     for (const docker of calls) expect(docker.calls.map((c) => c.args[0])).toEqual(['info']);

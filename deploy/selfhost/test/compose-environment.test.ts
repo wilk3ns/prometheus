@@ -121,7 +121,7 @@ describe('[R1 MEDIUM] one variable-hiding list for every compose call', () => {
       const docker = new FakeDocker([dockerRunning, when(['ps', '-a'], { stdout: 'abc123\n' })]);
       await runDown(
         { docker, project: 'prometheus-selfhost', paths, say: (): void => undefined },
-        { purgeData: false, confirm: undefined },
+        { purgeData: false, confirm: undefined, exportErasures: () => Promise.resolve() },
       );
       const down = docker.calls.find((call) => call.args.includes('down'));
       expect(new Set(down?.options?.hideEnv)).toEqual(

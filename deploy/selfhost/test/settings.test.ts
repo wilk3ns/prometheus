@@ -15,6 +15,7 @@ const request = {
   httpsPort: 443,
   httpPort: 80,
   mailpitPort: 8825,
+  erasuresDir: 'D:/exports of erasures',
 };
 
 describe('[T8-P5c] the settings file holds no secret and round-trips', () => {

@@ -22,7 +22,8 @@ import {
   measureHeldMiB,
   requestedSubnets,
 } from './preflight.js';
-import { missingExplicitSettings, writeSettings, type Settings } from './settings.js';
+import { assertErasuresFolder } from './erasures-folder.js';
+import { ERASURES_SETTING, missingExplicitSettings, writeSettings, type Settings } from './settings.js';
 
 /**
  * What must hold before anything of a deployment is started. `up` runs these on its way; a command that REMOVES services in order to start them again (`secret`) runs every one of them first, so it
@@ -76,6 +77,7 @@ export async function assertDefinition(
     });
   // a rehearsal plays the recorded answers of src/cassettes: they must be exactly the reviewed ones (A1 H-1); a live deployment mounts none
   if (mode === 'rehearsal') assertCassettesIntact(CASSETTES_DIR, CASSETTES_LIST);
+  assertErasuresFolder(settings.require(ERASURES_SETTING));
   const placeholder = await render(PLACEHOLDER_IMAGES);
   if (mode === 'live') {
     const missing = liveSettingsMissing(settings, coreEnvironment(placeholder));

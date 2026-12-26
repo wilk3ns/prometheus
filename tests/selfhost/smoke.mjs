@@ -7,7 +7,7 @@
 // The deployment's volumes, secrets and certificates are made by the REAL `selfhost:init` (T8 P6-1, R1 S-3), run on this project; the smoke has no copy of init. A failed check prints `FAIL <name>` and the run exits 1 after the cleanup.
 import { spawnSync } from 'node:child_process';
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { request } from 'node:https';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -81,7 +81,13 @@ function scrubbedEnvironment(source) {
   }
   return kept;
 }
-const env = { ...scrubbedEnvironment(process.env), MSYS_NO_PATHCONV: '1' };
+/** The folder of this run the core exports the erasure record into (T8 P17.3): made by the real init, seen by every compose command here. */
+const ERASURES = join(WORK, 'erasures').replaceAll('\\', '/');
+const env = {
+  ...scrubbedEnvironment(process.env),
+  MSYS_NO_PATHCONV: '1',
+  ERASURES_EXPORT_HOST_DIR: ERASURES,
+};
 function docker(args, options = {}) {
   const r = spawnSync('docker', args, { encoding: 'utf8', env, maxBuffer: 64 * 1024 * 1024, ...options });
   return { code: r.status ?? 1, out: (r.stdout ?? '').trim(), err: (r.stderr ?? '').trim() };
@@ -134,6 +140,8 @@ function realInit() {
       '9080',
       '--mailpit-port',
       '8826',
+      '--erasures-dir',
+      ERASURES,
     ],
     { cwd: root, encoding: 'utf8', env: { ...env, SELFHOST_PROJECT: PROJECT } },
   );
@@ -1658,6 +1666,21 @@ function down() {
     .filter((n) => n.startsWith(PROBE) || n.startsWith(`${PROJECT}_`)))
     docker(['network', 'rm', name]);
   rmSync(GENERATED, { recursive: true, force: true });
+  // on Linux the exports belong to the core's user, so a container empties their folder
+  if (existsSync(ERASURES))
+    docker([
+      'run',
+      '--rm',
+      '--network',
+      'none',
+      '--mount',
+      `type=bind,source=${ERASURES},target=/exports`,
+      '--entrypoint',
+      'sh',
+      PG_IMAGE,
+      '-c',
+      'rm -f /exports/*',
+    ]);
   rmSync(WORK, { recursive: true, force: true });
   const left = [
     ...docker(['ps', '-a', '--format', '{{.Names}}']).out.split('\n'),
@@ -1941,6 +1964,20 @@ async function tickets() {
     'status: shows the age of the scanner signatures',
     /database \d+, built \d{4}-\d\d-\d\d \(\d+ days? old\)/.test(line(status(), 'Signatures')),
     line(status(), 'Signatures'),
+  );
+  // T8 P17.3: the core's own schedule writes the export into the folder of this computer, and `status` reads its age from there
+  const exported = existsSync(ERASURES) ? readdirSync(ERASURES) : [];
+  check(
+    'erasures: the running core has exported the erasure record into the folder of this computer, encrypted, once',
+    exported.length === 1 &&
+      /^erasures-\d{8}T\d{6}Z\.enc$/.test(exported[0]) &&
+      !readFileSync(join(ERASURES, exported[0]), 'latin1').includes('"ledger"'),
+    exported.join(),
+  );
+  check(
+    'status: shows the age of the last export of erasures',
+    line(status(), 'Erasures').includes('last exported 0 hours ago'),
+    line(status(), 'Erasures'),
   );
   const before = counted(status());
   check(

@@ -16,7 +16,7 @@ import { LAYOUT, pathsFor, volumesFor } from '../cli/layout.js';
 import { buildManifest, parseInspect } from '../cli/manifest.js';
 import { runSecret, type SecretContext } from '../cli/secret.js';
 import { SETTINGS_MIGRATIONS, latestSettingsVersion } from '../cli/settings-migrations.js';
-import { REHEARSAL_EXPLICIT_SETTINGS, Settings, writeSettings } from '../cli/settings.js';
+import { ERASURES_SETTING, REHEARSAL_EXPLICIT_SETTINGS, Settings, writeSettings } from '../cli/settings.js';
 import { dockerRunning, FakeDocker, type RecordedCall } from './support/fake-docker.js';
 
 const work = mkdtempSync(join(tmpdir(), 'selfhost-secret-rotation-'));
@@ -51,6 +51,7 @@ function deployment(options: { readonly running: readonly string[]; readonly rot
         PUBLIC_PORT_SUFFIX: '',
         MAILPIT_PORT: '8825',
         BREAKER_UAH_PER_EUR: '45',
+        [ERASURES_SETTING]: work,
         ...REHEARSAL_EXPLICIT_SETTINGS,
       }),
     ),
@@ -68,6 +69,7 @@ function deployment(options: { readonly running: readonly string[]; readonly rot
     volumes: volumesFor('rehearsal'),
     settingsVersion: latestSettingsVersion(SETTINGS_MIGRATIONS),
     files: buildManifest(parseInspect(FILES)),
+    erasuresExportDir: work,
     ...(options.rotation === undefined ? {} : { rotation: options.rotation }),
   };
   const docker = new FakeDocker([

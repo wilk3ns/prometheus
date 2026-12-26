@@ -1,29 +1,14 @@
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
-import {
-  exportAgeLines,
-  LAST_BACKUP_FILE,
-  LAST_EXPORT_FILE,
-  recordInstant,
-} from '../cli/backup/export-age.js';
-import { parseReplay } from '../cli/backup/replay.js';
+import { describe, expect, it } from 'vitest';
+import { exportAgeLines } from '../cli/backup/export-age.js';
+import { parseReplay, replayErasures } from '../cli/backup/replay.js';
 import { assertErasuresCurrent } from '../cli/backup/restore.js';
 import { postRestoreChecklist } from '../cli/backup/restore-report.js';
+import type { CommandResult } from '../cli/docker.js';
 import { SelfhostError } from '../cli/errors.js';
-import { pathsFor } from '../cli/layout.js';
-
-const work = mkdtempSync(join(tmpdir(), 'selfhost-restore-rules-'));
-afterAll(() => rmSync(work, { recursive: true, force: true }));
+import type { OpenStack } from '../cli/stack.js';
 
 const NOW = new Date('2026-12-22T12:00:00.000Z');
-const ago = (hours: number): Date => new Date(NOW.getTime() - hours * 3_600_000);
-const paths = (name: string) => {
-  const found = pathsFor('prometheus-selfhost', join(work, name));
-  mkdirSync(found.generated, { recursive: true });
-  return found;
-};
+const ago = (hours: number): string => new Date(NOW.getTime() - hours * 3_600_000).toISOString();
 const code = (run: () => unknown): string | undefined => {
   try {
     run();
@@ -34,62 +19,111 @@ const code = (run: () => unknown): string | undefined => {
   }
 };
 
-describe('[R2 ruling 7] the record of erasures has an age', () => {
+describe('[R2 ruling 7][T8 P17.3] the record of erasures has an age', () => {
   it('a restore refuses an export older than 48 h unless it is accepted by its own flag', () => {
     const run = (newest: string, accepts = {}) =>
-      assertErasuresCurrent({ files: 1, newest }, ago(200).toISOString(), NOW, {
-        acceptMissingErasures: false,
-        ...accepts,
-      });
-    expect(run(ago(47).toISOString())).toBe(ago(47).toISOString());
-    expect(code(() => run(ago(49).toISOString()))).toBe('RESTORE_ERASURES_STALE');
-    // the flag for a MISSING file does not accept a stale one
-    expect(code(() => run(ago(49).toISOString(), { acceptMissingErasures: true }))).toBe(
-      'RESTORE_ERASURES_STALE',
-    );
-    expect(run(ago(49).toISOString(), { acceptStaleErasures: true })).toBe(ago(49).toISOString());
+      assertErasuresCurrent(newest, ago(200), NOW, { acceptMissingErasures: false, ...accepts });
+    expect(run(ago(47))).toBe(ago(47));
+    expect(code(() => run(ago(49)))).toBe('RESTORE_ERASURES_STALE');
+    // the flag for a MISSING export does not accept a stale one
+    expect(code(() => run(ago(49), { acceptMissingErasures: true }))).toBe('RESTORE_ERASURES_STALE');
+    expect(run(ago(49), { acceptStaleErasures: true })).toBe(ago(49));
   });
 
-  it('a restore with no newer file is refused unless accepted, and then knows erasures up to the backup only', () => {
+  it('a restore with no newer export is refused unless accepted, and then knows erasures up to the backup only', () => {
     const run = (acceptMissingErasures: boolean) =>
-      assertErasuresCurrent({ files: 0, newest: undefined }, ago(10).toISOString(), NOW, {
-        acceptMissingErasures,
-      });
+      assertErasuresCurrent(undefined, ago(10), NOW, { acceptMissingErasures });
     expect(code(() => run(false))).toBe('RESTORE_ERASURES_UNKNOWN');
-    expect(run(true)).toBe(ago(10).toISOString());
+    expect(run(true)).toBe(ago(10));
   });
 
-  it('status shows the age, warns above 36 h, and warns when a backup exists but nothing was ever exported', () => {
-    const p = paths('age');
-    expect(exportAgeLines(p, NOW).join()).not.toContain('WARNING');
-    recordInstant(p, LAST_BACKUP_FILE, ago(1));
-    expect(exportAgeLines(p, NOW).join()).toContain('WARNING: never exported');
-    recordInstant(p, LAST_EXPORT_FILE, ago(35));
-    expect(exportAgeLines(p, NOW)).toEqual(['Erasures     last exported 35 hours ago']);
-    recordInstant(p, LAST_EXPORT_FILE, ago(37));
-    expect(exportAgeLines(p, NOW).join()).toContain('WARNING: last exported 37 hours ago');
+  it('status shows the age of the newest export, warns above 36 h, and warns when there is none', () => {
+    const exports = (...hours: number[]) =>
+      hours.map((h) => ({ name: `an-export-of-${String(h)}`, createdAt: ago(h) }));
+    expect(exportAgeLines(exports(), NOW).join()).toContain('WARNING: never exported');
+    expect(exportAgeLines(exports(90, 35), NOW)).toEqual(['Erasures     last exported 35 hours ago']);
+    expect(exportAgeLines(exports(90, 37), NOW).join()).toContain('WARNING: last exported 37 hours ago');
   });
 });
 
 describe('[R2 rulings 6, R2-M-3] what a restore tells the operator', () => {
-  it('payment warnings are read from the replay as ids and codes, and only a finished replay counts', () => {
+  const lines = (...values: unknown[]): string => values.map((value) => JSON.stringify(value)).join('\n');
+
+  it('what was applied is read from the replay as ids and codes, and only a finished replay counts', () => {
     const out = parseReplay(
       [
         'a line of the runtime that is not JSON',
-        JSON.stringify({ account: 'a1', warnings: ['OPEN_REFUND'] }),
-        JSON.stringify({ account: 'a2', warnings: [] }),
-        JSON.stringify({ done: true }),
+        lines(
+          { exports: 2, newest: ago(1) },
+          { account: 'a1', kind: 'ERASED', warnings: ['OPEN_REFUND'] },
+          { account: 'a2', kind: 'ERASED', warnings: [] },
+          { document: 'd1', kind: 'WITHDRAWN' },
+          { pending: 'p1', requeued: true },
+          { pending: 'p2', requeued: false },
+          { unlisted: 'u1' },
+          { chain: { ok: true } },
+          { done: true },
+        ),
       ].join('\n'),
     );
-    expect(out).toEqual({ done: true, warnings: [{ account: 'a1', warnings: ['OPEN_REFUND'] }] });
-    expect(parseReplay(JSON.stringify({ account: 'a1', warnings: [] })).done).toBe(false);
+    expect(out).toEqual({
+      done: true,
+      exports: 2,
+      accounts: 2,
+      documents: 1,
+      requestsWaiting: 1,
+      requestsToCheck: ['u1'],
+      paymentWarnings: [{ account: 'a1', warnings: ['OPEN_REFUND'] }],
+    });
+    expect(parseReplay(lines({ account: 'a1', warnings: [] })).done).toBe(false);
   });
 
-  it('the checklist names what the restore undid; a live deployment is told that nothing was started', () => {
+  it('[T8 P17.3] the administrator opens the window, the application replays with standard input closed, and each of its exits has its own name', async () => {
+    const sql: string[] = [];
+    const calls: { args: readonly string[]; input: string | undefined }[] = [];
+    const stack = (answer: Partial<CommandResult>): OpenStack =>
+      ({
+        psql: (text: string) => (sql.push(text), Promise.resolve([])),
+        tryCompose: (args: readonly string[], input?: string) => (
+          calls.push({ args, input }),
+          Promise.resolve({ code: 0, stdout: '', stderr: '', ...answer })
+        ),
+      }) as unknown as OpenStack;
+    const replay = (answer: Partial<CommandResult>, stale = false) =>
+      replayErasures(stack(answer), '2026-12-20T03:00:00.000Z', { missing: false, stale });
+    expect(await replay({ stdout: lines({ exports: 1 }, { done: true }) }, true)).toMatchObject({
+      exports: 1,
+    });
+    expect(sql[0]).toContain("restore_window (backup_created_at) VALUES ('2026-12-20T03:00:00.000Z')");
+    expect(calls[0]?.input).toBeUndefined();
+    expect(calls[0]?.args).toEqual([
+      'run',
+      '--rm',
+      '--no-deps',
+      '-T',
+      'core',
+      'node',
+      'dist-prod/prod-restore-replay.js',
+      '--accept-stale-erasures',
+    ]);
+    for (const [exit, name] of [
+      [1, 'RESTORE_FAILED'],
+      [3, 'RESTORE_FAILED'],
+      [4, 'RESTORE_ERASURES_UNKNOWN'],
+      [5, 'RESTORE_ERASURES_STALE'],
+      [6, 'RESTORE_FAILED'],
+      [7, 'RESTORE_ERASURES_UNREADABLE'],
+    ] as const)
+      await expect(replay({ code: exit }), String(exit)).rejects.toMatchObject({ code: name });
+    // exit 0 without the last line is not a finished replay
+    await expect(replay({ stdout: lines({ exports: 1 }) })).rejects.toMatchObject({ code: 'RESTORE_FAILED' });
+  });
+
+  it('the checklist names what the restore undid; a live deployment is told that nothing was started and how to confirm', () => {
     expect(postRestoreChecklist('rehearsal').join(' ')).toMatch(
       /Consent withdrawals.*revoked.*Secrets rotated/s,
     );
     expect(postRestoreChecklist('rehearsal').join(' ')).not.toContain('NOT started');
-    expect(postRestoreChecklist('live').join(' ')).toContain('was NOT started');
+    expect(postRestoreChecklist('live').join(' ')).toMatch(/was NOT started.*selfhost:restore --confirm/s);
   });
 });

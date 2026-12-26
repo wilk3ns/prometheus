@@ -118,7 +118,12 @@ export interface InitRequest {
   readonly httpsPort: number;
   readonly httpPort: number;
   readonly mailpitPort: number;
+  /** As `erasuresFolder` writes it (absolute, forward slashes). */
+  readonly erasuresDir: string;
 }
+
+/** The folder of this computer mounted into the core for the exports of the erasure record. */
+export const ERASURES_SETTING = 'ERASURES_EXPORT_HOST_DIR';
 
 /** Where the core reaches the doc-sandbox of this stack: plain HTTP on the air-gapped `sbx_internal` (every job is signed). */
 export const SANDBOX_ADDRESS = 'http://doc-sandbox:8080';
@@ -158,7 +163,8 @@ export function initSettings(existing: Settings | undefined, request: InitReques
     .set('EDGE_MODE', request.edgeMode)
     .set('EDGE_HTTPS_PORT', String(request.httpsPort))
     .set('EDGE_HTTP_PORT', String(request.httpPort))
-    .set('PUBLIC_PORT_SUFFIX', request.httpsPort === 443 ? '' : `:${String(request.httpsPort)}`);
+    .set('PUBLIC_PORT_SUFFIX', request.httpsPort === 443 ? '' : `:${String(request.httpsPort)}`)
+    .set(ERASURES_SETTING, request.erasuresDir);
   if (request.mode === 'rehearsal') {
     settings.set('MAILPIT_PORT', String(request.mailpitPort));
     if (!settings.has('BREAKER_UAH_PER_EUR'))

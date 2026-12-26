@@ -1,5 +1,5 @@
 import { readFileSync, readdirSync, rmSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { assertDockerUsable } from '../docker.js';
 import { SelfhostError } from '../errors.js';
 import { helperArguments, runHelper } from '../helper.js';
@@ -21,8 +21,8 @@ import {
   type Mode,
 } from '../layout.js';
 import { lastLines } from '../redact.js';
-import { parseSettings, writeSettings, type Settings } from '../settings.js';
-import { stackOf, type OpenStack, type OpsContext } from '../stack.js';
+import { ERASURES_SETTING, parseSettings, writeSettings, type Settings } from '../settings.js';
+import { openStack, stackOf, type OpenStack, type OpsContext } from '../stack.js';
 import { pinImages } from '../start-checks.js';
 import { runUp, type UpContext } from '../up.js';
 import { StackVolumes } from '../volumes.js';
@@ -35,10 +35,18 @@ import {
   secretArchiveVolumes,
   tableCounts,
 } from './backup.js';
-import { DecryptFailed, deriveKey, parseHeader, type BackupKey } from './crypto.js';
-import { erasuresSince } from './erasures.js';
-import { EXPORT_STALE_HOURS, LAST_BACKUP_FILE, hoursSince, recordInstant } from './export-age.js';
-import { replayErasures } from './replay.js';
+import {
+  DecryptFailed,
+  EXPORT_STALE_HOURS,
+  deriveKey,
+  exportRefusal,
+  exportsSince,
+  parseHeader,
+  type BackupKey,
+} from '@prometheus/erasures-export';
+import { erasuresFolder, exportsIn, prepareErasuresFolder } from '../erasures-folder.js';
+import { LAST_BACKUP_FILE, recordInstant } from './export-age.js';
+import { confirmRestored, replayErasures } from './replay.js';
 import { postRestoreChecklist, writeRestoreReport } from './restore-report.js';
 import {
   BACKUP_RETENTION_DAYS,
@@ -57,10 +65,10 @@ export interface RestoreOptions {
   readonly passphrase: string;
   /** The project name typed again: a restore creates a deployment, and on the founder's own name that must be meant. */
   readonly confirm: string | undefined;
-  /** Where the daily erasures files are (default: the folder that holds the backup). */
+  /** The folder with the exports of the erasure record (default: the one a deployment of this name uses). It becomes the folder of the restored deployment. */
   readonly erasures?: string;
   readonly acceptMissingErasures: boolean;
-  /** The newest erasures file is older than two days: restore anyway. */
+  /** The newest export is older than two days: restore anyway. */
   readonly acceptStaleErasures?: boolean;
 }
 
@@ -108,29 +116,30 @@ export async function openBackup(
   return { manifest, key };
 }
 
-/** Refuses a restore that does not know enough about who was erased; answers the instant up to which it does. */
+/**
+ * Refuses a restore that does not know enough about who was erased; answers the instant up to which it does. By the names of the exports only, so that nothing is built first: the replay opens them, with
+ * the key that comes back with the backup, and applies the same two rules.
+ */
 export function assertErasuresCurrent(
-  newer: { readonly files: number; readonly newest: string | undefined },
+  newest: string | undefined,
   backupCreatedAt: string,
   now: Date,
   accepts: Pick<RestoreOptions, 'acceptMissingErasures' | 'acceptStaleErasures'>,
 ): string {
-  if (newer.newest === undefined) {
-    if (!accepts.acceptMissingErasures)
-      throw new SelfhostError(
-        'RESTORE_ERASURES_UNKNOWN',
-        'No erasures file newer than this backup was found, so people erased since then would come back.',
-        'Point --erasures at the folder with the daily erasures files. Only if you know nothing was erased since the backup, add --accept-missing-erasures. Nothing was changed.',
-      );
-    return backupCreatedAt;
-  }
-  if (hoursSince(newer.newest, now) > EXPORT_STALE_HOURS && accepts.acceptStaleErasures !== true)
+  const refusal = exportRefusal(newest, now);
+  if (refusal === 'ERASURES_EXPORT_MISSING' && !accepts.acceptMissingErasures)
+    throw new SelfhostError(
+      'RESTORE_ERASURES_UNKNOWN',
+      'No export of erasures newer than this backup was found, so people erased since then would come back.',
+      'Point --erasures at the folder with the exports of the deployment that was backed up. Only if you know nothing was erased since the backup, add --accept-missing-erasures. Nothing was changed.',
+    );
+  if (refusal === 'ERASURES_EXPORT_STALE' && accepts.acceptStaleErasures !== true)
     throw new SelfhostError(
       'RESTORE_ERASURES_STALE',
-      `The newest erasures file is from ${newer.newest}, more than ${String(EXPORT_STALE_HOURS)} hours ago: erasures after it are unknown, so people erased since then would come back.`,
-      'Find the newest erasures file (on the machine that was backed up, run pnpm selfhost:backup --erasures-only). Only if nothing was erased since, add --accept-stale-erasures. Nothing was changed.',
+      `The newest export of erasures is from ${String(newest)}, more than ${String(EXPORT_STALE_HOURS)} hours ago: erasures after it are unknown, so people erased since then would come back.`,
+      'Find a newer one (on the machine that was backed up, run pnpm selfhost:backup --erasures-only). Only if nothing was erased since, add --accept-stale-erasures. Nothing was changed.',
     );
-  return newer.newest;
+  return newest ?? backupCreatedAt;
 }
 
 const newestMigration = (): string =>
@@ -271,14 +280,16 @@ function restoringState(
     volumes: LAYOUT.volumesFor(mode),
     settingsVersion: 0,
     files: {},
+    erasuresExportDir: settings.require(ERASURES_SETTING),
     restore,
   };
 }
 
-/** The record of the source, as the record of this deployment: its project name, no unfinished change, and still under restore. */
+/** The record of the source, as the record of this deployment: its project name, its folder for the erasure exports, no unfinished change, and still under restore. */
 async function adoptState(
   ctx: OpsContext,
   volumes: StackVolumes,
+  erasuresExportDir: string,
   restore: PendingRestore,
 ): Promise<InitState> {
   const result = await runHelper(ctx.docker, {
@@ -297,7 +308,7 @@ async function adoptState(
       'Use another backup.',
     );
   const { rotation: _unfinished, ...rest } = state;
-  const adopted: InitState = { ...rest, project: ctx.project, restore };
+  const adopted: InitState = { ...rest, project: ctx.project, erasuresExportDir, restore };
   await volumes.writeState(adopted);
   return parseInitState(serialiseInitState(adopted)) ?? adopted;
 }
@@ -383,15 +394,17 @@ export async function runRestore(ctx: RestoreContext, options: RestoreOptions): 
   const now = ctx.now ?? ((): Date => new Date());
   const { manifest, key } = await openBackup(options.from, options.passphrase);
   assertUsable(manifest, now());
-  const newer = await erasuresSince(
-    options.erasures ?? dirname(options.from),
-    options.passphrase,
+  const erasuresDir = erasuresFolder(options.erasures ?? ctx.paths.erasures);
+  const knownUntil = assertErasuresCurrent(
+    exportsSince(exportsIn(erasuresDir), manifest.createdAt).at(-1)?.createdAt,
     manifest.createdAt,
+    now(),
+    options,
   );
-  const knownUntil = assertErasuresCurrent(newer, manifest.createdAt, now(), options);
   ctx.say(`Erasures made after ${knownUntil} are unknown to this restore.`);
   await assertDockerUsable(ctx.docker);
   const existed = await assertTargetEmpty(ctx);
+  await prepareErasuresFolder(ctx, erasuresDir);
 
   const mode = manifest.mode as Mode;
   const settings = parseSettings(manifest.settings);
@@ -399,6 +412,7 @@ export async function runRestore(ctx: RestoreContext, options: RestoreOptions): 
   const kept = parseSettings('');
   for (const [name, value] of settings.entries())
     if (!IMAGE_ROLES.some((role) => settingKey(role) === name)) kept.set(name, value);
+  kept.set(ERASURES_SETTING, erasuresDir);
   writeSettings(ctx.paths.settings, kept);
   const volumes = new StackVolumes(ctx.docker, ctx.project, postgresImage());
   let stack: OpenStack | undefined;
@@ -414,7 +428,7 @@ export async function runRestore(ctx: RestoreContext, options: RestoreOptions): 
 
     ctx.say('Restoring secrets, certificates and stored files...');
     await extractSecrets(ctx, options.from, key, secretArchiveVolumes(mode));
-    const state = await adoptState(ctx, volumes, restore);
+    const state = await adoptState(ctx, volumes, erasuresDir, restore);
     for (const name of Object.keys(manifest.files).filter((n) => n.startsWith(BUCKET_PREFIX)))
       await extract(ctx, options.from, name, key, [OBJECT_VOLUME], `/vol/${OBJECT_VOLUME}`);
     await ownObjectVolume(ctx);
@@ -434,10 +448,17 @@ export async function runRestore(ctx: RestoreContext, options: RestoreOptions): 
         differences,
       );
     await stack.compose(['run', '--rm', '--no-deps', 'migrate']);
-    const replayed = await replayErasures(stack, newer.rows);
+    const replayed = await replayErasures(stack, manifest.createdAt, {
+      missing: options.acceptMissingErasures,
+      stale: options.acceptStaleErasures === true,
+    });
     ctx.say(
-      `Erasures applied from ${String(newer.files)} newer file(s): ${String(replayed.accounts)} account(s), ${String(replayed.documents)} document(s). Compliance records verified.`,
+      `Erasures applied from ${String(replayed.exports)} newer export(s): ${String(replayed.accounts)} account(s), ${String(replayed.documents)} document(s), ${String(replayed.requestsWaiting)} request(s) still waiting. Compliance records verified.`,
     );
+    for (const account of replayed.requestsToCheck)
+      ctx.say(
+        `Check in the back office: account ${account} asked for erasure before the backup, and the newest export does not say so. It will be erased when its time is up.`,
+      );
     for (const { account, warnings } of replayed.paymentWarnings)
       ctx.say(
         `Check in the back office: erased account ${account} had ${warnings.join(', ')} in the restored data.`,
@@ -450,14 +471,17 @@ export async function runRestore(ctx: RestoreContext, options: RestoreOptions): 
       mode,
     });
     ctx.say(`Restore report written: ${report}`);
+    // a rehearsal sends and charges nothing, so nobody has to read the list before it runs; a live core refuses to start until somebody says they did
+    if (mode === 'rehearsal') await confirmRestored(stack);
     // only now is the deployment one that may be started
     const { restore: _finished, ...usable } = state;
     await volumes.writeState(usable);
   } catch (error) {
-    // the target was empty when this run began: what it made is removed, so the restore can simply be run again
+    // the target was empty when this run began (the volumes that were there already were looked into): every one of them is removed, whoever made it, so nothing of the backup stays and the restore can
+    // simply be run again. The exports are not on a volume and stay.
     if (stack !== undefined) await stack.compose(['down', '--timeout', '30']).catch(() => undefined);
     const present = await volumes.existing();
-    await volumes.remove(LAYOUT.volumesFor(mode).filter((v) => present.has(v) && !existed.has(v)));
+    await volumes.remove(LAYOUT.volumesFor(mode).filter((v) => present.has(v)));
     rmSync(ctx.paths.settings, { force: true });
     throw error;
   }
@@ -466,7 +490,32 @@ export async function runRestore(ctx: RestoreContext, options: RestoreOptions): 
   // a restored deployment has a backup somewhere: a purge asks for its record of erasures, as on the machine it came from. Outside the `try`: the restore is complete, a host file that cannot be written must
   // not undo it
   recordInstant(ctx.paths, LAST_BACKUP_FILE, new Date(manifest.createdAt));
-  // in a live deployment nothing runs until the operator has read the list: starting it is the confirmation
+  // in a live deployment nothing runs until the operator has read the list and said so (`confirmRestore`)
   if (mode === 'live') return;
   await runUp(ctx, { build: false, acceptLowMemory: false, waitTimeoutSeconds: 600 });
+}
+
+/** `selfhost:restore --confirm <project>` without a backup: the operator has done the list of a live restore, so the application may start. */
+export async function confirmRestore(ctx: OpsContext, confirm: string): Promise<void> {
+  if (confirm !== ctx.project)
+    throw new SelfhostError(
+      'RESTORE_NOT_CONFIRMED',
+      `Confirming a restore needs the project name typed exactly: ${ctx.project}.`,
+      'Nothing was changed.',
+    );
+  await assertDockerUsable(ctx.docker);
+  const stack = await openStack(ctx);
+  const wasUp = (await stack.running()).includes('postgres');
+  if (!wasUp) await stack.compose(['up', '-d', '--wait', '--no-deps', 'postgres']);
+  try {
+    if (!(await confirmRestored(stack)))
+      throw new SelfhostError(
+        'RESTORE_NOTHING_TO_CONFIRM',
+        `No restore of ${ctx.project} is waiting for a confirmation.`,
+        'To bring a backup back, add --from <folder> --passphrase-file <file>. Nothing was changed.',
+      );
+  } finally {
+    if (!wasUp) await stack.compose(['rm', '-s', '-f', 'postgres']);
+  }
+  ctx.say('The restore is confirmed. Start the application with: pnpm selfhost:up');
 }

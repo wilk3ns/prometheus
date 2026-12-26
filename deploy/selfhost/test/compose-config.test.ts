@@ -217,6 +217,24 @@ const CONTROLS: readonly Control[] = [
     yaml: `services:\n  core:\n    volumes: !override\n      - secrets_core:/run/prometheus/secrets\n      - pki_public:/run/prometheus/pki:ro\n`,
   },
   {
+    rule: 'a folder of the host another service may write (T8 P17.3)',
+    code: 'HOST_FOLDER_WRITABLE',
+    files: 'base',
+    yaml: `services:\n  edge:\n    volumes:\n      - type: bind\n        source: ./exports\n        target: /run/prometheus/erasures\n        bind:\n          create_host_path: false\n`,
+  },
+  {
+    rule: 'a second folder of the host the core may write (T8 P17.3)',
+    code: 'HOST_FOLDER_WRITABLE',
+    files: 'base',
+    yaml: `services:\n  core:\n    volumes:\n      - ./somewhere:/data\n`,
+  },
+  {
+    rule: 'an export folder the engine would make itself when its disk is missing (T8 P17.3)',
+    code: 'HOST_FOLDER_CREATED',
+    files: 'base',
+    yaml: `services:\n  core:\n    volumes: !override\n      - secrets_core:/run/prometheus/secrets:ro\n      - pki_public:/run/prometheus/pki:ro\n      - ./exports:/run/prometheus/erasures\n`,
+  },
+  {
     rule: 'a secret in an environment value (by name)',
     code: 'SECRET_IN_ENVIRONMENT',
     files: 'base',

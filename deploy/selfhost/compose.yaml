@@ -369,6 +369,7 @@ services:
       <<: [*mode-facts, *vendor-toggles, *ai-settings]
       HTTP_BIND_ADDRESS: ${SELFHOST_CORE_ADDRESS:-172.29.42.10}
       SECRETS_DIR: /run/prometheus/secrets
+      ERASURES_EXPORT_DIR: /run/prometheus/erasures
       PG_HOST: postgres
       PG_PORT: '5432'
       PG_DATABASE: prometheus
@@ -420,6 +421,13 @@ services:
     volumes:
       - secrets_core:/run/prometheus/secrets:ro
       - pki_public:/run/prometheus/pki:ro
+      # The daily exports of the erasure record, on this computer and on no volume, so that a purge keeps them (T8 P17.3): the one folder of the host any service may write. `init` makes it and writes the
+      # setting; a deployment set up before it existed can still be stopped, but not started, without it (the stand-in below never exists).
+      - type: bind
+        source: ${ERASURES_EXPORT_HOST_DIR:-./erasures-folder-not-set}
+        target: /run/prometheus/erasures
+        bind:
+          create_host_path: false
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
     # front: the edge and the SSR reach it here, on ONE fixed address the process binds (HTTP_BIND_ADDRESS); data, sbx_internal and core_out carry no listener of the core, so a container on them

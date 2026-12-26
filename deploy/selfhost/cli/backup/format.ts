@@ -14,7 +14,12 @@ import { Readable, Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { SelfhostError } from '../errors.js';
 import { REPO_ROOT } from '../layout.js';
-import { decryptStream, encryptStream, MIN_PASSPHRASE_CHARS, type BackupKey } from './crypto.js';
+import {
+  decryptStream,
+  encryptStream,
+  MIN_PASSPHRASE_CHARS,
+  type BackupKey,
+} from '@prometheus/erasures-export';
 
 /**
  * A backup is one folder, `<UTC>/`: `HEADER.json` (plaintext: format, KDF parameters, salt, creation time), `manifest.json.enc`, `pg.dump.enc`, `roles.sql.enc`, `secrets.tar.enc`,

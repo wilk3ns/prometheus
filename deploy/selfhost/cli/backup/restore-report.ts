@@ -4,6 +4,8 @@ import type { Mode, Paths } from '../layout.js';
 import { timestampName } from './format.js';
 import type { ReplayOutcome } from './replay.js';
 
+export const RESTORE_REPORT = /^restore-report-.*\.json$/;
+
 /** What a restore cannot bring forward (R2-M-3): everything done after the backup, except the erasures, which are applied again. */
 export function postRestoreChecklist(mode: Mode): string[] {
   return [
@@ -13,7 +15,7 @@ export function postRestoreChecklist(mode: Mode): string[] {
     'Orders, payments, refunds and submissions after the backup are unknown here: compare with the vendor dashboard before acting.',
     ...(mode === 'live'
       ? [
-          'LIVE: the application was NOT started, so nothing is sent or charged. Do the list above, then run pnpm selfhost:up: that is your confirmation.',
+          'LIVE: the application was NOT started, and it refuses to start, so nothing is sent or charged. Do the list above, then confirm it: pnpm selfhost:restore --confirm <project>, and start it with pnpm selfhost:up.',
         ]
       : []),
   ];
@@ -41,6 +43,8 @@ export function writeRestoreReport(paths: Paths, report: RestoreReport): string 
         erasuresKnownUntil: report.erasuresKnownUntil,
         accountsErasedAgain: report.replayed.accounts,
         documentsWithdrawnAgain: report.replayed.documents,
+        erasureRequestsStillWaiting: report.replayed.requestsWaiting,
+        erasureRequestsToCheck: report.replayed.requestsToCheck,
         paymentWarnings: report.replayed.paymentWarnings,
         checklist: postRestoreChecklist(report.mode),
       },

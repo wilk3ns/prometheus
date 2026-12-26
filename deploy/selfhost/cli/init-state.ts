@@ -40,6 +40,8 @@ export interface InitState {
   readonly settingsVersion: number;
   /** path to hash prefix (`null`: judged by its certificate), set when `status` is `complete` (kept unchanged while `upgrading`). */
   readonly files: Readonly<Record<string, string | null>>;
+  /** The folder of this computer the exports of the erasure record go into. Absent in a record written before the exports existed (T8 P17.3): that deployment is upgraded. */
+  readonly erasuresExportDir?: string;
   /** A secret change that has not finished (`selfhost:secret`): the intent record a killed run is resumed from. Absent otherwise. */
   readonly rotation?: PendingRotation;
   /**
@@ -113,6 +115,7 @@ interface RawState {
   volumes?: unknown;
   settingsVersion?: unknown;
   files?: unknown;
+  erasuresExportDir?: unknown;
   rotation?: unknown;
   restore?: unknown;
 }
@@ -144,6 +147,7 @@ export function parseInitState(text: string): InitState | undefined {
     typeof raw.createdAt !== 'string' ||
     typeof raw.files !== 'object' ||
     raw.files === null ||
+    (raw.erasuresExportDir !== undefined && typeof raw.erasuresExportDir !== 'string') ||
     (format === 2 && (!isStringArray(raw.volumes) || typeof raw.settingsVersion !== 'number'))
   )
     throw new Error('init.json is not a valid init state');
@@ -166,6 +170,7 @@ export function parseInitState(text: string): InitState | undefined {
           : [],
     settingsVersion: format === 2 ? (raw.settingsVersion as number) : 0,
     files: raw.files as Readonly<Record<string, string | null>>,
+    ...(raw.erasuresExportDir === undefined ? {} : { erasuresExportDir: raw.erasuresExportDir }),
     ...(raw.rotation === undefined ? {} : { rotation: parseRotation(raw.rotation) }),
     ...(raw.restore === undefined ? {} : { restore: parseRestore(raw.restore) }),
   };

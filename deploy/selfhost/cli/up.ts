@@ -14,7 +14,7 @@ import { LAYOUT, composeHead, postgresImage, type Paths } from './layout.js';
 import { EXPIRY_WARNING_DAYS, judgeManifest, reportExpiry, type Inspected } from './manifest.js';
 import type { PortOwner, PortProbe } from './ports.js';
 import { lastLines } from './redact.js';
-import { readSettings, type Settings } from './settings.js';
+import { ERASURES_SETTING, readSettings, type Settings } from './settings.js';
 import { assertDefinition, assertMachine, assertSettingsComplete, pinImages } from './start-checks.js';
 import { StackVolumes } from './volumes.js';
 
@@ -88,6 +88,14 @@ export async function loadDeployment(
   if (settings.get('EDGE_MODE') !== state.edgeMode)
     differences.push(
       `edge mode: init recorded ${state.edgeMode}, the settings file says ${String(settings.get('EDGE_MODE'))}`,
+    );
+  if (
+    state.status === 'complete' &&
+    state.erasuresExportDir !== undefined &&
+    settings.get(ERASURES_SETTING) !== state.erasuresExportDir
+  )
+    differences.push(
+      `folder of the erasure exports: init recorded ${state.erasuresExportDir}, the settings file says ${String(settings.get(ERASURES_SETTING))} (to change it: pnpm selfhost:init --erasures-dir <folder>)`,
     );
   if (differences.length > 0)
     throw new SelfhostError(

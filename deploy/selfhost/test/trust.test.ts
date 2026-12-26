@@ -110,7 +110,7 @@ describe('[T8-P6-1 item 7] the certificate of a purged deployment can still be r
   const purge = (docker: FakeDocker, paths: ReturnType<typeof setup>['paths'], said: string[]) =>
     runDown(
       { docker, project: PROJECT, paths, say: (line) => said.push(line) },
-      { purgeData: true, confirm: PROJECT },
+      { purgeData: true, confirm: PROJECT, exportErasures: () => Promise.resolve() },
     );
 
   it('trust writes the thumbprint to a record outside every volume (it is public information)', async () => {

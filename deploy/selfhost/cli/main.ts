@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { runAdmin, type AdminCommand } from './admin.js';
 import { runBackup, runErasuresExport } from './backup/backup.js';
-import { runRestore } from './backup/restore.js';
+import { confirmRestore, runRestore } from './backup/restore.js';
 import { runSecret, type SecretCommand } from './secret.js';
 import { runSeedAzLaunch } from './seed.js';
 import { DockerCli } from './docker.js';
@@ -26,19 +26,21 @@ const HELP = `Prometheus self-hosted deployment
   pnpm selfhost:up       build the images if needed, check the machine, start everything, wait until it is healthy
   pnpm selfhost:status   show what is running, its mode, versions and certificate dates
   pnpm selfhost:down     stop everything; your data is kept
-  pnpm selfhost:backup   one encrypted copy of data, files, secrets and certificates (the site pauses while it runs); --erasures-only for the daily export
-  pnpm selfhost:restore  bring a backup into an EMPTY deployment
+  pnpm selfhost:backup   one encrypted copy of data, files, secrets and certificates (the site pauses while it runs); --erasures-only exports the record of erasures now (the application does it daily)
+  pnpm selfhost:restore  bring a backup into an EMPTY deployment; with --confirm <project> alone: the list of a live restore is done
   pnpm selfhost:secret   rotate <name> | set <name> (value on standard input) | resume [--build] (--accept-low-memory on any)
   pnpm selfhost:admin    enroll | finish | suspend | revoke-credential (back-office administrators)
   pnpm seed:az-launch    put the launch catalogue into the running application
   pnpm selfhost:trust    optional: trust this deployment's certificate in Windows (--show explains; --remove undoes)
 
 init options   --domain <name>  --edge-mode <localhost|acme|cloudflare>  --https-port <n>  --http-port <n>  --mailpit-port <n>  --no-rehearsal
-up options     --build  --accept-low-memory  --wait-timeout <seconds>
+               --erasures-dir <folder>   where the daily record of erasures goes (default: prometheus-erasures in your user folder)
+up options    --build  --accept-low-memory  --wait-timeout <seconds>
 down options   --purge-data --confirm <project>   (erases ALL data of the deployment; never the default)
-               after a backup also: --erasures-out <dir> --passphrase-file <file>, or --no-erasures-export
-backup options --out <dir> --passphrase-file <file> [--erasures-only]
+               after a backup the record of erasures is exported first; --no-erasures-export leaves that out
+backup options --out <dir> --passphrase-file <file>, or --erasures-only
 restore options --from <backup dir> --passphrase-file <file> --confirm <project> [--erasures <dir>] [--accept-missing-erasures] [--accept-stale-erasures]
+               or --confirm <project> alone
 admin options  enroll --email --name --role --reason --out <file>; finish --state <file> --response <file> --reason;
                suspend --email --reason; revoke-credential --credential <id> --reason
 trust options  --show  --remove`;
@@ -173,7 +175,7 @@ export async function main(argv: readonly string[]): Promise<ExitStatus> {
         out: { type: 'string' },
         'passphrase-file': { type: 'string' },
         'erasures-only': { type: 'boolean' },
-        'erasures-out': { type: 'string' },
+        'erasures-dir': { type: 'string' },
         'no-erasures-export': { type: 'boolean' },
         from: { type: 'string' },
         erasures: { type: 'string' },
@@ -228,6 +230,7 @@ export async function main(argv: readonly string[]): Promise<ExitStatus> {
           ...(o['no-rehearsal'] === true ? { mode: 'live' as const } : {}),
           ...(edgeMode === undefined ? {} : { edgeMode: edgeMode as EdgeMode }),
           ...(o.domain === undefined ? {} : { domain: o.domain }),
+          ...(o['erasures-dir'] === undefined ? {} : { erasuresDir: here(o['erasures-dir']) }),
           ...optionalPort('httpsPort', numberOption('--https-port', o['https-port'])),
           ...optionalPort('httpPort', numberOption('--http-port', o['http-port'])),
           ...optionalPort('mailpitPort', numberOption('--mailpit-port', o['mailpit-port'])),
@@ -248,29 +251,27 @@ export async function main(argv: readonly string[]): Promise<ExitStatus> {
       case 'down': {
         const purge = o['purge-data'] === true;
         const confirm = o.confirm ?? (purge ? await typed(project) : undefined);
-        const out = o['erasures-out'];
         await runDown(ops, {
           purgeData: purge,
           confirm,
           withoutErasuresExport: o['no-erasures-export'] === true,
-          ...(out === undefined
-            ? {}
-            : {
-                exportErasures: () =>
-                  runErasuresExport(ops, {
-                    out: here(out),
-                    passphrase: passphraseFrom(o['passphrase-file']),
-                  }),
-              }),
+          exportErasures: () => runErasuresExport(ops),
         });
         return EXIT.ok;
       }
-      case 'backup': {
-        const options = { out: here(needed('out', o.out)), passphrase: passphraseFrom(o['passphrase-file']) };
-        await (o['erasures-only'] === true ? runErasuresExport(ops, options) : runBackup(ops, options));
+      case 'backup':
+        await (o['erasures-only'] === true
+          ? runErasuresExport(ops)
+          : runBackup(ops, {
+              out: here(needed('out', o.out)),
+              passphrase: passphraseFrom(o['passphrase-file']),
+            }));
         return EXIT.ok;
-      }
       case 'restore':
+        if (o.from === undefined && o.confirm !== undefined) {
+          await confirmRestore(ops, o.confirm);
+          return EXIT.ok;
+        }
         await runRestore(
           { ...ops, ...probes },
           {

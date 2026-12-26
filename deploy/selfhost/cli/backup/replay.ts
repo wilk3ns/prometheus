@@ -1,11 +1,8 @@
 import { SelfhostError } from '../errors.js';
 import type { OpenStack } from '../stack.js';
-import { selectLedger, type LedgerRow } from './erasures.js';
 
-/** The entry inside the core image that applies erasures again with the application's own services (`apps/core/src/prod-restore-replay.ts`). */
+/** The entry inside the core image that applies the exported erasures again with the application's own services (`apps/core/src/prod-restore-replay.ts`). */
 export const RESTORE_REPLAY_ENTRY = 'dist-prod/prod-restore-replay.js';
-/** Its exit status when the compliance records do not verify. */
-const CHAINS_BROKEN = 3;
 
 /** Payment facts found while an erasure was applied again: ids and codes only. */
 export interface PaymentWarning {
@@ -14,79 +11,122 @@ export interface PaymentWarning {
 }
 
 export interface ReplayOutcome {
+  /** Exports newer than the backup that were read. */
+  readonly exports: number;
   readonly accounts: number;
   readonly documents: number;
+  /** People who had asked for erasure and were still waiting: their request stands again, with its first date. */
+  readonly requestsWaiting: number;
+  /** People whose request is in the restored data and not in the newest export: it was taken back since, or never exported. It WILL be executed. */
+  readonly requestsToCheck: readonly string[];
   readonly paymentWarnings: readonly PaymentWarning[];
 }
 
-const list = (ids: readonly string[]): string => ids.map((id) => `'${id}'`).join(',');
+/** What the entry prints: one JSON object per line, among lines of the runtime that are not. */
+export function parseReplay(stdout: string): ReplayOutcome & { readonly done: boolean } {
+  const lines = stdout
+    .split(/\r?\n/)
+    .filter((line) => line.startsWith('{'))
+    .map((line) => JSON.parse(line) as Record<string, unknown>);
+  const having = (key: string): Record<string, unknown>[] =>
+    lines.filter((line) => typeof line[key] === 'string');
+  return {
+    done: lines.some((line) => line['done'] === true),
+    exports: Number(lines.find((line) => 'exports' in line)?.['exports'] ?? 0),
+    accounts: having('account').length,
+    documents: having('document').length,
+    requestsWaiting: having('pending').filter((line) => line['requeued'] === true).length,
+    requestsToCheck: having('unlisted').map((line) => String(line['unlisted'])),
+    paymentWarnings: having('account').flatMap((line) =>
+      Array.isArray(line['warnings']) && line['warnings'].length > 0
+        ? [{ account: String(line['account']), warnings: line['warnings'].map(String) }]
+        : [],
+    ),
+  };
+}
 
-export function parseReplay(stdout: string): { done: boolean; warnings: PaymentWarning[] } {
-  let done = false;
-  const warnings: PaymentWarning[] = [];
-  for (const line of stdout.split(/\r?\n/)) {
-    if (!line.startsWith('{')) continue;
-    const value = JSON.parse(line) as { done?: unknown; account?: unknown; warnings?: unknown };
-    if (value.done === true) done = true;
-    if (typeof value.account === 'string' && Array.isArray(value.warnings) && value.warnings.length > 0)
-      warnings.push({ account: value.account, warnings: value.warnings.map(String) });
+const UNDONE = 'The restore was undone. Keep the backup and report the lines below.';
+
+/** The refusal of the entry, by its exit status. */
+function refused(code: number, details: readonly string[]): SelfhostError {
+  switch (code) {
+    case 3:
+      return new SelfhostError(
+        'RESTORE_FAILED',
+        'The compliance records of the backup do not verify.',
+        UNDONE,
+        details,
+      );
+    case 4:
+      return new SelfhostError(
+        'RESTORE_ERASURES_UNKNOWN',
+        'The application found no export of erasures newer than this backup.',
+        'The restore was undone. Point --erasures at the folder with the exports and run it again.',
+        details,
+      );
+    case 5:
+      return new SelfhostError(
+        'RESTORE_ERASURES_STALE',
+        'The newest export of erasures is too old.',
+        'The restore was undone. Find a newer export, or add --accept-stale-erasures only if nothing was erased since.',
+        details,
+      );
+    case 7:
+      return new SelfhostError(
+        'RESTORE_ERASURES_UNREADABLE',
+        'An export of erasures newer than this backup cannot be read with the key of this backup.',
+        'The restore was undone. If the export is of another deployment, move it out of the folder; if it is of this one, it is damaged and a person erased in it would come back.',
+        details,
+      );
+    default:
+      return new SelfhostError(
+        'RESTORE_FAILED',
+        'The erasures could not be applied to the restored data.',
+        UNDONE,
+        details,
+      );
   }
-  return { done, warnings };
 }
 
 /**
- * Applies the erasures the restored database does not know. What only the cluster administrator may do stays here: the ledger rows of accounts go in FIRST with their original instant (the erasing
- * function then finds them and keeps them), and the row of a withdrawn document is re-dated AFTER it was applied (the withdrawal function answers "already erased" for a health document without a
- * consent record whose row exists, and would leave the files). The erasing itself, the checklist, the tickets and the queued files are the application's, in its own image.
+ * Applies the erasures the restored database does not know. Only the cluster administrator may say that a restore is under way (`compliance.restore_window`), through the database's own socket; everything
+ * else is the application's, in its own image: it reads the exports from its folder, with standard input closed, and closes the window when the compliance records verify.
  */
-export async function replayErasures(stack: OpenStack, rows: readonly LedgerRow[]): Promise<ReplayOutcome> {
-  const known = new Set((await selectLedger(stack)).map((row) => `${row.kind}|${row.subjectId}`));
-  const fresh = rows.filter((row) => !known.has(`${row.kind}|${row.subjectId}`));
-  const accounts = fresh.filter((row) => row.kind === 'ACCOUNT');
-  const withdrawn = fresh.filter((row) => row.kind === 'ART9_DOCUMENT');
-  const insert = (row: LedgerRow): string =>
-    `INSERT INTO compliance.erasure_ledger (kind, subject_id, erased_at) VALUES ('${row.kind}', '${row.subjectId}', '${row.erasedAt}') ON CONFLICT DO NOTHING;`;
-
-  // whose document each withdrawn one is, read while its row exists; an erased account takes its documents with it
-  const erasedAccounts = new Set(accounts.map((row) => row.subjectId));
-  const documents = (
-    withdrawn.length === 0
-      ? []
-      : await stack.psql(
-          `SELECT id, applicant_id FROM vault.document WHERE id IN (${list(withdrawn.map((r) => r.subjectId))});`,
-        )
-  )
-    .map((line) => {
-      const [documentId = '', applicantId = ''] = line.split('|');
-      return { documentId, applicantId };
-    })
-    .filter((d) => !erasedAccounts.has(d.applicantId));
-  if (accounts.length > 0) await stack.psql(accounts.map(insert).join('\n'));
-
-  const result = await stack.tryCompose(
-    ['run', '--rm', '--no-deps', '-T', 'core', 'node', RESTORE_REPLAY_ENTRY],
-    JSON.stringify({ accounts: [...erasedAccounts], documents }),
+export async function replayErasures(
+  stack: OpenStack,
+  backupCreatedAt: string,
+  accepts: { readonly missing: boolean; readonly stale: boolean },
+): Promise<ReplayOutcome> {
+  await stack.psql(
+    `INSERT INTO compliance.restore_window (backup_created_at) VALUES ('${new Date(backupCreatedAt).toISOString()}');`,
   );
-  const replay = parseReplay(result.stdout);
-  if (result.code !== 0 || !replay.done)
-    throw new SelfhostError(
-      'RESTORE_FAILED',
-      result.code === CHAINS_BROKEN
-        ? 'The compliance records of the backup do not verify.'
-        : 'The erasures could not be applied to the restored data.',
-      'The restore was undone. Keep the backup and report the lines below.',
-      result.stderr.split(/\r?\n/).filter(Boolean).slice(-6),
+  const result = await stack.tryCompose([
+    'run',
+    '--rm',
+    '--no-deps',
+    '-T',
+    'core',
+    'node',
+    RESTORE_REPLAY_ENTRY,
+    ...(accepts.missing ? ['--accept-missing-erasures'] : []),
+    ...(accepts.stale ? ['--accept-stale-erasures'] : []),
+  ]);
+  const { done, ...outcome } = parseReplay(result.stdout);
+  if (result.code !== 0 || !done)
+    throw refused(
+      result.code,
+      [...result.stdout.split(/\r?\n/), ...result.stderr.split(/\r?\n/)]
+        .filter((line) => line.includes('"refused"') || line.includes('"chain"') || !line.startsWith('{'))
+        .filter(Boolean)
+        .slice(-6),
     );
+  return outcome;
+}
 
-  if (withdrawn.length > 0)
-    await stack.psql(
-      [
-        'BEGIN;',
-        "SET LOCAL prometheus.erasure_ledger_purge = 'on';",
-        `DELETE FROM compliance.erasure_ledger WHERE kind = 'ART9_DOCUMENT' AND subject_id IN (${list(withdrawn.map((r) => r.subjectId))});`,
-        ...withdrawn.map(insert),
-        'COMMIT;',
-      ].join('\n'),
-    );
-  return { accounts: accounts.length, documents: documents.length, paymentWarnings: replay.warnings };
+/** The last word on a restore: until it is given, a live core refuses to start (`RESTORE_AWAITING_CONFIRMATION`). `false` when no restore waits for it. */
+export async function confirmRestored(stack: Pick<OpenStack, 'psql'>): Promise<boolean> {
+  const rows = await stack.psql(
+    'UPDATE compliance.restore_window SET confirmed_at = now() WHERE replayed_at IS NOT NULL AND confirmed_at IS NULL RETURNING backup_created_at;',
+  );
+  return rows.length > 0;
 }

@@ -7,6 +7,7 @@ export interface Violation {
 export const LOOPBACK: string;
 export const PUBLISHABLE: Readonly<Record<string, readonly number[]>>;
 export const OWN_SECRET_VOLUME: Readonly<Record<string, string>>;
+export const WRITABLE_BINDS: Readonly<Record<string, string>>;
 export const ALLOWED_NETWORKS: Readonly<Record<string, readonly string[]>>;
 export const MUST_BE_INTERNAL: readonly string[];
 export const MUST_NOT_MASQUERADE: readonly string[];

@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SelfhostError } from './errors.js';
@@ -48,7 +49,10 @@ export function resolveProject(requested: string | undefined): string {
   return project;
 }
 
-/** Everything the CLI writes on the Windows disk, and nothing else, lives here (git-ignored): the non-secret settings file, the lock, the public CA certificate and the thumbprint record of the last trust. */
+/**
+ * What the CLI writes on the Windows disk: the folder `generated` (git-ignored) with the non-secret settings file, the lock, the public CA certificate and the thumbprint record of the last trust; and,
+ * outside the program folder, the folder the core exports the erasure record into.
+ */
 export interface Paths {
   readonly generated: string;
   readonly settings: string;
@@ -56,11 +60,18 @@ export interface Paths {
   readonly edgeCaCopy: string;
   /** The thumbprint of the edge CA the last `trust` exported. It lives OUTSIDE the volumes and survives a purge, so `trust --remove` still knows what to remove afterwards. */
   readonly trustRecord: string;
+  /** Where the exports of the erasure record go unless `init --erasures-dir` (or `restore --erasures`) names another folder. */
+  readonly erasures: string;
 }
 
-export function pathsFor(project: string, generatedRoot: string = join(SELFHOST_DIR, 'generated')): Paths {
+const GENERATED_ROOT = join(SELFHOST_DIR, 'generated');
+
+export function pathsFor(project: string, generatedRoot: string = GENERATED_ROOT): Paths {
   const generated = join(generatedRoot, project);
+  // only the founder's own deployment keeps something in the home folder; a scratch one is thrown away with its files
+  const kept = project === DEFAULT_PROJECT && generatedRoot === GENERATED_ROOT;
   return {
+    erasures: join(kept ? homedir() : tmpdir(), 'prometheus-erasures', project),
     generated,
     settings: join(generated, 'stack.settings'),
     lock: join(generated, 'cli.lock'),
