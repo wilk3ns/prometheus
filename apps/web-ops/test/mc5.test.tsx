@@ -1,3 +1,5 @@
+// ADR-S-T8-04: the page's /runtime-config.js, installed before any module under test reads it
+import './runtime';
 import { apiPath } from '@prometheus/api-client';
 import {
   CRAWL_MODES as C_MODES,

@@ -204,7 +204,7 @@ describe('[T4-G6][U-2] erasure pre-merge rulings', () => {
     const digester = new FieldDigester(
       readFileSync(join(process.env['SECRETS_DIR'] ?? '', 'compliance_digest_key'), 'utf8').trimEnd(),
     );
-    const chains = await verifyComplianceChains(new KyselyComplianceStore(db(), digester), digester);
+    const chains = await verifyComplianceChains(new KyselyComplianceStore(db()), digester);
     expect(
       chains.every((x) => x.ok),
       JSON.stringify(chains),

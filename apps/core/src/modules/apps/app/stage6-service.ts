@@ -180,8 +180,7 @@ export class Stage6Service {
     filename: string,
   ): Promise<{ url: string; expiresAt: string } | undefined> {
     if (this.d.blobs === undefined) return undefined;
-    const url = await this.d.blobs.presign({
-      op: 'GET',
+    const url = await this.d.blobs.presignGet({
       bucket: 'clean-vault',
       key,
       ttlSeconds: DOWNLOAD_TTL_SECONDS,

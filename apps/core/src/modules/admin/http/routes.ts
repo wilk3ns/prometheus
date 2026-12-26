@@ -6,7 +6,7 @@ import type { TakeoverService } from '../app/takeover-service.js';
 import { auditState } from '../domain/audit.js';
 import type { AdminRouteId } from '../domain/permissions.js';
 import type { AdminRouteHandler } from './admin-route-table.js';
-import { stepUpHandler } from './handler-kit.js';
+import { proofOf, stepUpHandler } from './handler-kit.js';
 import { clearOpsSessionCookie, setOpsSessionCookie } from './session-cookie.js';
 import { controlHandlers, type ControlHandlerDeps } from './routes-control.js';
 import { directoryHandlers, type DirectoryHandlerDeps } from './routes-directory.js';
@@ -16,6 +16,7 @@ import { inboxHandlers, type InboxHandlerDeps } from './routes-inbox.js';
 import { intelligenceHandlers, type IntelligenceHandlerDeps } from './routes-intelligence.js';
 import { moneyHandlers, type MoneyHandlerDeps } from './routes-money.js';
 import { pricingHandlers, type PricingHandlerDeps } from './routes-pricing.js';
+import { campaignHandlers, type CampaignHandlerDeps } from './routes-campaigns.js';
 import { resolutionHandlers, type ResolutionHandlerDeps } from './routes-resolution.js';
 import { studioHandlers, type StudioHandlerDeps } from './routes-studio.js';
 
@@ -29,6 +30,7 @@ export interface AdminHandlerDeps
     IntelligenceHandlerDeps,
     MoneyHandlerDeps,
     PricingHandlerDeps,
+    CampaignHandlerDeps,
     ResolutionHandlerDeps,
     StudioHandlerDeps {
   readonly auth: AdminAuthService;
@@ -55,6 +57,7 @@ export function adminHandlers(
     ...intelligenceHandlers(d),
     ...moneyHandlers(d),
     ...pricingHandlers(d),
+    ...campaignHandlers(d),
     ...resolutionHandlers(d),
     ...studioHandlers(d),
     AUTH_LOGIN_OPTIONS: {
@@ -100,7 +103,7 @@ export function adminHandlers(
         }),
     },
     APPLICANT_HUMAN_TAKEOVER: stepUpHandler('HUMAN_TAKEOVER', (tx, input, ctx) =>
-      d.takeover.apply(tx, ctx.principal, input),
+      d.takeover.apply(tx, ctx.principal, proofOf(ctx), input),
     ),
     REFUND_REQUESTS_LIST: {
       kind: 'READ',

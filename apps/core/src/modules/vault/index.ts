@@ -21,6 +21,8 @@ export {
   type DocumentValidationPort,
 } from './app/document-service.js';
 export { EssayService, ESSAY_PROMPT_VERSION, type EssayStore } from './app/essay-service.js';
+export { validateEssayReview, type DropReason } from './domain/essay-validators.js';
+export { sandboxDeclaredType } from './domain/requirement-handling.js';
 export { MAX_REDRIVES, planRedrive, type RedrivePlan } from './app/redrive-plan.js';
 export { DocumentValidator, type ValidateDeps, type ValidateOutcome } from './app/validate-document.js';
 export type { DocVlmPort, EssayModelPort, MrzReferralPort, ValidationStore } from './app/ports.js';
@@ -39,7 +41,20 @@ export {
   type DocumentWorkflowPort,
   type WorkflowState,
 } from './infra/dbos-validate.js';
-export { vaultRoutes } from './http/routes.js';
+export { vaultRoutes, art9WithdrawalRoutes } from './http/routes.js';
+export {
+  Art9WithdrawalService,
+  type Art9WithdrawalDeps,
+  type Art9WithdrawalOutcome,
+  type Art9WithdrawalStore,
+} from './app/art9-withdrawal-service.js';
+export { KyselyArt9WithdrawalStore } from './infra/kysely-art9-withdrawal-store.js';
+export {
+  applicantOfDocument,
+  documentIdsOfApplicantIn,
+  makeErasureDueIn,
+  nameEveryObjectOfApplicantIn,
+} from './infra/erasure-replay-queue.js';
 export {
   vaultPurgeHandlers,
   handoverExpiryHandlers,
@@ -49,4 +64,4 @@ export {
 export { HandoverService, type HandoverStore, type HandoverDeps } from './app/handover-service.js';
 export { KyselyHandoverStore } from './infra/kysely-handover-store.js';
 export { KyselyDocumentAdmin } from './infra/admin/document-admin.js';
-export { VaultDocumentLinks } from './infra/admin/document-links.js';
+export { guardBlobReaderAgainstL0 } from './infra/blob-reader-l0-guard.js';

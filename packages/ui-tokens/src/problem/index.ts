@@ -61,6 +61,7 @@ const BY_CODE: Readonly<Partial<Record<ErrorCode, ProblemKind>>> = {
   SUBMISSION_CONFIRMATION_REQUIRED: 'incomplete',
   AI_DISCLOSURE_REQUIRED: 'incomplete',
   STATE_CONFLICT: 'conflict',
+  ORDER_CLOSING_IN_PROGRESS: 'in_progress',
   NOT_FOUND: 'not_found',
   IDEMPOTENCY_KEY_REUSED: 'conflict',
   VOICE_QUOTA_EXHAUSTED: 'not_possible',

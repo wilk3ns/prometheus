@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
   decidePayment,
-  euResidencyViolation,
   type DecideFacts,
   type DecideInput,
   type DecideOrder,
@@ -33,10 +32,10 @@ const input = (i: Partial<DecideInput> = {}): DecideInput => ({
   facts: facts(),
   order: order(),
   fullRefundExists: false,
-  checkoutIpCountry: 'AZ',
   lateFundingPossible: true,
   lateHoldsPossible: true,
   lateSeatPossible: true,
+  minorWithoutGuardian: false,
   ...i,
 });
 
@@ -112,31 +111,58 @@ describe('[T4-G5][T4-G6] decidePayment (pure, rules 0..13)', () => {
     });
   });
 
-  it('8: EU residency (NEW-3): non-card, or EU / unknown / Tor IP together with an EU / unknown card', () => {
-    expect(euResidencyViolation('sepa_debit', 'AZ', 'AZ')).toBe(true);
-    expect(euResidencyViolation('card', 'DE', 'DE')).toBe(true);
-    expect(euResidencyViolation('card', null, 'DE')).toBe(true);
-    expect(euResidencyViolation('card', 'T1', undefined)).toBe(true);
-    expect(euResidencyViolation('card', 'DE', 'AZ')).toBe(false);
-    expect(euResidencyViolation('card', 'AZ', 'DE')).toBe(false);
-    expect(decidePayment(input({ checkoutIpCountry: 'DE', facts: facts({ cardCountry: 'DE' }) }))).toEqual({
+  it('8: only a card settles (PAYMENT_METHOD_NOT_ALLOWED), and where the card was issued never matters', () => {
+    expect(decidePayment(input({ facts: facts({ paymentMethodType: 'sepa_debit' }) }))).toEqual({
       kind: 'FAIL',
-      reason: 'EU_RESIDENCY',
-      evidence: { cardCountry: 'DE', verdict: 'REJECTED' },
+      reason: 'PAYMENT_METHOD_NOT_ALLOWED',
+      evidence: { cardCountry: 'AZ' },
     });
+    // [founder directive 2026-12-17] an EU card, an unknown card country: paid, and the fact is kept as evidence
+    for (const cardCountry of ['DE', undefined])
+      expect(decidePayment(input({ facts: facts({ cardCountry }) }))).toEqual({
+        kind: 'PAY',
+        late: false,
+        evidence: { cardCountry: cardCountry ?? null },
+      });
   });
 
   it('9: an erased applicant FAILS (the evidence is kept)', () => {
     expect(decidePayment(input({ order: order({ applicantId: null }) }))).toMatchObject({
       kind: 'FAIL',
       reason: 'APPLICANT_ERASED',
-      evidence: { verdict: 'ACCEPTED' },
+      evidence: { cardCountry: 'AZ' },
     });
   });
 
   it('[ADR-S-T7-23b] there is no cap rule inside the window: an order that holds its seat pays however full its campaign is (rule 10b is gone)', () => {
     // the decision has no seat count to compare: a PENDING_PAYMENT order with lateSeatPossible=false (it is never asked) still pays
     expect(decidePayment(input({ lateSeatPossible: false }))).toMatchObject({ kind: 'PAY', late: false });
+  });
+
+  it('[T8 M-10] 9b: an order opened without a guardian for a buyer who has since become a minor is refused, late or not; one paid by credits alone is cancelled', () => {
+    const minorWithoutGuardian = true;
+    for (const status of ['PENDING_PAYMENT', 'PENDING_PARENT', 'CANCELLED'])
+      expect(decidePayment(input({ order: order({ status }), minorWithoutGuardian }))).toEqual({
+        kind: 'FAIL',
+        reason: 'MINOR_REATTEST',
+        evidence: { cardCountry: 'AZ' },
+      });
+    expect(
+      decidePayment(
+        input({
+          facts: undefined,
+          order: order({ grossCents: 0n, providerPaymentIntentId: null }),
+          minorWithoutGuardian,
+        }),
+      ),
+    ).toEqual({ kind: 'CANCEL_STALE_ZERO', reason: 'MINOR_REATTEST' });
+    // a paid order is not touched, and a mismatched charge keeps its own reason
+    expect(decidePayment(input({ order: order({ status: 'PAID' }), minorWithoutGuardian }))).toMatchObject({
+      kind: 'DONE',
+    });
+    expect(decidePayment(input({ facts: facts({ amountCents: 1n }), minorWithoutGuardian }))).toMatchObject({
+      reason: 'MISMATCH',
+    });
   });
 
   it('11/12: a CANCELLED order pays late iff its credits can be re-reserved, else FAILS unfunded', () => {
@@ -170,7 +196,7 @@ describe('[T4-G5][T4-G6] decidePayment (pure, rules 0..13)', () => {
     expect(decidePayment(input())).toEqual({
       kind: 'PAY',
       late: false,
-      evidence: { cardCountry: 'AZ', verdict: 'ACCEPTED' },
+      evidence: { cardCountry: 'AZ' },
     });
   });
 

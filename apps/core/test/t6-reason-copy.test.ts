@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { LOCALES, copySha256 } from '@prometheus/copy';
+import { LOCALES, copySha256, copyText } from '@prometheus/copy';
+import { DOCUMENT_REASON_COPY } from '@prometheus/copy/document-reasons';
 import { DocumentReasonCode } from '@prometheus/contracts';
 import { isCopyBoundReason, reasonLabel, UNBOUND_PENDING_COPY } from '../src/modules/apps/index.js';
 
@@ -33,7 +34,7 @@ describe('[T6-M-A1] CLASS_MISMATCH -> doc.issue.wrong_document_class', () => {
 
 /** [TC-25 R-3] every document reason is bound to a COPY-U1 key XOR listed as pending copy; the Tier A text is the imported verbatim string. */
 describe('[T6-M-A1b][R-3] document reason copy coverage', () => {
-  it('every DocumentReasonCode is in exactly one of COPY_KEY_OF_REASON and UNBOUND_PENDING_COPY', () => {
+  it('every DocumentReasonCode is in exactly one of the bound reasons and UNBOUND_PENDING_COPY', () => {
     for (const code of DocumentReasonCode.options)
       expect(isCopyBoundReason(code) !== UNBOUND_PENDING_COPY.has(code), code).toBe(true);
     for (const code of UNBOUND_PENDING_COPY)
@@ -42,5 +43,14 @@ describe('[T6-M-A1b][R-3] document reason copy coverage', () => {
   it('a bound reason renders the verbatim doc.issue string; a pending one the raw code (control)', () => {
     expect(reasonLabel('PASSPORT_VALIDITY_TOO_SHORT', 'en')).not.toBe('PASSPORT_VALIDITY_TOO_SHORT');
     expect(reasonLabel('PROCESSING_FAILED', 'en')).toBe('PROCESSING_FAILED');
+  });
+  it('[R5][ARCHITECT M-3] every line of the shared table is a code the vault can send, and a notice says its parked text', () => {
+    for (const [reason, copy] of Object.entries(DOCUMENT_REASON_COPY)) {
+      expect(DocumentReasonCode.options as readonly string[]).toContain(reason);
+      expect(isCopyBoundReason(reason), reason).toBe(copy.parked !== null);
+      expect(reasonLabel(reason, 'ru'), reason).toBe(
+        copy.parked === null ? reason : copyText('ru', copy.parked),
+      );
+    }
   });
 });

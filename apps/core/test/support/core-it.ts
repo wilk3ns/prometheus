@@ -1,6 +1,7 @@
 import { sql } from 'kysely';
 import { randomInt, randomUUID } from 'node:crypto';
-import { loadAiConfig, loadCoreConfig } from '@prometheus/config';
+import { loadAiConfig } from '@prometheus/config';
+import { loadCoreConfig } from '@prometheus/config/dev';
 import { copySha256, type Locale } from '@prometheus/copy';
 import { TURNSTILE_TEST_PASS_TOKEN } from '@prometheus/infra-adapters/local';
 import type { CoreAdapters } from '../../src/composition/adapters.js';
@@ -14,7 +15,7 @@ import { openDevRuntime, type DevAdapters, type DevRuntime } from '../../src/com
 import { RecordingBlueprint } from './blueprint-recorder.js';
 import { buildApp, type BuiltApp } from '../../src/http/app.js';
 import type { AppEnv } from '../../src/http/context.js';
-import type { CoreRuntimeOptions } from '../../src/bootstrap.js';
+import { runSweepJobs, type CoreRuntimeOptions, type SweepJobName } from '../../src/bootstrap.js';
 
 /**
  * Shared harness of the T3 core ITs: the LOCAL composition (mock-oidc, Mailpit, Turnstile test fake, voice fake)
@@ -66,7 +67,33 @@ async function quiesceOrphans(runtime: DevRuntime): Promise<void> {
              WHERE status IN ('QUEUED', 'SENDING', 'BOUNCED_SOFT')`.execute(runtime.db);
 }
 
+/**
+ * The sweep jobs that evaluate the WHOLE shared database and write what they find to global state (WF-15 trips breakers and flags from every row an earlier file left; the assertion
+ * auditor tickets every stored admin assertion, the rejection watch every curator outcome of any file, the curator-down watch the oldest request any file left). A harness `sweep()` leaves them out: a file that calls `sweep()` for another job must not be the one the five-minute WF-15 claim strikes.
+ * A file that tests one of them calls it directly (`scheduled.breakers.run()`) or names it in `HarnessOptions.sweepJobs`.
+ */
+export const GLOBAL_EVALUATOR_JOBS: readonly SweepJobName[] = [
+  'breakers',
+  'assertionAudit',
+  'curatorRejections',
+  'curatorDown',
+];
+
+/**
+ * The harness runtime, whose `sweep()` runs the production job table minus the global evaluators the file did not name. The filter lives HERE, in test code: the production composition has no
+ * option to leave a job out, so no entry can silently run a sweep without WF-15.
+ */
+function withoutGlobalEvaluators(runtime: DevRuntime, optIn: readonly SweepJobName[]): DevRuntime {
+  const left = GLOBAL_EVALUATOR_JOBS.filter((job) => !optIn.includes(job));
+  const jobs = Object.fromEntries(
+    Object.entries(runtime.sweepJobs).filter(([name]) => !left.some((job) => job === name)),
+  );
+  return { ...runtime, sweep: () => runSweepJobs(jobs) };
+}
+
 export interface HarnessOptions {
+  /** Global-evaluator sweep jobs this file asks `sweep()` to run (see `GLOBAL_EVALUATOR_JOBS`). */
+  readonly sweepJobs?: readonly SweepJobName[];
   /**
    * `RECORD` (default): the settlement handlers' WF-02 start is recorded and NOT run, so ITs of commerce / swaps / erasure
    * keep their applications `PAID_RESOLVING_REQ` (their catalogs hold BASELINE nodes that WF-02 would wait on). `REAL`: the DBOS
@@ -103,7 +130,7 @@ export async function openHarness(
     );
   // the provider fake answers INTO this harness's own app, in process: no socket, so nothing reaches a dev core listening on 8787 (TC-26 section 3)
   const inProcess: { app: Hono<AppEnv> | undefined } = { app: undefined };
-  const runtime = await openDevRuntime(loadCoreConfig(merged), loadAiConfig(merged), prepare, {
+  const opened = await openDevRuntime(loadCoreConfig(merged), loadAiConfig(merged), prepare, {
     mailEvents: {
       post: (event) =>
         inProcess.app === undefined
@@ -122,6 +149,7 @@ export async function openHarness(
     ...(options.incidentSink === undefined ? {} : { incidentSink: options.incidentSink }),
     ...(options.wrapModelAdapters === undefined ? {} : { wrapModelAdapters: options.wrapModelAdapters }),
   });
+  const runtime = withoutGlobalEvaluators(opened, options.sweepJobs ?? []);
   if (!orphansQuiesced && options.quiesceOrphans !== false) {
     orphansQuiesced = true;
     await quiesceOrphans(runtime);

@@ -5,7 +5,7 @@ import { expect } from 'vitest';
 import { SandboxBusyError, SandboxJobFailedError, SandboxUnavailableError } from '@prometheus/infra-ports';
 import { HttpSandboxClient } from '@prometheus/infra-adapters/sandbox';
 import { S3VaultBlobStore } from '@prometheus/infra-adapters/local';
-import type { SandboxJobRequest, SandboxJobResponse } from '@prometheus/contracts';
+import { type SandboxJobRequest, type SandboxJobResponse, SandboxPutHeaders } from '@prometheus/contracts';
 
 /** The real stack a sandbox IT talks to (`doc-sandbox` through `sbx-gateway`, MinIO): shared by `sandbox-isolation.it` and `prescreen.it`. */
 export const REPO = join(import.meta.dirname, '..', '..', '..', '..');
@@ -38,8 +38,7 @@ export function createRig() {
     retryBusy = true,
   ): Promise<{ r: SandboxJobResponse; id: string }> {
     const id = randomUUID();
-    const put = await store.presign({
-      op: 'PUT',
+    const put = await store.presignPut({
       bucket: 'quarantine',
       key: `doc/${id}/q`,
       ttlSeconds: 120,
@@ -47,16 +46,18 @@ export function createRig() {
       contentType: mime,
       contentLength: bytes.length,
     });
-    const res = await fetch(put, {
+    const res = await fetch(put.url, {
       method: 'PUT',
-      headers: { 'content-type': mime },
+      headers: put.headers,
       body: new Uint8Array(bytes),
     });
     expect(res.status).toBe(200);
+    const output = { bucket: 'clean-vault', ttlSeconds: 120, audience: 'SANDBOX' } as const;
+    const clean = await store.presignPut({ ...output, key: `doc/${id}/c` });
+    const preview = await store.presignPut({ ...output, key: `doc/${id}/p`, contentType: 'image/jpeg' });
     const job: SandboxJobRequest = {
       job_id: randomUUID(),
-      input_url: await store.presign({
-        op: 'GET',
+      input_url: await store.presignGet({
         bucket: 'quarantine',
         key: `doc/${id}/q`,
         ttlSeconds: 120,
@@ -65,21 +66,10 @@ export function createRig() {
       declared_sha256: sha(bytes),
       declared_mime: mime,
       declared_type: type,
-      clean_put_url: await store.presign({
-        op: 'PUT',
-        bucket: 'clean-vault',
-        key: `doc/${id}/c`,
-        ttlSeconds: 120,
-        audience: 'SANDBOX',
-      }),
-      preview_put_url: await store.presign({
-        op: 'PUT',
-        bucket: 'clean-vault',
-        key: `doc/${id}/p`,
-        ttlSeconds: 120,
-        audience: 'SANDBOX',
-        contentType: 'image/jpeg',
-      }),
+      clean_put_url: clean.url,
+      clean_put_headers: SandboxPutHeaders.parse(clean.headers),
+      preview_put_url: preview.url,
+      preview_put_headers: SandboxPutHeaders.parse(preview.headers),
       want_text: false,
       max_pages: 50,
       ...over,
@@ -102,8 +92,7 @@ export function createRig() {
     Buffer.from(
       await (
         await fetch(
-          await store.presign({
-            op: 'GET',
+          await store.presignGet({
             bucket: 'clean-vault',
             key: `doc/${id}/${suffix}`,
             ttlSeconds: 60,

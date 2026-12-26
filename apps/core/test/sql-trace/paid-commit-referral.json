@@ -1,0 +1,132 @@
+{
+  "scenario": "paid-commit-referral",
+  "txs": [
+    {
+      "cls": "COMMERCE",
+      "statements": [
+        "<PRELUDE COMMERCE>",
+        "1 | select \"id\" from \"commerce\".\"order\" where \"provider_payment_intent_id\" = $1",
+        "1 | select \"applicant_id\", \"order_kind\", \"swap_from_order_item_id\" from \"commerce\".\"order\" where \"id\" = $1",
+        "1 | select \"applicant_id\", \"promo_code\" from \"commerce\".\"order\" where \"id\" in ($1)",
+        "2 | select \"owner_applicant_id\" from \"commerce\".\"promo_code\" where \"code\" in ($1) and \"kind\" = $2",
+        "3 | select \"applicant_id\" from \"commerce\".\"credit_head\" where \"order_id\" in ($1) and \"reason_code\" in ($2, $3)",
+        "1 | select \"id\" from \"identity\".\"applicant\" where \"id\" = $1 for no key update",
+        "1 | select \"id\" from \"identity\".\"applicant\" where \"id\" = $1 for no key update",
+        "1 | select \"id\" from \"commerce\".\"order\" where \"id\" = $1 for update",
+        "1 | select \"applicant_id\", \"promo_code\" from \"commerce\".\"order\" where \"id\" in ($1)",
+        "2 | select \"owner_applicant_id\" from \"commerce\".\"promo_code\" where \"code\" in ($1) and \"kind\" = $2",
+        "3 | select \"applicant_id\" from \"commerce\".\"credit_head\" where \"order_id\" in ($1) and \"reason_code\" in ($2, $3)",
+        "1 | select \"attempts\", \"status\" from \"commerce\".\"settlement_obligation\" where \"id\" = $1 for update",
+        "1 | select * from \"commerce\".\"order\" where \"id\" = $1",
+        "1 | select * from \"commerce\".\"order_item\" where \"order_id\" = $1 order by \"created_at\", \"id\"",
+        "4 | select \"order_item_id\", \"kind\", \"status\", \"ops_resolution\" from \"commerce\".\"settlement_obligation\" where \"order_item_id\" in ($1, $2) and \"kind\" in ($3, $4)",
+        "3 | select \"id\" from \"commerce\".\"settlement_obligation\" where \"kind\" = $1 and \"payment_intent_id\" = $2 limit $3",
+        "1 | select \"dob\" from \"identity\".\"applicant\" where \"id\" = $1",
+        "2 | update \"commerce\".\"order\" set \"card_bin_country\" = $1 where \"id\" = $2",
+        "8 | insert into \"commerce\".\"settlement_obligation\" (\"id\", \"dedupe_key\", \"kind\", \"order_id\", \"order_item_id\", \"payment_intent_id\", \"amount_eur_cents\", \"reason_code\") values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict (\"dedupe_key\") do nothing returning \"id\"",
+        "6 | insert into \"apps\".\"due_timer\" (\"id\", \"kind\", \"dedupe_key\", \"target_id\", \"payload_json\", \"run_at\") values ($1, $2, $3, $4, $5, now() + $6 * interval '1 millisecond') on conflict (\"dedupe_key\") do nothing",
+        "1 | SELECT commerce.credit_consume_for_order($1::uuid) AS n",
+        "3 | update \"commerce\".\"order\" set \"status\" = $1, \"paid_at\" = now(), \"closed_at\" = coalesce(closed_at, now()), \"payer_email\" = coalesce($2::text, payer_email, guardian_email) where \"id\" = $3",
+        "3 | update \"commerce\".\"parent_pay_link\" set \"status\" = $1, \"consumed_at\" = now() where \"order_id\" = $2 and \"status\" = $3 returning \"id\"",
+        "2 | update \"apps\".\"due_timer\" set \"cancelled_at\" = now() where \"target_id\" = $1 and \"fired_at\" is null and \"cancelled_at\" is null and \"kind\" in ($2)",
+        "3 | update \"identity\".\"applicant\" set \"status\" = $1 where \"id\" = $2 and \"profile_completed_at\" is not null and \"status\" <> $3",
+        "3 | UPDATE matching.eligibility_match m SET is_shortlisted = false WHERE m.applicant_id = $1::uuid AND m.is_shortlisted AND m.program_season_spec_id IN ( SELECT s.id FROM wiki.program_season_spec s WHERE s.program_id = $2 AND s.admission_season = $3)",
+        "3 | UPDATE matching.eligibility_match m SET is_shortlisted = false WHERE m.applicant_id = $1::uuid AND m.is_shortlisted AND m.program_season_spec_id IN ( SELECT s.id FROM wiki.program_season_spec s WHERE s.program_id = $2 AND s.admission_season = $3)",
+        "3 | update \"intake\".\"voice_quota\" set \"paid_bonus_available\" = $1, \"updated_at\" = now() where \"applicant_id\" = $2 and \"paid_bonus_available\" = $3",
+        "1 | select \"email_canonical_hmac\", \"phone_e164\" from \"identity\".\"applicant\" where \"id\" = $1",
+        "7 | insert into \"commerce\".\"fraud_identity_signal\" (\"applicant_id\", \"email_canonical_hmac\", \"phone_hmac\", \"card_fingerprint_hmac\") values ($1, $2, $3, $4) on conflict (\"applicant_id\") do update set \"email_canonical_hmac\" = $5, \"phone_hmac\" = coalesce($6::char(64), commerce.fraud_identity_signal.phone_hmac), \"card_fingerprint_hmac\" = coalesce($7::char(64), commerce.fraud_identity_signal.card_fingerprint_hmac), \"updated_at\" = now()",
+        "3 | update \"commerce\".\"order_item\" set \"promo_credit_backed_eur_cents\" = $1, \"source_payment_legs_json\" = $2 where \"id\" = $3",
+        "3 | update \"commerce\".\"order_item\" set \"promo_credit_backed_eur_cents\" = $1, \"source_payment_legs_json\" = $2 where \"id\" = $3",
+        "1 | select \"a\".\"dob\", \"a\".\"citizenship_country\", \"a\".\"residence_country\", \"p\".\"profile_version\", \"p\".\"diploma_country\", \"p\".\"diploma_type\", \"p\".\"diploma_status\", \"p\".\"years_of_schooling\", \"p\".\"gpa_normalized_100\", \"p\".\"math_grade_100\", \"p\".\"prior_field_code\", \"p\".\"prior_instruction_language\", \"p\".\"target_degree\", \"p\".\"exams_json\", \"p\".\"expected_diploma_month\" from \"identity\".\"applicant\" as \"a\" inner join \"intake\".\"academic_profile\" as \"p\" on \"p\".\"applicant_id\" = \"a\".\"id\" where \"a\".\"id\" = $1",
+        "11 | insert into \"apps\".\"application\" (\"id\", \"applicant_id\", \"order_id\", \"order_item_id\", \"program_id\", \"program_season_spec_id\", \"admission_season\", \"status\", \"priced_profile_version\", \"priced_at\", \"matched_profile_snapshot_json\") values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) on conflict (\"order_item_id\") do nothing returning \"id\"",
+        "11 | insert into \"apps\".\"application\" (\"id\", \"applicant_id\", \"order_id\", \"order_item_id\", \"program_id\", \"program_season_spec_id\", \"admission_season\", \"status\", \"priced_profile_version\", \"priced_at\", \"matched_profile_snapshot_json\") values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) on conflict (\"order_item_id\") do nothing returning \"id\"",
+        "1 | select * from \"commerce\".\"promo_code\" where \"code\" = $1",
+        "3 | select coalesce(sum(\"amount_eur_cents\"), 0) as \"total\" from \"commerce\".\"credit_ledger\" where \"applicant_id\" = $1 and \"season_code\" = $2 and \"credit_type\" = $3 and root_id = id",
+        "10 | SELECT commerce.credit_earn( $1::uuid, $2::uuid, $3, $4, $5::bigint, $6::varchar, $7, $8::uuid, $9::uuid, $10::text)",
+        "6 | insert into \"apps\".\"due_timer\" (\"id\", \"kind\", \"dedupe_key\", \"target_id\", \"payload_json\", \"run_at\") values ($1, $2, $3, $4, $5, $6) on conflict (\"dedupe_key\") do nothing returning \"id\"",
+        "3 | insert into \"commerce\".\"promo_code\" (\"code\", \"kind\", \"owner_applicant_id\") values ($1, $2, $3) on conflict do nothing returning \"code\"",
+        "1 | select * from \"commerce\".\"order\" where \"id\" = $1",
+        "1 | select * from \"commerce\".\"order_item\" where \"order_id\" = $1 order by \"created_at\", \"id\"",
+        "4 | select \"order_item_id\", \"kind\", \"status\", \"ops_resolution\" from \"commerce\".\"settlement_obligation\" where \"order_item_id\" in ($1, $2) and \"kind\" in ($3, $4)",
+        "1 | select \"i\".\"id\", \"p\".\"name_en\" as \"program\", \"u\".\"name_en\" as \"university\" from \"commerce\".\"order_item\" as \"i\" inner join \"wiki\".\"program\" as \"p\" on \"p\".\"id\" = \"i\".\"program_id\" inner join \"wiki\".\"university\" as \"u\" on \"u\".\"id\" = \"p\".\"university_id\" where \"i\".\"order_id\" = $1",
+        "3 | select \"items_json\", \"locale\" from \"compliance\".\"checkout_attestation_log\" where \"order_id\" = $1 and \"kind\" = $2 order by \"signed_at_utc\" desc limit $3",
+        "2 | update \"commerce\".\"order\" set \"receipt_snapshot_json\" = $1 where \"id\" = $2",
+        "8 | insert into \"commerce\".\"settlement_obligation\" (\"id\", \"dedupe_key\", \"kind\", \"order_id\", \"order_item_id\", \"payment_intent_id\", \"amount_eur_cents\", \"reason_code\") values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict (\"dedupe_key\") do nothing returning \"id\"",
+        "6 | insert into \"apps\".\"due_timer\" (\"id\", \"kind\", \"dedupe_key\", \"target_id\", \"payload_json\", \"run_at\") values ($1, $2, $3, $4, $5, now() + $6 * interval '1 millisecond') on conflict (\"dedupe_key\") do nothing",
+        "8 | update \"commerce\".\"settlement_obligation\" set \"status\" = $1, \"consecutive_failures\" = $2, \"last_error\" = $3, \"updated_at\" = now(), \"reason_code\" = $4 where \"id\" = $5 and \"attempts\" = $6 and \"status\" in ($7, $8) returning \"id\"",
+        "1 | update \"apps\".\"due_timer\" set \"fired_at\" = now() where \"dedupe_key\" = $1 and \"fired_at\" is null"
+      ]
+    }
+  ],
+  "otherMoneyTxs": [
+    {
+      "cls": "DEFAULT",
+      "statements": [
+        "<PRELUDE DEFAULT>",
+        "3 | insert into \"commerce\".\"stripe_event\" (\"id\", \"event_type\", \"payload_allowlisted\") values ($1, $2, $3) on conflict (\"id\") do nothing returning \"id\"",
+        "1 | select \"id\" from \"commerce\".\"order\" where \"provider_payment_intent_id\" = $1",
+        "1 | select \"status\" from \"commerce\".\"order\" where \"id\" = $1 for update",
+        "8 | insert into \"commerce\".\"settlement_obligation\" (\"id\", \"dedupe_key\", \"kind\", \"order_id\", \"order_item_id\", \"payment_intent_id\", \"amount_eur_cents\", \"reason_code\") values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict (\"dedupe_key\") do nothing returning \"id\"",
+        "6 | insert into \"apps\".\"due_timer\" (\"id\", \"kind\", \"dedupe_key\", \"target_id\", \"payload_json\", \"run_at\") values ($1, $2, $3, $4, $5, now() + $6 * interval '1 millisecond') on conflict (\"dedupe_key\") do nothing"
+      ]
+    },
+    {
+      "cls": "DEFAULT",
+      "statements": [
+        "<PRELUDE DEFAULT>",
+        "3 | SELECT o.id AS ob_id, t.id AS timer_id FROM apps.due_timer t JOIN commerce.settlement_obligation o ON o.id = t.target_id WHERE t.kind = 'COMMERCE_DRIVE' AND t.fired_at IS NULL AND t.cancelled_at IS NULL AND t.run_at <= now() AND o.status IN ('PENDING','VENDOR_PENDING') AND ($1::uuid IS NULL OR o.id = $2::uuid) AND (NOT $3::boolean OR o.kind IN ('ORDER_PAID','DISPUTE')) ORDER BY CASE o.kind WHEN 'ORDER_PAID' THEN 1 WHEN 'DISPUTE' THEN 2 WHEN 'RECORD_VAT_EVIDENCE' THEN 3 WHEN 'SEND_RECEIPT' THEN 3 WHEN 'CANCEL_INTENT' THEN 4 WHEN 'CLOSE_ORDER' THEN 5 WHEN 'FULL_REFUND' THEN 6 WHEN 'PARTIAL_REFUND' THEN 7 ELSE 99 END, t.run_at, o.id LIMIT 1 FOR UPDATE OF t, o SKIP LOCKED",
+        "1 | update \"commerce\".\"settlement_obligation\" set \"attempts\" = attempts + 1, \"updated_at\" = now() where \"id\" = $1 returning *",
+        "3 | update \"apps\".\"due_timer\" set \"run_at\" = now() + $1 * interval '1 millisecond', \"claimed_at\" = $2 where \"id\" = $3"
+      ]
+    },
+    {
+      "cls": "DEFAULT",
+      "statements": [
+        "<PRELUDE DEFAULT>",
+        "3 | SELECT o.id AS ob_id, t.id AS timer_id FROM apps.due_timer t JOIN commerce.settlement_obligation o ON o.id = t.target_id WHERE t.kind = 'COMMERCE_DRIVE' AND t.fired_at IS NULL AND t.cancelled_at IS NULL AND t.run_at <= now() AND o.status IN ('PENDING','VENDOR_PENDING') AND ($1::uuid IS NULL OR o.id = $2::uuid) AND (NOT $3::boolean OR o.kind IN ('ORDER_PAID','DISPUTE')) ORDER BY CASE o.kind WHEN 'ORDER_PAID' THEN 1 WHEN 'DISPUTE' THEN 2 WHEN 'RECORD_VAT_EVIDENCE' THEN 3 WHEN 'SEND_RECEIPT' THEN 3 WHEN 'CANCEL_INTENT' THEN 4 WHEN 'CLOSE_ORDER' THEN 5 WHEN 'FULL_REFUND' THEN 6 WHEN 'PARTIAL_REFUND' THEN 7 ELSE 99 END, t.run_at, o.id LIMIT 1 FOR UPDATE OF t, o SKIP LOCKED",
+        "1 | update \"commerce\".\"settlement_obligation\" set \"attempts\" = attempts + 1, \"updated_at\" = now() where \"id\" = $1 returning *",
+        "3 | update \"apps\".\"due_timer\" set \"run_at\" = now() + $1 * interval '1 millisecond', \"claimed_at\" = $2 where \"id\" = $3"
+      ]
+    },
+    {
+      "cls": "DEFAULT",
+      "statements": [
+        "<PRELUDE DEFAULT>",
+        "1 | select \"attempts\", \"status\" from \"commerce\".\"settlement_obligation\" where \"id\" = $1 for update",
+        "1 | select \"card_bin_country\" from \"commerce\".\"order\" where \"id\" = $1",
+        "4 | select * from \"compliance\".\"non_eu_vat_evidence\" where \"order_id\" = $1 and \"outcome\" = $2 and \"evidence_phase\" = $3 order by \"created_at\" desc, \"id\" desc limit $4",
+        "3 | select \"id\" from \"compliance\".\"non_eu_vat_evidence\" where \"order_id\" = $1 and \"evidence_phase\" = $2 limit $3",
+        "17 | insert into \"compliance\".\"non_eu_vat_evidence\" (\"id\", \"order_id\", \"attempt_id\", \"ip_country\", \"card_bin_country\", \"declared_residency\", \"vpn_detected\", \"asn\", \"fx_rate_source\", \"fx_rate\", \"outcome\", \"client_ip\", \"created_at\", \"evidence_phase\", \"field_digests_json\", \"prev_record_sha256\", \"record_sha256\") values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)",
+        "8 | update \"commerce\".\"settlement_obligation\" set \"status\" = $1, \"consecutive_failures\" = $2, \"last_error\" = $3, \"updated_at\" = now(), \"reason_code\" = $4 where \"id\" = $5 and \"attempts\" = $6 and \"status\" in ($7, $8) returning \"id\"",
+        "1 | update \"apps\".\"due_timer\" set \"fired_at\" = now() where \"dedupe_key\" = $1 and \"fired_at\" is null"
+      ]
+    },
+    {
+      "cls": "DEFAULT",
+      "statements": [
+        "<PRELUDE DEFAULT>",
+        "3 | SELECT o.id AS ob_id, t.id AS timer_id FROM apps.due_timer t JOIN commerce.settlement_obligation o ON o.id = t.target_id WHERE t.kind = 'COMMERCE_DRIVE' AND t.fired_at IS NULL AND t.cancelled_at IS NULL AND t.run_at <= now() AND o.status IN ('PENDING','VENDOR_PENDING') AND ($1::uuid IS NULL OR o.id = $2::uuid) AND (NOT $3::boolean OR o.kind IN ('ORDER_PAID','DISPUTE')) ORDER BY CASE o.kind WHEN 'ORDER_PAID' THEN 1 WHEN 'DISPUTE' THEN 2 WHEN 'RECORD_VAT_EVIDENCE' THEN 3 WHEN 'SEND_RECEIPT' THEN 3 WHEN 'CANCEL_INTENT' THEN 4 WHEN 'CLOSE_ORDER' THEN 5 WHEN 'FULL_REFUND' THEN 6 WHEN 'PARTIAL_REFUND' THEN 7 ELSE 99 END, t.run_at, o.id LIMIT 1 FOR UPDATE OF t, o SKIP LOCKED",
+        "1 | update \"commerce\".\"settlement_obligation\" set \"attempts\" = attempts + 1, \"updated_at\" = now() where \"id\" = $1 returning *",
+        "3 | update \"apps\".\"due_timer\" set \"run_at\" = now() + $1 * interval '1 millisecond', \"claimed_at\" = $2 where \"id\" = $3"
+      ]
+    },
+    {
+      "cls": "DEFAULT",
+      "statements": [
+        "<PRELUDE DEFAULT>",
+        "1 | select \"attempts\", \"status\" from \"commerce\".\"settlement_obligation\" where \"id\" = $1 for update",
+        "4 | INSERT INTO msg.delivery_group (group_key, kind, order_id, application_id) VALUES ($1, $2, $3::uuid, $4::uuid) ON CONFLICT (group_key) DO NOTHING",
+        "15 | INSERT INTO msg.outbox (id, idempotency_key, delivery_group_key, applicant_id, order_id, application_id, recipient_role, channel, purpose, recipient_hmac, recipient_override_ciphertext, template_key, locale, payload_json, list_unsubscribe, next_attempt_at) VALUES ($1::uuid, $2, $3, $4::uuid, $5::uuid, $6::uuid, $7, $8, $9, $10, $11, $12, $13, $14::jsonb, $15, 'epoch'::timestamptz) ON CONFLICT (idempotency_key) DO NOTHING RETURNING id",
+        "8 | update \"commerce\".\"settlement_obligation\" set \"status\" = $1, \"consecutive_failures\" = $2, \"last_error\" = $3, \"updated_at\" = now(), \"reason_code\" = $4 where \"id\" = $5 and \"attempts\" = $6 and \"status\" in ($7, $8) returning \"id\"",
+        "1 | update \"apps\".\"due_timer\" set \"fired_at\" = now() where \"dedupe_key\" = $1 and \"fired_at\" is null"
+      ]
+    },
+    {
+      "cls": "DEFAULT",
+      "statements": [
+        "<PRELUDE DEFAULT>",
+        "3 | SELECT o.id AS ob_id, t.id AS timer_id FROM apps.due_timer t JOIN commerce.settlement_obligation o ON o.id = t.target_id WHERE t.kind = 'COMMERCE_DRIVE' AND t.fired_at IS NULL AND t.cancelled_at IS NULL AND t.run_at <= now() AND o.status IN ('PENDING','VENDOR_PENDING') AND ($1::uuid IS NULL OR o.id = $2::uuid) AND (NOT $3::boolean OR o.kind IN ('ORDER_PAID','DISPUTE')) ORDER BY CASE o.kind WHEN 'ORDER_PAID' THEN 1 WHEN 'DISPUTE' THEN 2 WHEN 'RECORD_VAT_EVIDENCE' THEN 3 WHEN 'SEND_RECEIPT' THEN 3 WHEN 'CANCEL_INTENT' THEN 4 WHEN 'CLOSE_ORDER' THEN 5 WHEN 'FULL_REFUND' THEN 6 WHEN 'PARTIAL_REFUND' THEN 7 ELSE 99 END, t.run_at, o.id LIMIT 1 FOR UPDATE OF t, o SKIP LOCKED"
+      ]
+    }
+  ]
+}

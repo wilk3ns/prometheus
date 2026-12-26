@@ -76,7 +76,7 @@ describe('[T6-M-C2b] curator inbox over real rows', () => {
     expect(receiptCount(requestId)).toBe(0);
     expect(outcomeCount(requestId)).toBe(1);
   };
-  /** The ops-api's rejection watch raises one P1 for exactly these outcomes (`t6-mc2b-rejection-watch.it.ts`; the live P1 is proved by smoke:t6 s8). */
+  /** The core's rejection watch raises one P1 for exactly these outcomes (`t6-mc2b-rejection-watch.it.ts`; the live P1 is proved by smoke:t6 s8). */
   const raisesP1 = (requestId: string): boolean => {
     const [outcome = '', detail = ''] = outcomeOf(requestId).split(':');
     return (

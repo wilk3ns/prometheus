@@ -19,8 +19,6 @@ export interface MatchesCopy {
   readonly retry: string;
   readonly noMatchesTitle: string;
   readonly noMatchesBody: string;
-  /** the cart pill when the server applies the Founding Beta campaign (`campaign.label_key` campaign.founding_beta) */
-  readonly betaCampaign: string;
   /** the cart bar while the server prices the shortlist */
   readonly pricing: string;
   /** an eligible program the server attached no reason to */
@@ -44,7 +42,6 @@ export const MATCHES_COPY: Readonly<Record<UiLocale, MatchesCopy>> = {
     noMatchesTitle: 'No verified matches yet',
     noMatchesBody:
       'Finish your 4-minute intake and your matches appear here, each checked against official rules.',
-    betaCampaign: 'FOUNDING BETA',
     pricing: 'Pricing your shortlist…',
     noFlags: 'Meets every rule we hold for this program this season.',
     reasons: {
@@ -79,7 +76,6 @@ export const MATCHES_COPY: Readonly<Record<UiLocale, MatchesCopy>> = {
     noMatchesTitle: 'Hələ təsdiqlənmiş uyğunluq yoxdur',
     noMatchesBody:
       '4 dəqiqəlik müsahibəni bitir — uyğunluqların burada görünəcək, hər biri rəsmi qaydalarla yoxlanılmış.',
-    betaCampaign: 'FOUNDING BETA',
     pricing: 'Siyahının qiyməti hesablanır…',
     noFlags: 'Bu mövsüm bu proqram üçün bildiyimiz bütün qaydalara uyğunsan.',
     reasons: {
@@ -118,7 +114,6 @@ export const MATCHES_COPY: Readonly<Record<UiLocale, MatchesCopy>> = {
     noMatchesTitle: 'Проверенных совпадений пока нет',
     noMatchesBody:
       'Пройди 4-минутное интервью — совпадения появятся здесь, каждое проверено по официальным правилам.',
-    betaCampaign: 'FOUNDING BETA',
     pricing: 'Считаем стоимость списка…',
     noFlags: 'Ты подходишь по всем правилам этой программы на этот сезон.',
     reasons: {

@@ -167,6 +167,52 @@ COMMENT ON EXTENSION vector IS 'vector data type and ivfflat and hnsw access met
 
 
 --
+-- Name: api_mark_snapshots_minor(uuid, character, uuid); Type: FUNCTION; Schema: apps; Owner: -
+--
+
+CREATE FUNCTION apps.api_mark_snapshots_minor(p_admin_id uuid, p_challenge_sha character, p_applicant_id uuid) RETURNS SETOF uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  PERFORM ops.assert_step_up_in_tx(p_admin_id, p_challenge_sha, 'PROFILE_CORRECTION');
+  IF NOT EXISTS (SELECT 1 FROM identity.applicant a WHERE a.id = p_applicant_id AND a.minor_reack_required_at = now()) THEN
+    RAISE EXCEPTION 'SNAPSHOT_NOT_OF_THIS_CORRECTION' USING ERRCODE = '42501'; END IF;
+  PERFORM 1 FROM apps.application a
+    WHERE a.applicant_id = p_applicant_id AND a.status IN ('PAID_RESOLVING_REQ', 'OPS_REVIEW_REQ', 'COLLECTING_DOCS', 'READY_TO_SUBMIT')
+    ORDER BY a.id FOR UPDATE;
+  RETURN QUERY
+    UPDATE apps.application a
+       SET matched_profile_snapshot_json = pg_catalog.jsonb_set(a.matched_profile_snapshot_json, '{is_minor}', 'true'::jsonb), updated_at = now()
+     WHERE a.applicant_id = p_applicant_id AND a.status IN ('PAID_RESOLVING_REQ', 'OPS_REVIEW_REQ', 'COLLECTING_DOCS', 'READY_TO_SUBMIT')
+       AND a.matched_profile_snapshot_json IS NOT NULL
+    RETURNING a.id;
+END $$;
+
+
+--
+-- Name: api_minor_slot_group(uuid, character, uuid, uuid, text, jsonb); Type: FUNCTION; Schema: apps; Owner: -
+--
+
+CREATE FUNCTION apps.api_minor_slot_group(p_admin_id uuid, p_challenge_sha character, p_applicant_id uuid, p_id uuid, p_requirement_code text, p_strictest jsonb) RETURNS TABLE(id uuid, strictest_constraints_json jsonb)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  PERFORM ops.assert_step_up_in_tx(p_admin_id, p_challenge_sha, 'PROFILE_CORRECTION');
+  IF NOT EXISTS (SELECT 1 FROM identity.applicant a WHERE a.id = p_applicant_id AND a.minor_reack_required_at = now()) THEN
+    RAISE EXCEPTION 'SLOT_GROUP_NOT_OF_THIS_CORRECTION' USING ERRCODE = '42501'; END IF;
+  IF p_strictest IS NOT NULL AND jsonb_typeof(p_strictest) <> 'object' THEN
+    RAISE EXCEPTION 'SLOT_GROUP_CONSTRAINTS_INVALID' USING ERRCODE = '22023'; END IF;
+  RETURN QUERY
+    INSERT INTO apps.slot_group AS g (id, applicant_id, requirement_code, strictest_constraints_json)
+    VALUES (p_id, p_applicant_id, p_requirement_code, coalesce(p_strictest, '{}'::jsonb))
+    ON CONFLICT ON CONSTRAINT slot_group_applicant_id_requirement_code_key DO UPDATE SET updated_at = now(), strictest_constraints_json = coalesce(p_strictest, g.strictest_constraints_json)
+    RETURNING g.id, g.strictest_constraints_json;
+END $$;
+
+
+--
 -- Name: bump_application_clock_updated_at(); Type: FUNCTION; Schema: apps; Owner: -
 --
 
@@ -197,6 +243,193 @@ BEGIN
     FROM apps.checklist_item ci
    WHERE ci.id = r.checklist_item_id AND ci.application_id = NEW.id AND r.status = 'OPEN';
   RETURN NULL;
+END $$;
+
+
+--
+-- Name: guard_application_ops(); Type: FUNCTION; Schema: apps; Owner: -
+--
+
+CREATE FUNCTION apps.guard_application_ops() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE v_changed text[]; v_open boolean;
+BEGIN
+  IF NOT ops.session_is_ops_api() THEN RETURN NEW; END IF;
+  -- a SUBMITTED row is not even touched: updated_at = now() on it is what 4 reads as "submitted by this transaction"
+  IF OLD.status = 'SUBMITTED' AND NEW.updated_at IS DISTINCT FROM OLD.updated_at THEN
+    RAISE EXCEPTION 'APPLICATION_TRANSITION_FORBIDDEN' USING ERRCODE = '42501'; END IF;
+  v_changed := ARRAY(SELECT f FROM unnest(ARRAY['status', 'submitted_at', 'swap_locked_at', 'external_application_ref', 'receipt_document_id', 'eligibility_verdict', 'blueprint_attempt',
+                                                'resolve_requested_at', 'next_portal_reminder_at']) f WHERE to_jsonb(NEW) -> f IS DISTINCT FROM to_jsonb(OLD) -> f);
+  IF v_changed = '{}' THEN RETURN NEW; END IF;    -- a row lock, updated_at, the snapshot of a corrected minor
+  -- countOpenMandatoryIn (checklist-store.ts)
+  v_open := EXISTS (SELECT 1 FROM apps.checklist_item i
+                     WHERE i.application_id = NEW.id AND i.is_mandatory AND i.phase = 'SUBMISSION' AND i.status NOT IN ('VALIDATED', 'WAIVED'));
+  -- the readiness follows the checklist (syncReadinessIn)
+  IF v_changed <@ ARRAY['status']
+     AND ((OLD.status = 'COLLECTING_DOCS' AND NEW.status = 'READY_TO_SUBMIT' AND NOT v_open)
+          OR (OLD.status = 'READY_TO_SUBMIT' AND NEW.status = 'COLLECTING_DOCS' AND v_open AND OLD.swap_locked_at IS NULL)) THEN RETURN NEW; END IF;
+  -- an operator records the submission of a student who generated the pack
+  IF v_changed <@ ARRAY['status', 'submitted_at', 'external_application_ref', 'receipt_document_id']
+     AND OLD.status IN ('READY_TO_SUBMIT', 'COLLECTING_DOCS') AND NEW.status = 'SUBMITTED' AND OLD.swap_locked_at IS NOT NULL AND OLD.submitted_at IS NULL
+     AND NEW.submitted_at BETWEEN now() - interval '10 minutes' AND now() + interval '10 minutes'    -- the application's clock
+     AND NEW.receipt_document_id IS NULL AND NOT v_open THEN RETURN NEW; END IF;
+  -- its portal check-in
+  IF v_changed <@ ARRAY['next_portal_reminder_at'] AND NEW.status = 'SUBMITTED' AND NEW.next_portal_reminder_at > now() AND NEW.next_portal_reminder_at <= now() + interval '8 days' THEN RETURN NEW; END IF;
+  -- an application the pipeline could not resolve is closed
+  IF v_changed <@ ARRAY['status', 'eligibility_verdict'] AND OLD.status = 'OPS_REVIEW_REQ' AND NEW.status = 'CANCELLED_INELIGIBLE' AND NEW.eligibility_verdict = 'INELIGIBLE' THEN RETURN NEW; END IF;
+  -- or resolved again, once its run is dead (RE_RESOLVE_STUCK_AFTER_MS, re-resolve.ts)
+  IF v_changed <@ ARRAY['status', 'blueprint_attempt', 'resolve_requested_at'] AND NEW.status = 'PAID_RESOLVING_REQ'
+     AND NEW.blueprint_attempt = OLD.blueprint_attempt + 1 AND NEW.resolve_requested_at = now()
+     AND (OLD.status = 'OPS_REVIEW_REQ'
+          OR (OLD.status = 'PAID_RESOLVING_REQ' AND coalesce(OLD.resolve_requested_at, OLD.created_at) <= now() - interval '40 minutes')) THEN RETURN NEW; END IF;
+  RAISE EXCEPTION 'APPLICATION_TRANSITION_FORBIDDEN' USING ERRCODE = '42501';
+END $$;
+
+
+--
+-- Name: guard_checklist_item_ops(); Type: FUNCTION; Schema: apps; Owner: -
+--
+
+CREATE FUNCTION apps.guard_checklist_item_ops() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE v_app apps.application%ROWTYPE; v_same_link boolean; v_same_waiver boolean;
+BEGIN
+  IF NOT ops.session_is_ops_api() THEN RETURN NEW; END IF;
+  IF TG_OP = 'UPDATE' THEN
+    IF NEW.is_mandatory IS DISTINCT FROM OLD.is_mandatory THEN
+      IF OLD.is_mandatory THEN RAISE EXCEPTION 'CHECKLIST_MANDATORY_ONLY_ADDED' USING ERRCODE = '42501'; END IF;
+      IF NOT EXISTS (SELECT 1 FROM apps.application p JOIN identity.applicant a ON a.id = p.applicant_id
+                      WHERE p.id = NEW.application_id AND a.minor_reack_required_at = now()) THEN
+        RAISE EXCEPTION 'CHECKLIST_ITEM_FORBIDDEN' USING ERRCODE = '42501'; END IF;
+    END IF;
+    v_same_link := NEW.linked_document_id IS NOT DISTINCT FROM OLD.linked_document_id;
+    v_same_waiver := (NEW.waiver_reason, NEW.waived_by_admin_id, NEW.waived_at) IS NOT DISTINCT FROM (OLD.waiver_reason, OLD.waived_by_admin_id, OLD.waived_at);
+    IF NEW.status = OLD.status AND v_same_link AND v_same_waiver THEN RETURN NEW; END IF;
+    SELECT * INTO v_app FROM apps.application a WHERE a.id = NEW.application_id;
+    -- a person waives an open item of an open application
+    IF OLD.status IN ('MISSING', 'NEEDS_REVISION') AND NEW.status = 'WAIVED' AND NEW.waived_at = now() AND v_same_link
+       AND v_app.status IN ('COLLECTING_DOCS', 'READY_TO_SUBMIT')
+       AND EXISTS (SELECT 1 FROM ops.admin_user u WHERE u.id = NEW.waived_by_admin_id AND u.status = 'ACTIVE' AND ops.role_may(u.role, 'APPLICATION_OPS_WORK')) THEN RETURN NEW; END IF;
+    -- everything else is an effect of a document override: only vault.api_override_document writes ops_override = APPROVED, and updated_at = now() says "in this transaction"
+    IF v_app.swap_locked_at IS NULL THEN
+      -- the approved document is linked to the items of its own slot (domain/linkability.ts)
+      IF NEW.linked_document_id IS NOT NULL AND NEW.status IN ('VALIDATED', 'NEEDS_REVISION') AND OLD.status <> 'WAIVED' AND v_same_waiver
+         AND v_app.status IN ('COLLECTING_DOCS', 'READY_TO_SUBMIT')
+         AND EXISTS (SELECT 1 FROM vault.document d WHERE d.id = NEW.linked_document_id AND d.slot_group_id = NEW.slot_group_id AND d.applicant_id = v_app.applicant_id
+                        AND d.validation_status = 'VALIDATED' AND d.updated_at = now() AND d.report_json ->> 'ops_override' = 'APPROVED') THEN RETURN NEW; END IF;
+      -- the translation of the prior degree is waived, or its waiver taken back (domain/translation-waiver.ts; the codes are TRANSLATION_OF_PRIOR_DEGREE_CODES)
+      IF NEW.requirement_code = 'OFFICIAL_TRANSLATION_DEGREE_TRANSCRIPT' AND v_same_link
+         AND v_app.status IN ('PAID_RESOLVING_REQ', 'OPS_REVIEW_REQ', 'COLLECTING_DOCS', 'READY_TO_SUBMIT')
+         AND ((OLD.status IN ('MISSING', 'NEEDS_REVISION') AND NEW.status = 'WAIVED' AND NEW.waived_by_admin_id IS NULL
+               AND NEW.waiver_reason = 'INSTRUCTION_LANGUAGE_ACCEPTED' AND NEW.waived_at = now())
+              OR (OLD.status = 'WAIVED' AND OLD.waived_by_admin_id IS NULL AND OLD.waiver_reason = 'INSTRUCTION_LANGUAGE_ACCEPTED'
+                  AND NEW.status = CASE WHEN OLD.linked_document_id IS NULL THEN 'MISSING' ELSE 'NEEDS_REVISION' END
+                  AND NEW.waiver_reason IS NULL AND NEW.waived_by_admin_id IS NULL AND NEW.waived_at IS NULL))
+         AND EXISTS (SELECT 1 FROM vault.document d WHERE d.applicant_id = v_app.applicant_id
+                        AND d.validation_status = 'VALIDATED' AND d.updated_at = now() AND d.report_json ->> 'ops_override' = 'APPROVED') THEN RETURN NEW; END IF;
+    END IF;
+    RAISE EXCEPTION 'CHECKLIST_ITEM_FORBIDDEN' USING ERRCODE = '42501';
+  END IF;
+  IF NOT EXISTS (
+       SELECT 1 FROM apps.application p JOIN identity.applicant a ON a.id = p.applicant_id JOIN apps.compiled_blueprint b ON b.id = p.compiled_blueprint_id
+        WHERE p.id = NEW.application_id AND a.minor_reack_required_at = now()
+          AND (EXISTS (SELECT 1 FROM jsonb_array_elements(b.payload_json -> 'documents') d
+                        WHERE d ->> 'requirement_code' = NEW.requirement_code AND (d ->> 'is_mandatory')::boolean = NEW.is_mandatory)
+               OR (NEW.is_mandatory AND EXISTS (SELECT 1 FROM jsonb_array_elements(b.payload_json -> 'minor_consents') c WHERE c ->> 'code' = NEW.requirement_code)))) THEN
+    RAISE EXCEPTION 'CHECKLIST_ITEM_FORBIDDEN' USING ERRCODE = '42501'; END IF;
+  RETURN NEW;
+END $$;
+
+
+--
+-- Name: guard_correction_request_ops(); Type: FUNCTION; Schema: apps; Owner: -
+--
+
+CREATE FUNCTION apps.guard_correction_request_ops() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NOT ops.session_is_ops_api() THEN RETURN NEW; END IF;
+  IF OLD.status = 'OPEN' AND NEW.status = 'VERIFIED' AND NEW.resolved_at = now() AND OLD.expires_at > now()
+     AND EXISTS (SELECT 1 FROM vault.document d JOIN apps.checklist_item i ON i.slot_group_id = d.slot_group_id JOIN apps.application a ON a.id = i.application_id AND a.applicant_id = d.applicant_id
+                  WHERE d.id = NEW.replacement_document_id AND i.id = OLD.checklist_item_id AND d.created_at > OLD.created_at
+                    AND d.validation_status = 'VALIDATED' AND d.updated_at = now() AND d.report_json ->> 'ops_override' = 'APPROVED') THEN RETURN NEW; END IF;
+  RAISE EXCEPTION 'CORRECTION_REQUEST_FORBIDDEN' USING ERRCODE = '42501';
+END $$;
+
+
+--
+-- Name: guard_curator_request_ops(); Type: FUNCTION; Schema: apps; Owner: -
+--
+
+CREATE FUNCTION apps.guard_curator_request_ops() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NOT ops.session_is_ops_api() THEN RETURN NEW; END IF;
+  IF NEW.source = 'BACKOFFICE'
+     AND EXISTS (SELECT 1 FROM ops.admin_webauthn_challenge c
+                  WHERE c.challenge_sha256 = NEW.step_up_challenge_sha256 AND c.admin_user_id = NEW.requested_by_admin_id AND c.consumed_at = now()) THEN RETURN NEW; END IF;
+  RAISE EXCEPTION 'CURATOR_REQUEST_FORBIDDEN' USING ERRCODE = '42501';
+END $$;
+
+
+--
+-- Name: guard_due_timer_ops_insert(); Type: FUNCTION; Schema: apps; Owner: -
+--
+
+CREATE FUNCTION apps.guard_due_timer_ops_insert() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE v_expires timestamptz;
+BEGIN
+  IF NOT ops.session_is_ops_api() THEN RETURN NEW; END IF;
+  IF NEW.claimed_at IS NULL AND NEW.fired_at IS NULL AND NEW.cancelled_at IS NULL THEN
+    CASE NEW.kind
+      WHEN 'COMMERCE_DRIVE' THEN      -- every obligation an ops route enqueues
+        IF NEW.dedupe_key = 'drive:' || NEW.target_id AND NEW.payload_json = '{}'::jsonb
+           AND EXISTS (SELECT 1 FROM commerce.settlement_obligation s WHERE s.id = NEW.target_id) THEN RETURN NEW; END IF;
+      WHEN 'CREDIT_EXPIRY' THEN       -- sibling-hold release (keyed by the root), settlement of a failed order's refund (keyed by the released head, whose expiry can be later than the root's)
+        SELECT k.expires_at INTO v_expires FROM commerce.credit_ledger r JOIN commerce.credit_ledger k ON k.root_id = r.id
+         WHERE r.id = NEW.target_id AND r.root_id = r.id AND NEW.dedupe_key = 'credit-expiry:' || k.id
+           AND (k.id = r.id OR EXISTS (SELECT 1 FROM commerce.credit_head h WHERE h.id = k.id));
+        IF v_expires IS NOT NULL AND NEW.payload_json = '{}'::jsonb THEN
+          NEW.run_at := v_expires;    -- assigned, not compared: the application's clock value has no microseconds, and an early timer would fire as a no-op and never be armed again
+          RETURN NEW;
+        END IF;
+      WHEN 'PORTAL_CHECK_7D' THEN     -- an operator records a submission
+        IF NEW.dedupe_key = 'portal-check:' || NEW.target_id || ':1' AND NEW.payload_json = '{"n":1}'::jsonb AND NEW.run_at > now()
+           AND EXISTS (SELECT 1 FROM apps.application a WHERE a.id = NEW.target_id AND a.status = 'SUBMITTED') THEN RETURN NEW; END IF;
+      ELSE NULL;
+    END CASE;
+  END IF;
+  RAISE EXCEPTION 'DUE_TIMER_ROW_FORBIDDEN' USING ERRCODE = '42501';
+END $$;
+
+
+--
+-- Name: guard_due_timer_ops_update(); Type: FUNCTION; Schema: apps; Owner: -
+--
+
+CREATE FUNCTION apps.guard_due_timer_ops_update() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NOT ops.session_is_ops_api() THEN RETURN NEW; END IF;
+  IF (NEW.run_at IS DISTINCT FROM OLD.run_at AND OLD.kind <> 'COMMERCE_DRIVE')
+     OR (NEW.fired_at IS DISTINCT FROM OLD.fired_at AND (OLD.fired_at IS NOT NULL OR OLD.kind <> 'COMMERCE_DRIVE'))
+     OR (NEW.cancelled_at IS DISTINCT FROM OLD.cancelled_at
+         AND (OLD.cancelled_at IS NOT NULL OR OLD.kind NOT IN ('DEADLINE_14D', 'DEADLINE_72H', 'APP_DEADLINE', 'PORTAL_CHECK_7D', 'BLUEPRINT_COLD_ESCALATE'))) THEN
+    RAISE EXCEPTION 'DUE_TIMER_UPDATE_FORBIDDEN' USING ERRCODE = '42501'; END IF;
+  RETURN NEW;
 END $$;
 
 
@@ -247,6 +480,7 @@ CREATE TABLE commerce.price_campaign (
     closed_at timestamp with time zone,
     close_challenge_sha256 character(64),
     payload_sha256 character(64) NOT NULL,
+    CONSTRAINT chk_pc_beta_label CHECK (((label_key = 'campaign.founding_beta'::text) = (source = 'SEED'::text))),
     CONSTRAINT chk_pc_bounded CHECK (((ends_at IS NOT NULL) OR (seat_cap IS NOT NULL))),
     CONSTRAINT chk_pc_closed CHECK (((closed_by_admin_id IS NULL) = (closed_at IS NULL))),
     CONSTRAINT chk_pc_decision CHECK (((decided_by_admin_id IS NULL) = (decided_at IS NULL))),
@@ -333,28 +567,101 @@ CREATE FUNCTION commerce.api_enqueue_mail(p_admin_id uuid, p_challenge_sha chara
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
 BEGIN
-  PERFORM ops.assert_step_up_in_tx(p_admin_id, p_challenge_sha, 'OPS_MAIL_RESEND');
+  PERFORM ops.assert_step_up_bound(p_admin_id, p_challenge_sha, 'OPS_MAIL_RESEND', format('{"source_obligation_id":%s,"template":%s}', to_json(p_source_obligation_id::text)::text, to_json(p_template)::text));
   RETURN QUERY SELECT m.obligation_id, m.inserted FROM commerce.ops_enqueue_mail(p_source_obligation_id, p_template) m;
 END $$;
 
 
 --
--- Name: api_mint_promo(uuid, character, text, text, text, bigint); Type: FUNCTION; Schema: commerce; Owner: -
+-- Name: api_lock_applicant(uuid); Type: FUNCTION; Schema: commerce; Owner: -
 --
 
-CREATE FUNCTION commerce.api_mint_promo(p_admin_id uuid, p_challenge_sha character, p_code text, p_kind text, p_beneficiary_ref text, p_bounty_cents bigint) RETURNS text
+CREATE FUNCTION commerce.api_lock_applicant(p_id uuid) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  PERFORM commerce.assert_l0_held();
+  PERFORM 1 FROM identity.applicant a WHERE a.id = p_id FOR NO KEY UPDATE;
+  RETURN FOUND;
+END $$;
+
+
+--
+-- Name: api_lock_order(uuid); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.api_lock_order(p_id uuid) RETURNS text
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE v_status text;
+BEGIN
+  PERFORM commerce.assert_l0_held();
+  SELECT o.status INTO v_status FROM commerce."order" o WHERE o.id = p_id FOR UPDATE;
+  RETURN v_status;
+END $$;
+
+
+--
+-- Name: api_mint_promo(uuid, character, text, text, text, bigint, text); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.api_mint_promo(p_admin_id uuid, p_challenge_sha character, p_code text, p_kind text, p_beneficiary_ref text, p_bounty_cents bigint, p_reason text) RETURNS text
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
 DECLARE v_n integer;
 BEGIN
-  PERFORM ops.assert_step_up_in_tx(p_admin_id, p_challenge_sha, 'PROMO_MINT');
+  -- an absent bounty is an absent key of the signed payload, never a null
+  PERFORM ops.assert_step_up_bound(p_admin_id, p_challenge_sha, 'PROMO_MINT', format('{"beneficiary_ref":%s,"code":%s,"kind":%s%s,"reason":%s}',
+    to_json(p_beneficiary_ref)::text, to_json(p_code)::text, to_json(p_kind)::text, CASE WHEN p_bounty_cents IS NOT NULL THEN format(',"partner_bounty_cents":%s', p_bounty_cents) END, to_json(p_reason)::text));
   IF p_kind IS NULL OR p_kind NOT IN ('IELTS_PARTNER', 'AMBASSADOR') THEN
     RAISE EXCEPTION 'PROMO_KIND_INVALID' USING ERRCODE = '22023'; END IF;
   INSERT INTO commerce.promo_code (code, kind, beneficiary_ref, partner_bounty_cents)
     VALUES (p_code, p_kind, p_beneficiary_ref, p_bounty_cents) ON CONFLICT (code) DO NOTHING;
   GET DIAGNOSTICS v_n = ROW_COUNT;
   RETURN CASE WHEN v_n = 1 THEN 'MINTED' ELSE 'CODE_TAKEN' END;
+END $$;
+
+
+--
+-- Name: api_release_credits_after_settle(uuid); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.api_release_credits_after_settle(p_obligation uuid) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE v_order uuid;
+BEGIN
+  PERFORM commerce.assert_l0_held();
+  SELECT s.order_id INTO v_order FROM commerce.settlement_obligation s
+   WHERE s.id = p_obligation AND s.kind = 'FULL_REFUND' AND s.status = 'SUCCEEDED'
+     AND s.ops_resolution IS NOT NULL AND s.ops_resolution <> 'CLAIM_IN_PROGRESS' AND s.updated_at = pg_catalog.now();
+  IF v_order IS NULL THEN RAISE EXCEPTION 'OBLIGATION_NOT_SETTLED_NOW' USING ERRCODE = '42501'; END IF;
+  PERFORM commerce.credit_release_after_refund(v_order);
+END $$;
+
+
+--
+-- Name: api_release_held_credit(uuid, character, uuid, uuid); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.api_release_held_credit(p_admin uuid, p_challenge_sha character, p_head uuid, p_new uuid) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE v_order uuid;
+BEGIN
+  PERFORM commerce.assert_l0_held();   -- first (reviewer P2 M-8): the L0 refusal is reachable without a consumed step-up
+  PERFORM ops.assert_step_up_in_tx(p_admin, p_challenge_sha, 'SIBLING_CARD_OVERRIDE');
+  SELECT h.order_id INTO v_order FROM commerce.credit_head h WHERE h.id = p_head AND h.status = 'HELD_SIBLING_REVIEW';
+  IF NOT FOUND THEN RAISE EXCEPTION 'CREDIT_NOT_HELD' USING ERRCODE = '55000'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM ops.sibling_card_override o
+                  WHERE o.order_id = v_order AND o.admin_user_id = p_admin AND o.step_up_challenge_sha256 = p_challenge_sha AND o.created_at = pg_catalog.now()) THEN
+    RAISE EXCEPTION 'SIBLING_OVERRIDE_NOT_RECORDED' USING ERRCODE = '42501'; END IF;
+  PERFORM commerce.credit_transition(p_head, p_new, 'AVAILABLE', 'OPS_CORRECTION', 'SIBLING_OVERRIDE: released by an Ops decision');
 END $$;
 
 
@@ -368,7 +675,10 @@ CREATE FUNCTION commerce.api_resolve_obligation(p_admin_id uuid, p_challenge_sha
     AS $_$
 DECLARE v_o commerce.settlement_obligation%ROWTYPE; v_note text; v_prefix text;
 BEGIN
-  PERFORM ops.assert_step_up_in_tx(p_admin_id, p_challenge_sha, 'SETTLEMENT_RESOLVE');     -- A': live capability included
+  PERFORM ops.assert_step_up_bound(p_admin_id, p_challenge_sha, 'SETTLEMENT_RESOLVE', format(   -- A': live capability included
+    '{"action":%s,"external_ref":%s,"note_code":%s,"obligation_id":%s,"payee_verified_same_as_payer":%s,"resolution":%s,"ticket_ref":%s}',
+    to_json(p_action)::text, coalesce(to_json(p_external_ref)::text, 'null'), to_json(p_note_code)::text, to_json(p_obligation_id::text)::text, to_json(p_payee_verified)::text,
+    coalesce(to_json(p_resolution)::text, 'null'), coalesce(to_json(p_ticket_ref)::text, 'null')));
   IF p_action IS NULL OR p_action NOT IN ('CLAIM', 'ABORT_CLAIM', 'SETTLE')
      OR p_expected_updated_at IS NULL OR p_expected_attempts IS NULL OR p_note_code IS NULL
      OR (p_ticket_ref IS NOT NULL AND p_ticket_ref !~ '^OPS-[0-9]{1,8}$') THEN
@@ -378,7 +688,7 @@ BEGIN
        OR p_resolution NOT IN ('PAID_MANUALLY', 'SETTLED_VIA_CHARGEBACK', 'DISPUTE_WON_REFUND_ISSUED',
                                'UNKNOWN_ORDER_REFUNDED', 'UNKNOWN_ORDER_RETAINED') THEN
       RAISE EXCEPTION 'RESOLUTION_ARGS_INVALID' USING ERRCODE = '22023'; END IF;
-  ELSIF p_resolution IS NOT NULL OR p_external_ref IS NOT NULL OR p_ticket_ref IS NOT NULL OR p_payee_verified IS NOT NULL
+  ELSIF p_resolution IS NOT NULL OR p_external_ref IS NOT NULL OR p_ticket_ref IS NOT NULL
         OR p_note_code <> (CASE p_action WHEN 'CLAIM' THEN 'CLAIM_FOR_WIRE_EXECUTION' ELSE 'CLAIM_RELEASED_BY_OPERATOR' END) THEN   -- parenthesised: plpgsql ends an IF condition at the first THEN, including the CASE's
     RAISE EXCEPTION 'RESOLUTION_ARGS_INVALID' USING ERRCODE = '22023';
   END IF;
@@ -421,7 +731,7 @@ BEGIN
   END IF;
   INSERT INTO commerce.settlement_resolution_audit
     (obligation_id, action, operator_id, resolution, external_ref, note_code, ticket_ref, payee_verified_same_as_payer)
-  VALUES (p_obligation_id, p_action, p_admin_id::text, p_resolution, p_external_ref, p_note_code, p_ticket_ref, coalesce(p_payee_verified, false));
+  VALUES (p_obligation_id, p_action, p_admin_id::text, p_resolution, p_external_ref, p_note_code, p_ticket_ref, p_action = 'SETTLE' AND p_payee_verified);
   IF p_action = 'CLAIM' THEN
     UPDATE commerce.settlement_obligation SET ops_resolution = 'CLAIM_IN_PROGRESS', updated_at = pg_catalog.now() WHERE id = p_obligation_id;
   ELSIF p_action = 'ABORT_CLAIM' THEN
@@ -432,6 +742,60 @@ BEGIN
      WHERE id = p_obligation_id;
   END IF;
 END $_$;
+
+
+--
+-- Name: api_retry_obligation_now(uuid, character, uuid, text); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.api_retry_obligation_now(p_admin_id uuid, p_challenge_sha character, p_obligation_id uuid, p_ticket_ref text) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $_$
+DECLARE v_o commerce.settlement_obligation%ROWTYPE; v_payload text;
+BEGIN
+  PERFORM ops.assert_step_up_in_tx(p_admin_id, p_challenge_sha, 'SETTLEMENT_RESOLVE');
+  IF p_obligation_id IS NULL OR p_ticket_ref IS NULL OR p_ticket_ref !~ '^OPS-[0-9]{1,8}$' THEN
+    RAISE EXCEPTION 'RESOLUTION_ARGS_INVALID' USING ERRCODE = '22023'; END IF;
+  v_payload := format(
+    '{"action":"RETRY_NOW","external_ref":null,"note_code":"RETRY_AFTER_CAUSE_FIXED","obligation_id":%s,"payee_verified_same_as_payer":false,"resolution":null,"ticket_ref":%s}',
+    to_json(p_obligation_id::text)::text, to_json(p_ticket_ref)::text);
+  IF NOT EXISTS (SELECT 1 FROM ops.admin_webauthn_challenge c
+                  WHERE c.challenge_sha256 = p_challenge_sha AND c.payload_sha256 = encode(sha256(convert_to(v_payload, 'UTF8')), 'hex')) THEN
+    RAISE EXCEPTION 'RETRY_NOW_PAYLOAD_MISMATCH' USING ERRCODE = '42501'; END IF;
+  SELECT * INTO v_o FROM commerce.settlement_obligation s WHERE s.id = p_obligation_id FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'OBLIGATION_NOT_FOUND' USING ERRCODE = 'P0002'; END IF;
+  IF v_o.status NOT IN ('PENDING', 'VENDOR_PENDING') THEN RAISE EXCEPTION 'NOT_OPEN' USING ERRCODE = '55000'; END IF;
+  IF v_o.ops_resolution IS NOT NULL THEN RAISE EXCEPTION 'ALREADY_CLAIMED' USING ERRCODE = '55000'; END IF;
+  IF v_o.consecutive_failures = 0 THEN RAISE EXCEPTION 'NOT_IN_BACKOFF' USING ERRCODE = '55000'; END IF;
+  INSERT INTO commerce.settlement_resolution_audit (obligation_id, action, operator_id, note_code, ticket_ref)
+  VALUES (p_obligation_id, 'RETRY_NOW', p_admin_id::text, 'RETRY_AFTER_CAUSE_FIXED', p_ticket_ref);
+END $_$;
+
+
+--
+-- Name: api_revoke_links_of_orders(uuid, character, uuid[]); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.api_revoke_links_of_orders(p_admin_id uuid, p_challenge_sha character, p_orders uuid[]) RETURNS integer
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE v_ok integer; v_revoked integer;
+BEGIN
+  PERFORM commerce.assert_l0_held();
+  PERFORM ops.assert_step_up_in_tx(p_admin_id, p_challenge_sha, 'PROFILE_CORRECTION');
+  SELECT count(*) INTO v_ok
+    FROM commerce."order" o JOIN identity.applicant a ON a.id = o.applicant_id
+   WHERE o.id = ANY (p_orders) AND o.status IN ('PENDING_PAYMENT', 'PENDING_PARENT') AND NOT o.requires_guardian
+     AND a.minor_reack_required_at = now();
+  IF p_orders IS NULL OR v_ok <> (SELECT count(DISTINCT x) FROM unnest(p_orders) x) OR array_position(p_orders, NULL) IS NOT NULL
+     OR (SELECT count(DISTINCT o.applicant_id) FROM commerce."order" o WHERE o.id = ANY (p_orders)) > 1 THEN
+    RAISE EXCEPTION 'LINK_REVOKE_NOT_OF_THIS_CORRECTION' USING ERRCODE = '42501'; END IF;
+  UPDATE commerce.parent_pay_link SET status = 'REVOKED' WHERE order_id = ANY (p_orders) AND status = 'ACTIVE';
+  GET DIAGNOSTICS v_revoked = ROW_COUNT;
+  RETURN v_revoked;
+END $$;
 
 
 --
@@ -459,6 +823,72 @@ BEGIN
       '{"amount_eur_cents":%s,"order_id":%s,"reason_code":%s,"request_id":%s}',
       v_req.amount_eur_cents::text, pg_catalog.to_json(v_req.order_id::text)::text,
       pg_catalog.to_json(p_reason_code)::text, pg_catalog.to_json(v_req.id::text)::text), 'UTF8')), 'hex')) c;
+END $$;
+
+
+--
+-- Name: api_unlock_dispute_swap(uuid, uuid); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.api_unlock_dispute_swap(p_admin uuid, p_application uuid) RETURNS integer
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE
+  v_role text;
+  v_item_order uuid;
+  v_legs jsonb;
+  v_leg jsonb;
+  v_orders uuid[];
+  v_pis text[] := ARRAY[]::text[];
+  v_ids uuid[];
+  v_cleared integer;
+BEGIN
+  SELECT u.role INTO v_role FROM ops.admin_user u WHERE u.id = p_admin AND u.status = 'ACTIVE';
+  IF v_role IS NULL OR NOT ops.role_may(v_role, 'APPLICATION_OPS_WORK') THEN
+    RAISE EXCEPTION 'DISPUTE_UNLOCK_ROLE' USING ERRCODE = '42501'; END IF;
+  PERFORM commerce.assert_l0_held();
+  SELECT i.order_id, i.source_payment_legs_json INTO v_item_order, v_legs
+    FROM apps.application a JOIN commerce.order_item i ON i.id = a.order_item_id WHERE a.id = p_application;
+  IF NOT FOUND THEN RAISE EXCEPTION 'APPLICATION_NOT_FOUND' USING ERRCODE = 'P0002'; END IF;
+  IF pg_catalog.jsonb_typeof(v_legs) IS DISTINCT FROM 'array' THEN RETURN 0; END IF;
+  v_orders := ARRAY[v_item_order];
+  FOR v_leg IN SELECT e FROM pg_catalog.jsonb_array_elements(v_legs) e LOOP
+    IF pg_catalog.jsonb_typeof(v_leg) IS DISTINCT FROM 'object'
+       OR pg_catalog.jsonb_typeof(v_leg -> 'order_id') IS DISTINCT FROM 'string'
+       OR (pg_catalog.jsonb_typeof(v_leg -> 'payment_intent_id') IS DISTINCT FROM 'string'
+           AND pg_catalog.jsonb_typeof(v_leg -> 'payment_intent_id') IS DISTINCT FROM 'null')
+       OR pg_catalog.jsonb_typeof(v_leg -> 'card_cents') IS DISTINCT FROM 'number' THEN
+      RETURN 0;
+    END IF;
+    -- parity with parseLegs (reviewer P2 M-7): card_cents is a non-negative SAFE integer (Number.isSafeInteger)
+    IF (v_leg ->> 'card_cents')::numeric < 0 OR (v_leg ->> 'card_cents')::numeric <> pg_catalog.trunc((v_leg ->> 'card_cents')::numeric)
+       OR (v_leg ->> 'card_cents')::numeric > 9007199254740991 THEN
+      RETURN 0;
+    END IF;
+    v_orders := v_orders || (v_leg ->> 'order_id')::uuid;
+    IF v_leg ->> 'payment_intent_id' IS NOT NULL THEN v_pis := v_pis || (v_leg ->> 'payment_intent_id'); END IF;
+  END LOOP;
+  SELECT pg_catalog.array_agg(DISTINCT x ORDER BY x) INTO v_orders FROM pg_catalog.unnest(v_orders) x;
+  -- L2 (re-entrant: the caller's lock set holds them already), ascending; then L6, ascending
+  PERFORM 1 FROM commerce."order" o WHERE o.id = ANY (v_orders) ORDER BY o.id FOR UPDATE;
+  SELECT pg_catalog.array_agg(c.id ORDER BY c.id) INTO v_ids FROM (
+    SELECT s.id FROM commerce.settlement_obligation s
+     WHERE s.kind = 'DISPUTE' AND s.dispute_status = 'won' AND s.chargeback_activated_at IS NOT NULL AND s.swap_unlocked_at IS NULL
+       AND (s.order_id = ANY (v_orders) OR s.payment_intent_id = ANY (v_pis))
+     ORDER BY s.id FOR UPDATE) c;
+  IF v_ids IS NULL THEN RETURN 0; END IF;
+  UPDATE commerce.settlement_obligation SET swap_unlocked_at = pg_catalog.now() WHERE id = ANY (v_ids);
+  GET DIAGNOSTICS v_cleared = ROW_COUNT;
+  -- the ONE definition of "disputed" (domain: lineageDisputedIn): any other dispute of the lineage still locks it
+  IF EXISTS (SELECT 1 FROM commerce."order" o WHERE o.id = ANY (v_orders) AND o.status = 'DISPUTED')
+     OR EXISTS (SELECT 1 FROM commerce.settlement_obligation s
+                 WHERE s.kind = 'DISPUTE' AND (s.order_id = ANY (v_orders) OR s.payment_intent_id = ANY (v_pis))
+                   AND (s.dispute_status IS NULL
+                        OR s.dispute_status IN ('needs_response', 'under_review', 'warning_needs_response', 'warning_under_review', 'lost')
+                        OR (s.dispute_status = 'won' AND s.chargeback_activated_at IS NOT NULL AND s.swap_unlocked_at IS NULL))) THEN
+    RAISE EXCEPTION 'DISPUTE_STILL_OPEN' USING ERRCODE = '55000'; END IF;
+  RETURN v_cleared;
 END $$;
 
 
@@ -512,6 +942,23 @@ BEGIN
       USING ERRCODE = '23514';
   END IF;
   RETURN NULL;
+END $$;
+
+
+--
+-- Name: assert_l0_held(); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.assert_l0_held() RETURNS void
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_locks
+                  WHERE locktype = 'advisory' AND pid = pg_catalog.pg_backend_pid()
+                    AND classid = 7401 AND objid = 1 AND objsubid = 2 AND granted) THEN
+    RAISE EXCEPTION 'L0_NOT_HELD' USING ERRCODE = '55000';
+  END IF;
 END $$;
 
 
@@ -592,6 +1039,168 @@ END $$;
 
 
 --
+-- Name: campaign_admin_role(uuid, text); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.campaign_admin_role(p_admin uuid, p_capability text) RETURNS text
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE v_role text;
+BEGIN
+  SELECT u.role INTO v_role FROM ops.admin_user u WHERE u.id = p_admin AND u.status = 'ACTIVE';
+  IF v_role IS NULL OR NOT ops.role_may(v_role, p_capability) THEN
+    RAISE EXCEPTION 'CAMPAIGN_ROLE' USING ERRCODE = '42501'; END IF;
+  RETURN v_role;
+END $$;
+
+
+--
+-- Name: campaign_approve(uuid, character, uuid); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.campaign_approve(p_admin uuid, p_challenge_sha character, p_id uuid) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE v_role text; v_row commerce.price_campaign;
+BEGIN
+  v_role := commerce.campaign_admin_role(p_admin, 'CAMPAIGN_APPROVE');
+  PERFORM commerce.campaign_decision_locks();
+  v_row := commerce.campaign_lock_row(p_id, false);
+  IF v_row.status <> 'PROPOSED' THEN RAISE EXCEPTION 'CAMPAIGN_STATE' USING ERRCODE = '42501'; END IF;
+  -- the signature is over exactly this row: the hash is recomputed from the stored terms, never taken from the caller
+  PERFORM commerce.campaign_assert_step_up(p_admin, p_challenge_sha, 'CAMPAIGN_APPROVE',
+    commerce.campaign_payload_sha(v_row.id, v_row.code, v_row.pct, v_row.starts_at, v_row.ends_at, v_row.seat_cap));
+  -- four-eyes: the decider is not the proposer, except a SUPER_ADMIN's own proposal that starts at least 24 h after the approval; otherwise 5 min of lead
+  IF v_row.proposed_by_admin_id = p_admin THEN
+    IF v_role <> 'SUPER_ADMIN' OR v_row.starts_at < pg_catalog.now() + INTERVAL '24 hours' THEN
+      RAISE EXCEPTION 'CAMPAIGN_SELF_APPROVAL_TOO_SOON' USING ERRCODE = '42501'; END IF;
+  ELSIF v_row.starts_at < pg_catalog.now() + INTERVAL '5 minutes' THEN
+    RAISE EXCEPTION 'CAMPAIGN_EFFECTIVE_TOO_SOON' USING ERRCODE = '22023'; END IF;
+  -- an overlap with a scheduled or ended campaign is refused by ex_pc_one_at_a_time (23P01)
+  UPDATE commerce.price_campaign SET status = 'SCHEDULED', decided_by_admin_id = p_admin, decided_at = pg_catalog.now(), decision_challenge_sha256 = p_challenge_sha WHERE id = p_id;
+END $$;
+
+
+--
+-- Name: campaign_assert_step_up(uuid, character, text, character); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.campaign_assert_step_up(p_admin uuid, p_challenge_sha character, p_action text, p_payload_sha character) RETURNS void
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM ops.admin_webauthn_challenge c
+                  WHERE c.challenge_sha256 = p_challenge_sha AND c.admin_user_id = p_admin AND c.purpose = 'STEP_UP'
+                    AND c.action_type = p_action AND c.payload_sha256 = p_payload_sha AND c.consumed_at = pg_catalog.now()) THEN
+    RAISE EXCEPTION 'CAMPAIGN_STEP_UP_MISSING' USING ERRCODE = '42501'; END IF;
+END $$;
+
+
+--
+-- Name: campaign_cancel(uuid, character, uuid); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.campaign_cancel(p_admin uuid, p_challenge_sha character, p_id uuid) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE v_row commerce.price_campaign;
+BEGIN
+  PERFORM commerce.campaign_admin_role(p_admin, 'CAMPAIGN_CANCEL');
+  PERFORM commerce.campaign_decision_locks();
+  v_row := commerce.campaign_lock_row(p_id, false);
+  IF v_row.status <> 'SCHEDULED' OR v_row.starts_at <= pg_catalog.now() + INTERVAL '60 seconds' THEN RAISE EXCEPTION 'CAMPAIGN_STATE' USING ERRCODE = '42501'; END IF;
+  PERFORM commerce.campaign_assert_step_up(p_admin, p_challenge_sha, 'CAMPAIGN_CANCEL', commerce.campaign_id_payload_sha(p_id));
+  UPDATE commerce.price_campaign SET status = 'CANCELLED', closed_by_admin_id = p_admin, closed_at = pg_catalog.now(), close_challenge_sha256 = p_challenge_sha WHERE id = p_id;
+END $$;
+
+
+--
+-- Name: campaign_decision_locks(); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.campaign_decision_locks() RETURNS void
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('commerce.price_set', 0));
+  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('commerce.price_campaign', 0));
+END $$;
+
+
+--
+-- Name: campaign_end(uuid, character, uuid); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.campaign_end(p_admin uuid, p_challenge_sha character, p_id uuid) RETURNS timestamp with time zone
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE v_row commerce.price_campaign;
+BEGIN
+  PERFORM commerce.campaign_admin_role(p_admin, 'CAMPAIGN_END');
+  PERFORM commerce.campaign_decision_locks();
+  v_row := commerce.campaign_lock_row(p_id, true);
+  IF v_row.status <> 'SCHEDULED' OR v_row.starts_at > pg_catalog.now() THEN RAISE EXCEPTION 'CAMPAIGN_STATE' USING ERRCODE = '42501'; END IF;
+  PERFORM commerce.campaign_assert_step_up(p_admin, p_challenge_sha, 'CAMPAIGN_END', commerce.campaign_id_payload_sha(p_id));
+  -- the seat leaf lock: an order create or a late payment holding it finishes first, one that waits reads the ended row
+  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('commerce.price_campaign:' || p_id::text, 0));
+  UPDATE commerce.price_campaign SET status = 'ENDED', ended_at = pg_catalog.now(), closed_by_admin_id = p_admin, closed_at = pg_catalog.now(), close_challenge_sha256 = p_challenge_sha WHERE id = p_id;
+  RETURN pg_catalog.now();
+END $$;
+
+
+--
+-- Name: campaign_id_payload_sha(uuid); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.campaign_id_payload_sha(p_id uuid) RETURNS character
+    LANGUAGE sql IMMUTABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(pg_catalog.format('{"id":%s}', pg_catalog.to_json(p_id::text)::text), 'UTF8')), 'hex')::char(64) $$;
+
+
+--
+-- Name: campaign_lock_row(uuid, boolean); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.campaign_lock_row(p_id uuid, p_end boolean) RETURNS commerce.price_campaign
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE v_row commerce.price_campaign;
+BEGIN
+  SELECT * INTO v_row FROM commerce.price_campaign c WHERE c.id = p_id FOR NO KEY UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'CAMPAIGN_NOT_FOUND' USING ERRCODE = 'P0002'; END IF;
+  IF v_row.source = 'SEED' AND NOT p_end THEN RAISE EXCEPTION 'CAMPAIGN_BETA_TERMS_FIXED' USING ERRCODE = '42501'; END IF;
+  RETURN v_row;
+END $$;
+
+
+--
+-- Name: campaign_payload_sha(uuid, text, integer, timestamp with time zone, timestamp with time zone, integer); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.campaign_payload_sha(p_id uuid, p_code text, p_pct integer, p_starts timestamp with time zone, p_ends timestamp with time zone, p_seat_cap integer) RETURNS character
+    LANGUAGE sql IMMUTABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(pg_catalog.format(
+    '{"code":%s,"ends_at":%s,"id":%s,"percent":%s,"seat_cap":%s,"starts_at":%s}',
+    pg_catalog.to_json(p_code)::text,
+    COALESCE(pg_catalog.to_json(pg_catalog.to_char(p_ends AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))::text, 'null'),
+    pg_catalog.to_json(p_id::text)::text,
+    p_pct::text,
+    COALESCE(p_seat_cap::text, 'null'),
+    pg_catalog.to_json(pg_catalog.to_char(p_starts AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))::text), 'UTF8')), 'hex')::char(64) $$;
+
+
+--
 -- Name: campaign_period(timestamp with time zone, timestamp with time zone, timestamp with time zone); Type: FUNCTION; Schema: commerce; Owner: -
 --
 
@@ -600,6 +1209,53 @@ CREATE FUNCTION commerce.campaign_period(p_starts timestamp with time zone, p_en
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
   SELECT pg_catalog.tstzrange(p_starts, COALESCE(LEAST(p_ends, p_ended), 'infinity'::timestamptz), '[)') $$;
+
+
+--
+-- Name: campaign_propose(uuid, uuid, text, text, text, integer, timestamp with time zone, timestamp with time zone, integer, text); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.campaign_propose(p_admin uuid, p_id uuid, p_code text, p_label_key text, p_catalog text, p_pct integer, p_starts timestamp with time zone, p_ends timestamp with time zone, p_seat_cap integer, p_reason text) RETURNS TABLE(created boolean)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE v_sha char(64); v_existing commerce.price_campaign;
+BEGIN
+  PERFORM commerce.campaign_admin_role(p_admin, 'CAMPAIGN_PROPOSE');
+  PERFORM commerce.campaign_decision_locks();
+  v_sha := commerce.campaign_payload_sha(p_id, p_code, p_pct, p_starts, p_ends, p_seat_cap);
+  SELECT * INTO v_existing FROM commerce.price_campaign c WHERE c.id = p_id;
+  IF FOUND THEN
+    IF v_existing.payload_sha256 = v_sha AND v_existing.label_key = p_label_key AND v_existing.catalog = p_catalog AND v_existing.reason_code = p_reason
+       AND v_existing.proposed_by_admin_id = p_admin THEN RETURN QUERY SELECT false; RETURN; END IF;
+    RAISE EXCEPTION 'CAMPAIGN_ID_CONFLICT' USING ERRCODE = '23505'; END IF;
+  IF p_catalog = 'BETA_PRE_VAT' THEN RAISE EXCEPTION 'CAMPAIGN_BETA_TERMS_FIXED' USING ERRCODE = '42501'; END IF;
+  IF p_starts <> pg_catalog.date_trunc('milliseconds', p_starts) OR (p_ends IS NOT NULL AND p_ends <> pg_catalog.date_trunc('milliseconds', p_ends)) THEN
+    RAISE EXCEPTION 'CAMPAIGN_INSTANT_PRECISION' USING ERRCODE = '22023'; END IF;
+  IF p_starts <= pg_catalog.now() THEN RAISE EXCEPTION 'CAMPAIGN_EFFECTIVE_TOO_SOON' USING ERRCODE = '22023'; END IF;
+  INSERT INTO commerce.price_campaign (id, code, label_key, catalog, pct, starts_at, ends_at, seat_cap, status, source, reason_code, proposed_by_admin_id, payload_sha256)
+  VALUES (p_id, p_code, p_label_key, p_catalog, p_pct, p_starts, p_ends, p_seat_cap, 'PROPOSED', 'BACKOFFICE', p_reason, p_admin, v_sha);
+  RETURN QUERY SELECT true;
+END $$;
+
+
+--
+-- Name: campaign_reject(uuid, character, uuid); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.campaign_reject(p_admin uuid, p_challenge_sha character, p_id uuid) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE v_row commerce.price_campaign;
+BEGIN
+  PERFORM commerce.campaign_admin_role(p_admin, 'CAMPAIGN_REJECT');
+  PERFORM commerce.campaign_decision_locks();
+  v_row := commerce.campaign_lock_row(p_id, false);
+  IF v_row.status <> 'PROPOSED' THEN RAISE EXCEPTION 'CAMPAIGN_STATE' USING ERRCODE = '42501'; END IF;
+  PERFORM commerce.campaign_assert_step_up(p_admin, p_challenge_sha, 'CAMPAIGN_REJECT', commerce.campaign_id_payload_sha(p_id));
+  UPDATE commerce.price_campaign SET status = 'REJECTED', decided_by_admin_id = p_admin, decided_at = pg_catalog.now(), decision_challenge_sha256 = p_challenge_sha WHERE id = p_id;
+END $$;
 
 
 --
@@ -612,6 +1268,24 @@ CREATE FUNCTION commerce.campaign_seats_taken(p_campaign uuid) RETURNS integer
     AS $$
   SELECT pg_catalog.count(*)::integer FROM commerce."order" o
    WHERE o.campaign_id = p_campaign AND (o.paid_at IS NOT NULL OR o.status IN ('PENDING_PAYMENT', 'PENDING_PARENT')) $$;
+
+
+--
+-- Name: campaign_withdraw(uuid, uuid); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.campaign_withdraw(p_admin uuid, p_id uuid) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE v_row commerce.price_campaign;
+BEGIN
+  PERFORM commerce.campaign_admin_role(p_admin, 'CAMPAIGN_WITHDRAW');
+  PERFORM commerce.campaign_decision_locks();
+  v_row := commerce.campaign_lock_row(p_id, false);
+  IF v_row.status <> 'PROPOSED' OR v_row.proposed_by_admin_id IS DISTINCT FROM p_admin THEN RAISE EXCEPTION 'CAMPAIGN_STATE' USING ERRCODE = '42501'; END IF;
+  UPDATE commerce.price_campaign SET status = 'WITHDRAWN', decided_by_admin_id = p_admin, decided_at = pg_catalog.now() WHERE id = p_id;
+END $$;
 
 
 --
@@ -1283,6 +1957,60 @@ END $$;
 
 
 --
+-- Name: guard_so_ops_insert(); Type: FUNCTION; Schema: commerce; Owner: -
+--
+
+CREATE FUNCTION commerce.guard_so_ops_insert() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $_$
+DECLARE v_template text; v_rest text; v_src uuid;
+BEGIN
+  IF NOT ops.session_is_ops_api() THEN RETURN NEW; END IF;
+  CASE
+    WHEN NEW.kind = 'PARTIAL_REFUND' THEN      -- a manual refund; commerce.guard_refund_obligation ties the rest of the row to its request
+      IF NEW.dedupe_key = 'refund:ops:' || NEW.refund_approval_request_id AND NEW.status = 'AWAITING_APPROVAL' THEN RETURN NEW; END IF;
+    WHEN NEW.kind = 'CLOSE_ORDER' AND NEW.reason_code = 'MINOR_REATTEST' THEN
+      -- minor_reack_required_at = now(): only the payload-bound profile correction writes that column, so it says "corrected by this transaction"
+      IF NEW.dedupe_key = 'close:' || NEW.order_id AND NEW.status = 'PENDING' AND NEW.amount_eur_cents IS NULL AND NEW.payment_intent_id IS NULL
+         AND NEW.order_item_id IS NULL AND NEW.refund_approval_request_id IS NULL
+         AND EXISTS (SELECT 1 FROM commerce."order" o JOIN identity.applicant a ON a.id = o.applicant_id
+                      WHERE o.id = NEW.order_id AND o.status IN ('PENDING_PAYMENT', 'PENDING_PARENT') AND NOT o.requires_guardian
+                        AND a.minor_reack_required_at = now()) THEN RETURN NEW; END IF;
+    WHEN NEW.kind = 'SEND_RECEIPT' AND NEW.reason_code IN ('FAILED_REFUND', 'MANUAL_PAYOUT') THEN
+      -- the mail about ONE refund, named by the key, in a state where the template is true: the source gets there only in the transaction where the core writes its own mail, so this row suppresses none
+      v_template := CASE NEW.reason_code WHEN 'FAILED_REFUND' THEN 'failed-refund' ELSE 'manual' END;
+      v_rest := substr(NEW.dedupe_key, length('mail:' || v_template || ':') + 1);
+      IF NEW.dedupe_key = 'mail:' || v_template || ':' || v_rest
+         AND v_rest ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+         AND NEW.status = 'PENDING' AND NEW.amount_eur_cents IS NULL AND NEW.order_item_id IS NULL
+         AND NEW.refund_approval_request_id IS NULL THEN
+        SELECT s.id INTO v_src
+          FROM commerce.settlement_obligation s JOIN commerce."order" o ON o.id = s.order_id
+         WHERE s.id = v_rest::uuid AND s.order_id = NEW.order_id
+           AND s.payment_intent_id IS NOT DISTINCT FROM NEW.payment_intent_id
+           AND CASE v_template
+                 WHEN 'failed-refund' THEN s.kind = 'FULL_REFUND' AND s.status = 'SUCCEEDED' AND o.status = 'FAILED'
+                                           AND o.provider_payment_intent_id IS NOT DISTINCT FROM s.payment_intent_id
+                 ELSE s.kind IN ('FULL_REFUND', 'PARTIAL_REFUND') AND s.status = 'MANUAL_PAYOUT_REQUIRED' END;
+        -- and evidence of THIS transaction that the login cannot write: a consumed step-up for exactly this mail, or the audit row of the SETTLE that repaid the order
+        IF FOUND AND (
+             EXISTS (SELECT 1 FROM ops.admin_webauthn_challenge c JOIN ops.admin_user u ON u.id = c.admin_user_id
+                      WHERE c.purpose = 'STEP_UP' AND c.action_type = 'OPS_MAIL_RESEND' AND c.consumed_at = now()
+                        AND u.status = 'ACTIVE' AND ops.role_may(u.role, 'OPS_MAIL_RESEND')
+                        AND c.payload_sha256 = encode(sha256(convert_to(format('{"source_obligation_id":%s,"template":%s}',
+                              to_json(v_src::text)::text, to_json(v_template)::text), 'UTF8')), 'hex'))
+             OR (v_template = 'failed-refund' AND EXISTS (SELECT 1 FROM commerce.settlement_resolution_audit r
+                      WHERE r.obligation_id = v_src AND r.action = 'SETTLE' AND r.created_at = now())))
+        THEN RETURN NEW; END IF;
+      END IF;
+    ELSE RAISE EXCEPTION 'OBLIGATION_KIND_FORBIDDEN' USING ERRCODE = '42501';
+  END CASE;
+  RAISE EXCEPTION 'OBLIGATION_ROW_FORBIDDEN' USING ERRCODE = '42501';
+END $_$;
+
+
+--
 -- Name: lock_refund_request(uuid); Type: FUNCTION; Schema: commerce; Owner: -
 --
 
@@ -1464,10 +2192,18 @@ BEGIN
     -- the decision is written here, and only here
     IF (NEW.ended_at, NEW.closed_by_admin_id, NEW.closed_at, NEW.close_challenge_sha256) IS DISTINCT FROM (OLD.ended_at, OLD.closed_by_admin_id, OLD.closed_at, OLD.close_challenge_sha256) THEN
       RAISE EXCEPTION 'PRICE_CAMPAIGN_IMMUTABLE' USING ERRCODE = '23514'; END IF;
+    IF NEW.status IN ('SCHEDULED', 'REJECTED') AND (NEW.decided_by_admin_id IS NULL OR NEW.decided_at IS NULL OR NEW.decision_challenge_sha256 IS NULL) THEN
+      RAISE EXCEPTION 'PRICE_CAMPAIGN_DECISION_INCOMPLETE' USING ERRCODE = '23514'; END IF;
   ELSIF OLD.status = 'SCHEDULED' AND NEW.status IN ('CANCELLED', 'ENDED') THEN
     -- the close is written here, and only here; the approver and the challenge they signed stay as they were
     IF (NEW.decided_by_admin_id, NEW.decided_at, NEW.decision_challenge_sha256) IS DISTINCT FROM (OLD.decided_by_admin_id, OLD.decided_at, OLD.decision_challenge_sha256) THEN
       RAISE EXCEPTION 'PRICE_CAMPAIGN_IMMUTABLE' USING ERRCODE = '23514'; END IF;
+    IF NEW.closed_by_admin_id IS NULL OR NEW.closed_at IS NULL OR NEW.close_challenge_sha256 IS NULL THEN
+      RAISE EXCEPTION 'PRICE_CAMPAIGN_DECISION_INCOMPLETE' USING ERRCODE = '23514'; END IF;
+    IF NEW.status = 'ENDED' AND NEW.ended_at IS DISTINCT FROM pg_catalog.now() THEN
+      RAISE EXCEPTION 'PRICE_CAMPAIGN_ENDED_AT' USING ERRCODE = '23514'; END IF;
+    IF OLD.source = 'SEED' AND NEW.status <> 'ENDED' THEN
+      RAISE EXCEPTION 'CAMPAIGN_BETA_TERMS_FIXED' USING ERRCODE = '23514'; END IF;
   ELSE
     RAISE EXCEPTION 'PRICE_CAMPAIGN_STATUS_TRANSITION' USING ERRCODE = '23514'; END IF;
   RETURN NEW;
@@ -1707,8 +2443,22 @@ CREATE FUNCTION compliance.api_redact_order_pii(p_admin_id uuid, p_challenge_sha
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
 BEGIN
-  PERFORM ops.assert_step_up_in_tx(p_admin_id, p_challenge_sha, 'ORDER_PII_REDACT');
+  PERFORM ops.assert_step_up_bound(p_admin_id, p_challenge_sha, 'ORDER_PII_REDACT', format('{"order_id":%s,"reason":%s}', to_json(p_order_id::text)::text, to_json(p_reason)::text));
   RETURN compliance.redact_order_pii(p_order_id, p_reason);
+END $$;
+
+
+--
+-- Name: assert_restore_window_open(); Type: FUNCTION; Schema: compliance; Owner: -
+--
+
+CREATE FUNCTION compliance.assert_restore_window_open() RETURNS void
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  PERFORM 1 FROM compliance.restore_window WHERE replayed_at IS NULL FOR SHARE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'RESTORE_WINDOW_CLOSED' USING ERRCODE = '42501'; END IF;
 END $$;
 
 
@@ -1755,6 +2505,78 @@ BEGIN
   END IF;
   RAISE EXCEPTION 'WORM_VIOLATION' USING ERRCODE = '42501';
 END $$;
+
+
+--
+-- Name: guard_attestation_ops_insert(); Type: FUNCTION; Schema: compliance; Owner: -
+--
+
+CREATE FUNCTION compliance.guard_attestation_ops_insert() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE v_item jsonb; v_keys CONSTANT text[] := ARRAY['application_id', 'confirmation_copy_key', 'confirmation_text_sha256', 'external_application_ref_digest', 'snapshot_digest'];
+BEGIN
+  IF NOT ops.session_is_ops_api() THEN RETURN NEW; END IF;
+  IF NEW.kind IS DISTINCT FROM 'STAGE6_SUBMITTED' THEN RAISE EXCEPTION 'ATTESTATION_KIND_FORBIDDEN' USING ERRCODE = '42501'; END IF;
+  IF (CASE WHEN jsonb_typeof(NEW.items_json) = 'array' THEN jsonb_array_length(NEW.items_json) = 1 END) THEN v_item := NEW.items_json -> 0; END IF;
+  IF (CASE WHEN jsonb_typeof(v_item) = 'object' THEN v_item ?& v_keys AND v_item - v_keys = '{}' END)
+     AND NEW.cardholder_email IS NULL AND NEW.guardian_name IS NULL AND NEW.guardian_email IS NULL AND NEW.vos_55_email_delivered_at IS NULL
+     AND NEW.redacted_at IS NULL AND NEW.redaction_reason IS NULL
+     AND EXISTS (SELECT 1 FROM apps.application a
+                  WHERE a.id::text = v_item ->> 'application_id' AND a.order_id = NEW.order_id
+                    AND a.status = 'SUBMITTED' AND a.updated_at = now() AND a.submitted_at = NEW.signed_at_utc)
+     AND NOT EXISTS (SELECT 1 FROM compliance.checkout_attestation_log l
+                      WHERE l.order_id = NEW.order_id AND l.kind = 'STAGE6_SUBMITTED' AND l.signed_at_utc = NEW.signed_at_utc
+                        AND l.items_json -> 0 ->> 'application_id' = v_item ->> 'application_id') THEN RETURN NEW; END IF;
+  RAISE EXCEPTION 'ATTESTATION_ROW_FORBIDDEN' USING ERRCODE = '42501';
+END $$;
+
+
+--
+-- Name: guard_erasure_ledger(); Type: FUNCTION; Schema: compliance; Owner: -
+--
+
+CREATE FUNCTION compliance.guard_erasure_ledger() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF TG_OP = 'DELETE' AND pg_catalog.current_setting('prometheus.erasure_ledger_purge', true) = 'on' THEN RETURN OLD; END IF;
+  RAISE EXCEPTION 'ERASURE_LEDGER_APPEND_ONLY' USING ERRCODE = '42501';
+END $$;
+
+
+--
+-- Name: purge_erasure_ledger(integer); Type: FUNCTION; Schema: compliance; Owner: -
+--
+
+CREATE FUNCTION compliance.purge_erasure_ledger(p_backup_retention_days integer) RETURNS integer
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE v_n integer;
+BEGIN
+  IF p_backup_retention_days IS NULL OR p_backup_retention_days < 1 OR p_backup_retention_days > 3650 THEN
+    RAISE EXCEPTION 'ERASURE_LEDGER_RETENTION_INVALID' USING ERRCODE = '22023'; END IF;
+  PERFORM pg_catalog.set_config('prometheus.erasure_ledger_purge', 'on', true);
+  DELETE FROM compliance.erasure_ledger WHERE erased_at < pg_catalog.now() - pg_catalog.make_interval(days => p_backup_retention_days + 5);
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  PERFORM pg_catalog.set_config('prometheus.erasure_ledger_purge', 'off', true);
+  RETURN v_n;
+END $$;
+
+
+--
+-- Name: read_erasure_ledger(); Type: FUNCTION; Schema: compliance; Owner: -
+--
+
+CREATE FUNCTION compliance.read_erasure_ledger() RETURNS TABLE(kind text, subject_id uuid, erased_at timestamp with time zone)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT l.kind, l.subject_id, l.erased_at FROM compliance.erasure_ledger l ORDER BY l.erased_at, l.kind, l.subject_id;
+$$;
 
 
 --
@@ -1829,6 +2651,53 @@ BEGIN
     v_count := v_count + 1;
   END LOOP;
   RETURN v_count;
+END $$;
+
+
+--
+-- Name: restore_redate_art9(uuid, timestamp with time zone); Type: FUNCTION; Schema: compliance; Owner: -
+--
+
+CREATE FUNCTION compliance.restore_redate_art9(p_document_id uuid, p_erased_at timestamp with time zone) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  PERFORM compliance.assert_restore_window_open();
+  IF p_erased_at > pg_catalog.now() THEN RAISE EXCEPTION 'RESTORE_ERASED_AT_INVALID' USING ERRCODE = '22023'; END IF;
+  PERFORM pg_catalog.set_config('prometheus.erasure_ledger_purge', 'on', true);
+  DELETE FROM compliance.erasure_ledger WHERE kind = 'ART9_DOCUMENT' AND subject_id = p_document_id;
+  PERFORM pg_catalog.set_config('prometheus.erasure_ledger_purge', 'off', true);
+  INSERT INTO compliance.erasure_ledger (kind, subject_id, erased_at) VALUES ('ART9_DOCUMENT', p_document_id, p_erased_at);
+END $$;
+
+
+--
+-- Name: restore_seed_account(uuid, timestamp with time zone); Type: FUNCTION; Schema: compliance; Owner: -
+--
+
+CREATE FUNCTION compliance.restore_seed_account(p_applicant_id uuid, p_erased_at timestamp with time zone) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  PERFORM compliance.assert_restore_window_open();
+  IF p_erased_at > pg_catalog.now() THEN RAISE EXCEPTION 'RESTORE_ERASED_AT_INVALID' USING ERRCODE = '22023'; END IF;
+  INSERT INTO compliance.erasure_ledger (kind, subject_id, erased_at) VALUES ('ACCOUNT', p_applicant_id, p_erased_at) ON CONFLICT DO NOTHING;
+END $$;
+
+
+--
+-- Name: restore_window_replayed(); Type: FUNCTION; Schema: compliance; Owner: -
+--
+
+CREATE FUNCTION compliance.restore_window_replayed() RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  PERFORM compliance.assert_restore_window_open();
+  UPDATE compliance.restore_window SET replayed_at = pg_catalog.now() WHERE replayed_at IS NULL;
 END $$;
 
 
@@ -1921,9 +2790,22 @@ DECLARE c_cap CONSTANT numeric(12,6) := 100.000000; v_state text; v_flag boolean
 BEGIN
   SELECT b.state INTO v_state FROM econ.breaker_state b WHERE b.breaker_id = 'CB-06';
   SELECT f.enabled INTO v_flag FROM ops.system_feature_flag f WHERE f.flag_key = 'scale_pause';
-  SELECT coalesce(sum(cb.reserved_usd), 0) INTO v_spent FROM econ.call_budget cb
-   WHERE cb.created_at > pg_catalog.now() - interval '24 hours'
-     AND (pg_catalog.starts_with(cb.call_key, 'baseline:') OR pg_catalog.starts_with(cb.call_key, 'verify:'));
+  WITH booked AS (
+    SELECT l.call_key, pg_catalog.sum(l.estimated_cost_usd) AS usd
+      FROM econ.ai_usage_ledger l
+     WHERE l.subsystem IN ('WIKI_BASELINE', 'WIKI_DEEP_VERIFY') AND l.created_at > pg_catalog.now() - interval '24 hours'
+     GROUP BY l.call_key),
+  budgeted AS (
+    SELECT greatest(cb.reserved_usd, coalesce(bk.usd, 0)) AS usd
+      FROM econ.call_budget cb LEFT JOIN booked bk ON bk.call_key = cb.call_key
+     WHERE cb.created_at > pg_catalog.now() - interval '24 hours'
+       AND (pg_catalog.starts_with(cb.call_key, 'baseline:') OR pg_catalog.starts_with(cb.call_key, 'verify:')))
+  SELECT coalesce((SELECT pg_catalog.sum(b.usd) FROM budgeted b), 0)
+       + coalesce((SELECT pg_catalog.sum(bk.usd) FROM booked bk
+                               WHERE bk.call_key IS NULL OR NOT EXISTS (SELECT 1 FROM econ.call_budget cb WHERE cb.call_key = bk.call_key
+                                 AND cb.created_at > pg_catalog.now() - interval '24 hours'
+                                 AND (pg_catalog.starts_with(cb.call_key, 'baseline:') OR pg_catalog.starts_with(cb.call_key, 'verify:')))), 0)
+    INTO v_spent;
   IF v_state IS NULL OR v_state = 'RED' OR v_flag IS NULL OR v_flag THEN
     RETURN QUERY SELECT false, 'SCALE_PAUSED'::text, v_spent, c_cap; RETURN; END IF;
   IF v_spent >= c_cap THEN RETURN QUERY SELECT false, 'WIKI_SPEND_CAP'::text, v_spent, c_cap; RETURN; END IF;
@@ -1972,7 +2854,7 @@ CREATE FUNCTION fb.fn_redact_comment(p_event_id uuid, p_admin_id uuid, p_challen
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
 BEGIN
-  PERFORM ops.assert_step_up_in_tx(p_admin_id, p_challenge_sha, 'FEEDBACK_COMMENT_REDACT');
+  PERFORM ops.assert_step_up_bound(p_admin_id, p_challenge_sha, 'FEEDBACK_COMMENT_REDACT', format('{"event_id":%s,"reason":%s}', to_json(p_event_id::text)::text, to_json(p_reason)::text));
   IF p_reason IS NULL OR pg_catalog.char_length(pg_catalog.btrim(p_reason)) < 3 THEN
     RAISE EXCEPTION 'REDACTION_REASON_TOO_SHORT' USING ERRCODE = '22023'; END IF;
   UPDATE fb.ai_feedback_event SET comment_redacted = '[REMOVED]'
@@ -1982,17 +2864,55 @@ END $$;
 
 
 --
--- Name: api_correct_applicant_profile(uuid, character, uuid, date, character, character, timestamp with time zone, character); Type: FUNCTION; Schema: identity; Owner: -
+-- Name: ack_minor_notice(uuid, character); Type: FUNCTION; Schema: identity; Owner: -
 --
 
-CREATE FUNCTION identity.api_correct_applicant_profile(p_admin_id uuid, p_challenge_sha character, p_applicant_id uuid, p_dob date, p_citizenship character, p_residence character, p_minor_ack_at timestamp with time zone, p_minor_copy_sha256 character) RETURNS void
+CREATE FUNCTION identity.ack_minor_notice(p_applicant_id uuid, p_copy_sha256 character) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $_$
+DECLARE v_done boolean;
+BEGIN
+  IF p_copy_sha256 IS NULL OR p_copy_sha256 !~ '^[0-9a-f]{64}$' THEN
+    RAISE EXCEPTION 'MINOR_NOTICE_COPY_INVALID' USING ERRCODE = '22023'; END IF;
+  PERFORM 1 FROM identity.applicant a WHERE a.id = p_applicant_id AND a.minor_reack_required_at IS NOT NULL FOR NO KEY UPDATE;
+  IF NOT FOUND THEN RETURN false; END IF;
+  INSERT INTO identity.privileged_op_guard (op, target_id) VALUES ('MINOR_REACK', p_applicant_id);
+  UPDATE identity.applicant
+     SET minor_notice_ack_at = now(), minor_notice_copy_sha256 = p_copy_sha256, minor_reack_required_at = NULL
+   WHERE id = p_applicant_id AND minor_reack_required_at IS NOT NULL;
+  v_done := FOUND;
+  DELETE FROM identity.privileged_op_guard WHERE op = 'MINOR_REACK' AND target_id = p_applicant_id;
+  RETURN v_done;
+END $_$;
+
+
+--
+-- Name: api_correct_applicant_profile(uuid, character, uuid, date, character, character, text, character, text); Type: FUNCTION; Schema: identity; Owner: -
+--
+
+CREATE FUNCTION identity.api_correct_applicant_profile(p_admin_id uuid, p_challenge_sha character, p_applicant_id uuid, p_dob date, p_citizenship character, p_residence character, p_minor_ack_at text, p_minor_copy_sha256 character, p_reason text) RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
 BEGIN
-  PERFORM ops.assert_step_up_in_tx(p_admin_id, p_challenge_sha, 'PROFILE_CORRECTION');
-  PERFORM identity.ops_correct_applicant_profile(p_applicant_id, p_dob, p_citizenship, p_residence, p_minor_ack_at, p_minor_copy_sha256);
+  PERFORM ops.assert_step_up_bound(p_admin_id, p_challenge_sha, 'PROFILE_CORRECTION', format(
+    '{"applicant_id":%s,"citizenship_country":%s,"dob":%s,"minor_notice_ack_at":%s,"minor_notice_copy_sha256":%s,"reason":%s,"residence_country":%s}',
+    to_json(p_applicant_id::text)::text, to_json(p_citizenship::text)::text, to_json(to_char(p_dob, 'YYYY-MM-DD'))::text, coalesce(to_json(p_minor_ack_at)::text, 'null'),
+    coalesce(to_json(p_minor_copy_sha256::text)::text, 'null'), to_json(p_reason)::text, to_json(p_residence::text)::text));
+  PERFORM identity.ops_correct_applicant_profile(p_applicant_id, p_dob, p_citizenship, p_residence, p_minor_ack_at::timestamptz, p_minor_copy_sha256);
 END $$;
+
+
+--
+-- Name: api_find_applicant_by_email_hmac(text); Type: FUNCTION; Schema: identity; Owner: -
+--
+
+CREATE FUNCTION identity.api_find_applicant_by_email_hmac(p_hmac text) RETURNS uuid
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT a.id FROM identity.applicant a WHERE a.email_canonical_hmac = p_hmac::bpchar $$;
 
 
 --
@@ -2003,18 +2923,25 @@ CREATE FUNCTION identity.applicant_completion_guard() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'identity', 'pg_temp'
     AS $$
+DECLARE v_correction boolean;
 BEGIN
   IF OLD.identity_anchor_hmac <> NEW.identity_anchor_hmac THEN
     RAISE EXCEPTION 'IDENTITY_ANCHOR_IMMUTABLE' USING ERRCODE = '23514';
   END IF;
-  IF OLD.profile_completed_at IS NOT NULL
-     AND NOT EXISTS (SELECT 1 FROM identity.privileged_op_guard WHERE op = 'OPS_CORRECTION' AND target_id = NEW.id) THEN
+  v_correction := EXISTS (SELECT 1 FROM identity.privileged_op_guard WHERE op = 'OPS_CORRECTION' AND target_id = NEW.id);
+  IF NEW.minor_reack_required_at IS DISTINCT FROM OLD.minor_reack_required_at
+     AND NOT v_correction
+     AND NOT EXISTS (SELECT 1 FROM identity.privileged_op_guard WHERE op = 'MINOR_REACK' AND target_id = NEW.id) THEN
+    RAISE EXCEPTION 'MINOR_REACK_IMMUTABLE' USING ERRCODE = '23514';
+  END IF;
+  IF OLD.profile_completed_at IS NOT NULL AND NOT v_correction THEN
     IF NEW.dob IS DISTINCT FROM OLD.dob
        OR NEW.citizenship_country IS DISTINCT FROM OLD.citizenship_country
        OR NEW.residence_country IS DISTINCT FROM OLD.residence_country
        OR NEW.profile_completed_at IS DISTINCT FROM OLD.profile_completed_at
-       OR NEW.minor_notice_ack_at IS DISTINCT FROM OLD.minor_notice_ack_at
-       OR NEW.minor_notice_copy_sha256 IS DISTINCT FROM OLD.minor_notice_copy_sha256 THEN
+       OR ((NEW.minor_notice_ack_at IS DISTINCT FROM OLD.minor_notice_ack_at
+            OR NEW.minor_notice_copy_sha256 IS DISTINCT FROM OLD.minor_notice_copy_sha256)
+           AND NOT EXISTS (SELECT 1 FROM identity.privileged_op_guard WHERE op = 'MINOR_REACK' AND target_id = NEW.id)) THEN
       RAISE EXCEPTION 'COMPLETED_PROFILE_FIELDS_IMMUTABLE' USING ERRCODE = '23514';
     END IF;
   END IF;
@@ -2056,6 +2983,9 @@ BEGIN
   DELETE FROM identity.applicant WHERE id = p_applicant_id;
   GET DIAGNOSTICS v_deleted = ROW_COUNT;
   DELETE FROM identity.privileged_op_guard WHERE op = 'DELETE_ACCOUNT' AND target_id = p_applicant_id;
+  IF v_deleted > 0 THEN
+    INSERT INTO compliance.erasure_ledger (kind, subject_id) VALUES ('ACCOUNT', p_applicant_id) ON CONFLICT DO NOTHING;
+  END IF;
   RETURN v_deleted > 0;
 END $$;
 
@@ -2136,17 +3066,37 @@ CREATE FUNCTION identity.ops_correct_applicant_profile(p_applicant_id uuid, p_do
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'identity', 'pg_temp'
     AS $$
+DECLARE
+  v_old     record;
+  v_adult   date := ((now() AT TIME ZONE 'UTC')::date - INTERVAL '18 years')::date;   -- born on or before: 18 today
+  v_crosses boolean;
+  v_reack   timestamptz;
 BEGIN
+  SELECT a.dob, a.minor_reack_required_at, a.profile_completed_at INTO v_old FROM identity.applicant a WHERE a.id = p_applicant_id FOR NO KEY UPDATE;
+  IF NOT FOUND THEN RETURN; END IF;
+  v_crosses := v_old.profile_completed_at IS NOT NULL AND v_old.dob <= v_adult AND p_dob > v_adult;
+  v_reack := CASE WHEN p_dob <= v_adult THEN NULL WHEN v_crosses THEN now() ELSE v_old.minor_reack_required_at END;
   INSERT INTO identity.privileged_op_guard (op, target_id) VALUES ('OPS_CORRECTION', p_applicant_id);
   UPDATE identity.applicant
      SET dob = p_dob,
          citizenship_country = p_citizenship,
          residence_country = p_residence,
-         minor_notice_ack_at = p_minor_ack_at,
-         minor_notice_copy_sha256 = p_minor_copy_sha256,
+         minor_notice_ack_at = CASE WHEN v_reack IS NULL THEN p_minor_ack_at END,
+         minor_notice_copy_sha256 = CASE WHEN v_reack IS NULL THEN p_minor_copy_sha256 END,
+         minor_reack_required_at = v_reack,
          profile_version = profile_version + 1
    WHERE id = p_applicant_id;
   DELETE FROM identity.privileged_op_guard WHERE op = 'OPS_CORRECTION' AND target_id = p_applicant_id;
+  IF v_crosses THEN
+    -- D-5: no marketing to a minor who has not been asked. The withdrawal names the statement it withdraws (key, hash, locale of the latest row), as the identity module's own withdrawals do.
+    INSERT INTO identity.consent_record (id, applicant_id, consent_kind, granted, copy_key, copy_sha256, locale)
+    SELECT gen_random_uuid(), l.applicant_id, l.consent_kind, false, l.copy_key, l.copy_sha256, l.locale
+      FROM (SELECT DISTINCT ON (c.consent_kind) c.*
+              FROM identity.consent_record c
+             WHERE c.applicant_id = p_applicant_id AND c.consent_kind IN ('MARKETING_EMAIL', 'MARKETING_TELEGRAM', 'MARKETING_WHATSAPP')
+             ORDER BY c.consent_kind, c.created_at DESC, c.id DESC) l
+     WHERE l.granted;
+  END IF;
 END $$;
 
 
@@ -2256,6 +3206,34 @@ END $$;
 
 
 --
+-- Name: api_set_takeover(uuid, character, uuid, uuid, boolean, text, text); Type: FUNCTION; Schema: msg; Owner: -
+--
+
+CREATE FUNCTION msg.api_set_takeover(p_admin_id uuid, p_challenge_sha character, p_thread_id uuid, p_applicant_id uuid, p_active boolean, p_reason_code text, p_reason text) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE v_was boolean;
+BEGIN
+  PERFORM ops.assert_step_up_bound(p_admin_id, p_challenge_sha, 'HUMAN_TAKEOVER', format('{"active":%s,"applicant_id":%s,"reason":%s,"reason_code":%s}',
+    to_json(p_active)::text, to_json(p_applicant_id::text)::text, to_json(p_reason)::text, to_json(p_reason_code)::text));
+  IF p_thread_id IS NULL THEN RAISE EXCEPTION 'TAKEOVER_ARGS_INVALID' USING ERRCODE = '22023'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM identity.applicant a WHERE a.id = p_applicant_id) THEN RETURN NULL; END IF;
+  INSERT INTO msg.conversation_thread (id, applicant_id) VALUES (p_thread_id, p_applicant_id) ON CONFLICT (applicant_id) DO NOTHING;
+  SELECT t.human_takeover_active INTO v_was FROM msg.conversation_thread t WHERE t.applicant_id = p_applicant_id FOR UPDATE;
+  IF v_was IS DISTINCT FROM p_active THEN
+    UPDATE msg.conversation_thread
+       SET human_takeover_active = p_active,
+           takeover_admin_id = CASE WHEN p_active THEN p_admin_id END,
+           takeover_started_at = CASE WHEN p_active THEN now() END,
+           takeover_reason_code = CASE WHEN p_active THEN p_reason_code END
+     WHERE applicant_id = p_applicant_id;
+  END IF;
+  RETURN v_was;
+END $$;
+
+
+--
 -- Name: guard_human_message(); Type: FUNCTION; Schema: msg; Owner: -
 --
 
@@ -2273,6 +3251,49 @@ BEGIN
     RAISE EXCEPTION 'HUMAN_MESSAGE_ROLE' USING ERRCODE = '42501'; END IF;
   RETURN NEW;
 END $$;
+
+
+--
+-- Name: guard_message_ops_insert(); Type: FUNCTION; Schema: msg; Owner: -
+--
+
+CREATE FUNCTION msg.guard_message_ops_insert() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NOT ops.session_is_ops_api() THEN RETURN NEW; END IF;
+  IF NEW.direction = 'OUTBOUND_HUMAN' AND NEW.channel = 'OPS_CONSOLE' AND NEW.provider_msg_id IS NULL AND NEW.idempotency_key LIKE 'ops:%'
+     AND NEW.model_provider IS NULL AND NEW.model_version IS NULL AND NEW.prompt_version IS NULL AND NEW.grounded_sources_json IS NULL
+     AND NEW.claim_validator_result = 'NOT_APPLICABLE' THEN
+    NEW.created_at := now();
+    RETURN NEW;
+  END IF;
+  RAISE EXCEPTION 'MESSAGE_ROW_FORBIDDEN' USING ERRCODE = '42501';
+END $$;
+
+
+--
+-- Name: guard_outbox_ops_insert(); Type: FUNCTION; Schema: msg; Owner: -
+--
+
+CREATE FUNCTION msg.guard_outbox_ops_insert() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $_$
+DECLARE v_message text;
+BEGIN
+  IF NOT ops.session_is_ops_api() THEN RETURN NEW; END IF;
+  v_message := NEW.payload_json ->> 'conversation_message_id';
+  IF NEW.channel = 'TELEGRAM' AND NEW.purpose = 'TRANSACTIONAL' AND NEW.recipient_role = 'APPLICANT' AND NEW.template_key = 'staff.message'
+     AND NEW.recipient_override_ciphertext IS NULL AND NEW.delivery_group_key IS NULL AND NEW.order_id IS NULL AND NEW.application_id IS NULL
+     AND NEW.payload_json = jsonb_build_object('conversation_message_id', v_message) AND NEW.idempotency_key = 'staff-tg:' || v_message
+     AND v_message ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' THEN
+    PERFORM 1 FROM msg.conversation_message m WHERE m.id = v_message::uuid AND m.applicant_id = NEW.applicant_id AND m.direction = 'OUTBOUND_HUMAN';
+    IF FOUND THEN RETURN NEW; END IF;
+  END IF;
+  RAISE EXCEPTION 'OUTBOX_ROW_FORBIDDEN' USING ERRCODE = '42501';
+END $_$;
 
 
 --
@@ -2352,6 +3373,24 @@ END $_$;
 
 
 --
+-- Name: assert_step_up_bound(uuid, character, text, text); Type: FUNCTION; Schema: ops; Owner: -
+--
+
+CREATE FUNCTION ops.assert_step_up_bound(p_admin_id uuid, p_challenge_sha character, p_action text, p_payload text) RETURNS text
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE v_role text;
+BEGIN
+  v_role := ops.assert_step_up_in_tx(p_admin_id, p_challenge_sha, p_action);
+  IF NOT EXISTS (SELECT 1 FROM ops.admin_webauthn_challenge c
+                  WHERE c.challenge_sha256 = p_challenge_sha AND c.payload_sha256 = encode(sha256(convert_to(p_payload, 'UTF8')), 'hex')) THEN
+    RAISE EXCEPTION 'STEP_UP_PAYLOAD_MISMATCH' USING ERRCODE = '42501'; END IF;
+  RETURN v_role;
+END $$;
+
+
+--
 -- Name: assert_step_up_in_tx(uuid, character, text); Type: FUNCTION; Schema: ops; Owner: -
 --
 
@@ -2369,6 +3408,18 @@ BEGIN
   IF NOT ops.role_may(v_role, p_action) THEN RAISE EXCEPTION 'CAPABILITY_NOT_GRANTED' USING ERRCODE = '42501'; END IF;
   RETURN v_role;
 END $$;
+
+
+--
+-- Name: assertion_sha256(bytea, bytea, bytea); Type: FUNCTION; Schema: ops; Owner: -
+--
+
+CREATE FUNCTION ops.assertion_sha256(p_client_data_json bytea, p_authenticator_data bytea, p_signature bytea) RETURNS character
+    LANGUAGE sql IMMUTABLE STRICT
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT encode(sha256(int4send(octet_length(p_client_data_json)) || p_client_data_json || int4send(octet_length(p_authenticator_data)) || p_authenticator_data
+                       || int4send(octet_length(p_signature)) || p_signature), 'hex')::character(64) $$;
 
 
 --
@@ -2429,6 +3480,12 @@ BEGIN
            | (pg_catalog.get_byte(p_authenticator_data, 35)::bigint << 8) | pg_catalog.get_byte(p_authenticator_data, 36)::bigint;
   IF (v_flags & 5) <> 5 OR v_count <> p_new_sign_count THEN     -- UP (0x01) and UV (0x04)
     RAISE EXCEPTION 'WEBAUTHN_AUTHENTICATOR_DATA_INVALID' USING ERRCODE = '42501'; END IF;
+  -- T8 P13b (M-2): the caller's word is not enough. The core, a login the ops-api cannot act as, has checked the signature of exactly these bytes by this credential
+  IF p_purpose = 'STEP_UP' AND NOT EXISTS (
+       SELECT 1 FROM ops.step_up_verification v
+        WHERE v.challenge_sha256 = p_challenge_sha AND v.credential_id = p_credential_id AND v.verdict = 'PASS'
+          AND v.assertion_sha256 = ops.assertion_sha256(p_client_data_json, p_authenticator_data, p_signature)) THEN
+    RAISE EXCEPTION 'STEP_UP_NOT_VERIFIED' USING ERRCODE = '42501'; END IF;
   PERFORM ops.fn_advance_credential_counter(p_credential_id, p_new_sign_count);   -- raises 42501 WEBAUTHN_COUNTER_REJECTED
   UPDATE ops.admin_webauthn_challenge SET consumed_at = pg_catalog.now() WHERE challenge_sha256 = p_challenge_sha;
   INSERT INTO ops.admin_webauthn_assertion (challenge_sha256, purpose, admin_user_id, action_type, payload_sha256, credential_id,
@@ -2502,6 +3559,23 @@ END $$;
 
 
 --
+-- Name: guard_audit_ops_insert(); Type: FUNCTION; Schema: ops; Owner: -
+--
+
+CREATE FUNCTION ops.guard_audit_ops_insert() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NOT ops.session_is_ops_api() THEN RETURN NEW; END IF;
+  IF NEW.step_up_challenge_sha256 IS NULL
+     OR EXISTS (SELECT 1 FROM ops.admin_webauthn_challenge c
+                 WHERE c.challenge_sha256 = NEW.step_up_challenge_sha256 AND c.admin_user_id = NEW.admin_user_id AND c.consumed_at = now()) THEN RETURN NEW; END IF;
+  RAISE EXCEPTION 'AUDIT_ROW_FORBIDDEN' USING ERRCODE = '42501';
+END $$;
+
+
+--
 -- Name: guard_break_glass_grant(); Type: FUNCTION; Schema: ops; Owner: -
 --
 
@@ -2513,15 +3587,38 @@ DECLARE v_role text;
 BEGIN
   IF TG_OP = 'INSERT' THEN
     NEW.granted_at := pg_catalog.now(); NEW.revoked_at := NULL;
-    v_role := ops.assert_step_up_in_tx(NEW.admin_user_id, NEW.step_up_challenge_sha256,
-      CASE NEW.target_kind WHEN 'APPLICANT_PII' THEN 'BREAK_GLASS_APPLICANT_PII' ELSE 'BREAK_GLASS_DOCUMENT' END);
+    v_role := CASE NEW.target_kind
+      WHEN 'APPLICANT_PII' THEN ops.assert_step_up_bound(NEW.admin_user_id, NEW.step_up_challenge_sha256, 'BREAK_GLASS_APPLICANT_PII',
+        format('{"applicant_id":%s,"reason":%s}', to_json(NEW.applicant_id::text)::text, to_json(NEW.reason)::text))
+      ELSE ops.assert_step_up_bound(NEW.admin_user_id, NEW.step_up_challenge_sha256, 'BREAK_GLASS_DOCUMENT',
+        format('{"document_id":%s,"reason":%s}', to_json(NEW.document_id::text)::text, to_json(NEW.reason)::text)) END;
     IF v_role NOT IN ('SUPER_ADMIN', 'OPS_MANAGER') THEN RAISE EXCEPTION 'BREAK_GLASS_ROLE' USING ERRCODE = '42501'; END IF;  -- L3
+    -- the signature names the document only: the student the access is recorded against is the document's owner
+    IF NEW.target_kind = 'DOCUMENT' AND NOT EXISTS (SELECT 1 FROM vault.document d WHERE d.id = NEW.document_id AND d.applicant_id = NEW.applicant_id) THEN
+      RAISE EXCEPTION 'BREAK_GLASS_NOT_THE_OWNER' USING ERRCODE = '42501'; END IF;
     RETURN NEW;
   END IF;
   IF OLD.revoked_at IS NOT NULL OR NEW.revoked_at IS NULL
      OR (pg_catalog.to_jsonb(NEW) - 'revoked_at') IS DISTINCT FROM (pg_catalog.to_jsonb(OLD) - 'revoked_at') THEN
     RAISE EXCEPTION 'BREAK_GLASS_REVOKE_ONCE' USING ERRCODE = '42501'; END IF;
   NEW.revoked_at := pg_catalog.now();
+  RETURN NEW;
+END $$;
+
+
+--
+-- Name: guard_deployment_marker(); Type: FUNCTION; Schema: ops; Owner: -
+--
+
+CREATE FUNCTION ops.guard_deployment_marker() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF TG_OP = 'DELETE' OR TG_OP = 'TRUNCATE' THEN
+    RAISE EXCEPTION 'DEPLOYMENT_MARKER_IMMUTABLE' USING ERRCODE = '42501'; END IF;
+  IF OLD.rehearsal_ever AND (NOT NEW.rehearsal_ever OR NEW.first_rehearsal_at IS DISTINCT FROM OLD.first_rehearsal_at) THEN
+    RAISE EXCEPTION 'DEPLOYMENT_MARKER_NEVER_BACK' USING ERRCODE = '42501'; END IF;
   RETURN NEW;
 END $$;
 
@@ -2539,6 +3636,8 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM ops.admin_webauthn_challenge c JOIN ops.admin_user u ON u.id = c.admin_user_id
                   WHERE c.admin_user_id = NEW.updated_by_admin_id AND c.purpose = 'STEP_UP' AND c.consumed_at = pg_catalog.now()
                     AND c.action_type = CASE NEW.flag_key WHEN 'crawler.paused' THEN 'CRAWLER_PAUSE_SET' ELSE 'FLAG_SET' END
+                    AND c.payload_sha256 = encode(sha256(convert_to(format('{"enabled":%s,"flag_key":%s,"reason":%s}',
+                          to_json(NEW.enabled)::text, to_json(NEW.flag_key)::text, to_json(NEW.reason)::text), 'UTF8')), 'hex')
                     AND u.status = 'ACTIVE' AND ops.role_may(u.role, c.action_type)) THEN
     RAISE EXCEPTION 'FLAG_STEP_UP_MISSING' USING ERRCODE = '42501'; END IF;
   RETURN NEW;
@@ -2572,7 +3671,13 @@ CREATE FUNCTION ops.guard_sibling_card_override() RETURNS trigger
     AS $$
 BEGIN
   NEW.created_at := pg_catalog.now();
-  PERFORM ops.assert_step_up_in_tx(NEW.admin_user_id, NEW.step_up_challenge_sha256, 'SIBLING_CARD_OVERRIDE');   -- table-driven, no floor
+  PERFORM ops.assert_step_up_bound(NEW.admin_user_id, NEW.step_up_challenge_sha256, 'SIBLING_CARD_OVERRIDE',
+    format('{"order_id":%s,"reason":%s}', to_json(NEW.order_id::text)::text, to_json(NEW.reason)::text));   -- table-driven, no floor
+  -- the signature names the order only: the cap counts card x season x passport, so all three are the ones the database holds for that order's buyer (no signal: refused)
+  IF NOT EXISTS (SELECT 1 FROM commerce."order" o JOIN commerce.fraud_identity_signal s ON s.applicant_id = o.applicant_id
+                  WHERE o.id = NEW.order_id AND o.season_code = NEW.admission_season
+                    AND s.card_fingerprint_hmac = NEW.stripe_card_fingerprint_hmac AND s.icao_mrz_hmac = NEW.distinct_passport_hmac) THEN
+    RAISE EXCEPTION 'SIBLING_OVERRIDE_NOT_THE_BUYERS' USING ERRCODE = '42501'; END IF;
   RETURN NEW;
 END $$;
 
@@ -2599,6 +3704,24 @@ END $$;
 
 
 --
+-- Name: guard_step_up_submission(); Type: FUNCTION; Schema: ops; Owner: -
+--
+
+CREATE FUNCTION ops.guard_step_up_submission() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  SELECT c.action_type, c.expires_at INTO NEW.action_type, NEW.expires_at FROM ops.admin_webauthn_challenge c
+   WHERE c.challenge_sha256 = NEW.challenge_sha256 AND c.purpose = 'STEP_UP' AND c.consumed_at IS NULL AND c.expires_at > now();
+  IF NOT FOUND THEN RAISE EXCEPTION 'STEP_UP_SUBMISSION_NOT_LIVE' USING ERRCODE = '42501'; END IF;
+  NEW.assertion_sha256 := ops.assertion_sha256(NEW.client_data_json, NEW.authenticator_data, NEW.signature);
+  NEW.submitted_at := now();
+  RETURN NEW;
+END $$;
+
+
+--
 -- Name: guard_sweep_watermark(); Type: FUNCTION; Schema: ops; Owner: -
 --
 
@@ -2616,6 +3739,33 @@ BEGIN
   NEW.last_success_at := pg_catalog.now();                                      -- + chk_sw_order => watermark_at <= now()
   NEW.last_completed_at := CASE WHEN NEW.cursor_at IS NULL THEN pg_catalog.now() ELSE OLD.last_completed_at END;
   RETURN NEW;
+END $$;
+
+
+--
+-- Name: guard_ticket_ops_update(); Type: FUNCTION; Schema: ops; Owner: -
+--
+
+CREATE FUNCTION ops.guard_ticket_ops_update() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NOT ops.session_is_ops_api() THEN RETURN NEW; END IF;
+  IF (NEW.status, NEW.assignee_admin_id, NEW.resolution_note, NEW.resolved_by_admin_id, NEW.resolved_at)
+     IS NOT DISTINCT FROM (OLD.status, OLD.assignee_admin_id, OLD.resolution_note, OLD.resolved_by_admin_id, OLD.resolved_at) THEN RETURN NEW; END IF;    -- another raise of the same ticket
+  IF (OLD.status = 'OPEN' AND NEW.status = 'IN_PROGRESS'
+      AND (NEW.resolution_note, NEW.resolved_by_admin_id, NEW.resolved_at) IS NOT DISTINCT FROM (OLD.resolution_note, OLD.resolved_by_admin_id, OLD.resolved_at)
+      AND EXISTS (SELECT 1 FROM ops.admin_user u WHERE u.id = NEW.assignee_admin_id AND u.status = 'ACTIVE'))
+     OR (OLD.status IN ('OPEN', 'IN_PROGRESS') AND NEW.status IN ('RESOLVED', 'DISMISSED') AND NEW.resolved_at = now() AND NEW.resolution_note IS NOT NULL
+         AND NEW.assignee_admin_id IS NOT DISTINCT FROM OLD.assignee_admin_id
+         AND (EXISTS (SELECT 1 FROM ops.admin_user u WHERE u.id = NEW.resolved_by_admin_id AND u.status = 'ACTIVE')
+              OR (NEW.resolved_by_admin_id IS NULL AND OLD.auto_resolvable AND NEW.status = 'RESOLVED'))) THEN    -- the last is ops.ticket_auto_resolve
+    -- its own tickets are not stamped: closing one hides nothing that not raising it would not
+    IF NOT OLD.raised_by_ops AND OLD.priority IN ('P0', 'P1') AND OLD.tg_alert_sent_at IS NULL AND OLD.status = 'OPEN' THEN NEW.ops_moved_unpaged_at := now(); END IF;
+    RETURN NEW;
+  END IF;
+  RAISE EXCEPTION 'TICKET_TRANSITION_FORBIDDEN' USING ERRCODE = '42501';
 END $$;
 
 
@@ -2645,24 +3795,103 @@ END $$;
 
 
 --
+-- Name: guard_webauthn_challenge_delete(); Type: FUNCTION; Schema: ops; Owner: -
+--
+
+CREATE FUNCTION ops.guard_webauthn_challenge_delete() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NOT ops.session_is_ops_api() THEN RETURN OLD; END IF;
+  IF (OLD.consumed_at IS NULL AND OLD.expires_at < now() - interval '1 hour') OR OLD.consumed_at < now() - interval '30 days' THEN RETURN OLD; END IF;
+  RAISE EXCEPTION 'CHALLENGE_DELETE_FORBIDDEN' USING ERRCODE = '42501';
+END $$;
+
+
+--
+-- Name: purge_step_up_submissions(); Type: FUNCTION; Schema: ops; Owner: -
+--
+
+CREATE FUNCTION ops.purge_step_up_submissions() RETURNS integer
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE v_n integer;
+BEGIN
+  DELETE FROM ops.step_up_submission WHERE expires_at < now() - interval '30 days';   -- its verification goes with it
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  RETURN v_n;
+END $$;
+
+
+--
 -- Name: raise_ticket(uuid, text, text, text, uuid, uuid, text, timestamp with time zone, jsonb, boolean); Type: FUNCTION; Schema: ops; Owner: -
 --
 
 CREATE FUNCTION ops.raise_ticket(p_id uuid, p_priority text, p_category text, p_dedupe_key text, p_applicant_id uuid, p_application_id uuid, p_wiki_node_id text, p_official_deadline_at timestamp with time zone, p_summary jsonb, p_auto_resolvable boolean) RETURNS uuid
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'ops', 'pg_temp'
+    SET lock_timeout TO '1s'
     AS $$
-DECLARE v_id uuid;
+DECLARE v_id uuid; v_ops boolean := ops.session_is_ops_api();
 BEGIN
-  INSERT INTO ops.discrepancy_ticket (id, priority, category, dedupe_key, applicant_id, application_id, wiki_node_id,
-                                      official_deadline_at, summary_struct, auto_resolvable)
+  BEGIN
+    INSERT INTO ops.discrepancy_ticket AS t (id, priority, category, dedupe_key, applicant_id, application_id, wiki_node_id,
+                                             official_deadline_at, summary_struct, auto_resolvable, raised_by_ops)
+    VALUES (p_id, p_priority, p_category, p_dedupe_key, p_applicant_id, p_application_id, p_wiki_node_id,
+            p_official_deadline_at, p_summary, coalesce(p_auto_resolvable, false), v_ops)
+    ON CONFLICT (dedupe_key, raised_by_ops) WHERE status IN ('OPEN','IN_PROGRESS')
+    DO UPDATE SET tg_digest_roll_count = t.tg_digest_roll_count + 1, updated_at = now()
+    RETURNING t.id INTO v_id;
+    RETURN v_id;
+  EXCEPTION WHEN lock_not_available THEN
+    -- somebody holds the open ticket of this origin (the ops-api may, by claiming or closing it): it exists, so its page is owed or sent, and only the counter is lost
+    SELECT t.id INTO v_id FROM ops.discrepancy_ticket t
+     WHERE t.dedupe_key = p_dedupe_key AND t.raised_by_ops = v_ops AND t.status IN ('OPEN','IN_PROGRESS');
+    IF v_id IS NOT NULL THEN RETURN v_id; END IF;
+  END;
+  -- no such ticket is visible, so one of the same origin is being raised by a transaction that has not ended: that one is worth the wait
+  PERFORM set_config('lock_timeout', '10s', true);
+  INSERT INTO ops.discrepancy_ticket AS t (id, priority, category, dedupe_key, applicant_id, application_id, wiki_node_id,
+                                           official_deadline_at, summary_struct, auto_resolvable, raised_by_ops)
   VALUES (p_id, p_priority, p_category, p_dedupe_key, p_applicant_id, p_application_id, p_wiki_node_id,
-          p_official_deadline_at, p_summary, coalesce(p_auto_resolvable, false))
-  ON CONFLICT (dedupe_key) WHERE status IN ('OPEN','IN_PROGRESS')
-  DO UPDATE SET tg_digest_roll_count = ops.discrepancy_ticket.tg_digest_roll_count + 1, updated_at = now()
-  RETURNING id INTO v_id;
+          p_official_deadline_at, p_summary, coalesce(p_auto_resolvable, false), v_ops)
+  ON CONFLICT (dedupe_key, raised_by_ops) WHERE status IN ('OPEN','IN_PROGRESS')
+  DO UPDATE SET tg_digest_roll_count = t.tg_digest_roll_count + 1, updated_at = now()
+  RETURNING t.id INTO v_id;
   RETURN v_id;
 END $$;
+
+
+--
+-- Name: raise_ticket_once(uuid, text, text, text, jsonb); Type: FUNCTION; Schema: ops; Owner: -
+--
+
+CREATE FUNCTION ops.raise_ticket_once(p_id uuid, p_priority text, p_category text, p_dedupe_key text, p_summary jsonb) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  -- no lock on the key: anybody could hold it. Two raises at the same moment meet on the unique index.
+  IF EXISTS (SELECT 1 FROM ops.discrepancy_ticket t WHERE t.dedupe_key = p_dedupe_key AND NOT t.raised_by_ops) THEN RETURN NULL; END IF;
+  RETURN ops.raise_ticket(p_id, p_priority, p_category, p_dedupe_key, NULL, NULL, NULL, NULL, p_summary, false);
+END $$;
+
+
+--
+-- Name: restore_state(); Type: FUNCTION; Schema: ops; Owner: -
+--
+
+CREATE FUNCTION ops.restore_state() RETURNS text
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT CASE WHEN bool_or(w.replayed_at IS NULL) THEN 'REPLAY_PENDING'
+              WHEN bool_or(w.confirmed_at IS NULL) THEN 'AWAITING_CONFIRMATION'
+              ELSE 'NONE' END
+    FROM compliance.restore_window w;
+$$;
 
 
 --
@@ -2712,6 +3941,35 @@ CREATE FUNCTION ops.role_may(p_role text, p_capability text) RETURNS boolean
 
 
 --
+-- Name: session_is_ops_api(); Type: FUNCTION; Schema: ops; Owner: -
+--
+
+CREATE FUNCTION ops.session_is_ops_api() RETURNS boolean
+    LANGUAGE sql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT pg_has_role(session_user, 'ops_api', 'MEMBER')
+     AND NOT EXISTS (SELECT 1 FROM pg_roles r WHERE r.rolname = session_user AND r.rolsuper) $$;
+
+
+--
+-- Name: terminate_ops_session(integer); Type: FUNCTION; Schema: ops; Owner: -
+--
+
+CREATE FUNCTION ops.terminate_ops_session(p_pid integer) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_stat_activity a JOIN pg_locks l ON l.pid = a.pid
+                  WHERE a.pid = p_pid AND a.usename = 'ops_api_server' AND a.datname = current_database()
+                    AND l.granted AND l.locktype <> 'virtualxid') THEN
+    RETURN false; END IF;
+  RETURN pg_terminate_backend(p_pid);
+END $$;
+
+
+--
 -- Name: ticket_auto_resolve(text, text); Type: FUNCTION; Schema: ops; Owner: -
 --
 
@@ -2736,12 +3994,22 @@ END $_$;
 CREATE FUNCTION ops.ticket_mark_alerted(p_ids uuid[]) RETURNS integer
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'ops', 'pg_temp'
+    SET lock_timeout TO '1s'
     AS $$
 DECLARE v_n integer;
 BEGIN
-  UPDATE ops.discrepancy_ticket SET tg_alert_sent_at = coalesce(tg_alert_sent_at, now()), updated_at = now()
-   WHERE id = ANY (p_ids);
-  GET DIAGNOSTICS v_n = ROW_COUNT; RETURN v_n;
+  INSERT INTO ops.ticket_page_sent AS p (ticket_id, sent_at)
+  SELECT DISTINCT i, now() FROM unnest(p_ids) AS i WHERE i IS NOT NULL
+  ON CONFLICT (ticket_id) DO UPDATE SET sent_at = coalesce(p.sent_at, now());
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  BEGIN
+    -- a ticket whose row somebody holds is skipped: waiting for it, lock after lock, would end in the statement timeout, which takes the record above with it
+    UPDATE ops.discrepancy_ticket t SET tg_alert_sent_at = coalesce(t.tg_alert_sent_at, now()), updated_at = now()
+     WHERE t.id IN (SELECT s.id FROM ops.discrepancy_ticket s WHERE s.id = ANY (p_ids) ORDER BY s.id FOR UPDATE SKIP LOCKED);
+  EXCEPTION WHEN lock_not_available THEN
+    NULL;    -- only a lock taken inside a trigger can still wait: the record above stands
+  END;
+  RETURN v_n;
 END $$;
 
 
@@ -2810,6 +4078,46 @@ BEGIN
   END LOOP;
   RETURN v_n;
 END $$;
+
+
+--
+-- Name: experiment_auto_halt(text, text, jsonb); Type: FUNCTION; Schema: tel; Owner: -
+--
+
+CREATE FUNCTION tel.experiment_auto_halt(p_key text, p_reason text, p_stats jsonb) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+BEGIN
+  UPDATE tel.product_experiment
+     SET status = 'HALTED', halted_at = now(), halt_reason = p_reason, halt_stats = p_stats
+   WHERE experiment_key = p_key AND status = 'RUNNING';
+  RETURN FOUND;
+END $$;
+
+
+--
+-- Name: experiment_health(text); Type: FUNCTION; Schema: tel; Owner: -
+--
+
+CREATE FUNCTION tel.experiment_health(p_key text) RETURNS TABLE(variant text, subjects integer, matured integer, abandoned integer)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT v.variant,
+         count(a.subject_key)::integer,
+         (count(a.subject_key) FILTER (WHERE a.assigned_at < now() - INTERVAL '30 minutes'))::integer,
+         (count(a.subject_key) FILTER (WHERE a.assigned_at < now() - INTERVAL '30 minutes' AND NOT EXISTS (
+            SELECT 1 FROM tel.user_behavior_event e
+             WHERE e.authority = 'CLIENT' AND e.occurred_at > a.assigned_at
+               AND ((a.subject_kind = 'SESSION' AND e.session_id = a.subject_key)
+                 OR (a.subject_kind = 'APPLICANT' AND e.applicant_id = a.subject_key)))))::integer
+    FROM tel.product_experiment x
+   CROSS JOIN LATERAL jsonb_array_elements_text(x.variants_json) WITH ORDINALITY AS v(variant, ord)
+    LEFT JOIN tel.experiment_assignment a ON a.experiment_key = x.experiment_key AND a.variant = v.variant
+   WHERE x.experiment_key = p_key
+   GROUP BY v.variant, v.ord
+   ORDER BY v.ord $$;
 
 
 --
@@ -2883,20 +4191,43 @@ END $$;
 
 
 --
--- Name: api_override_document(uuid, character, uuid, text); Type: FUNCTION; Schema: vault; Owner: -
+-- Name: api_override_document(uuid, character, uuid, text, text); Type: FUNCTION; Schema: vault; Owner: -
 --
 
-CREATE FUNCTION vault.api_override_document(p_admin_id uuid, p_challenge_sha character, p_document_id uuid, p_decision text) RETURNS text
+CREATE FUNCTION vault.api_override_document(p_admin_id uuid, p_challenge_sha character, p_document_id uuid, p_decision text, p_reason text) RETURNS text
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', 'pg_temp'
     AS $$
-DECLARE v_status text; v_clean text;
+DECLARE v_role text; v_sha text; v_status text; v_clean text; v_applicant uuid; v_code text; v_class text; v_granted boolean; v_has_consent boolean;
 BEGIN
-  PERFORM ops.assert_step_up_in_tx(p_admin_id, p_challenge_sha, 'DOC_OVERRIDE');
+  v_role := ops.assert_step_up_in_tx(p_admin_id, p_challenge_sha, 'DOC_OVERRIDE');
   IF p_decision IS NULL OR p_decision NOT IN ('APPROVE', 'REJECT') THEN
     RAISE EXCEPTION 'OVERRIDE_DECISION_INVALID' USING ERRCODE = '22023'; END IF;
-  SELECT d.validation_status, d.clean_blob INTO v_status, v_clean FROM vault.document d WHERE d.id = p_document_id FOR UPDATE;
+  -- the hash the admin SIGNED (kernel canonicalJson of {decision, document_id, reason}: keys in code-point order, strings as JSON), recomputed from the arguments of THIS call
+  v_sha := pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(pg_catalog.format('{"decision":%s,"document_id":%s,"reason":%s}',
+             pg_catalog.to_json(p_decision)::text, pg_catalog.to_json(p_document_id::text)::text, pg_catalog.to_json(p_reason)::text), 'UTF8')), 'hex');
+  IF p_reason IS NULL OR NOT EXISTS (SELECT 1 FROM ops.admin_webauthn_challenge c WHERE c.challenge_sha256 = p_challenge_sha AND c.payload_sha256 = v_sha) THEN
+    RAISE EXCEPTION 'OVERRIDE_PAYLOAD_MISMATCH' USING ERRCODE = '42501'; END IF;
+  SELECT d.validation_status, d.clean_blob, d.applicant_id, g.requirement_code, d.report_json ->> 'doc_class'
+    INTO v_status, v_clean, v_applicant, v_code, v_class
+    FROM vault.document d JOIN apps.slot_group g ON g.id = d.slot_group_id WHERE d.id = p_document_id FOR UPDATE OF d;
   IF NOT FOUND THEN RAISE EXCEPTION 'DOCUMENT_NOT_FOUND' USING ERRCODE = 'P0002'; END IF;
+  IF vault.is_art9_special_category(v_code, v_class) THEN
+    IF v_role NOT IN ('OPS_MANAGER', 'SUPER_ADMIN') THEN RAISE EXCEPTION 'ART9_ROLE_FORBIDDEN' USING ERRCODE = '42501'; END IF;
+    IF NOT EXISTS (SELECT 1 FROM ops.break_glass_grant g
+                    WHERE g.admin_user_id = p_admin_id AND g.target_kind = 'DOCUMENT' AND g.document_id = p_document_id
+                      AND g.revoked_at IS NULL AND g.expires_at > pg_catalog.now()) THEN
+      RAISE EXCEPTION 'ART9_BREAK_GLASS_REQUIRED' USING ERRCODE = '42501'; END IF;
+    IF p_decision = 'APPROVE' THEN
+      SELECT c.granted INTO v_granted FROM identity.consent_record c
+       WHERE c.consent_kind = 'ART9_HEALTH_UPLOAD' AND c.document_id = p_document_id ORDER BY c.created_at DESC, c.id DESC LIMIT 1;
+      v_has_consent := FOUND;
+      IF ((v_has_consent OR vault.art9_consent_required(v_code)) AND v_granted IS DISTINCT FROM true)
+         OR EXISTS (SELECT 1 FROM identity.applicant a WHERE a.id = v_applicant AND a.deletion_requested_at IS NOT NULL)
+         OR (v_clean IS NOT NULL AND EXISTS (SELECT 1 FROM vault.blob_erasure_queue q WHERE q.bucket = 'clean-vault' AND q.object_key = v_clean)) THEN
+        RAISE EXCEPTION 'ART9_CONSENT_NOT_ACTIVE' USING ERRCODE = '42501'; END IF;
+    END IF;
+  END IF;
   IF v_status <> 'NEEDS_HUMAN_GLANCE' THEN RAISE EXCEPTION 'OVERRIDE_STATE_%', v_status USING ERRCODE = '55000'; END IF;
   IF p_decision = 'APPROVE' THEN
     IF v_clean IS NULL THEN RAISE EXCEPTION 'OVERRIDE_NO_CLEAN_OBJECT' USING ERRCODE = '55000'; END IF;
@@ -2912,6 +4243,18 @@ BEGIN
   END IF;
   RETURN p_decision;
 END $$;
+
+
+--
+-- Name: art9_consent_required(text); Type: FUNCTION; Schema: vault; Owner: -
+--
+
+CREATE FUNCTION vault.art9_consent_required(p_requirement_code text) RETURNS boolean
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT p_requirement_code IS NULL OR (vault.is_art9_special_category(p_requirement_code, NULL)
+    AND pg_catalog.string_to_array(p_requirement_code, '_') && ARRAY['MEDICAL', 'HEALTH', 'VACCINATION', 'VACCINE', 'HIV', 'TB', 'TUBERCULOSIS', 'DISABILITY']::text[]) $$;
 
 
 --
@@ -2932,6 +4275,9 @@ BEGIN
    WHERE b.k IS NOT NULL AND b.k IS DISTINCT FROM b.nk
   ON CONFLICT (bucket, object_key) DO NOTHING;
   IF TG_OP = 'DELETE' THEN  -- H11: hash rows die with the last document that references them
+    INSERT INTO vault.blob_erasure_queue (bucket, object_key, not_before)
+      VALUES ('quarantine', 'doc/' || OLD.id::text || '/q', now() + interval '10 minutes')
+    ON CONFLICT (bucket, object_key) DO UPDATE SET not_before = EXCLUDED.not_before;
     DELETE FROM vault.cdr_output c WHERE c.out_sha256 = OLD.out_sha256
        AND NOT EXISTS (SELECT 1 FROM vault.document d WHERE d.out_sha256 = OLD.out_sha256);
     DELETE FROM vault.cdr_preview c WHERE c.preview_sha256 = OLD.preview_sha256
@@ -2953,6 +4299,74 @@ BEGIN
   INSERT INTO vault.blob_erasure_queue (bucket, object_key, not_before) VALUES ('exports', OLD.export_blob, now())
   ON CONFLICT (bucket, object_key) DO NOTHING;
   RETURN NULL;
+END $$;
+
+
+--
+-- Name: is_art9_special_category(text, text); Type: FUNCTION; Schema: vault; Owner: -
+--
+
+CREATE FUNCTION vault.is_art9_special_category(p_requirement_code text, p_doc_class text) RETURNS boolean
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+  SELECT NOT (
+    coalesce(p_requirement_code = ANY (ARRAY[
+      'PASSPORT', 'PASSPORT_BIO', 'PASSPORT_PHOTO', 'PHOTO', 'STUDENT_PHOTO', 'CV_RESUME', 'MOTIVATION_LETTER', 'SOP',
+      'HIGH_SCHOOL_CERT_FINAL', 'TRANSCRIPT_OF_RECORDS', 'HAGUE_APOSTILLE_ON_ATTESTAT', 'ELIGIBILITY_STATEMENT', 'NAWA_RECOGNITION_STATEMENT',
+      'ONLINE_ENTRANCE_INTERVIEW_PASS', 'APP_FEE_PROOF_85_PLN', 'TUITION_WIRE_RECEIPT', 'BACHELOR_DIPLOMA_OR_ENROLLMENT', 'BACHELOR_TRANSCRIPT',
+      'OFFICIAL_TRANSLATION_DEGREE_TRANSCRIPT', 'CGPA_STATEMENT', 'COURSE_DESCRIPTIONS_SYLLABUS', 'RECOMMENDATION_LETTER', 'GRE_GENERAL',
+      'ENGLISH_B2_CERTIFICATE', 'ENGLISH_CERT_OR_EMI_LETTER', 'ALL_ORIGINAL_DOCS_AND_VISA', 'MINOR_PARENTAL_CONSENT_WUT', 'NFZ_PARENT_CONSENT',
+      'NAWA_SYRENA_GUARDIAN_DECLARATION']::text[]), false)
+    AND (p_doc_class IS NULL OR p_doc_class = ANY (ARRAY['PASSPORT_BIO', 'NATIONAL_ID', 'TRANSCRIPT', 'DIPLOMA', 'CERTIFICATE', 'LETTER', 'PHOTO', 'OTHER']::text[]))
+  ) $$;
+
+
+--
+-- Name: withdraw_art9_upload(uuid, uuid, uuid); Type: FUNCTION; Schema: vault; Owner: -
+--
+
+CREATE FUNCTION vault.withdraw_art9_upload(p_applicant uuid, p_document uuid, p_consent_id uuid) RETURNS timestamp with time zone
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $$
+DECLARE v_slot uuid; v_code text; v_out text; v_prev text; v_newest record; v_at timestamptz; v_has boolean;
+BEGIN
+  SELECT d.slot_group_id, g.requirement_code, d.out_sha256, d.preview_sha256 INTO v_slot, v_code, v_out, v_prev
+    FROM vault.document d JOIN apps.slot_group g ON g.id = d.slot_group_id WHERE d.id = p_document AND d.applicant_id = p_applicant FOR UPDATE OF d;
+  IF NOT FOUND THEN RAISE EXCEPTION 'DOCUMENT_NOT_FOUND' USING ERRCODE = 'P0002'; END IF;
+  SELECT c.granted, c.copy_key, c.copy_sha256, c.locale, c.created_at INTO v_newest FROM identity.consent_record c
+   WHERE c.consent_kind = 'ART9_HEALTH_UPLOAD' AND c.document_id = p_document AND c.applicant_id = p_applicant ORDER BY c.created_at DESC, c.id DESC LIMIT 1;
+  v_has := FOUND;
+  IF NOT v_has THEN
+    -- no consent record: only a document of a health code is withdrawable (it was filed without the consent step, and it is still health data); no consent row is written, because none was ever given
+    IF NOT vault.art9_consent_required(v_code) THEN RAISE EXCEPTION 'DOCUMENT_NOT_FOUND' USING ERRCODE = 'P0002'; END IF;
+    SELECT l.erased_at INTO v_at FROM compliance.erasure_ledger l WHERE l.kind = 'ART9_DOCUMENT' AND l.subject_id = p_document;
+    IF FOUND THEN RETURN v_at; END IF;   -- idempotent: already erased
+    v_at := pg_catalog.now();
+  ELSE
+    IF NOT v_newest.granted THEN RETURN v_newest.created_at; END IF;   -- idempotent: already withdrawn
+    INSERT INTO identity.consent_record (id, applicant_id, consent_kind, granted, copy_key, copy_sha256, locale, document_id, slot_group_id)
+      VALUES (p_consent_id, p_applicant, 'ART9_HEALTH_UPLOAD', false, v_newest.copy_key, v_newest.copy_sha256, v_newest.locale, p_document, v_slot)
+      RETURNING created_at INTO v_at;
+  END IF;
+  INSERT INTO vault.blob_erasure_queue (bucket, object_key, not_before)
+    VALUES ('quarantine', 'doc/' || p_document::text || '/q', pg_catalog.now()), ('clean-vault', 'doc/' || p_document::text || '/c', pg_catalog.now()),
+           ('clean-vault', 'doc/' || p_document::text || '/p', pg_catalog.now())
+    ON CONFLICT (bucket, object_key) DO UPDATE SET not_before = EXCLUDED.not_before, attempts = 0;
+  UPDATE vault.document
+     SET validation_status = 'REJECTED', quarantine_blob = NULL, clean_blob = NULL, preview_blob = NULL, extracted_text = NULL, expires_on = NULL, icao_mrz_hmac = NULL,
+         sha256 = NULL, out_sha256 = NULL, preview_sha256 = NULL,
+         report_json = '{"reason_codes":["CONSENT_WITHDRAWN"]}'::jsonb, updated_at = pg_catalog.now()
+   WHERE id = p_document;
+  -- the content hashes of the sanitised object and its preview go with the document, and so do their CDR rows unless another document still holds the same hash (the delete trigger only handles DELETE)
+  DELETE FROM vault.cdr_output c WHERE c.out_sha256 = v_out AND NOT EXISTS (SELECT 1 FROM vault.document d WHERE d.out_sha256 = v_out);
+  DELETE FROM vault.cdr_preview c WHERE c.preview_sha256 = v_prev AND NOT EXISTS (SELECT 1 FROM vault.document d WHERE d.preview_sha256 = v_prev);
+  DELETE FROM vault.handover_export WHERE applicant_id = p_applicant;
+  UPDATE ops.break_glass_grant SET revoked_at = pg_catalog.now()
+   WHERE document_id = p_document AND revoked_at IS NULL AND expires_at > pg_catalog.now();
+  INSERT INTO compliance.erasure_ledger (kind, subject_id) VALUES ('ART9_DOCUMENT', p_document) ON CONFLICT DO NOTHING;
+  RETURN v_at;
 END $$;
 
 
@@ -3253,6 +4667,20 @@ CREATE TABLE commerce.cac_payout (
 
 
 --
+-- Name: campaign_hold_signal; Type: TABLE; Schema: commerce; Owner: -
+--
+
+CREATE TABLE commerce.campaign_hold_signal (
+    order_id uuid NOT NULL,
+    campaign_id uuid NOT NULL,
+    ip_hmac character(32) NOT NULL,
+    trusted_net boolean NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT chk_campaign_hold_signal_ip CHECK ((ip_hmac ~ '^[0-9a-f]{32}$'::text))
+);
+
+
+--
 -- Name: catalog_price; Type: TABLE; Schema: commerce; Owner: -
 --
 
@@ -3438,7 +4866,7 @@ CREATE TABLE commerce."order" (
     CONSTRAINT order_check CHECK ((gross_eur_cents = (vat_eur_cents + net_eur_cents))),
     CONSTRAINT order_check1 CHECK (((campaign_id IS NULL) OR (promo_discount_eur_cents = 0))),
     CONSTRAINT order_check2 CHECK (((status <> 'PAID'::text) OR (NOT requires_guardian) OR (applicant_id IS NULL) OR ((guardian_name IS NOT NULL) AND (guardian_email IS NOT NULL)))),
-    CONSTRAINT order_close_reason_check CHECK ((close_reason = ANY (ARRAY['WINDOW_EXPIRED'::text, 'LINK_EXPIRED'::text, 'CART_EDIT'::text, 'PI_CANCELED'::text, 'OPS'::text, 'ATTEMPTS_EXHAUSTED'::text]))),
+    CONSTRAINT order_close_reason_check CHECK ((close_reason = ANY (ARRAY['WINDOW_EXPIRED'::text, 'LINK_EXPIRED'::text, 'CART_EDIT'::text, 'PI_CANCELED'::text, 'OPS'::text, 'ATTEMPTS_EXHAUSTED'::text, 'MINOR_REATTEST'::text]))),
     CONSTRAINT order_currency_check CHECK ((currency = 'EUR'::bpchar)),
     CONSTRAINT order_gross_eur_cents_check CHECK ((gross_eur_cents >= 0)),
     CONSTRAINT order_list_subtotal_eur_cents_check CHECK ((list_subtotal_eur_cents >= 0)),
@@ -3700,12 +5128,13 @@ CREATE TABLE commerce.settlement_resolution_audit (
     payee_verified_same_as_payer boolean DEFAULT false NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     login_role text DEFAULT SESSION_USER,
-    CONSTRAINT chk_settlement_res_audit_external_ref CHECK ((((action = ANY (ARRAY['CLAIM'::text, 'ABORT_CLAIM'::text])) AND (external_ref IS NULL)) OR ((action = 'SETTLE'::text) AND (external_ref ~ '^(wise:[0-9]{6,32}|lhv:[A-Za-z0-9_-]{6,64}|re_[A-Za-z0-9]{8,64}|dp_[A-Za-z0-9]{8,64}|pi_[A-Za-z0-9]{8,64})$'::text) AND (regexp_replace(regexp_replace(external_ref, '^(wise:|lhv:|re_|dp_|pi_)'::text, ''::text), '[^A-Za-z0-9]'::text, ''::text, 'g'::text) !~* '^[a-z]{2}[0-9]{2}[a-z0-9]{11,30}$'::text)))),
+    CONSTRAINT chk_settlement_res_audit_external_ref CHECK ((((action = ANY (ARRAY['CLAIM'::text, 'ABORT_CLAIM'::text, 'RETRY_NOW'::text])) AND (external_ref IS NULL)) OR ((action = 'SETTLE'::text) AND (external_ref ~ '^(wise:[0-9]{6,32}|lhv:[A-Za-z0-9_-]{6,64}|re_[A-Za-z0-9]{8,64}|dp_[A-Za-z0-9]{8,64}|pi_[A-Za-z0-9]{8,64})$'::text) AND (regexp_replace(regexp_replace(external_ref, '^(wise:|lhv:|re_|dp_|pi_)'::text, ''::text), '[^A-Za-z0-9]'::text, ''::text, 'g'::text) !~* '^[a-z]{2}[0-9]{2}[a-z0-9]{11,30}$'::text)))),
     CONSTRAINT chk_settlement_res_audit_login_role CHECK (((login_role IS NULL) OR (login_role <> ALL (ARRAY['app_core'::text, 'wiki_writer'::text, 'dbos_sys'::text, 'PUBLIC'::text])))),
-    CONSTRAINT settlement_resolution_audit_action_check CHECK ((action = ANY (ARRAY['CLAIM'::text, 'ABORT_CLAIM'::text, 'SETTLE'::text]))),
-    CONSTRAINT settlement_resolution_audit_check CHECK ((((action = ANY (ARRAY['CLAIM'::text, 'ABORT_CLAIM'::text])) AND (resolution IS NULL)) OR ((action = 'SETTLE'::text) AND (resolution = ANY (ARRAY['PAID_MANUALLY'::text, 'SETTLED_VIA_CHARGEBACK'::text, 'DISPUTE_WON_REFUND_ISSUED'::text, 'UNKNOWN_ORDER_REFUNDED'::text, 'UNKNOWN_ORDER_RETAINED'::text]))))),
+    CONSTRAINT chk_settlement_res_audit_retry_note CHECK (((action = 'RETRY_NOW'::text) = (note_code = 'RETRY_AFTER_CAUSE_FIXED'::text))),
+    CONSTRAINT settlement_resolution_audit_action_check CHECK ((action = ANY (ARRAY['CLAIM'::text, 'ABORT_CLAIM'::text, 'SETTLE'::text, 'RETRY_NOW'::text]))),
+    CONSTRAINT settlement_resolution_audit_check CHECK ((((action = ANY (ARRAY['CLAIM'::text, 'ABORT_CLAIM'::text])) AND (resolution IS NULL)) OR ((action = 'RETRY_NOW'::text) AND (resolution IS NULL) AND (external_ref IS NULL) AND (ticket_ref IS NOT NULL)) OR ((action = 'SETTLE'::text) AND (resolution = ANY (ARRAY['PAID_MANUALLY'::text, 'SETTLED_VIA_CHARGEBACK'::text, 'DISPUTE_WON_REFUND_ISSUED'::text, 'UNKNOWN_ORDER_REFUNDED'::text, 'UNKNOWN_ORDER_RETAINED'::text]))))),
     CONSTRAINT settlement_resolution_audit_check2 CHECK (((resolution IS DISTINCT FROM 'PAID_MANUALLY'::text) OR (payee_verified_same_as_payer = true))),
-    CONSTRAINT settlement_resolution_audit_note_code_check CHECK ((note_code = ANY (ARRAY['CLAIM_FOR_WIRE_EXECUTION'::text, 'CLAIM_RELEASED_BY_OPERATOR'::text, 'BANK_TRANSFER_CONFIRMED_BY_FINANCE'::text, 'STRIPE_REFUND_CONFIRMED_ON_DASHBOARD'::text, 'CHARGEBACK_LOSS_ACCEPTED'::text, 'DUPLICATE_OR_TEST_UNKNOWN_ORDER'::text]))),
+    CONSTRAINT settlement_resolution_audit_note_code_check CHECK ((note_code = ANY (ARRAY['CLAIM_FOR_WIRE_EXECUTION'::text, 'CLAIM_RELEASED_BY_OPERATOR'::text, 'BANK_TRANSFER_CONFIRMED_BY_FINANCE'::text, 'STRIPE_REFUND_CONFIRMED_ON_DASHBOARD'::text, 'CHARGEBACK_LOSS_ACCEPTED'::text, 'DUPLICATE_OR_TEST_UNKNOWN_ORDER'::text, 'RETRY_AFTER_CAUSE_FIXED'::text]))),
     CONSTRAINT settlement_resolution_audit_operator_id_check CHECK ((operator_id ~ '^[a-z0-9][a-z0-9._-]{2,63}$'::text)),
     CONSTRAINT settlement_resolution_audit_ticket_ref_check CHECK (((ticket_ref IS NULL) OR (ticket_ref ~ '^OPS-[0-9]{1,8}$'::text)))
 );
@@ -3771,6 +5200,18 @@ CREATE TABLE compliance.checkout_attestation_log (
 
 
 --
+-- Name: erasure_ledger; Type: TABLE; Schema: compliance; Owner: -
+--
+
+CREATE TABLE compliance.erasure_ledger (
+    kind text NOT NULL,
+    subject_id uuid NOT NULL,
+    erased_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT erasure_ledger_kind_check CHECK ((kind = ANY (ARRAY['ACCOUNT'::text, 'ART9_DOCUMENT'::text])))
+);
+
+
+--
 -- Name: non_eu_vat_evidence; Type: TABLE; Schema: compliance; Owner: -
 --
 
@@ -3808,6 +5249,20 @@ CREATE TABLE compliance.non_eu_vat_evidence (
 CREATE TABLE compliance.privileged_redaction_guard (
     table_name text NOT NULL,
     row_id uuid NOT NULL
+);
+
+
+--
+-- Name: restore_window; Type: TABLE; Schema: compliance; Owner: -
+--
+
+CREATE TABLE compliance.restore_window (
+    opened_at timestamp with time zone DEFAULT now() NOT NULL,
+    backup_created_at timestamp with time zone NOT NULL,
+    replayed_at timestamp with time zone,
+    confirmed_at timestamp with time zone,
+    CONSTRAINT chk_restore_window_backup_first CHECK ((backup_created_at <= opened_at)),
+    CONSTRAINT chk_restore_window_confirmed_after_replay CHECK (((confirmed_at IS NULL) OR (replayed_at IS NOT NULL)))
 );
 
 
@@ -4140,14 +5595,16 @@ CREATE TABLE identity.applicant (
     first_deletion_requested_at timestamp with time zone,
     telegram_linked_at timestamp with time zone,
     analytics_opt_out boolean DEFAULT false NOT NULL,
+    minor_reack_required_at timestamp with time zone,
     CONSTRAINT applicant_preferred_channel_check CHECK ((preferred_channel = ANY (ARRAY['EMAIL'::text, 'TELEGRAM'::text, 'WHATSAPP'::text]))),
     CONSTRAINT applicant_preferred_language_check CHECK ((preferred_language = ANY (ARRAY['az'::bpchar, 'ru'::bpchar, 'en'::bpchar]))),
     CONSTRAINT applicant_status_check CHECK ((status = ANY (ARRAY['PROFILE_INCOMPLETE'::text, 'INTAKE_IN_PROGRESS'::text, 'PROFILE_READY'::text, 'ACTIVE_APPLICANT'::text, 'OFFBOARDED'::text]))),
     CONSTRAINT chk_applicant_tg_linked CHECK (((telegram_chat_id IS NULL) = (telegram_linked_at IS NULL))),
     CONSTRAINT chk_citizenship_not_eu CHECK (((citizenship_country IS NULL) OR (citizenship_country <> ALL (identity.eu27())))),
     CONSTRAINT chk_completed_has_fields CHECK (((profile_completed_at IS NULL) OR ((dob IS NOT NULL) AND (citizenship_country IS NOT NULL) AND (residence_country IS NOT NULL)))),
-    CONSTRAINT chk_completed_minor_ack CHECK (((profile_completed_at IS NULL) OR (dob <= (((profile_completed_at AT TIME ZONE 'UTC'::text))::date - '18 years'::interval)) OR (minor_notice_ack_at IS NOT NULL))),
+    CONSTRAINT chk_completed_minor_ack CHECK (((profile_completed_at IS NULL) OR (dob <= (((profile_completed_at AT TIME ZONE 'UTC'::text))::date - '18 years'::interval)) OR (minor_notice_ack_at IS NOT NULL) OR (minor_reack_required_at IS NOT NULL))),
     CONSTRAINT chk_minor_ack_copy CHECK (((minor_notice_ack_at IS NULL) OR (minor_notice_copy_sha256 IS NOT NULL))),
+    CONSTRAINT chk_minor_reack_pending CHECK (((minor_reack_required_at IS NULL) OR (minor_notice_ack_at IS NULL))),
     CONSTRAINT chk_residence_not_eu CHECK (((residence_country IS NULL) OR (residence_country <> ALL (identity.eu27())))),
     CONSTRAINT chk_status_gate CHECK (((status = 'PROFILE_INCOMPLETE'::text) = (profile_completed_at IS NULL)))
 );
@@ -4253,7 +5710,7 @@ CREATE TABLE identity.oidc_nonce (
 CREATE TABLE identity.privileged_op_guard (
     op text NOT NULL,
     target_id uuid NOT NULL,
-    CONSTRAINT privileged_op_guard_op_check CHECK ((op = ANY (ARRAY['DELETE_ACCOUNT'::text, 'OPS_CORRECTION'::text])))
+    CONSTRAINT privileged_op_guard_op_check CHECK ((op = ANY (ARRAY['DELETE_ACCOUNT'::text, 'OPS_CORRECTION'::text, 'MINOR_REACK'::text])))
 );
 
 
@@ -4803,7 +6260,7 @@ CREATE TABLE ops.alert_throttle_bucket (
     CONSTRAINT alert_throttle_bucket_scope_check CHECK ((scope = ANY (ARRAY['GLOBAL_NON_P0'::text, 'APPLICANT'::text]))),
     CONSTRAINT alert_throttle_bucket_sent_count_check CHECK ((sent_count >= 0)),
     CONSTRAINT alert_throttle_bucket_suppressed_count_check CHECK ((suppressed_count >= 0)),
-    CONSTRAINT chk_throttle_scope_key CHECK ((((scope = 'GLOBAL_NON_P0'::text) AND (scope_key = '*'::text)) OR ((scope = 'APPLICANT'::text) AND (scope_key ~ '^[0-9a-f-]{36}$'::text))))
+    CONSTRAINT chk_throttle_scope_key CHECK ((((scope = 'GLOBAL_NON_P0'::text) AND (scope_key = ANY (ARRAY['*'::text, 'ops'::text]))) OR ((scope = 'APPLICANT'::text) AND (scope_key ~ '^[0-9a-f-]{36}$'::text))))
 );
 
 
@@ -4826,6 +6283,31 @@ CREATE TABLE ops.break_glass_grant (
     CONSTRAINT break_glass_grant_target_kind_check CHECK ((target_kind = ANY (ARRAY['APPLICANT_PII'::text, 'DOCUMENT'::text]))),
     CONSTRAINT chk_break_glass_doc CHECK (((target_kind = 'DOCUMENT'::text) = (document_id IS NOT NULL))),
     CONSTRAINT chk_break_glass_ttl CHECK (((expires_at > granted_at) AND (expires_at <= (granted_at + '00:05:00'::interval))))
+);
+
+
+--
+-- Name: core_job_claim; Type: TABLE; Schema: ops; Owner: -
+--
+
+CREATE TABLE ops.core_job_claim (
+    job text NOT NULL,
+    claimed_until timestamp with time zone NOT NULL,
+    claimed_at timestamp with time zone NOT NULL,
+    CONSTRAINT core_job_claim_job_check CHECK ((job ~ '^[a-z0-9:_-]{1,64}$'::text))
+);
+
+
+--
+-- Name: deployment_marker; Type: TABLE; Schema: ops; Owner: -
+--
+
+CREATE TABLE ops.deployment_marker (
+    singleton boolean DEFAULT true NOT NULL,
+    rehearsal_ever boolean DEFAULT false NOT NULL,
+    first_rehearsal_at timestamp with time zone,
+    CONSTRAINT deployment_marker_check CHECK ((rehearsal_ever = (first_rehearsal_at IS NOT NULL))),
+    CONSTRAINT deployment_marker_singleton_check CHECK (singleton)
 );
 
 
@@ -4853,6 +6335,8 @@ CREATE TABLE ops.discrepancy_ticket (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     auto_resolvable boolean DEFAULT false NOT NULL,
+    raised_by_ops boolean DEFAULT false NOT NULL,
+    ops_moved_unpaged_at timestamp with time zone,
     CONSTRAINT chk_ticket_resolved_shape CHECK (((status = ANY (ARRAY['RESOLVED'::text, 'DISMISSED'::text])) = (resolved_at IS NOT NULL))),
     CONSTRAINT discrepancy_ticket_category_check CHECK ((category ~ '^[A-Z][A-Z0-9_]{2,63}$'::text)),
     CONSTRAINT discrepancy_ticket_dedupe_key_check CHECK ((char_length(dedupe_key) <= 200)),
@@ -4893,6 +6377,7 @@ CREATE TABLE ops.role_permission (
     CONSTRAINT chk_rp_kind CHECK ((kind = ANY (ARRAY['STEP_UP_ACTION'::text, 'ROUTE'::text]))),
     CONSTRAINT chk_rp_lock_allowlist CHECK (((capability <> 'WIKI_ALLOWLIST_UPSERT'::text) OR (ceiling = '{SUPER_ADMIN}'::text[]))),
     CONSTRAINT chk_rp_lock_break_glass CHECK (((capability <> ALL (ARRAY['BREAK_GLASS_APPLICANT_PII'::text, 'BREAK_GLASS_DOCUMENT'::text, 'DOCUMENT_BREAK_GLASS_READ'::text])) OR (ceiling <@ '{OPS_MANAGER,SUPER_ADMIN}'::text[]))),
+    CONSTRAINT chk_rp_lock_campaign_decision CHECK (((capability <> ALL (ARRAY['CAMPAIGN_REJECT'::text, 'CAMPAIGN_APPROVE'::text, 'CAMPAIGN_CANCEL'::text, 'CAMPAIGN_END'::text])) OR (ceiling = '{SUPER_ADMIN}'::text[]))),
     CONSTRAINT chk_rp_lock_lg_full CHECK (((capability <> 'LG_FULL_READ'::text) OR (ceiling <@ '{OPS_MANAGER,SUPER_ADMIN}'::text[]))),
     CONSTRAINT chk_rp_lock_price_decision CHECK (((capability <> ALL (ARRAY['PRICE_SET_APPROVE'::text, 'PRICE_SET_CANCEL'::text])) OR (ceiling = '{SUPER_ADMIN}'::text[]))),
     CONSTRAINT chk_rp_lock_role_admin CHECK (((capability <> ALL (ARRAY['ROLE_PERMISSION_SET'::text, 'ROLE_PERMISSIONS_RESET'::text])) OR (ceiling = '{SUPER_ADMIN}'::text[]))),
@@ -4961,6 +6446,44 @@ CREATE TABLE ops.sibling_card_override (
 
 
 --
+-- Name: step_up_submission; Type: TABLE; Schema: ops; Owner: -
+--
+
+CREATE TABLE ops.step_up_submission (
+    challenge_sha256 character(64) NOT NULL,
+    credential_id bytea NOT NULL,
+    assertion_sha256 character(64) NOT NULL,
+    action_type text NOT NULL,
+    client_data_json bytea NOT NULL,
+    authenticator_data bytea NOT NULL,
+    signature bytea NOT NULL,
+    submitted_at timestamp with time zone NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    CONSTRAINT step_up_submission_authenticator_data_check CHECK (((octet_length(authenticator_data) >= 37) AND (octet_length(authenticator_data) <= 1024))),
+    CONSTRAINT step_up_submission_client_data_json_check CHECK (((octet_length(client_data_json) >= 32) AND (octet_length(client_data_json) <= 4096))),
+    CONSTRAINT step_up_submission_credential_id_check CHECK (((octet_length(credential_id) >= 1) AND (octet_length(credential_id) <= 1023))),
+    CONSTRAINT step_up_submission_signature_check CHECK (((octet_length(signature) >= 8) AND (octet_length(signature) <= 1024)))
+);
+
+
+--
+-- Name: step_up_verification; Type: TABLE; Schema: ops; Owner: -
+--
+
+CREATE TABLE ops.step_up_verification (
+    challenge_sha256 character(64) NOT NULL,
+    credential_id bytea NOT NULL,
+    assertion_sha256 character(64) NOT NULL,
+    verdict text NOT NULL,
+    reason_code text NOT NULL,
+    verified_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT chk_suv_reason CHECK (((verdict = 'PASS'::text) = (reason_code = 'SIGNATURE_VALID'::text))),
+    CONSTRAINT step_up_verification_reason_code_check CHECK ((reason_code ~ '^[A-Z][A-Z0-9_]{2,63}$'::text)),
+    CONSTRAINT step_up_verification_verdict_check CHECK ((verdict = ANY (ARRAY['PASS'::text, 'FAIL'::text])))
+);
+
+
+--
 -- Name: sweep_watermark; Type: TABLE; Schema: ops; Owner: -
 --
 
@@ -4994,6 +6517,17 @@ CREATE TABLE ops.system_feature_flag (
     CONSTRAINT system_feature_flag_flag_key_check CHECK (((flag_key ~ '^[a-z][a-z0-9_]*([.][a-z][a-z0-9_]*)?$'::text) AND ((char_length(flag_key) >= 3) AND (char_length(flag_key) <= 64)))),
     CONSTRAINT system_feature_flag_reason_check CHECK (((reason IS NULL) OR ((char_length(btrim(reason)) >= 3) AND (char_length(btrim(reason)) <= 500)))),
     CONSTRAINT system_feature_flag_source_check CHECK ((source = ANY (ARRAY['SEED'::text, 'ADMIN'::text, 'BREAKER'::text])))
+);
+
+
+--
+-- Name: ticket_page_sent; Type: TABLE; Schema: ops; Owner: -
+--
+
+CREATE TABLE ops.ticket_page_sent (
+    ticket_id uuid NOT NULL,
+    claimed_at timestamp with time zone DEFAULT now() NOT NULL,
+    sent_at timestamp with time zone
 );
 
 
@@ -5217,9 +6751,15 @@ CREATE TABLE tel.product_experiment (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     started_at timestamp with time zone,
     stopped_at timestamp with time zone,
+    halted_at timestamp with time zone,
+    halt_reason text,
+    halt_stats jsonb,
+    CONSTRAINT chk_experiment_halt_reason CHECK ((halt_reason = ANY (ARRAY['SRM'::text, 'ABANDONMENT'::text, 'BREAKER'::text]))),
+    CONSTRAINT chk_experiment_halt_stats CHECK (((jsonb_typeof(halt_stats) = 'object'::text) AND (octet_length((halt_stats)::text) <= 2048))),
+    CONSTRAINT chk_experiment_halted CHECK ((((status = 'HALTED'::text) = (halted_at IS NOT NULL)) AND ((status = 'HALTED'::text) = (halt_reason IS NOT NULL)) AND ((status = 'HALTED'::text) = (halt_stats IS NOT NULL)))),
     CONSTRAINT chk_experiment_safe_slot_prefix CHECK (((slot_key ~ '^(landing|wiki_ui|onboarding_copy|match_layout|parent_faq)\.[a-z0-9_]+$'::text) AND (slot_key !~ '(legal|pricing|price|promo|vat|refund|otp|turnstile|voice|vault|biometric|consent|disclosure|checkout)'::text))),
     CONSTRAINT product_experiment_experiment_key_check CHECK ((experiment_key ~ '^[a-z][a-z0-9_]{2,63}$'::text)),
-    CONSTRAINT product_experiment_status_check CHECK ((status = ANY (ARRAY['DRAFT'::text, 'RUNNING'::text, 'STOPPED'::text]))),
+    CONSTRAINT product_experiment_status_check CHECK ((status = ANY (ARRAY['DRAFT'::text, 'RUNNING'::text, 'STOPPED'::text, 'HALTED'::text]))),
     CONSTRAINT product_experiment_traffic_pct_check CHECK (((traffic_pct >= 0) AND (traffic_pct <= 100))),
     CONSTRAINT product_experiment_variants_json_check CHECK (((jsonb_typeof(variants_json) = 'array'::text) AND ((jsonb_array_length(variants_json) >= 2) AND (jsonb_array_length(variants_json) <= 4))))
 );
@@ -6167,6 +7707,14 @@ ALTER TABLE ONLY commerce.cac_payout
 
 
 --
+-- Name: campaign_hold_signal campaign_hold_signal_pkey; Type: CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.campaign_hold_signal
+    ADD CONSTRAINT campaign_hold_signal_pkey PRIMARY KEY (order_id);
+
+
+--
 -- Name: catalog_price catalog_price_pkey; Type: CONSTRAINT; Schema: commerce; Owner: -
 --
 
@@ -6463,6 +8011,14 @@ ALTER TABLE ONLY compliance.checkout_attestation_log
 
 
 --
+-- Name: erasure_ledger erasure_ledger_pkey; Type: CONSTRAINT; Schema: compliance; Owner: -
+--
+
+ALTER TABLE ONLY compliance.erasure_ledger
+    ADD CONSTRAINT erasure_ledger_pkey PRIMARY KEY (kind, subject_id);
+
+
+--
 -- Name: non_eu_vat_evidence non_eu_vat_evidence_pkey; Type: CONSTRAINT; Schema: compliance; Owner: -
 --
 
@@ -6476,6 +8032,14 @@ ALTER TABLE ONLY compliance.non_eu_vat_evidence
 
 ALTER TABLE ONLY compliance.privileged_redaction_guard
     ADD CONSTRAINT privileged_redaction_guard_pkey PRIMARY KEY (table_name, row_id);
+
+
+--
+-- Name: restore_window restore_window_pkey; Type: CONSTRAINT; Schema: compliance; Owner: -
+--
+
+ALTER TABLE ONLY compliance.restore_window
+    ADD CONSTRAINT restore_window_pkey PRIMARY KEY (opened_at);
 
 
 --
@@ -7007,6 +8571,22 @@ ALTER TABLE ONLY ops.break_glass_grant
 
 
 --
+-- Name: core_job_claim core_job_claim_pkey; Type: CONSTRAINT; Schema: ops; Owner: -
+--
+
+ALTER TABLE ONLY ops.core_job_claim
+    ADD CONSTRAINT core_job_claim_pkey PRIMARY KEY (job);
+
+
+--
+-- Name: deployment_marker deployment_marker_pkey; Type: CONSTRAINT; Schema: ops; Owner: -
+--
+
+ALTER TABLE ONLY ops.deployment_marker
+    ADD CONSTRAINT deployment_marker_pkey PRIMARY KEY (singleton);
+
+
+--
 -- Name: discrepancy_ticket discrepancy_ticket_pkey; Type: CONSTRAINT; Schema: ops; Owner: -
 --
 
@@ -7055,6 +8635,22 @@ ALTER TABLE ONLY ops.sibling_card_override
 
 
 --
+-- Name: step_up_submission step_up_submission_pkey; Type: CONSTRAINT; Schema: ops; Owner: -
+--
+
+ALTER TABLE ONLY ops.step_up_submission
+    ADD CONSTRAINT step_up_submission_pkey PRIMARY KEY (challenge_sha256, credential_id, assertion_sha256);
+
+
+--
+-- Name: step_up_verification step_up_verification_pkey; Type: CONSTRAINT; Schema: ops; Owner: -
+--
+
+ALTER TABLE ONLY ops.step_up_verification
+    ADD CONSTRAINT step_up_verification_pkey PRIMARY KEY (challenge_sha256, credential_id, assertion_sha256);
+
+
+--
 -- Name: sweep_watermark sweep_watermark_pkey; Type: CONSTRAINT; Schema: ops; Owner: -
 --
 
@@ -7068,6 +8664,14 @@ ALTER TABLE ONLY ops.sweep_watermark
 
 ALTER TABLE ONLY ops.system_feature_flag
     ADD CONSTRAINT system_feature_flag_pkey PRIMARY KEY (flag_key);
+
+
+--
+-- Name: ticket_page_sent ticket_page_sent_pkey; Type: CONSTRAINT; Schema: ops; Owner: -
+--
+
+ALTER TABLE ONLY ops.ticket_page_sent
+    ADD CONSTRAINT ticket_page_sent_pkey PRIMARY KEY (ticket_id);
 
 
 --
@@ -7703,6 +9307,20 @@ CREATE INDEX idx_stripe_event_failed_by_intent ON commerce.stripe_event USING bt
 
 
 --
+-- Name: ix_campaign_hold_signal_created; Type: INDEX; Schema: commerce; Owner: -
+--
+
+CREATE INDEX ix_campaign_hold_signal_created ON commerce.campaign_hold_signal USING btree (created_at);
+
+
+--
+-- Name: ix_campaign_hold_signal_ip; Type: INDEX; Schema: commerce; Owner: -
+--
+
+CREATE INDEX ix_campaign_hold_signal_ip ON commerce.campaign_hold_signal USING btree (campaign_id, ip_hmac);
+
+
+--
 -- Name: ix_credit_ledger_restoration_item; Type: INDEX; Schema: commerce; Owner: -
 --
 
@@ -7735,6 +9353,13 @@ CREATE INDEX ix_so_refund_approval ON commerce.settlement_obligation USING btree
 --
 
 CREATE UNIQUE INDEX uq_order_hold_applicant_program ON commerce.order_hold USING btree (applicant_id, program_id, admission_season);
+
+
+--
+-- Name: uq_order_open_cart; Type: INDEX; Schema: commerce; Owner: -
+--
+
+CREATE UNIQUE INDEX uq_order_open_cart ON commerce."order" USING btree (applicant_id) WHERE ((order_kind = 'CART'::text) AND (status = ANY (ARRAY['PENDING_PAYMENT'::text, 'PENDING_PARENT'::text])));
 
 
 --
@@ -7780,10 +9405,24 @@ CREATE INDEX idx_vat_evidence_order ON compliance.non_eu_vat_evidence USING btre
 
 
 --
+-- Name: uq_restore_window_open; Type: INDEX; Schema: compliance; Owner: -
+--
+
+CREATE UNIQUE INDEX uq_restore_window_open ON compliance.restore_window USING btree ((true)) WHERE (replayed_at IS NULL);
+
+
+--
 -- Name: uq_vat_evidence_post_payment_order; Type: INDEX; Schema: compliance; Owner: -
 --
 
 CREATE UNIQUE INDEX uq_vat_evidence_post_payment_order ON compliance.non_eu_vat_evidence USING btree (order_id) WHERE (evidence_phase = 'POST_PAYMENT'::text);
+
+
+--
+-- Name: ix_ai_usage_ledger_wiki_recent; Type: INDEX; Schema: econ; Owner: -
+--
+
+CREATE INDEX ix_ai_usage_ledger_wiki_recent ON econ.ai_usage_ledger USING btree (created_at) WHERE (subsystem = ANY (ARRAY['WIKI_BASELINE'::text, 'WIKI_DEEP_VERIFY'::text]));
 
 
 --
@@ -7983,6 +9622,13 @@ CREATE INDEX ix_break_glass_active ON ops.break_glass_grant USING btree (admin_u
 
 
 --
+-- Name: ix_ops_ticket_dedupe_any; Type: INDEX; Schema: ops; Owner: -
+--
+
+CREATE INDEX ix_ops_ticket_dedupe_any ON ops.discrepancy_ticket USING btree (dedupe_key);
+
+
+--
 -- Name: ix_ops_ticket_queue; Type: INDEX; Schema: ops; Owner: -
 --
 
@@ -8004,6 +9650,13 @@ CREATE INDEX ix_rpc_capability ON ops.role_permission_change USING btree (capabi
 
 
 --
+-- Name: ix_step_up_submission_expires; Type: INDEX; Schema: ops; Owner: -
+--
+
+CREATE INDEX ix_step_up_submission_expires ON ops.step_up_submission USING btree (expires_at);
+
+
+--
 -- Name: uq_instance_epoch_singleton; Type: INDEX; Schema: ops; Owner: -
 --
 
@@ -8014,7 +9667,7 @@ CREATE UNIQUE INDEX uq_instance_epoch_singleton ON ops.instance_epoch USING btre
 -- Name: uq_ops_ticket_open_dedupe; Type: INDEX; Schema: ops; Owner: -
 --
 
-CREATE UNIQUE INDEX uq_ops_ticket_open_dedupe ON ops.discrepancy_ticket USING btree (dedupe_key) WHERE (status = ANY (ARRAY['OPEN'::text, 'IN_PROGRESS'::text]));
+CREATE UNIQUE INDEX uq_ops_ticket_open_dedupe ON ops.discrepancy_ticket USING btree (dedupe_key, raised_by_ops) WHERE (status = ANY (ARRAY['OPEN'::text, 'IN_PROGRESS'::text]));
 
 
 --
@@ -8340,10 +9993,52 @@ CREATE TRIGGER trg_application_closed_at BEFORE UPDATE OF status ON apps.applica
 
 
 --
+-- Name: application trg_application_ops_guard; Type: TRIGGER; Schema: apps; Owner: -
+--
+
+CREATE TRIGGER trg_application_ops_guard BEFORE UPDATE ON apps.application FOR EACH ROW EXECUTE FUNCTION apps.guard_application_ops();
+
+
+--
 -- Name: application trg_application_zz_clock_updated_at; Type: TRIGGER; Schema: apps; Owner: -
 --
 
 CREATE TRIGGER trg_application_zz_clock_updated_at BEFORE UPDATE ON apps.application FOR EACH ROW EXECUTE FUNCTION apps.bump_application_clock_updated_at();
+
+
+--
+-- Name: checklist_item trg_checklist_item_ops_guard; Type: TRIGGER; Schema: apps; Owner: -
+--
+
+CREATE TRIGGER trg_checklist_item_ops_guard BEFORE INSERT OR UPDATE ON apps.checklist_item FOR EACH ROW EXECUTE FUNCTION apps.guard_checklist_item_ops();
+
+
+--
+-- Name: document_correction_request trg_dcr_ops_guard; Type: TRIGGER; Schema: apps; Owner: -
+--
+
+CREATE TRIGGER trg_dcr_ops_guard BEFORE UPDATE ON apps.document_correction_request FOR EACH ROW EXECUTE FUNCTION apps.guard_correction_request_ops();
+
+
+--
+-- Name: due_timer trg_due_timer_ops_guard; Type: TRIGGER; Schema: apps; Owner: -
+--
+
+CREATE TRIGGER trg_due_timer_ops_guard BEFORE INSERT ON apps.due_timer FOR EACH ROW EXECUTE FUNCTION apps.guard_due_timer_ops_insert();
+
+
+--
+-- Name: due_timer trg_due_timer_ops_update_guard; Type: TRIGGER; Schema: apps; Owner: -
+--
+
+CREATE TRIGGER trg_due_timer_ops_update_guard BEFORE UPDATE ON apps.due_timer FOR EACH ROW EXECUTE FUNCTION apps.guard_due_timer_ops_update();
+
+
+--
+-- Name: wiki_curator_request trg_wcr_ops_guard; Type: TRIGGER; Schema: apps; Owner: -
+--
+
+CREATE TRIGGER trg_wcr_ops_guard BEFORE INSERT ON apps.wiki_curator_request FOR EACH ROW EXECUTE FUNCTION apps.guard_curator_request_ops();
 
 
 --
@@ -8522,10 +10217,24 @@ CREATE TRIGGER trg_so_manual_refund_reason BEFORE INSERT ON commerce.settlement_
 
 
 --
+-- Name: settlement_obligation trg_so_ops_insert_guard; Type: TRIGGER; Schema: commerce; Owner: -
+--
+
+CREATE TRIGGER trg_so_ops_insert_guard BEFORE INSERT ON commerce.settlement_obligation FOR EACH ROW EXECUTE FUNCTION commerce.guard_so_ops_insert();
+
+
+--
 -- Name: settlement_obligation trg_so_refund_guard; Type: TRIGGER; Schema: commerce; Owner: -
 --
 
 CREATE TRIGGER trg_so_refund_guard BEFORE INSERT OR UPDATE ON commerce.settlement_obligation FOR EACH ROW EXECUTE FUNCTION commerce.guard_refund_obligation();
+
+
+--
+-- Name: checkout_attestation_log trg_attestation_ops_guard; Type: TRIGGER; Schema: compliance; Owner: -
+--
+
+CREATE TRIGGER trg_attestation_ops_guard BEFORE INSERT ON compliance.checkout_attestation_log FOR EACH ROW EXECUTE FUNCTION compliance.guard_attestation_ops_insert();
 
 
 --
@@ -8540,6 +10249,20 @@ CREATE TRIGGER trg_chain_attestation BEFORE INSERT ON compliance.checkout_attest
 --
 
 CREATE TRIGGER trg_chain_vat_evidence BEFORE INSERT ON compliance.non_eu_vat_evidence FOR EACH ROW EXECUTE FUNCTION compliance.chain_before_insert();
+
+
+--
+-- Name: erasure_ledger trg_erasure_ledger_row; Type: TRIGGER; Schema: compliance; Owner: -
+--
+
+CREATE TRIGGER trg_erasure_ledger_row BEFORE DELETE OR UPDATE ON compliance.erasure_ledger FOR EACH ROW EXECUTE FUNCTION compliance.guard_erasure_ledger();
+
+
+--
+-- Name: erasure_ledger trg_erasure_ledger_truncate; Type: TRIGGER; Schema: compliance; Owner: -
+--
+
+CREATE TRIGGER trg_erasure_ledger_truncate BEFORE TRUNCATE ON compliance.erasure_ledger FOR EACH STATEMENT EXECUTE FUNCTION compliance.guard_erasure_ledger();
 
 
 --
@@ -8641,6 +10364,20 @@ CREATE TRIGGER trg_human_message_guard BEFORE INSERT ON msg.conversation_message
 
 
 --
+-- Name: conversation_message trg_message_ops_guard; Type: TRIGGER; Schema: msg; Owner: -
+--
+
+CREATE TRIGGER trg_message_ops_guard BEFORE INSERT ON msg.conversation_message FOR EACH ROW EXECUTE FUNCTION msg.guard_message_ops_insert();
+
+
+--
+-- Name: outbox trg_outbox_ops_guard; Type: TRIGGER; Schema: msg; Owner: -
+--
+
+CREATE TRIGGER trg_outbox_ops_guard BEFORE INSERT ON msg.outbox FOR EACH ROW EXECUTE FUNCTION msg.guard_outbox_ops_insert();
+
+
+--
 -- Name: admin_audit_log trg_admin_audit_no_mut; Type: TRIGGER; Schema: ops; Owner: -
 --
 
@@ -8652,6 +10389,13 @@ CREATE TRIGGER trg_admin_audit_no_mut BEFORE DELETE OR UPDATE ON ops.admin_audit
 --
 
 CREATE TRIGGER trg_admin_audit_no_trunc BEFORE TRUNCATE ON ops.admin_audit_log FOR EACH STATEMENT EXECUTE FUNCTION ops.forbid_audit_mutation();
+
+
+--
+-- Name: admin_audit_log trg_admin_audit_ops_guard; Type: TRIGGER; Schema: ops; Owner: -
+--
+
+CREATE TRIGGER trg_admin_audit_ops_guard BEFORE INSERT ON ops.admin_audit_log FOR EACH ROW EXECUTE FUNCTION ops.guard_audit_ops_insert();
 
 
 --
@@ -8697,6 +10441,20 @@ CREATE TRIGGER trg_break_glass_guard BEFORE INSERT OR UPDATE ON ops.break_glass_
 
 
 --
+-- Name: deployment_marker trg_deployment_marker_row; Type: TRIGGER; Schema: ops; Owner: -
+--
+
+CREATE TRIGGER trg_deployment_marker_row BEFORE DELETE OR UPDATE ON ops.deployment_marker FOR EACH ROW EXECUTE FUNCTION ops.guard_deployment_marker();
+
+
+--
+-- Name: deployment_marker trg_deployment_marker_truncate; Type: TRIGGER; Schema: ops; Owner: -
+--
+
+CREATE TRIGGER trg_deployment_marker_truncate BEFORE TRUNCATE ON ops.deployment_marker FOR EACH STATEMENT EXECUTE FUNCTION ops.guard_deployment_marker();
+
+
+--
 -- Name: system_feature_flag trg_feature_flag_step_up; Type: TRIGGER; Schema: ops; Owner: -
 --
 
@@ -8739,10 +10497,52 @@ CREATE TRIGGER trg_sibling_override_step_up BEFORE INSERT ON ops.sibling_card_ov
 
 
 --
+-- Name: step_up_submission trg_sus_insert_guard; Type: TRIGGER; Schema: ops; Owner: -
+--
+
+CREATE TRIGGER trg_sus_insert_guard BEFORE INSERT ON ops.step_up_submission FOR EACH ROW EXECUTE FUNCTION ops.guard_step_up_submission();
+
+
+--
+-- Name: step_up_submission trg_sus_no_update; Type: TRIGGER; Schema: ops; Owner: -
+--
+
+CREATE TRIGGER trg_sus_no_update BEFORE UPDATE ON ops.step_up_submission FOR EACH ROW EXECUTE FUNCTION ops.forbid_audit_mutation();
+
+
+--
+-- Name: step_up_verification trg_suv_insert_guard; Type: TRIGGER; Schema: ops; Owner: -
+--
+
+CREATE TRIGGER trg_suv_insert_guard BEFORE INSERT ON ops.step_up_verification FOR EACH ROW EXECUTE FUNCTION ops.guard_assertion_verdict_insert();
+
+
+--
+-- Name: step_up_verification trg_suv_no_update; Type: TRIGGER; Schema: ops; Owner: -
+--
+
+CREATE TRIGGER trg_suv_no_update BEFORE UPDATE ON ops.step_up_verification FOR EACH ROW EXECUTE FUNCTION ops.forbid_audit_mutation();
+
+
+--
 -- Name: sweep_watermark trg_sweep_watermark_guard; Type: TRIGGER; Schema: ops; Owner: -
 --
 
 CREATE TRIGGER trg_sweep_watermark_guard BEFORE UPDATE ON ops.sweep_watermark FOR EACH ROW EXECUTE FUNCTION ops.guard_sweep_watermark();
+
+
+--
+-- Name: discrepancy_ticket trg_ticket_ops_guard; Type: TRIGGER; Schema: ops; Owner: -
+--
+
+CREATE TRIGGER trg_ticket_ops_guard BEFORE UPDATE ON ops.discrepancy_ticket FOR EACH ROW EXECUTE FUNCTION ops.guard_ticket_ops_update();
+
+
+--
+-- Name: admin_webauthn_challenge trg_webauthn_challenge_delete_guard; Type: TRIGGER; Schema: ops; Owner: -
+--
+
+CREATE TRIGGER trg_webauthn_challenge_delete_guard BEFORE DELETE ON ops.admin_webauthn_challenge FOR EACH ROW EXECUTE FUNCTION ops.guard_webauthn_challenge_delete();
 
 
 --
@@ -9007,6 +10807,14 @@ ALTER TABLE ONLY apps.wiki_curator_request
 
 ALTER TABLE ONLY commerce.cac_payout
     ADD CONSTRAINT cac_payout_referee_order_id_fkey FOREIGN KEY (referee_order_id) REFERENCES commerce."order"(id);
+
+
+--
+-- Name: campaign_hold_signal campaign_hold_signal_order_id_fkey; Type: FK CONSTRAINT; Schema: commerce; Owner: -
+--
+
+ALTER TABLE ONLY commerce.campaign_hold_signal
+    ADD CONSTRAINT campaign_hold_signal_order_id_fkey FOREIGN KEY (order_id) REFERENCES commerce."order"(id) ON DELETE CASCADE;
 
 
 --
@@ -9714,6 +11522,14 @@ ALTER TABLE ONLY ops.sibling_card_override
 
 
 --
+-- Name: step_up_verification step_up_verification_challenge_sha256_credential_id_assert_fkey; Type: FK CONSTRAINT; Schema: ops; Owner: -
+--
+
+ALTER TABLE ONLY ops.step_up_verification
+    ADD CONSTRAINT step_up_verification_challenge_sha256_credential_id_assert_fkey FOREIGN KEY (challenge_sha256, credential_id, assertion_sha256) REFERENCES ops.step_up_submission(challenge_sha256, credential_id, assertion_sha256) ON DELETE CASCADE;
+
+
+--
 -- Name: system_feature_flag system_feature_flag_updated_by_admin_id_fkey; Type: FK CONSTRAINT; Schema: ops; Owner: -
 --
 
@@ -9864,6 +11680,7 @@ ALTER TABLE ONLY wiki.university_housing
 GRANT USAGE ON SCHEMA apps TO app_core;
 GRANT USAGE ON SCHEMA apps TO ops_admin;
 GRANT USAGE ON SCHEMA apps TO wiki_writer;
+GRANT USAGE ON SCHEMA apps TO ops_api;
 
 
 --
@@ -9872,6 +11689,7 @@ GRANT USAGE ON SCHEMA apps TO wiki_writer;
 
 GRANT USAGE ON SCHEMA commerce TO app_core;
 GRANT USAGE ON SCHEMA commerce TO ops_admin;
+GRANT USAGE ON SCHEMA commerce TO ops_api;
 
 
 --
@@ -9880,6 +11698,7 @@ GRANT USAGE ON SCHEMA commerce TO ops_admin;
 
 GRANT USAGE ON SCHEMA compliance TO app_core;
 GRANT USAGE ON SCHEMA compliance TO ops_admin;
+GRANT USAGE ON SCHEMA compliance TO ops_api;
 
 
 --
@@ -9905,6 +11724,7 @@ GRANT USAGE ON SCHEMA fb TO feedback_analyst_ro;
 --
 
 GRANT USAGE ON SCHEMA identity TO app_core;
+GRANT USAGE ON SCHEMA identity TO ops_api;
 
 
 --
@@ -9926,6 +11746,7 @@ GRANT USAGE ON SCHEMA matching TO app_core;
 --
 
 GRANT USAGE ON SCHEMA msg TO app_core;
+GRANT USAGE ON SCHEMA msg TO ops_api;
 
 
 --
@@ -9951,6 +11772,7 @@ GRANT USAGE ON SCHEMA tel TO telemetry_writer;
 --
 
 GRANT USAGE ON SCHEMA vault TO app_core;
+GRANT USAGE ON SCHEMA vault TO ops_api;
 
 
 --
@@ -9959,6 +11781,23 @@ GRANT USAGE ON SCHEMA vault TO app_core;
 
 GRANT USAGE ON SCHEMA wiki TO wiki_reader;
 GRANT USAGE ON SCHEMA wiki TO wiki_writer;
+GRANT USAGE ON SCHEMA wiki TO ops_api;
+
+
+--
+-- Name: FUNCTION api_mark_snapshots_minor(p_admin_id uuid, p_challenge_sha character, p_applicant_id uuid); Type: ACL; Schema: apps; Owner: -
+--
+
+REVOKE ALL ON FUNCTION apps.api_mark_snapshots_minor(p_admin_id uuid, p_challenge_sha character, p_applicant_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION apps.api_mark_snapshots_minor(p_admin_id uuid, p_challenge_sha character, p_applicant_id uuid) TO ops_api;
+
+
+--
+-- Name: FUNCTION api_minor_slot_group(p_admin_id uuid, p_challenge_sha character, p_applicant_id uuid, p_id uuid, p_requirement_code text, p_strictest jsonb); Type: ACL; Schema: apps; Owner: -
+--
+
+REVOKE ALL ON FUNCTION apps.api_minor_slot_group(p_admin_id uuid, p_challenge_sha character, p_applicant_id uuid, p_id uuid, p_requirement_code text, p_strictest jsonb) FROM PUBLIC;
+GRANT ALL ON FUNCTION apps.api_minor_slot_group(p_admin_id uuid, p_challenge_sha character, p_applicant_id uuid, p_id uuid, p_requirement_code text, p_strictest jsonb) TO ops_api;
 
 
 --
@@ -9966,6 +11805,48 @@ GRANT USAGE ON SCHEMA wiki TO wiki_writer;
 --
 
 REVOKE ALL ON FUNCTION apps.close_corrections_on_application_exit() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION guard_application_ops(); Type: ACL; Schema: apps; Owner: -
+--
+
+REVOKE ALL ON FUNCTION apps.guard_application_ops() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION guard_checklist_item_ops(); Type: ACL; Schema: apps; Owner: -
+--
+
+REVOKE ALL ON FUNCTION apps.guard_checklist_item_ops() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION guard_correction_request_ops(); Type: ACL; Schema: apps; Owner: -
+--
+
+REVOKE ALL ON FUNCTION apps.guard_correction_request_ops() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION guard_curator_request_ops(); Type: ACL; Schema: apps; Owner: -
+--
+
+REVOKE ALL ON FUNCTION apps.guard_curator_request_ops() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION guard_due_timer_ops_insert(); Type: ACL; Schema: apps; Owner: -
+--
+
+REVOKE ALL ON FUNCTION apps.guard_due_timer_ops_insert() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION guard_due_timer_ops_update(); Type: ACL; Schema: apps; Owner: -
+--
+
+REVOKE ALL ON FUNCTION apps.guard_due_timer_ops_update() FROM PUBLIC;
 
 
 --
@@ -9980,6 +11861,7 @@ REVOKE ALL ON FUNCTION apps.stamp_application_closed_at() FROM PUBLIC;
 --
 
 GRANT SELECT ON TABLE commerce.price_campaign TO app_core;
+GRANT SELECT ON TABLE commerce.price_campaign TO ops_api;
 
 
 --
@@ -9996,6 +11878,7 @@ GRANT ALL ON FUNCTION commerce.active_campaign() TO ops_api;
 --
 
 GRANT SELECT ON TABLE commerce.price_set TO app_core;
+GRANT SELECT ON TABLE commerce.price_set TO ops_api;
 
 
 --
@@ -10016,11 +11899,43 @@ GRANT ALL ON FUNCTION commerce.api_enqueue_mail(p_admin_id uuid, p_challenge_sha
 
 
 --
--- Name: FUNCTION api_mint_promo(p_admin_id uuid, p_challenge_sha character, p_code text, p_kind text, p_beneficiary_ref text, p_bounty_cents bigint); Type: ACL; Schema: commerce; Owner: -
+-- Name: FUNCTION api_lock_applicant(p_id uuid); Type: ACL; Schema: commerce; Owner: -
 --
 
-REVOKE ALL ON FUNCTION commerce.api_mint_promo(p_admin_id uuid, p_challenge_sha character, p_code text, p_kind text, p_beneficiary_ref text, p_bounty_cents bigint) FROM PUBLIC;
-GRANT ALL ON FUNCTION commerce.api_mint_promo(p_admin_id uuid, p_challenge_sha character, p_code text, p_kind text, p_beneficiary_ref text, p_bounty_cents bigint) TO ops_api;
+REVOKE ALL ON FUNCTION commerce.api_lock_applicant(p_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION commerce.api_lock_applicant(p_id uuid) TO ops_api;
+
+
+--
+-- Name: FUNCTION api_lock_order(p_id uuid); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.api_lock_order(p_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION commerce.api_lock_order(p_id uuid) TO ops_api;
+
+
+--
+-- Name: FUNCTION api_mint_promo(p_admin_id uuid, p_challenge_sha character, p_code text, p_kind text, p_beneficiary_ref text, p_bounty_cents bigint, p_reason text); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.api_mint_promo(p_admin_id uuid, p_challenge_sha character, p_code text, p_kind text, p_beneficiary_ref text, p_bounty_cents bigint, p_reason text) FROM PUBLIC;
+GRANT ALL ON FUNCTION commerce.api_mint_promo(p_admin_id uuid, p_challenge_sha character, p_code text, p_kind text, p_beneficiary_ref text, p_bounty_cents bigint, p_reason text) TO ops_api;
+
+
+--
+-- Name: FUNCTION api_release_credits_after_settle(p_obligation uuid); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.api_release_credits_after_settle(p_obligation uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION commerce.api_release_credits_after_settle(p_obligation uuid) TO ops_api;
+
+
+--
+-- Name: FUNCTION api_release_held_credit(p_admin uuid, p_challenge_sha character, p_head uuid, p_new uuid); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.api_release_held_credit(p_admin uuid, p_challenge_sha character, p_head uuid, p_new uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION commerce.api_release_held_credit(p_admin uuid, p_challenge_sha character, p_head uuid, p_new uuid) TO ops_api;
 
 
 --
@@ -10032,6 +11947,22 @@ GRANT ALL ON FUNCTION commerce.api_resolve_obligation(p_admin_id uuid, p_challen
 
 
 --
+-- Name: FUNCTION api_retry_obligation_now(p_admin_id uuid, p_challenge_sha character, p_obligation_id uuid, p_ticket_ref text); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.api_retry_obligation_now(p_admin_id uuid, p_challenge_sha character, p_obligation_id uuid, p_ticket_ref text) FROM PUBLIC;
+GRANT ALL ON FUNCTION commerce.api_retry_obligation_now(p_admin_id uuid, p_challenge_sha character, p_obligation_id uuid, p_ticket_ref text) TO ops_api;
+
+
+--
+-- Name: FUNCTION api_revoke_links_of_orders(p_admin_id uuid, p_challenge_sha character, p_orders uuid[]); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.api_revoke_links_of_orders(p_admin_id uuid, p_challenge_sha character, p_orders uuid[]) FROM PUBLIC;
+GRANT ALL ON FUNCTION commerce.api_revoke_links_of_orders(p_admin_id uuid, p_challenge_sha character, p_orders uuid[]) TO ops_api;
+
+
+--
 -- Name: FUNCTION api_self_approve_manual_refund(p_request_id uuid, p_admin_user_id uuid, p_challenge_sha character, p_reason_code text); Type: ACL; Schema: commerce; Owner: -
 --
 
@@ -10040,11 +11971,94 @@ GRANT ALL ON FUNCTION commerce.api_self_approve_manual_refund(p_request_id uuid,
 
 
 --
+-- Name: FUNCTION api_unlock_dispute_swap(p_admin uuid, p_application uuid); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.api_unlock_dispute_swap(p_admin uuid, p_application uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION commerce.api_unlock_dispute_swap(p_admin uuid, p_application uuid) TO ops_api;
+
+
+--
 -- Name: FUNCTION approve_refund_request(p_request_id uuid, p_admin_user_id uuid, p_step_up_challenge_sha256 character); Type: ACL; Schema: commerce; Owner: -
 --
 
 REVOKE ALL ON FUNCTION commerce.approve_refund_request(p_request_id uuid, p_admin_user_id uuid, p_step_up_challenge_sha256 character) FROM PUBLIC;
 GRANT ALL ON FUNCTION commerce.approve_refund_request(p_request_id uuid, p_admin_user_id uuid, p_step_up_challenge_sha256 character) TO ops_api;
+
+
+--
+-- Name: FUNCTION assert_l0_held(); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.assert_l0_held() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION campaign_admin_role(p_admin uuid, p_capability text); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.campaign_admin_role(p_admin uuid, p_capability text) FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION campaign_approve(p_admin uuid, p_challenge_sha character, p_id uuid); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.campaign_approve(p_admin uuid, p_challenge_sha character, p_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION commerce.campaign_approve(p_admin uuid, p_challenge_sha character, p_id uuid) TO ops_api;
+
+
+--
+-- Name: FUNCTION campaign_assert_step_up(p_admin uuid, p_challenge_sha character, p_action text, p_payload_sha character); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.campaign_assert_step_up(p_admin uuid, p_challenge_sha character, p_action text, p_payload_sha character) FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION campaign_cancel(p_admin uuid, p_challenge_sha character, p_id uuid); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.campaign_cancel(p_admin uuid, p_challenge_sha character, p_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION commerce.campaign_cancel(p_admin uuid, p_challenge_sha character, p_id uuid) TO ops_api;
+
+
+--
+-- Name: FUNCTION campaign_decision_locks(); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.campaign_decision_locks() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION campaign_end(p_admin uuid, p_challenge_sha character, p_id uuid); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.campaign_end(p_admin uuid, p_challenge_sha character, p_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION commerce.campaign_end(p_admin uuid, p_challenge_sha character, p_id uuid) TO ops_api;
+
+
+--
+-- Name: FUNCTION campaign_id_payload_sha(p_id uuid); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.campaign_id_payload_sha(p_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION commerce.campaign_id_payload_sha(p_id uuid) TO ops_api;
+
+
+--
+-- Name: FUNCTION campaign_lock_row(p_id uuid, p_end boolean); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.campaign_lock_row(p_id uuid, p_end boolean) FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION campaign_payload_sha(p_id uuid, p_code text, p_pct integer, p_starts timestamp with time zone, p_ends timestamp with time zone, p_seat_cap integer); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.campaign_payload_sha(p_id uuid, p_code text, p_pct integer, p_starts timestamp with time zone, p_ends timestamp with time zone, p_seat_cap integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION commerce.campaign_payload_sha(p_id uuid, p_code text, p_pct integer, p_starts timestamp with time zone, p_ends timestamp with time zone, p_seat_cap integer) TO ops_api;
 
 
 --
@@ -10057,12 +12071,36 @@ GRANT ALL ON FUNCTION commerce.campaign_period(p_starts timestamp with time zone
 
 
 --
+-- Name: FUNCTION campaign_propose(p_admin uuid, p_id uuid, p_code text, p_label_key text, p_catalog text, p_pct integer, p_starts timestamp with time zone, p_ends timestamp with time zone, p_seat_cap integer, p_reason text); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.campaign_propose(p_admin uuid, p_id uuid, p_code text, p_label_key text, p_catalog text, p_pct integer, p_starts timestamp with time zone, p_ends timestamp with time zone, p_seat_cap integer, p_reason text) FROM PUBLIC;
+GRANT ALL ON FUNCTION commerce.campaign_propose(p_admin uuid, p_id uuid, p_code text, p_label_key text, p_catalog text, p_pct integer, p_starts timestamp with time zone, p_ends timestamp with time zone, p_seat_cap integer, p_reason text) TO ops_api;
+
+
+--
+-- Name: FUNCTION campaign_reject(p_admin uuid, p_challenge_sha character, p_id uuid); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.campaign_reject(p_admin uuid, p_challenge_sha character, p_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION commerce.campaign_reject(p_admin uuid, p_challenge_sha character, p_id uuid) TO ops_api;
+
+
+--
 -- Name: FUNCTION campaign_seats_taken(p_campaign uuid); Type: ACL; Schema: commerce; Owner: -
 --
 
 REVOKE ALL ON FUNCTION commerce.campaign_seats_taken(p_campaign uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION commerce.campaign_seats_taken(p_campaign uuid) TO app_core;
 GRANT ALL ON FUNCTION commerce.campaign_seats_taken(p_campaign uuid) TO ops_api;
+
+
+--
+-- Name: FUNCTION campaign_withdraw(p_admin uuid, p_id uuid); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.campaign_withdraw(p_admin uuid, p_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION commerce.campaign_withdraw(p_admin uuid, p_id uuid) TO ops_api;
 
 
 --
@@ -10173,11 +12211,19 @@ REVOKE ALL ON FUNCTION commerce.guard_refund_obligation() FROM PUBLIC;
 
 
 --
+-- Name: FUNCTION guard_so_ops_insert(); Type: ACL; Schema: commerce; Owner: -
+--
+
+REVOKE ALL ON FUNCTION commerce.guard_so_ops_insert() FROM PUBLIC;
+
+
+--
 -- Name: FUNCTION lock_refund_request(p_request_id uuid); Type: ACL; Schema: commerce; Owner: -
 --
 
 REVOKE ALL ON FUNCTION commerce.lock_refund_request(p_request_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION commerce.lock_refund_request(p_request_id uuid) TO app_core;
+GRANT ALL ON FUNCTION commerce.lock_refund_request(p_request_id uuid) TO ops_api;
 
 
 --
@@ -10326,6 +12372,42 @@ GRANT ALL ON FUNCTION compliance.api_redact_order_pii(p_admin_id uuid, p_challen
 
 
 --
+-- Name: FUNCTION assert_restore_window_open(); Type: ACL; Schema: compliance; Owner: -
+--
+
+REVOKE ALL ON FUNCTION compliance.assert_restore_window_open() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION guard_attestation_ops_insert(); Type: ACL; Schema: compliance; Owner: -
+--
+
+REVOKE ALL ON FUNCTION compliance.guard_attestation_ops_insert() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION guard_erasure_ledger(); Type: ACL; Schema: compliance; Owner: -
+--
+
+REVOKE ALL ON FUNCTION compliance.guard_erasure_ledger() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION purge_erasure_ledger(p_backup_retention_days integer); Type: ACL; Schema: compliance; Owner: -
+--
+
+REVOKE ALL ON FUNCTION compliance.purge_erasure_ledger(p_backup_retention_days integer) FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION read_erasure_ledger(); Type: ACL; Schema: compliance; Owner: -
+--
+
+REVOKE ALL ON FUNCTION compliance.read_erasure_ledger() FROM PUBLIC;
+GRANT ALL ON FUNCTION compliance.read_erasure_ledger() TO app_core;
+
+
+--
 -- Name: FUNCTION redact_for_account_delete(p_applicant_id uuid); Type: ACL; Schema: compliance; Owner: -
 --
 
@@ -10339,6 +12421,30 @@ GRANT ALL ON FUNCTION compliance.redact_for_account_delete(p_applicant_id uuid) 
 
 REVOKE ALL ON FUNCTION compliance.redact_order_pii(p_order_id uuid, p_reason text) FROM PUBLIC;
 GRANT ALL ON FUNCTION compliance.redact_order_pii(p_order_id uuid, p_reason text) TO ops_admin;
+
+
+--
+-- Name: FUNCTION restore_redate_art9(p_document_id uuid, p_erased_at timestamp with time zone); Type: ACL; Schema: compliance; Owner: -
+--
+
+REVOKE ALL ON FUNCTION compliance.restore_redate_art9(p_document_id uuid, p_erased_at timestamp with time zone) FROM PUBLIC;
+GRANT ALL ON FUNCTION compliance.restore_redate_art9(p_document_id uuid, p_erased_at timestamp with time zone) TO app_core;
+
+
+--
+-- Name: FUNCTION restore_seed_account(p_applicant_id uuid, p_erased_at timestamp with time zone); Type: ACL; Schema: compliance; Owner: -
+--
+
+REVOKE ALL ON FUNCTION compliance.restore_seed_account(p_applicant_id uuid, p_erased_at timestamp with time zone) FROM PUBLIC;
+GRANT ALL ON FUNCTION compliance.restore_seed_account(p_applicant_id uuid, p_erased_at timestamp with time zone) TO app_core;
+
+
+--
+-- Name: FUNCTION restore_window_replayed(); Type: ACL; Schema: compliance; Owner: -
+--
+
+REVOKE ALL ON FUNCTION compliance.restore_window_replayed() FROM PUBLIC;
+GRANT ALL ON FUNCTION compliance.restore_window_replayed() TO app_core;
 
 
 --
@@ -10389,11 +12495,27 @@ GRANT ALL ON FUNCTION fb.fn_redact_comment(p_event_id uuid, p_admin_id uuid, p_c
 
 
 --
--- Name: FUNCTION api_correct_applicant_profile(p_admin_id uuid, p_challenge_sha character, p_applicant_id uuid, p_dob date, p_citizenship character, p_residence character, p_minor_ack_at timestamp with time zone, p_minor_copy_sha256 character); Type: ACL; Schema: identity; Owner: -
+-- Name: FUNCTION ack_minor_notice(p_applicant_id uuid, p_copy_sha256 character); Type: ACL; Schema: identity; Owner: -
 --
 
-REVOKE ALL ON FUNCTION identity.api_correct_applicant_profile(p_admin_id uuid, p_challenge_sha character, p_applicant_id uuid, p_dob date, p_citizenship character, p_residence character, p_minor_ack_at timestamp with time zone, p_minor_copy_sha256 character) FROM PUBLIC;
-GRANT ALL ON FUNCTION identity.api_correct_applicant_profile(p_admin_id uuid, p_challenge_sha character, p_applicant_id uuid, p_dob date, p_citizenship character, p_residence character, p_minor_ack_at timestamp with time zone, p_minor_copy_sha256 character) TO ops_api;
+REVOKE ALL ON FUNCTION identity.ack_minor_notice(p_applicant_id uuid, p_copy_sha256 character) FROM PUBLIC;
+GRANT ALL ON FUNCTION identity.ack_minor_notice(p_applicant_id uuid, p_copy_sha256 character) TO app_core;
+
+
+--
+-- Name: FUNCTION api_correct_applicant_profile(p_admin_id uuid, p_challenge_sha character, p_applicant_id uuid, p_dob date, p_citizenship character, p_residence character, p_minor_ack_at text, p_minor_copy_sha256 character, p_reason text); Type: ACL; Schema: identity; Owner: -
+--
+
+REVOKE ALL ON FUNCTION identity.api_correct_applicant_profile(p_admin_id uuid, p_challenge_sha character, p_applicant_id uuid, p_dob date, p_citizenship character, p_residence character, p_minor_ack_at text, p_minor_copy_sha256 character, p_reason text) FROM PUBLIC;
+GRANT ALL ON FUNCTION identity.api_correct_applicant_profile(p_admin_id uuid, p_challenge_sha character, p_applicant_id uuid, p_dob date, p_citizenship character, p_residence character, p_minor_ack_at text, p_minor_copy_sha256 character, p_reason text) TO ops_api;
+
+
+--
+-- Name: FUNCTION api_find_applicant_by_email_hmac(p_hmac text); Type: ACL; Schema: identity; Owner: -
+--
+
+REVOKE ALL ON FUNCTION identity.api_find_applicant_by_email_hmac(p_hmac text) FROM PUBLIC;
+GRANT ALL ON FUNCTION identity.api_find_applicant_by_email_hmac(p_hmac text) TO ops_api;
 
 
 --
@@ -10443,10 +12565,32 @@ GRANT ALL ON FUNCTION intake.record_chat_tombstone_spend(p_anchor_hmac character
 
 
 --
+-- Name: FUNCTION api_set_takeover(p_admin_id uuid, p_challenge_sha character, p_thread_id uuid, p_applicant_id uuid, p_active boolean, p_reason_code text, p_reason text); Type: ACL; Schema: msg; Owner: -
+--
+
+REVOKE ALL ON FUNCTION msg.api_set_takeover(p_admin_id uuid, p_challenge_sha character, p_thread_id uuid, p_applicant_id uuid, p_active boolean, p_reason_code text, p_reason text) FROM PUBLIC;
+GRANT ALL ON FUNCTION msg.api_set_takeover(p_admin_id uuid, p_challenge_sha character, p_thread_id uuid, p_applicant_id uuid, p_active boolean, p_reason_code text, p_reason text) TO ops_api;
+
+
+--
 -- Name: FUNCTION guard_human_message(); Type: ACL; Schema: msg; Owner: -
 --
 
 REVOKE ALL ON FUNCTION msg.guard_human_message() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION guard_message_ops_insert(); Type: ACL; Schema: msg; Owner: -
+--
+
+REVOKE ALL ON FUNCTION msg.guard_message_ops_insert() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION guard_outbox_ops_insert(); Type: ACL; Schema: msg; Owner: -
+--
+
+REVOKE ALL ON FUNCTION msg.guard_outbox_ops_insert() FROM PUBLIC;
 
 
 --
@@ -10466,10 +12610,26 @@ GRANT ALL ON FUNCTION ops.api_set_role_permission(p_admin_id uuid, p_challenge_s
 
 
 --
+-- Name: FUNCTION assert_step_up_bound(p_admin_id uuid, p_challenge_sha character, p_action text, p_payload text); Type: ACL; Schema: ops; Owner: -
+--
+
+REVOKE ALL ON FUNCTION ops.assert_step_up_bound(p_admin_id uuid, p_challenge_sha character, p_action text, p_payload text) FROM PUBLIC;
+
+
+--
 -- Name: FUNCTION assert_step_up_in_tx(p_admin_id uuid, p_challenge_sha character, p_action text); Type: ACL; Schema: ops; Owner: -
 --
 
 REVOKE ALL ON FUNCTION ops.assert_step_up_in_tx(p_admin_id uuid, p_challenge_sha character, p_action text) FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION assertion_sha256(p_client_data_json bytea, p_authenticator_data bytea, p_signature bytea); Type: ACL; Schema: ops; Owner: -
+--
+
+REVOKE ALL ON FUNCTION ops.assertion_sha256(p_client_data_json bytea, p_authenticator_data bytea, p_signature bytea) FROM PUBLIC;
+GRANT ALL ON FUNCTION ops.assertion_sha256(p_client_data_json bytea, p_authenticator_data bytea, p_signature bytea) TO app_core;
+GRANT ALL ON FUNCTION ops.assertion_sha256(p_client_data_json bytea, p_authenticator_data bytea, p_signature bytea) TO ops_api;
 
 
 --
@@ -10509,10 +12669,24 @@ REVOKE ALL ON FUNCTION ops.guard_assertion_verdict_insert() FROM PUBLIC;
 
 
 --
+-- Name: FUNCTION guard_audit_ops_insert(); Type: ACL; Schema: ops; Owner: -
+--
+
+REVOKE ALL ON FUNCTION ops.guard_audit_ops_insert() FROM PUBLIC;
+
+
+--
 -- Name: FUNCTION guard_break_glass_grant(); Type: ACL; Schema: ops; Owner: -
 --
 
 REVOKE ALL ON FUNCTION ops.guard_break_glass_grant() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION guard_deployment_marker(); Type: ACL; Schema: ops; Owner: -
+--
+
+REVOKE ALL ON FUNCTION ops.guard_deployment_marker() FROM PUBLIC;
 
 
 --
@@ -10530,10 +12704,24 @@ REVOKE ALL ON FUNCTION ops.guard_sibling_override_cap() FROM PUBLIC;
 
 
 --
+-- Name: FUNCTION guard_step_up_submission(); Type: ACL; Schema: ops; Owner: -
+--
+
+REVOKE ALL ON FUNCTION ops.guard_step_up_submission() FROM PUBLIC;
+
+
+--
 -- Name: FUNCTION guard_sweep_watermark(); Type: ACL; Schema: ops; Owner: -
 --
 
 REVOKE ALL ON FUNCTION ops.guard_sweep_watermark() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION guard_ticket_ops_update(); Type: ACL; Schema: ops; Owner: -
+--
+
+REVOKE ALL ON FUNCTION ops.guard_ticket_ops_update() FROM PUBLIC;
 
 
 --
@@ -10544,11 +12732,45 @@ REVOKE ALL ON FUNCTION ops.guard_webauthn_challenge() FROM PUBLIC;
 
 
 --
+-- Name: FUNCTION guard_webauthn_challenge_delete(); Type: ACL; Schema: ops; Owner: -
+--
+
+REVOKE ALL ON FUNCTION ops.guard_webauthn_challenge_delete() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION purge_step_up_submissions(); Type: ACL; Schema: ops; Owner: -
+--
+
+REVOKE ALL ON FUNCTION ops.purge_step_up_submissions() FROM PUBLIC;
+GRANT ALL ON FUNCTION ops.purge_step_up_submissions() TO app_core;
+
+
+--
 -- Name: FUNCTION raise_ticket(p_id uuid, p_priority text, p_category text, p_dedupe_key text, p_applicant_id uuid, p_application_id uuid, p_wiki_node_id text, p_official_deadline_at timestamp with time zone, p_summary jsonb, p_auto_resolvable boolean); Type: ACL; Schema: ops; Owner: -
 --
 
 REVOKE ALL ON FUNCTION ops.raise_ticket(p_id uuid, p_priority text, p_category text, p_dedupe_key text, p_applicant_id uuid, p_application_id uuid, p_wiki_node_id text, p_official_deadline_at timestamp with time zone, p_summary jsonb, p_auto_resolvable boolean) FROM PUBLIC;
 GRANT ALL ON FUNCTION ops.raise_ticket(p_id uuid, p_priority text, p_category text, p_dedupe_key text, p_applicant_id uuid, p_application_id uuid, p_wiki_node_id text, p_official_deadline_at timestamp with time zone, p_summary jsonb, p_auto_resolvable boolean) TO app_core;
+GRANT ALL ON FUNCTION ops.raise_ticket(p_id uuid, p_priority text, p_category text, p_dedupe_key text, p_applicant_id uuid, p_application_id uuid, p_wiki_node_id text, p_official_deadline_at timestamp with time zone, p_summary jsonb, p_auto_resolvable boolean) TO ops_api;
+
+
+--
+-- Name: FUNCTION raise_ticket_once(p_id uuid, p_priority text, p_category text, p_dedupe_key text, p_summary jsonb); Type: ACL; Schema: ops; Owner: -
+--
+
+REVOKE ALL ON FUNCTION ops.raise_ticket_once(p_id uuid, p_priority text, p_category text, p_dedupe_key text, p_summary jsonb) FROM PUBLIC;
+GRANT ALL ON FUNCTION ops.raise_ticket_once(p_id uuid, p_priority text, p_category text, p_dedupe_key text, p_summary jsonb) TO app_core;
+
+
+--
+-- Name: FUNCTION restore_state(); Type: ACL; Schema: ops; Owner: -
+--
+
+REVOKE ALL ON FUNCTION ops.restore_state() FROM PUBLIC;
+GRANT ALL ON FUNCTION ops.restore_state() TO app_core;
+GRANT ALL ON FUNCTION ops.restore_state() TO ops_api;
+GRANT ALL ON FUNCTION ops.restore_state() TO wiki_writer;
 
 
 --
@@ -10575,11 +12797,27 @@ GRANT ALL ON FUNCTION ops.role_may(p_role text, p_capability text) TO wiki_write
 
 
 --
+-- Name: FUNCTION session_is_ops_api(); Type: ACL; Schema: ops; Owner: -
+--
+
+REVOKE ALL ON FUNCTION ops.session_is_ops_api() FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION terminate_ops_session(p_pid integer); Type: ACL; Schema: ops; Owner: -
+--
+
+REVOKE ALL ON FUNCTION ops.terminate_ops_session(p_pid integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION ops.terminate_ops_session(p_pid integer) TO app_core;
+
+
+--
 -- Name: FUNCTION ticket_auto_resolve(p_dedupe_key text, p_note_code text); Type: ACL; Schema: ops; Owner: -
 --
 
 REVOKE ALL ON FUNCTION ops.ticket_auto_resolve(p_dedupe_key text, p_note_code text) FROM PUBLIC;
 GRANT ALL ON FUNCTION ops.ticket_auto_resolve(p_dedupe_key text, p_note_code text) TO app_core;
+GRANT ALL ON FUNCTION ops.ticket_auto_resolve(p_dedupe_key text, p_note_code text) TO ops_api;
 
 
 --
@@ -10604,6 +12842,22 @@ GRANT ALL ON FUNCTION tel.drop_expired_partitions() TO app_core;
 
 REVOKE ALL ON FUNCTION tel.ensure_monthly_partitions(p_months_ahead integer) FROM PUBLIC;
 GRANT ALL ON FUNCTION tel.ensure_monthly_partitions(p_months_ahead integer) TO app_core;
+
+
+--
+-- Name: FUNCTION experiment_auto_halt(p_key text, p_reason text, p_stats jsonb); Type: ACL; Schema: tel; Owner: -
+--
+
+REVOKE ALL ON FUNCTION tel.experiment_auto_halt(p_key text, p_reason text, p_stats jsonb) FROM PUBLIC;
+GRANT ALL ON FUNCTION tel.experiment_auto_halt(p_key text, p_reason text, p_stats jsonb) TO app_core;
+
+
+--
+-- Name: FUNCTION experiment_health(p_key text); Type: ACL; Schema: tel; Owner: -
+--
+
+REVOKE ALL ON FUNCTION tel.experiment_health(p_key text) FROM PUBLIC;
+GRANT ALL ON FUNCTION tel.experiment_health(p_key text) TO app_core;
 
 
 --
@@ -10639,11 +12893,18 @@ GRANT ALL ON FUNCTION tel.snapshot_funnel_day(p_day date) TO app_core;
 
 
 --
--- Name: FUNCTION api_override_document(p_admin_id uuid, p_challenge_sha character, p_document_id uuid, p_decision text); Type: ACL; Schema: vault; Owner: -
+-- Name: FUNCTION api_override_document(p_admin_id uuid, p_challenge_sha character, p_document_id uuid, p_decision text, p_reason text); Type: ACL; Schema: vault; Owner: -
 --
 
-REVOKE ALL ON FUNCTION vault.api_override_document(p_admin_id uuid, p_challenge_sha character, p_document_id uuid, p_decision text) FROM PUBLIC;
-GRANT ALL ON FUNCTION vault.api_override_document(p_admin_id uuid, p_challenge_sha character, p_document_id uuid, p_decision text) TO ops_api;
+REVOKE ALL ON FUNCTION vault.api_override_document(p_admin_id uuid, p_challenge_sha character, p_document_id uuid, p_decision text, p_reason text) FROM PUBLIC;
+GRANT ALL ON FUNCTION vault.api_override_document(p_admin_id uuid, p_challenge_sha character, p_document_id uuid, p_decision text, p_reason text) TO ops_api;
+
+
+--
+-- Name: FUNCTION art9_consent_required(p_requirement_code text); Type: ACL; Schema: vault; Owner: -
+--
+
+REVOKE ALL ON FUNCTION vault.art9_consent_required(p_requirement_code text) FROM PUBLIC;
 
 
 --
@@ -10661,6 +12922,21 @@ REVOKE ALL ON FUNCTION vault.enqueue_export_erasure() FROM PUBLIC;
 
 
 --
+-- Name: FUNCTION is_art9_special_category(p_requirement_code text, p_doc_class text); Type: ACL; Schema: vault; Owner: -
+--
+
+REVOKE ALL ON FUNCTION vault.is_art9_special_category(p_requirement_code text, p_doc_class text) FROM PUBLIC;
+
+
+--
+-- Name: FUNCTION withdraw_art9_upload(p_applicant uuid, p_document uuid, p_consent_id uuid); Type: ACL; Schema: vault; Owner: -
+--
+
+REVOKE ALL ON FUNCTION vault.withdraw_art9_upload(p_applicant uuid, p_document uuid, p_consent_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION vault.withdraw_art9_upload(p_applicant uuid, p_document uuid, p_consent_id uuid) TO app_core;
+
+
+--
 -- Name: FUNCTION forbid_receipt_mutation(); Type: ACL; Schema: wiki; Owner: -
 --
 
@@ -10672,6 +12948,77 @@ REVOKE ALL ON FUNCTION wiki.forbid_receipt_mutation() FROM PUBLIC;
 --
 
 GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE apps.application TO app_core;
+GRANT SELECT ON TABLE apps.application TO ops_api;
+
+
+--
+-- Name: COLUMN application.status; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT UPDATE(status) ON TABLE apps.application TO ops_api;
+
+
+--
+-- Name: COLUMN application.swap_locked_at; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT UPDATE(swap_locked_at) ON TABLE apps.application TO ops_api;
+
+
+--
+-- Name: COLUMN application.external_application_ref; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT UPDATE(external_application_ref) ON TABLE apps.application TO ops_api;
+
+
+--
+-- Name: COLUMN application.submitted_at; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT UPDATE(submitted_at) ON TABLE apps.application TO ops_api;
+
+
+--
+-- Name: COLUMN application.updated_at; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT UPDATE(updated_at) ON TABLE apps.application TO ops_api;
+
+
+--
+-- Name: COLUMN application.eligibility_verdict; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT UPDATE(eligibility_verdict) ON TABLE apps.application TO ops_api;
+
+
+--
+-- Name: COLUMN application.receipt_document_id; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT UPDATE(receipt_document_id) ON TABLE apps.application TO ops_api;
+
+
+--
+-- Name: COLUMN application.next_portal_reminder_at; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT UPDATE(next_portal_reminder_at) ON TABLE apps.application TO ops_api;
+
+
+--
+-- Name: COLUMN application.blueprint_attempt; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT UPDATE(blueprint_attempt) ON TABLE apps.application TO ops_api;
+
+
+--
+-- Name: COLUMN application.resolve_requested_at; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT UPDATE(resolve_requested_at) ON TABLE apps.application TO ops_api;
 
 
 --
@@ -10679,6 +13026,105 @@ GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE apps.application TO app_core;
 --
 
 GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE apps.checklist_item TO app_core;
+GRANT SELECT ON TABLE apps.checklist_item TO ops_api;
+
+
+--
+-- Name: COLUMN checklist_item.id; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT INSERT(id) ON TABLE apps.checklist_item TO ops_api;
+
+
+--
+-- Name: COLUMN checklist_item.application_id; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT INSERT(application_id) ON TABLE apps.checklist_item TO ops_api;
+
+
+--
+-- Name: COLUMN checklist_item.slot_group_id; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT INSERT(slot_group_id) ON TABLE apps.checklist_item TO ops_api;
+
+
+--
+-- Name: COLUMN checklist_item.requirement_code; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT INSERT(requirement_code) ON TABLE apps.checklist_item TO ops_api;
+
+
+--
+-- Name: COLUMN checklist_item.is_mandatory; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT INSERT(is_mandatory),UPDATE(is_mandatory) ON TABLE apps.checklist_item TO ops_api;
+
+
+--
+-- Name: COLUMN checklist_item.constraints_json; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT INSERT(constraints_json) ON TABLE apps.checklist_item TO ops_api;
+
+
+--
+-- Name: COLUMN checklist_item.linked_document_id; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT UPDATE(linked_document_id) ON TABLE apps.checklist_item TO ops_api;
+
+
+--
+-- Name: COLUMN checklist_item.status; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT UPDATE(status) ON TABLE apps.checklist_item TO ops_api;
+
+
+--
+-- Name: COLUMN checklist_item.due_at; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT INSERT(due_at) ON TABLE apps.checklist_item TO ops_api;
+
+
+--
+-- Name: COLUMN checklist_item.updated_at; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT UPDATE(updated_at) ON TABLE apps.checklist_item TO ops_api;
+
+
+--
+-- Name: COLUMN checklist_item.phase; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT INSERT(phase) ON TABLE apps.checklist_item TO ops_api;
+
+
+--
+-- Name: COLUMN checklist_item.waiver_reason; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT UPDATE(waiver_reason) ON TABLE apps.checklist_item TO ops_api;
+
+
+--
+-- Name: COLUMN checklist_item.waived_by_admin_id; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT UPDATE(waived_by_admin_id) ON TABLE apps.checklist_item TO ops_api;
+
+
+--
+-- Name: COLUMN checklist_item.waived_at; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT UPDATE(waived_at) ON TABLE apps.checklist_item TO ops_api;
 
 
 --
@@ -10689,10 +13135,25 @@ GRANT SELECT,INSERT ON TABLE apps.compiled_blueprint TO app_core;
 
 
 --
+-- Name: COLUMN compiled_blueprint.id; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT SELECT(id) ON TABLE apps.compiled_blueprint TO ops_api;
+
+
+--
+-- Name: COLUMN compiled_blueprint.payload_json; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT SELECT(payload_json) ON TABLE apps.compiled_blueprint TO ops_api;
+
+
+--
 -- Name: TABLE document_correction_request; Type: ACL; Schema: apps; Owner: -
 --
 
 GRANT SELECT ON TABLE apps.document_correction_request TO app_core;
+GRANT SELECT ON TABLE apps.document_correction_request TO ops_api;
 
 
 --
@@ -10728,6 +13189,7 @@ GRANT INSERT(flag_code) ON TABLE apps.document_correction_request TO app_core;
 --
 
 GRANT UPDATE(status) ON TABLE apps.document_correction_request TO app_core;
+GRANT UPDATE(status) ON TABLE apps.document_correction_request TO ops_api;
 
 
 --
@@ -10742,6 +13204,7 @@ GRANT INSERT(opened_by_admin_id) ON TABLE apps.document_correction_request TO ap
 --
 
 GRANT UPDATE(replacement_document_id) ON TABLE apps.document_correction_request TO app_core;
+GRANT UPDATE(replacement_document_id) ON TABLE apps.document_correction_request TO ops_api;
 
 
 --
@@ -10749,6 +13212,7 @@ GRANT UPDATE(replacement_document_id) ON TABLE apps.document_correction_request 
 --
 
 GRANT UPDATE(resolved_at) ON TABLE apps.document_correction_request TO app_core;
+GRANT UPDATE(resolved_at) ON TABLE apps.document_correction_request TO ops_api;
 
 
 --
@@ -10757,6 +13221,28 @@ GRANT UPDATE(resolved_at) ON TABLE apps.document_correction_request TO app_core;
 
 GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE apps.due_timer TO app_core;
 GRANT SELECT,INSERT,UPDATE ON TABLE apps.due_timer TO ops_admin;
+GRANT SELECT,INSERT ON TABLE apps.due_timer TO ops_api;
+
+
+--
+-- Name: COLUMN due_timer.run_at; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT UPDATE(run_at) ON TABLE apps.due_timer TO ops_api;
+
+
+--
+-- Name: COLUMN due_timer.fired_at; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT UPDATE(fired_at) ON TABLE apps.due_timer TO ops_api;
+
+
+--
+-- Name: COLUMN due_timer.cancelled_at; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT UPDATE(cancelled_at) ON TABLE apps.due_timer TO ops_api;
 
 
 --
@@ -10764,6 +13250,14 @@ GRANT SELECT,INSERT,UPDATE ON TABLE apps.due_timer TO ops_admin;
 --
 
 GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE apps.slot_group TO app_core;
+GRANT SELECT ON TABLE apps.slot_group TO ops_api;
+
+
+--
+-- Name: COLUMN slot_group.updated_at; Type: ACL; Schema: apps; Owner: -
+--
+
+GRANT UPDATE(updated_at) ON TABLE apps.slot_group TO ops_api;
 
 
 --
@@ -10772,6 +13266,7 @@ GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE apps.slot_group TO app_core;
 
 GRANT SELECT,INSERT ON TABLE apps.wiki_curator_request TO app_core;
 GRANT SELECT ON TABLE apps.wiki_curator_request TO wiki_writer;
+GRANT SELECT,INSERT ON TABLE apps.wiki_curator_request TO ops_api;
 
 
 --
@@ -10787,6 +13282,7 @@ GRANT SELECT ON TABLE apps.wiki_verify_request TO wiki_writer;
 --
 
 GRANT SELECT,INSERT,DELETE ON TABLE commerce.cac_payout TO app_core;
+GRANT SELECT ON TABLE commerce.cac_payout TO ops_api;
 
 
 --
@@ -10794,6 +13290,13 @@ GRANT SELECT,INSERT,DELETE ON TABLE commerce.cac_payout TO app_core;
 --
 
 GRANT UPDATE(status) ON TABLE commerce.cac_payout TO app_core;
+
+
+--
+-- Name: TABLE campaign_hold_signal; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT,INSERT,DELETE ON TABLE commerce.campaign_hold_signal TO app_core;
 
 
 --
@@ -10809,6 +13312,7 @@ GRANT SELECT ON TABLE commerce.catalog_price TO app_core;
 
 GRANT SELECT ON TABLE commerce.credit_ledger TO app_core;
 GRANT SELECT ON TABLE commerce.credit_ledger TO ops_admin;
+GRANT SELECT ON TABLE commerce.credit_ledger TO ops_api;
 
 
 --
@@ -10817,6 +13321,7 @@ GRANT SELECT ON TABLE commerce.credit_ledger TO ops_admin;
 
 GRANT SELECT ON TABLE commerce.credit_head TO app_core;
 GRANT SELECT ON TABLE commerce.credit_head TO ops_admin;
+GRANT SELECT ON TABLE commerce.credit_head TO ops_api;
 
 
 --
@@ -10824,6 +13329,27 @@ GRANT SELECT ON TABLE commerce.credit_head TO ops_admin;
 --
 
 GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE commerce.fraud_identity_signal TO app_core;
+
+
+--
+-- Name: COLUMN fraud_identity_signal.applicant_id; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(applicant_id) ON TABLE commerce.fraud_identity_signal TO ops_api;
+
+
+--
+-- Name: COLUMN fraud_identity_signal.card_fingerprint_hmac; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(card_fingerprint_hmac) ON TABLE commerce.fraud_identity_signal TO ops_api;
+
+
+--
+-- Name: COLUMN fraud_identity_signal.icao_mrz_hmac; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(icao_mrz_hmac) ON TABLE commerce.fraud_identity_signal TO ops_api;
 
 
 --
@@ -10856,6 +13382,286 @@ GRANT SELECT,UPDATE ON TABLE commerce."order" TO ops_admin;
 
 
 --
+-- Name: COLUMN "order".id; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(id) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".order_ref; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(order_ref) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".applicant_id; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(applicant_id) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".quote_id; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(quote_id) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".season_code; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(season_code) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".catalog_used; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(catalog_used) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".promo_code; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(promo_code) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".priced_inputs_json; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(priced_inputs_json) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".priced_sha256; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(priced_sha256) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".status; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(status) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".paid_by_role; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(paid_by_role) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".currency; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(currency) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".tax_jurisdiction; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(tax_jurisdiction) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".az_vat_regime; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(az_vat_regime) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".list_subtotal_eur_cents; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(list_subtotal_eur_cents) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".tier1_discount_eur_cents; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(tier1_discount_eur_cents) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".promo_discount_eur_cents; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(promo_discount_eur_cents) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".swap_credit_used_eur_cents; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(swap_credit_used_eur_cents) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".promo_credit_used_eur_cents; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(promo_credit_used_eur_cents) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".gross_eur_cents; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(gross_eur_cents) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".vat_eur_cents; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(vat_eur_cents) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".net_eur_cents; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(net_eur_cents) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".provider_payment_intent_id; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(provider_payment_intent_id) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".requires_guardian; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(requires_guardian) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".payment_window_expires_at; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(payment_window_expires_at) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".close_reason; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(close_reason) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".processing_rearm_count; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(processing_rearm_count) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".paid_at; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(paid_at) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".vos_55_email_delivered_at; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(vos_55_email_delivered_at) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".created_at; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(created_at) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".card_bin_country; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(card_bin_country) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".receipt_snapshot_json; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(receipt_snapshot_json) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".closed_at; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(closed_at) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".order_kind; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(order_kind) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".swap_from_order_item_id; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(swap_from_order_item_id) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".swap_target_application_id; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(swap_target_application_id) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".vat_credit_note_eur_cents; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(vat_credit_note_eur_cents) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".price_set_id; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(price_set_id) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".campaign_id; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(campaign_id) ON TABLE commerce."order" TO ops_api;
+
+
+--
+-- Name: COLUMN "order".campaign_pct; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(campaign_pct) ON TABLE commerce."order" TO ops_api;
+
+
+--
 -- Name: TABLE order_hold; Type: ACL; Schema: commerce; Owner: -
 --
 
@@ -10868,6 +13674,7 @@ GRANT SELECT,INSERT ON TABLE commerce.order_hold TO app_core;
 
 GRANT SELECT,INSERT,UPDATE ON TABLE commerce.order_item TO app_core;
 GRANT SELECT,UPDATE ON TABLE commerce.order_item TO ops_admin;
+GRANT SELECT ON TABLE commerce.order_item TO ops_api;
 
 
 --
@@ -10885,6 +13692,48 @@ GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE commerce.parent_pay_link TO app_core;
 
 
 --
+-- Name: COLUMN parent_pay_link.id; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(id) ON TABLE commerce.parent_pay_link TO ops_api;
+
+
+--
+-- Name: COLUMN parent_pay_link.order_id; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(order_id) ON TABLE commerce.parent_pay_link TO ops_api;
+
+
+--
+-- Name: COLUMN parent_pay_link.status; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(status) ON TABLE commerce.parent_pay_link TO ops_api;
+
+
+--
+-- Name: COLUMN parent_pay_link.expires_at; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(expires_at) ON TABLE commerce.parent_pay_link TO ops_api;
+
+
+--
+-- Name: COLUMN parent_pay_link.consumed_at; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(consumed_at) ON TABLE commerce.parent_pay_link TO ops_api;
+
+
+--
+-- Name: COLUMN parent_pay_link.created_at; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT SELECT(created_at) ON TABLE commerce.parent_pay_link TO ops_api;
+
+
+--
 -- Name: TABLE payment_attempt_log; Type: ACL; Schema: commerce; Owner: -
 --
 
@@ -10896,6 +13745,7 @@ GRANT SELECT,INSERT ON TABLE commerce.payment_attempt_log TO app_core;
 --
 
 GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE commerce.promo_code TO app_core;
+GRANT SELECT ON TABLE commerce.promo_code TO ops_api;
 
 
 --
@@ -10910,6 +13760,7 @@ GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE commerce.quote TO app_core;
 --
 
 GRANT SELECT ON TABLE commerce.refund_approval_request TO app_core;
+GRANT SELECT ON TABLE commerce.refund_approval_request TO ops_api;
 
 
 --
@@ -10917,6 +13768,7 @@ GRANT SELECT ON TABLE commerce.refund_approval_request TO app_core;
 --
 
 GRANT INSERT(id) ON TABLE commerce.refund_approval_request TO app_core;
+GRANT INSERT(id) ON TABLE commerce.refund_approval_request TO ops_api;
 
 
 --
@@ -10924,6 +13776,7 @@ GRANT INSERT(id) ON TABLE commerce.refund_approval_request TO app_core;
 --
 
 GRANT INSERT(group_key) ON TABLE commerce.refund_approval_request TO app_core;
+GRANT INSERT(group_key) ON TABLE commerce.refund_approval_request TO ops_api;
 
 
 --
@@ -10931,6 +13784,7 @@ GRANT INSERT(group_key) ON TABLE commerce.refund_approval_request TO app_core;
 --
 
 GRANT INSERT(category) ON TABLE commerce.refund_approval_request TO app_core;
+GRANT INSERT(category) ON TABLE commerce.refund_approval_request TO ops_api;
 
 
 --
@@ -10938,6 +13792,7 @@ GRANT INSERT(category) ON TABLE commerce.refund_approval_request TO app_core;
 --
 
 GRANT INSERT(order_id) ON TABLE commerce.refund_approval_request TO app_core;
+GRANT INSERT(order_id) ON TABLE commerce.refund_approval_request TO ops_api;
 
 
 --
@@ -10945,6 +13800,7 @@ GRANT INSERT(order_id) ON TABLE commerce.refund_approval_request TO app_core;
 --
 
 GRANT INSERT(order_item_id) ON TABLE commerce.refund_approval_request TO app_core;
+GRANT INSERT(order_item_id) ON TABLE commerce.refund_approval_request TO ops_api;
 
 
 --
@@ -10952,6 +13808,7 @@ GRANT INSERT(order_item_id) ON TABLE commerce.refund_approval_request TO app_cor
 --
 
 GRANT INSERT(amount_eur_cents) ON TABLE commerce.refund_approval_request TO app_core;
+GRANT INSERT(amount_eur_cents) ON TABLE commerce.refund_approval_request TO ops_api;
 
 
 --
@@ -10959,6 +13816,7 @@ GRANT INSERT(amount_eur_cents) ON TABLE commerce.refund_approval_request TO app_
 --
 
 GRANT INSERT(created_by_admin_id) ON TABLE commerce.refund_approval_request TO app_core;
+GRANT INSERT(created_by_admin_id) ON TABLE commerce.refund_approval_request TO ops_api;
 
 
 --
@@ -10975,6 +13833,77 @@ GRANT SELECT,UPDATE ON TABLE commerce.settlement_mutex TO ops_admin;
 
 GRANT SELECT,INSERT,UPDATE ON TABLE commerce.settlement_obligation TO app_core;
 GRANT SELECT,UPDATE ON TABLE commerce.settlement_obligation TO ops_admin;
+GRANT SELECT ON TABLE commerce.settlement_obligation TO ops_api;
+
+
+--
+-- Name: COLUMN settlement_obligation.id; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT INSERT(id) ON TABLE commerce.settlement_obligation TO ops_api;
+
+
+--
+-- Name: COLUMN settlement_obligation.dedupe_key; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT INSERT(dedupe_key) ON TABLE commerce.settlement_obligation TO ops_api;
+
+
+--
+-- Name: COLUMN settlement_obligation.kind; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT INSERT(kind) ON TABLE commerce.settlement_obligation TO ops_api;
+
+
+--
+-- Name: COLUMN settlement_obligation.order_id; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT INSERT(order_id) ON TABLE commerce.settlement_obligation TO ops_api;
+
+
+--
+-- Name: COLUMN settlement_obligation.order_item_id; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT INSERT(order_item_id) ON TABLE commerce.settlement_obligation TO ops_api;
+
+
+--
+-- Name: COLUMN settlement_obligation.payment_intent_id; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT INSERT(payment_intent_id) ON TABLE commerce.settlement_obligation TO ops_api;
+
+
+--
+-- Name: COLUMN settlement_obligation.amount_eur_cents; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT INSERT(amount_eur_cents) ON TABLE commerce.settlement_obligation TO ops_api;
+
+
+--
+-- Name: COLUMN settlement_obligation.reason_code; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT INSERT(reason_code) ON TABLE commerce.settlement_obligation TO ops_api;
+
+
+--
+-- Name: COLUMN settlement_obligation.status; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT INSERT(status) ON TABLE commerce.settlement_obligation TO ops_api;
+
+
+--
+-- Name: COLUMN settlement_obligation.refund_approval_request_id; Type: ACL; Schema: commerce; Owner: -
+--
+
+GRANT INSERT(refund_approval_request_id) ON TABLE commerce.settlement_obligation TO ops_api;
 
 
 --
@@ -10983,6 +13912,7 @@ GRANT SELECT,UPDATE ON TABLE commerce.settlement_obligation TO ops_admin;
 
 GRANT SELECT ON TABLE commerce.settlement_resolution_audit TO ops_admin;
 GRANT SELECT ON TABLE commerce.settlement_resolution_audit TO app_core;
+GRANT SELECT ON TABLE commerce.settlement_resolution_audit TO ops_api;
 
 
 --
@@ -11063,17 +13993,11 @@ GRANT SELECT,INSERT ON TABLE commerce.stripe_event TO app_core;
 
 
 --
--- Name: TABLE applicant_vat_evidence_link; Type: ACL; Schema: compliance; Owner: -
---
-
-GRANT SELECT,INSERT ON TABLE compliance.applicant_vat_evidence_link TO app_core;
-
-
---
 -- Name: TABLE chain_head; Type: ACL; Schema: compliance; Owner: -
 --
 
 GRANT SELECT ON TABLE compliance.chain_head TO app_core;
+GRANT SELECT ON TABLE compliance.chain_head TO ops_api;
 
 
 --
@@ -11081,6 +14005,7 @@ GRANT SELECT ON TABLE compliance.chain_head TO app_core;
 --
 
 GRANT SELECT,INSERT ON TABLE compliance.checkout_attestation_log TO app_core;
+GRANT SELECT,INSERT ON TABLE compliance.checkout_attestation_log TO ops_api;
 
 
 --
@@ -11091,11 +14016,19 @@ GRANT SELECT,INSERT ON TABLE compliance.non_eu_vat_evidence TO app_core;
 
 
 --
+-- Name: TABLE restore_window; Type: ACL; Schema: compliance; Owner: -
+--
+
+GRANT SELECT ON TABLE compliance.restore_window TO app_core;
+
+
+--
 -- Name: TABLE ai_usage_ledger; Type: ACL; Schema: econ; Owner: -
 --
 
 GRANT SELECT,INSERT ON TABLE econ.ai_usage_ledger TO app_core;
 GRANT SELECT,INSERT ON TABLE econ.ai_usage_ledger TO wiki_writer;
+GRANT SELECT ON TABLE econ.ai_usage_ledger TO ops_api;
 
 
 --
@@ -11103,6 +14036,7 @@ GRANT SELECT,INSERT ON TABLE econ.ai_usage_ledger TO wiki_writer;
 --
 
 GRANT SELECT ON TABLE econ.breaker_event TO app_core;
+GRANT SELECT ON TABLE econ.breaker_event TO ops_api;
 
 
 --
@@ -11110,6 +14044,7 @@ GRANT SELECT ON TABLE econ.breaker_event TO app_core;
 --
 
 GRANT SELECT ON TABLE econ.breaker_state TO app_core;
+GRANT SELECT ON TABLE econ.breaker_state TO ops_api;
 
 
 --
@@ -11141,6 +14076,7 @@ GRANT SELECT,INSERT,UPDATE ON TABLE econ.counselor_usage TO app_core;
 
 GRANT SELECT ON TABLE econ.rate_card TO app_core;
 GRANT SELECT,INSERT,UPDATE ON TABLE econ.rate_card TO wiki_writer;
+GRANT SELECT ON TABLE econ.rate_card TO ops_api;
 
 
 --
@@ -11221,6 +14157,181 @@ GRANT SELECT ON TABLE fb.v_feedback_daily_k5 TO ops_api;
 --
 
 GRANT SELECT,INSERT,UPDATE ON TABLE identity.applicant TO app_core;
+
+
+--
+-- Name: COLUMN applicant.id; Type: ACL; Schema: identity; Owner: -
+--
+
+GRANT SELECT(id) ON TABLE identity.applicant TO ops_api;
+
+
+--
+-- Name: COLUMN applicant.full_name_latin; Type: ACL; Schema: identity; Owner: -
+--
+
+GRANT SELECT(full_name_latin) ON TABLE identity.applicant TO ops_api;
+
+
+--
+-- Name: COLUMN applicant.personal_email; Type: ACL; Schema: identity; Owner: -
+--
+
+GRANT SELECT(personal_email) ON TABLE identity.applicant TO ops_api;
+
+
+--
+-- Name: COLUMN applicant.email_verified_at; Type: ACL; Schema: identity; Owner: -
+--
+
+GRANT SELECT(email_verified_at) ON TABLE identity.applicant TO ops_api;
+
+
+--
+-- Name: COLUMN applicant.phone_e164; Type: ACL; Schema: identity; Owner: -
+--
+
+GRANT SELECT(phone_e164) ON TABLE identity.applicant TO ops_api;
+
+
+--
+-- Name: COLUMN applicant.dob; Type: ACL; Schema: identity; Owner: -
+--
+
+GRANT SELECT(dob) ON TABLE identity.applicant TO ops_api;
+
+
+--
+-- Name: COLUMN applicant.citizenship_country; Type: ACL; Schema: identity; Owner: -
+--
+
+GRANT SELECT(citizenship_country) ON TABLE identity.applicant TO ops_api;
+
+
+--
+-- Name: COLUMN applicant.residence_country; Type: ACL; Schema: identity; Owner: -
+--
+
+GRANT SELECT(residence_country) ON TABLE identity.applicant TO ops_api;
+
+
+--
+-- Name: COLUMN applicant.profile_completed_at; Type: ACL; Schema: identity; Owner: -
+--
+
+GRANT SELECT(profile_completed_at) ON TABLE identity.applicant TO ops_api;
+
+
+--
+-- Name: COLUMN applicant.minor_notice_ack_at; Type: ACL; Schema: identity; Owner: -
+--
+
+GRANT SELECT(minor_notice_ack_at) ON TABLE identity.applicant TO ops_api;
+
+
+--
+-- Name: COLUMN applicant.minor_notice_copy_sha256; Type: ACL; Schema: identity; Owner: -
+--
+
+GRANT SELECT(minor_notice_copy_sha256) ON TABLE identity.applicant TO ops_api;
+
+
+--
+-- Name: COLUMN applicant.preferred_channel; Type: ACL; Schema: identity; Owner: -
+--
+
+GRANT SELECT(preferred_channel) ON TABLE identity.applicant TO ops_api;
+
+
+--
+-- Name: COLUMN applicant.preferred_language; Type: ACL; Schema: identity; Owner: -
+--
+
+GRANT SELECT(preferred_language) ON TABLE identity.applicant TO ops_api;
+
+
+--
+-- Name: COLUMN applicant.status; Type: ACL; Schema: identity; Owner: -
+--
+
+GRANT SELECT(status) ON TABLE identity.applicant TO ops_api;
+
+
+--
+-- Name: COLUMN applicant.telegram_chat_id; Type: ACL; Schema: identity; Owner: -
+--
+
+GRANT SELECT(telegram_chat_id) ON TABLE identity.applicant TO ops_api;
+
+
+--
+-- Name: COLUMN applicant.telegram_link_expires_at; Type: ACL; Schema: identity; Owner: -
+--
+
+GRANT SELECT(telegram_link_expires_at) ON TABLE identity.applicant TO ops_api;
+
+
+--
+-- Name: COLUMN applicant.attribution_json; Type: ACL; Schema: identity; Owner: -
+--
+
+GRANT SELECT(attribution_json) ON TABLE identity.applicant TO ops_api;
+
+
+--
+-- Name: COLUMN applicant.profile_version; Type: ACL; Schema: identity; Owner: -
+--
+
+GRANT SELECT(profile_version) ON TABLE identity.applicant TO ops_api;
+
+
+--
+-- Name: COLUMN applicant.last_login_at; Type: ACL; Schema: identity; Owner: -
+--
+
+GRANT SELECT(last_login_at) ON TABLE identity.applicant TO ops_api;
+
+
+--
+-- Name: COLUMN applicant.created_at; Type: ACL; Schema: identity; Owner: -
+--
+
+GRANT SELECT(created_at) ON TABLE identity.applicant TO ops_api;
+
+
+--
+-- Name: COLUMN applicant.deletion_requested_at; Type: ACL; Schema: identity; Owner: -
+--
+
+GRANT SELECT(deletion_requested_at) ON TABLE identity.applicant TO ops_api;
+
+
+--
+-- Name: COLUMN applicant.first_deletion_requested_at; Type: ACL; Schema: identity; Owner: -
+--
+
+GRANT SELECT(first_deletion_requested_at) ON TABLE identity.applicant TO ops_api;
+
+
+--
+-- Name: COLUMN applicant.telegram_linked_at; Type: ACL; Schema: identity; Owner: -
+--
+
+GRANT SELECT(telegram_linked_at) ON TABLE identity.applicant TO ops_api;
+
+
+--
+-- Name: COLUMN applicant.analytics_opt_out; Type: ACL; Schema: identity; Owner: -
+--
+
+GRANT SELECT(analytics_opt_out) ON TABLE identity.applicant TO ops_api;
+
+
+--
+-- Name: COLUMN applicant.minor_reack_required_at; Type: ACL; Schema: identity; Owner: -
+--
+
+GRANT SELECT(minor_reack_required_at) ON TABLE identity.applicant TO ops_api;
 
 
 --
@@ -11312,6 +14423,7 @@ GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE matching.eligibility_match TO app_cor
 --
 
 GRANT SELECT,INSERT ON TABLE msg.conversation_message TO app_core;
+GRANT SELECT,INSERT ON TABLE msg.conversation_message TO ops_api;
 
 
 --
@@ -11319,6 +14431,14 @@ GRANT SELECT,INSERT ON TABLE msg.conversation_message TO app_core;
 --
 
 GRANT SELECT,INSERT,UPDATE ON TABLE msg.conversation_thread TO app_core;
+GRANT SELECT ON TABLE msg.conversation_thread TO ops_api;
+
+
+--
+-- Name: COLUMN conversation_thread.last_message_at; Type: ACL; Schema: msg; Owner: -
+--
+
+GRANT UPDATE(last_message_at) ON TABLE msg.conversation_thread TO ops_api;
 
 
 --
@@ -11347,6 +14467,7 @@ GRANT SELECT,INSERT ON TABLE msg.email_webhook_event TO app_core;
 --
 
 GRANT SELECT,INSERT,UPDATE ON TABLE msg.outbox TO app_core;
+GRANT INSERT ON TABLE msg.outbox TO ops_api;
 
 
 --
@@ -11395,7 +14516,84 @@ GRANT UPDATE(consumed_at) ON TABLE msg.vault_upload_deeplink TO app_core;
 -- Name: TABLE admin_audit_log; Type: ACL; Schema: ops; Owner: -
 --
 
-GRANT SELECT,INSERT ON TABLE ops.admin_audit_log TO ops_api;
+GRANT SELECT ON TABLE ops.admin_audit_log TO ops_api;
+
+
+--
+-- Name: COLUMN admin_audit_log.event_uuid; Type: ACL; Schema: ops; Owner: -
+--
+
+GRANT INSERT(event_uuid) ON TABLE ops.admin_audit_log TO ops_api;
+
+
+--
+-- Name: COLUMN admin_audit_log.admin_user_id; Type: ACL; Schema: ops; Owner: -
+--
+
+GRANT INSERT(admin_user_id) ON TABLE ops.admin_audit_log TO ops_api;
+
+
+--
+-- Name: COLUMN admin_audit_log.admin_role; Type: ACL; Schema: ops; Owner: -
+--
+
+GRANT INSERT(admin_role) ON TABLE ops.admin_audit_log TO ops_api;
+
+
+--
+-- Name: COLUMN admin_audit_log.action; Type: ACL; Schema: ops; Owner: -
+--
+
+GRANT INSERT(action) ON TABLE ops.admin_audit_log TO ops_api;
+
+
+--
+-- Name: COLUMN admin_audit_log.target_type; Type: ACL; Schema: ops; Owner: -
+--
+
+GRANT INSERT(target_type) ON TABLE ops.admin_audit_log TO ops_api;
+
+
+--
+-- Name: COLUMN admin_audit_log.target_id; Type: ACL; Schema: ops; Owner: -
+--
+
+GRANT INSERT(target_id) ON TABLE ops.admin_audit_log TO ops_api;
+
+
+--
+-- Name: COLUMN admin_audit_log.before_json; Type: ACL; Schema: ops; Owner: -
+--
+
+GRANT INSERT(before_json) ON TABLE ops.admin_audit_log TO ops_api;
+
+
+--
+-- Name: COLUMN admin_audit_log.after_json; Type: ACL; Schema: ops; Owner: -
+--
+
+GRANT INSERT(after_json) ON TABLE ops.admin_audit_log TO ops_api;
+
+
+--
+-- Name: COLUMN admin_audit_log.reason; Type: ACL; Schema: ops; Owner: -
+--
+
+GRANT INSERT(reason) ON TABLE ops.admin_audit_log TO ops_api;
+
+
+--
+-- Name: COLUMN admin_audit_log.step_up_challenge_sha256; Type: ACL; Schema: ops; Owner: -
+--
+
+GRANT INSERT(step_up_challenge_sha256) ON TABLE ops.admin_audit_log TO ops_api;
+
+
+--
+-- Name: COLUMN admin_audit_log.ip_hmac; Type: ACL; Schema: ops; Owner: -
+--
+
+GRANT INSERT(ip_hmac) ON TABLE ops.admin_audit_log TO ops_api;
 
 
 --
@@ -11607,10 +14805,27 @@ GRANT UPDATE(revoked_at) ON TABLE ops.break_glass_grant TO ops_api;
 
 
 --
+-- Name: TABLE core_job_claim; Type: ACL; Schema: ops; Owner: -
+--
+
+GRANT SELECT,INSERT,UPDATE ON TABLE ops.core_job_claim TO app_core;
+
+
+--
+-- Name: TABLE deployment_marker; Type: ACL; Schema: ops; Owner: -
+--
+
+GRANT SELECT ON TABLE ops.deployment_marker TO app_core;
+GRANT SELECT ON TABLE ops.deployment_marker TO ops_api;
+GRANT SELECT ON TABLE ops.deployment_marker TO wiki_writer;
+
+
+--
 -- Name: TABLE discrepancy_ticket; Type: ACL; Schema: ops; Owner: -
 --
 
 GRANT SELECT ON TABLE ops.discrepancy_ticket TO app_core;
+GRANT SELECT ON TABLE ops.discrepancy_ticket TO ops_api;
 
 
 --
@@ -11698,6 +14913,56 @@ GRANT SELECT,INSERT ON TABLE ops.sibling_card_override TO ops_api;
 
 
 --
+-- Name: TABLE step_up_submission; Type: ACL; Schema: ops; Owner: -
+--
+
+GRANT SELECT ON TABLE ops.step_up_submission TO app_core;
+
+
+--
+-- Name: COLUMN step_up_submission.challenge_sha256; Type: ACL; Schema: ops; Owner: -
+--
+
+GRANT INSERT(challenge_sha256) ON TABLE ops.step_up_submission TO ops_api;
+
+
+--
+-- Name: COLUMN step_up_submission.credential_id; Type: ACL; Schema: ops; Owner: -
+--
+
+GRANT INSERT(credential_id) ON TABLE ops.step_up_submission TO ops_api;
+
+
+--
+-- Name: COLUMN step_up_submission.client_data_json; Type: ACL; Schema: ops; Owner: -
+--
+
+GRANT INSERT(client_data_json) ON TABLE ops.step_up_submission TO ops_api;
+
+
+--
+-- Name: COLUMN step_up_submission.authenticator_data; Type: ACL; Schema: ops; Owner: -
+--
+
+GRANT INSERT(authenticator_data) ON TABLE ops.step_up_submission TO ops_api;
+
+
+--
+-- Name: COLUMN step_up_submission.signature; Type: ACL; Schema: ops; Owner: -
+--
+
+GRANT INSERT(signature) ON TABLE ops.step_up_submission TO ops_api;
+
+
+--
+-- Name: TABLE step_up_verification; Type: ACL; Schema: ops; Owner: -
+--
+
+GRANT SELECT,INSERT ON TABLE ops.step_up_verification TO app_core;
+GRANT SELECT ON TABLE ops.step_up_verification TO ops_api;
+
+
+--
 -- Name: TABLE sweep_watermark; Type: ACL; Schema: ops; Owner: -
 --
 
@@ -11710,6 +14975,7 @@ GRANT SELECT,UPDATE ON TABLE ops.sweep_watermark TO app_core;
 
 GRANT SELECT ON TABLE ops.system_feature_flag TO app_core;
 GRANT SELECT ON TABLE ops.system_feature_flag TO wiki_writer;
+GRANT SELECT ON TABLE ops.system_feature_flag TO ops_api;
 
 
 --
@@ -11745,6 +15011,13 @@ GRANT UPDATE(reason) ON TABLE ops.system_feature_flag TO ops_api;
 --
 
 GRANT UPDATE(updated_at) ON TABLE ops.system_feature_flag TO ops_api;
+
+
+--
+-- Name: TABLE ticket_page_sent; Type: ACL; Schema: ops; Owner: -
+--
+
+GRANT SELECT,INSERT,UPDATE ON TABLE ops.ticket_page_sent TO app_core;
 
 
 --
@@ -11919,10 +15192,158 @@ GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE vault.document TO app_core;
 
 
 --
+-- Name: COLUMN document.id; Type: ACL; Schema: vault; Owner: -
+--
+
+GRANT SELECT(id) ON TABLE vault.document TO ops_api;
+
+
+--
+-- Name: COLUMN document.applicant_id; Type: ACL; Schema: vault; Owner: -
+--
+
+GRANT SELECT(applicant_id) ON TABLE vault.document TO ops_api;
+
+
+--
+-- Name: COLUMN document.slot_group_id; Type: ACL; Schema: vault; Owner: -
+--
+
+GRANT SELECT(slot_group_id) ON TABLE vault.document TO ops_api;
+
+
+--
+-- Name: COLUMN document.document_type; Type: ACL; Schema: vault; Owner: -
+--
+
+GRANT SELECT(document_type) ON TABLE vault.document TO ops_api;
+
+
+--
+-- Name: COLUMN document.quarantine_blob; Type: ACL; Schema: vault; Owner: -
+--
+
+GRANT SELECT(quarantine_blob) ON TABLE vault.document TO ops_api;
+
+
+--
+-- Name: COLUMN document.clean_blob; Type: ACL; Schema: vault; Owner: -
+--
+
+GRANT SELECT(clean_blob) ON TABLE vault.document TO ops_api;
+
+
+--
+-- Name: COLUMN document.preview_blob; Type: ACL; Schema: vault; Owner: -
+--
+
+GRANT SELECT(preview_blob) ON TABLE vault.document TO ops_api;
+
+
+--
+-- Name: COLUMN document.sha256; Type: ACL; Schema: vault; Owner: -
+--
+
+GRANT SELECT(sha256) ON TABLE vault.document TO ops_api;
+
+
+--
+-- Name: COLUMN document.out_sha256; Type: ACL; Schema: vault; Owner: -
+--
+
+GRANT SELECT(out_sha256) ON TABLE vault.document TO ops_api;
+
+
+--
+-- Name: COLUMN document.preview_sha256; Type: ACL; Schema: vault; Owner: -
+--
+
+GRANT SELECT(preview_sha256) ON TABLE vault.document TO ops_api;
+
+
+--
+-- Name: COLUMN document.size_bytes; Type: ACL; Schema: vault; Owner: -
+--
+
+GRANT SELECT(size_bytes) ON TABLE vault.document TO ops_api;
+
+
+--
+-- Name: COLUMN document.mime; Type: ACL; Schema: vault; Owner: -
+--
+
+GRANT SELECT(mime) ON TABLE vault.document TO ops_api;
+
+
+--
+-- Name: COLUMN document.pades_present; Type: ACL; Schema: vault; Owner: -
+--
+
+GRANT SELECT(pades_present) ON TABLE vault.document TO ops_api;
+
+
+--
+-- Name: COLUMN document.validation_status; Type: ACL; Schema: vault; Owner: -
+--
+
+GRANT SELECT(validation_status) ON TABLE vault.document TO ops_api;
+
+
+--
+-- Name: COLUMN document.report_json; Type: ACL; Schema: vault; Owner: -
+--
+
+GRANT SELECT(report_json) ON TABLE vault.document TO ops_api;
+
+
+--
+-- Name: COLUMN document.expires_on; Type: ACL; Schema: vault; Owner: -
+--
+
+GRANT SELECT(expires_on) ON TABLE vault.document TO ops_api;
+
+
+--
+-- Name: COLUMN document.purge_after; Type: ACL; Schema: vault; Owner: -
+--
+
+GRANT SELECT(purge_after) ON TABLE vault.document TO ops_api;
+
+
+--
+-- Name: COLUMN document.created_at; Type: ACL; Schema: vault; Owner: -
+--
+
+GRANT SELECT(created_at) ON TABLE vault.document TO ops_api;
+
+
+--
+-- Name: COLUMN document.updated_at; Type: ACL; Schema: vault; Owner: -
+--
+
+GRANT SELECT(updated_at) ON TABLE vault.document TO ops_api;
+
+
+--
+-- Name: COLUMN document.sandbox_failures; Type: ACL; Schema: vault; Owner: -
+--
+
+GRANT SELECT(sandbox_failures) ON TABLE vault.document TO ops_api;
+
+
+--
+-- Name: COLUMN document.effects_done_at; Type: ACL; Schema: vault; Owner: -
+--
+
+GRANT SELECT(effects_done_at) ON TABLE vault.document TO ops_api;
+
+
+--
 -- Name: TABLE document_checklist_facts_v; Type: ACL; Schema: vault; Owner: -
 --
 
 GRANT SELECT ON TABLE vault.document_checklist_facts_v TO app_core;
+GRANT SELECT ON TABLE vault.document_checklist_facts_v TO ops_api;
 
 
 --
@@ -11930,6 +15351,7 @@ GRANT SELECT ON TABLE vault.document_checklist_facts_v TO app_core;
 --
 
 GRANT SELECT ON TABLE vault.document_issue_facts_v TO app_core;
+GRANT SELECT ON TABLE vault.document_issue_facts_v TO ops_api;
 
 
 --
@@ -11965,6 +15387,7 @@ GRANT UPDATE(released_at) ON TABLE vault.metered_call TO app_core;
 --
 
 GRANT SELECT ON TABLE vault.prior_degree_facts_v TO app_core;
+GRANT SELECT ON TABLE vault.prior_degree_facts_v TO ops_api;
 
 
 --
@@ -12054,6 +15477,7 @@ GRANT SELECT ON TABLE wiki.origin_equivalency_rule TO ops_api;
 
 GRANT SELECT ON TABLE wiki.program TO wiki_reader;
 GRANT SELECT,INSERT,UPDATE ON TABLE wiki.program TO wiki_writer;
+GRANT SELECT ON TABLE wiki.program TO ops_api;
 
 
 --
@@ -12157,3 +15581,17 @@ ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA wiki GRANT SELECT,INSERT,UP
 -- 2026121800031
 -- 2026121800032
 -- 2026121800033
+-- 2026121900034
+-- 2026121900035
+-- 2026121900036
+-- 2026121900037
+-- 2026121900038
+-- 2026122300039
+-- 2026122300040
+-- 2026122400041
+-- 2026122400042
+-- 2026122400043
+-- 2026122400044
+-- 2026122400045
+-- 2026122500046
+-- 2026122600047

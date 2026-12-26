@@ -356,7 +356,164 @@ function check0033(psql, database) {
   };
 }
 
-/** Migration version (the filename prefix) -> check. */
+/**
+ * A scratch database is one the verify and the tests create and drop: its NAME says so (`_it`, `_migcheck`) AND it holds no order (reviewer P2 N-1: a name alone must never be the
+ * reason a real database's rehearsal marker or erasure evidence may be dropped; a database called `x_it` with orders is a real one).
+ */
+function isScratchDatabase(psql, database) {
+  if (!(/_it$/.test(database) || database.includes('_migcheck'))) return false;
+  return psql(database, 'SELECT count(*) FROM commerce."order"') === '0';
+}
+
+/**
+ * 0034 (`2026121900034`, T8 P2): its `down` drops `ops.deployment_marker`, the one durable fact "a rehearsal ever ran in this database" that the production cutover refuses to forget. The rollback is
+ * refused once the marker says a rehearsal ran, unless the database is a scratch one (`isScratchDatabase`: an `_it` or `_migcheck` name AND no order). Counts only.
+ */
+function check0034(psql, database) {
+  if (isScratchDatabase(psql, database)) return undefined;
+  if (psql(database, 'SELECT count(*) FROM ops.deployment_marker WHERE rehearsal_ever') === '0')
+    return undefined;
+  return {
+    code: 'ROLLBACK_PREFLIGHT_0034_REHEARSAL_MARKER_SET',
+    detail:
+      'ops.deployment_marker.rehearsal_ever is true: its down would forget that a rehearsal ran in this database',
+  };
+}
+
+/**
+ * 0035 (`2026121900035`, T8 P8a): its `down` drops `compliance.erasure_ledger` (the memory a restore replays) and restores the 4-argument override. The rollback is refused outside a scratch database
+ * (an `_it` or `_migcheck` one) while the ledger holds a row or an Article 9 consent has been withdrawn (the withdrawal rows are the evidence of an erasure the older functions know nothing about). Counts only.
+ */
+export const CHECK_0035_QUERIES = [
+  ['ERASURE_LEDGER_ROWS', 'SELECT count(*) FROM compliance.erasure_ledger'],
+  [
+    'ART9_WITHDRAWALS',
+    "SELECT count(*) FROM identity.consent_record WHERE consent_kind = 'ART9_HEALTH_UPLOAD' AND NOT granted",
+  ],
+];
+
+function check0035(psql, database) {
+  if (isScratchDatabase(psql, database)) return undefined;
+  const hits = CHECK_0035_QUERIES.map(([name, sql]) => [name, Number(psql(database, sql))]).filter(
+    ([, n]) => n > 0,
+  );
+  if (hits.length === 0) return undefined;
+  return {
+    code: 'ROLLBACK_PREFLIGHT_0035_ERASURE_EVIDENCE_EXISTS',
+    detail: hits.map(([name, n]) => `${name}=${n}`).join(', '),
+  };
+}
+
+/**
+ * 0037 (`2026121900037`, T8 P10): its `down` drops the campaign definers and restores the 0032 guard. It is refused while a back-office campaign exists, the seed left SCHEDULED, or a role set of a
+ * campaign capability was ever changed (the `down` raises the same conditions). Counts only.
+ */
+export const CHECK_0037_QUERIES = [
+  ...CHECK_0032_QUERIES.filter(([name]) => name !== 'ORDERS_UNDER_OTHER_CAMPAIGNS'),
+  [
+    'CAMPAIGN_CAPABILITY_CHANGES',
+    "SELECT count(*) FROM ops.role_permission_change WHERE capability LIKE 'CAMPAIGN\\_%'",
+  ],
+];
+
+function check0037(psql, database) {
+  const hits = CHECK_0037_QUERIES.map(([name, sql]) => [name, Number(psql(database, sql))]).filter(
+    ([, n]) => n > 0,
+  );
+  if (hits.length === 0) return undefined;
+  return {
+    code: 'ROLLBACK_PREFLIGHT_0037_CAMPAIGN_STATE_EXISTS',
+    detail: hits.map(([name, n]) => `${name}=${n}`).join(', '),
+  };
+}
+
+/** 0039 (`2026122300039`, T8 P13): its `down` drops the halt columns and the HALTED status. It is refused while a halted experiment exists (the `down` raises the same condition). Counts only. */
+export const CHECK_0039_QUERIES = [
+  ['HALTED_EXPERIMENTS', "SELECT count(*) FROM tel.product_experiment WHERE status = 'HALTED'"],
+];
+
+function check0039(psql, database) {
+  const hits = CHECK_0039_QUERIES.map(([name, sql]) => [name, Number(psql(database, sql))]).filter(
+    ([, n]) => n > 0,
+  );
+  if (hits.length === 0) return undefined;
+  return {
+    code: 'ROLLBACK_PREFLIGHT_0039_HALTED_EXPERIMENTS_EXIST',
+    detail: hits.map(([name, n]) => `${name}=${n}`).join(', '),
+  };
+}
+
+/**
+ * 0040 (`2026122300040`, T8 P13): its `down` drops the pending re-acknowledgement of a corrected minor and narrows the close reasons and the resolution audit. It is refused while a student still owes the
+ * notice an answer (the older schema would read them as a minor without an acknowledgement), while an order or an obligation says MINOR_REATTEST, and while the append-only audit holds a retry. Counts only.
+ */
+export const CHECK_0040_QUERIES = [
+  [
+    'PENDING_MINOR_REACK',
+    'SELECT count(*) FROM identity.applicant WHERE minor_reack_required_at IS NOT NULL',
+  ],
+  ['MINOR_REATTEST_ORDERS', `SELECT count(*) FROM commerce."order" WHERE close_reason = 'MINOR_REATTEST'`],
+  [
+    'MINOR_REATTEST_OBLIGATIONS',
+    "SELECT count(*) FROM commerce.settlement_obligation WHERE reason_code = 'MINOR_REATTEST'",
+  ],
+  [
+    'RETRY_AUDIT_ROWS',
+    "SELECT count(*) FROM commerce.settlement_resolution_audit WHERE action = 'RETRY_NOW'",
+  ],
+];
+
+function check0040(psql, database) {
+  const hits = CHECK_0040_QUERIES.map(([name, sql]) => [name, Number(psql(database, sql))]).filter(
+    ([, n]) => n > 0,
+  );
+  if (hits.length === 0) return undefined;
+  return {
+    code: 'ROLLBACK_PREFLIGHT_0040_MINOR_CORRECTION_STATE_EXISTS',
+    detail: hits.map(([name, n]) => `${name}=${n}`).join(', '),
+  };
+}
+
+/** 0042: a refused step-up outlives its challenge; the older schema ties the two together, so its evidence would be deleted. */
+function check0042(psql, database) {
+  const n = Number(
+    psql(
+      database,
+      `SELECT count(*) FROM ops.step_up_verification v WHERE v.verdict = 'FAIL' AND NOT EXISTS (SELECT 1 FROM ops.admin_webauthn_challenge c WHERE c.challenge_sha256 = v.challenge_sha256)`,
+    ),
+  );
+  if (n === 0) return undefined;
+  return {
+    code: 'ROLLBACK_PREFLIGHT_0042_FAILED_STEP_UP_EVIDENCE_EXISTS',
+    detail: `FAILED_STEP_UPS_WITHOUT_CHALLENGE=${n}`,
+  };
+}
+
+/**
+ * 0047: a restore that was not replayed or not confirmed is known only by its row; without it the older core would serve people who were erased. Its second section only puts back
+ * the function of 0041 that ends an L0 holder, which nothing calls: nothing to refuse there.
+ */
+function check0047(psql, database) {
+  const n = Number(
+    psql(
+      database,
+      'SELECT count(*) FROM compliance.restore_window WHERE replayed_at IS NULL OR confirmed_at IS NULL',
+    ),
+  );
+  if (n === 0) return undefined;
+  return { code: 'ROLLBACK_PREFLIGHT_0047_RESTORE_IN_PROGRESS', detail: `UNFINISHED_RESTORES=${n}` };
+}
+
+/**
+ * 0036, 0038, 0041, 0043, 0044, 0045 and 0046: a rollback of these has nothing to refuse, and says so by name. 0036 replaces functions and adds two indexes. 0038 adds `uq_order_open_cart` (a constraint, no data) and
+ * `commerce.campaign_hold_signal` (a transient abuse signal the settlement audit deletes after 7 days; no order, price or seat is decided from history). 0041 adds
+ * submissions and verifications that live 60 seconds at most in any decision: the evidence of a consumed step-up is `ops.admin_webauthn_assertion`, which the `down` keeps. 0043 adds one
+ * function and tighter fences, and no data; 0044 fences only. 0045 adds fences and two columns that only say who raised a ticket and until when a page is owed: roll the core and the ops-api back first, the core's query names them. Its `down` dismisses an open ticket of the ops-api that has an open twin of the core.
+ * 0046 drops a page record and job claims, which decide nothing but whether a page goes out again: `DOWN_0046_PAGE_RECORD` says how many do.
+ */
+const nothingToRefuse = () => undefined;
+
+/** Migration version (the filename prefix) -> check. Every migration from 0034 on has an entry, `nothingToRefuse` included: `t8-p13-migration-registry.test.ts` fails on a missing one. */
 export const PREFLIGHTS = {
   2026120700016: check0016,
   2026120800017: check0017,
@@ -372,10 +529,64 @@ export const PREFLIGHTS = {
   2026121700030: check0030,
   2026121800032: check0032,
   2026121800033: check0033,
+  2026121900034: check0034,
+  2026121900035: check0035,
+  2026121900036: nothingToRefuse,
+  2026121900037: check0037,
+  2026121900038: nothingToRefuse,
+  2026122300039: check0039,
+  2026122300040: check0040,
+  2026122400041: nothingToRefuse,
+  2026122400042: check0042,
+  2026122400043: nothingToRefuse,
+  2026122400044: nothingToRefuse,
+  2026122400045: nothingToRefuse,
+  2026122500046: nothingToRefuse,
+  2026122600047: check0047,
 };
 
 /** `undefined` when the rollback of `version` may proceed (no check registered, or the check passed). */
 export function runPreflight(psql, database, version) {
   const check = PREFLIGHTS[version];
   return check === undefined ? undefined : check(psql, database);
+}
+
+/** The pages still owed for a ticket the ops-api moved: the older core never sends them (the 0045 down counts the same rows). */
+const OWED_PAGES_0045_SQL = `SELECT count(*) FROM ops.discrepancy_ticket t
+  WHERE t.tg_alert_sent_at IS NULL AND t.priority IN ('P0', 'P1') AND t.status <> 'OPEN' AND t.ops_moved_unpaged_at > now() - interval '24 hours'`;
+
+/** The pages that went out while the ops-api held the ticket: only the record of 0046 knows them, so the older core sends them again (the 0046 down counts the same rows). */
+const SENT_UNSTAMPED_0046_SQL = `SELECT count(*) FROM ops.ticket_page_sent p JOIN ops.discrepancy_ticket t ON t.id = p.ticket_id
+  WHERE p.sent_at IS NOT NULL AND t.tg_alert_sent_at IS NULL`;
+
+/** Migration version -> what its down takes with it. */
+const NOTICES = {
+  2026122400045: (count) => `0045 down drops ${count(OWED_PAGES_0045_SQL)} owed pages`,
+  2026122500046: (count) =>
+    `DOWN_0046_PAGE_RECORD SECURITY_DOWNGRADE: 0046 down forgets ${count(SENT_UNSTAMPED_0046_SQL)} sent pages, which go out again`,
+  2026122600047: () =>
+    '0047 down puts back the function of 0041 that ends an L0 holder, which nothing calls, and forgets the finished restores',
+};
+
+/** What a rollback that may proceed takes with it, for the operator to read before it runs; `undefined` when nothing needs saying. It refuses nothing: that is `runPreflight`. */
+export function rollbackNotice(psql, database, version) {
+  return NOTICES[version]?.((query) => Number(psql(database, query)));
+}
+
+/**
+ * The 0034 down re-grants `app_core` to the ops-api login CLUSTER-wide while it runs (roles are shared by every database on a Postgres). A rollback of 0034, and `db:verify` (which rolls
+ * everything back), therefore refuse to run against the shared compose Postgres: a half-finished run left the dev ops-api with its old rights. Allowed when `PG_CONTAINER` names a throwaway
+ * container, on a CI runner (`CI=true`: an ephemeral stack) or with the explicit override `ALLOW_SHARED_ROLE_ROLLBACK=1`.
+ */
+export function mayRollBack0034(env = process.env) {
+  const shared = env.PG_CONTAINER === undefined || env.PG_CONTAINER === '';
+  return !shared || env.CI === 'true' || env.ALLOW_SHARED_ROLE_ROLLBACK === '1';
+}
+
+export function assertMayRollBack0034(env = process.env) {
+  if (mayRollBack0034(env)) return;
+  throw new Error(
+    'ROLLBACK_0034_ON_SHARED_CLUSTER: rolling back 0034 (db:verify included) re-grants app_core to the ops-api login for EVERY database on the shared dev Postgres. ' +
+      'Run it on a throwaway container (PG_PORT + PG_CONTAINER, see src/README.md), or set ALLOW_SHARED_ROLE_ROLLBACK=1 if you mean it.',
+  );
 }

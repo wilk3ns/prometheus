@@ -24,6 +24,7 @@ export default tseslint.config(
   {
     ignores: [
       '**/dist/**',
+      '**/dist-prod/**',
       '**/dist-probe/**',
       '**/.astro/**',
       '**/node_modules/**',
@@ -31,6 +32,8 @@ export default tseslint.config(
       '**/test-results/**',
       '**/playwright-report/**',
       'packages/db/src/generated/**',
+      // verbatim legal/03 texts (the privacy notice names the storage APIs it says are never used); data only, no code
+      'apps/web-public/src/content/legal-pages.generated.ts',
       // the failing control of the DBOS fitness test: deliberately outside every tsconfig (it does not type-check, by design)
       'apps/core/test/fitness/fixtures/**',
     ],

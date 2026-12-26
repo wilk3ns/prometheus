@@ -11,7 +11,7 @@ import type {
 import type { Trx } from '../commerce-runner.js';
 import { lockOrder } from '../locks.js';
 import type { ObligationWriter } from '../obligation-store.js';
-import { settleEffectsIn } from './settle-effects.js';
+import { releaseCreditsAsOpsAdmin, settleEffectsIn } from './settle-effects.js';
 
 const REFUSED = (refusal: 'STALE_SNAPSHOT'): ResolutionOutcome => ({ ok: false, refusal });
 
@@ -41,9 +41,10 @@ export class KyselyResolutionStore implements ResolutionStore {
           payment_intent_id: string | null;
           ops_resolution: string | null;
           attempts: number;
+          consecutive_failures: number;
           updated_at_text: string;
           applicant_id: string | null;
-        }>`SELECT s.id, s.kind, s.status, s.order_id, s.payment_intent_id, s.ops_resolution, s.attempts,
+        }>`SELECT s.id, s.kind, s.status, s.order_id, s.payment_intent_id, s.ops_resolution, s.attempts, s.consecutive_failures,
                   s.updated_at::text AS updated_at_text, o.applicant_id
              FROM commerce.settlement_obligation s
              LEFT JOIN commerce."order" o ON o.id = s.order_id
@@ -58,6 +59,7 @@ export class KyselyResolutionStore implements ResolutionStore {
           paymentIntentId: row.payment_intent_id,
           opsResolution: row.ops_resolution,
           attempts: row.attempts,
+          consecutiveFailures: row.consecutive_failures,
           updatedAtText: row.updated_at_text,
           orderApplicantId: row.applicant_id,
         };
@@ -159,7 +161,7 @@ export class KyselyResolutionStore implements ResolutionStore {
                WHERE id = ${snap.id}::uuid`.execute(trx);
     const release = await settleEffectsIn(
       trx,
-      { ids: this.ids, writer: this.writer },
+      { ids: this.ids, writer: this.writer, releaseCredits: releaseCreditsAsOpsAdmin(this.ids) },
       snap,
       order,
       args.resolution,

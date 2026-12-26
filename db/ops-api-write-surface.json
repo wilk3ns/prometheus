@@ -1,0 +1,517 @@
+{
+  "about": "What the ops-api login may write or execute, and why that is safe. Enforced by `pnpm db:verify` (scripts/db-ops-write-surface.mjs): a new grant fails until it has an entry here, and so does a second role of the login. `table` is a table or `schema <name>`; `privilege` is anything but SELECT. `guard` is the BEFORE trigger that judges the write, or for a function the text in its body (comments do not count) that proves its evidence; `accepted` rests on the architect ruling it names.",
+  "grants": [
+    {
+      "table": "apps.application",
+      "privilege": "UPDATE",
+      "columns": [
+        "blueprint_attempt",
+        "eligibility_verdict",
+        "external_application_ref",
+        "next_portal_reminder_at",
+        "receipt_document_id",
+        "resolve_requested_at",
+        "status",
+        "submitted_at",
+        "swap_locked_at",
+        "updated_at"
+      ],
+      "guard": "trg_application_ops_guard"
+    },
+    {
+      "table": "apps.checklist_item",
+      "privilege": "INSERT",
+      "columns": [
+        "application_id",
+        "constraints_json",
+        "due_at",
+        "id",
+        "is_mandatory",
+        "phase",
+        "requirement_code",
+        "slot_group_id"
+      ],
+      "guard": "trg_checklist_item_ops_guard"
+    },
+    {
+      "table": "apps.checklist_item",
+      "privilege": "UPDATE",
+      "columns": [
+        "is_mandatory",
+        "linked_document_id",
+        "status",
+        "updated_at",
+        "waived_at",
+        "waived_by_admin_id",
+        "waiver_reason"
+      ],
+      "guard": "trg_checklist_item_ops_guard"
+    },
+    {
+      "table": "apps.document_correction_request",
+      "privilege": "UPDATE",
+      "columns": ["replacement_document_id", "resolved_at", "status"],
+      "guard": "trg_dcr_ops_guard"
+    },
+    {
+      "table": "apps.due_timer",
+      "privilege": "INSERT",
+      "columns": ["*"],
+      "guard": "trg_due_timer_ops_guard"
+    },
+    {
+      "table": "apps.due_timer",
+      "privilege": "UPDATE",
+      "columns": ["cancelled_at", "fired_at", "run_at"],
+      "guard": "trg_due_timer_ops_update_guard"
+    },
+    {
+      "table": "apps.slot_group",
+      "privilege": "UPDATE",
+      "columns": ["updated_at"],
+      "accepted": "a stamp and lock column",
+      "ruling": "ARCHITECT-OPS-WRITE-SURFACE-0044 section 3"
+    },
+    {
+      "table": "apps.wiki_curator_request",
+      "privilege": "INSERT",
+      "columns": ["*"],
+      "guard": "trg_wcr_ops_guard"
+    },
+    {
+      "table": "commerce.refund_approval_request",
+      "privilege": "INSERT",
+      "columns": [
+        "amount_eur_cents",
+        "category",
+        "created_by_admin_id",
+        "group_key",
+        "id",
+        "order_id",
+        "order_item_id"
+      ],
+      "guard": "trg_rar_guard"
+    },
+    {
+      "table": "commerce.settlement_obligation",
+      "privilege": "INSERT",
+      "columns": [
+        "amount_eur_cents",
+        "dedupe_key",
+        "id",
+        "kind",
+        "order_id",
+        "order_item_id",
+        "payment_intent_id",
+        "reason_code",
+        "refund_approval_request_id",
+        "status"
+      ],
+      "guard": "trg_so_ops_insert_guard"
+    },
+    {
+      "table": "compliance.checkout_attestation_log",
+      "privilege": "INSERT",
+      "columns": ["*"],
+      "guard": "trg_attestation_ops_guard"
+    },
+    {
+      "table": "econ.channel_spend_daily",
+      "privilege": "INSERT",
+      "columns": ["*"],
+      "accepted": "an operator-entered figure, the same power as its route; it moves no money",
+      "ruling": "ARCHITECT-OPS-WRITE-SURFACE-0044 section 3"
+    },
+    {
+      "table": "econ.channel_spend_daily",
+      "privilege": "UPDATE",
+      "columns": ["*"],
+      "accepted": "an operator-entered figure, the same power as its route; it moves no money",
+      "ruling": "ARCHITECT-OPS-WRITE-SURFACE-0044 section 3"
+    },
+    {
+      "table": "fb.ai_feedback_event",
+      "privilege": "UPDATE",
+      "columns": ["loop_resolved_at", "loop_resolved_by_admin_id"],
+      "accepted": "bookkeeping of the feedback loop",
+      "ruling": "ARCHITECT-OPS-WRITE-SURFACE-0044 section 3"
+    },
+    {
+      "table": "msg.conversation_message",
+      "privilege": "INSERT",
+      "columns": ["*"],
+      "guard": "trg_message_ops_guard"
+    },
+    {
+      "table": "msg.conversation_thread",
+      "privilege": "UPDATE",
+      "columns": ["last_message_at"],
+      "accepted": "a stamp and lock column",
+      "ruling": "ARCHITECT-OPS-WRITE-SURFACE-0044 section 3"
+    },
+    {
+      "table": "msg.outbox",
+      "privilege": "INSERT",
+      "columns": ["*"],
+      "guard": "trg_outbox_ops_guard"
+    },
+    {
+      "table": "ops.admin_audit_log",
+      "privilege": "INSERT",
+      "columns": [
+        "action",
+        "admin_role",
+        "admin_user_id",
+        "after_json",
+        "before_json",
+        "event_uuid",
+        "ip_hmac",
+        "reason",
+        "step_up_challenge_sha256",
+        "target_id",
+        "target_type"
+      ],
+      "guard": "trg_admin_audit_ops_guard"
+    },
+    {
+      "table": "ops.admin_session",
+      "privilege": "INSERT",
+      "columns": ["*"],
+      "accepted": "the ops-api is the session authority; every dangerous action needs a passkey the core verifies (0041)",
+      "ruling": "ARCHITECT-OPS-WRITE-SURFACE-0044 section 3"
+    },
+    {
+      "table": "ops.admin_session",
+      "privilege": "UPDATE",
+      "columns": ["last_seen_at"],
+      "accepted": "the ops-api is the session authority (it may insert sessions and set revoked_at); the idle clock adds no power",
+      "ruling": "ARCHITECT-0045-RULING question A"
+    },
+    {
+      "table": "ops.admin_session",
+      "privilege": "UPDATE",
+      "columns": ["revoked_at"],
+      "accepted": "the ops-api is the session authority; every dangerous action needs a passkey the core verifies (0041)",
+      "ruling": "ARCHITECT-OPS-WRITE-SURFACE-0044 section 3"
+    },
+    {
+      "table": "ops.admin_user",
+      "privilege": "UPDATE",
+      "columns": ["last_login_at"],
+      "accepted": "a stamp and lock column",
+      "ruling": "ARCHITECT-OPS-WRITE-SURFACE-0044 section 3"
+    },
+    {
+      "table": "ops.admin_webauthn_challenge",
+      "privilege": "DELETE",
+      "columns": ["*"],
+      "guard": "trg_webauthn_challenge_delete_guard"
+    },
+    {
+      "table": "ops.admin_webauthn_challenge",
+      "privilege": "INSERT",
+      "columns": ["*"],
+      "guard": "trg_webauthn_challenge_guard"
+    },
+    {
+      "table": "ops.break_glass_grant",
+      "privilege": "INSERT",
+      "columns": ["*"],
+      "guard": "trg_break_glass_guard"
+    },
+    {
+      "table": "ops.break_glass_grant",
+      "privilege": "UPDATE",
+      "columns": ["revoked_at"],
+      "guard": "trg_break_glass_guard"
+    },
+    {
+      "table": "ops.discrepancy_ticket",
+      "privilege": "UPDATE",
+      "columns": [
+        "assignee_admin_id",
+        "resolution_note",
+        "resolved_at",
+        "resolved_by_admin_id",
+        "status",
+        "updated_at"
+      ],
+      "guard": "trg_ticket_ops_guard"
+    },
+    {
+      "table": "ops.sibling_card_override",
+      "privilege": "INSERT",
+      "columns": ["*"],
+      "guard": "trg_sibling_override_step_up"
+    },
+    {
+      "table": "ops.step_up_submission",
+      "privilege": "INSERT",
+      "columns": ["authenticator_data", "challenge_sha256", "client_data_json", "credential_id", "signature"],
+      "guard": "trg_sus_insert_guard"
+    },
+    {
+      "table": "ops.system_feature_flag",
+      "privilege": "UPDATE",
+      "columns": ["enabled", "reason", "source", "updated_at", "updated_by_admin_id"],
+      "guard": "trg_feature_flag_step_up"
+    },
+    {
+      "table": "tel.product_experiment",
+      "privilege": "INSERT",
+      "columns": ["*"],
+      "accepted": "the state of an experiment",
+      "ruling": "ARCHITECT-OPS-WRITE-SURFACE-0044 section 3"
+    },
+    {
+      "table": "tel.product_experiment",
+      "privilege": "UPDATE",
+      "columns": ["started_at", "status", "stopped_at", "traffic_pct"],
+      "accepted": "the state of an experiment",
+      "ruling": "ARCHITECT-OPS-WRITE-SURFACE-0044 section 3"
+    }
+  ],
+  "sequences": [
+    {
+      "sequence": "ops.admin_audit_log_id_seq",
+      "privilege": "USAGE",
+      "accepted": "the default of admin_audit_log.id needs it; nextval only, no setval; the sequence is bigint with no maximum, so it cannot be exhausted; gaps in the ids prove nothing",
+      "ruling": "ARCHITECT-0045-STOP-RULING (a)"
+    }
+  ],
+  "functions": [
+    {
+      "function": "apps.api_mark_snapshots_minor(uuid,character,uuid)",
+      "guard": "ops.assert_step_up_in_tx("
+    },
+    {
+      "function": "apps.api_minor_slot_group(uuid,character,uuid,uuid,text,jsonb)",
+      "guard": "ops.assert_step_up_in_tx("
+    },
+    {
+      "function": "commerce.active_campaign()",
+      "accepted": "computes or reads with the login's own privileges, writes nothing",
+      "ruling": "ARCHITECT-0045-RULING question A"
+    },
+    {
+      "function": "commerce.active_price_set(text)",
+      "accepted": "computes or reads with the login's own privileges, writes nothing",
+      "ruling": "ARCHITECT-0045-RULING question A"
+    },
+    {
+      "function": "commerce.api_enqueue_mail(uuid,character,uuid,text)",
+      "guard": "ops.assert_step_up_bound("
+    },
+    {
+      "function": "commerce.api_lock_applicant(uuid)",
+      "accepted": "refuses without L0 (`assert_l0_held`); holding locks is a power of any login with UPDATE grants, bounded by the lock watchdog",
+      "ruling": "ARCHITECT-0045-RULING question A"
+    },
+    {
+      "function": "commerce.api_lock_order(uuid)",
+      "accepted": "refuses without L0 (`assert_l0_held`); holding locks is a power of any login with UPDATE grants, bounded by the lock watchdog",
+      "ruling": "ARCHITECT-0045-RULING question A"
+    },
+    {
+      "function": "commerce.api_mint_promo(uuid,character,text,text,text,bigint,text)",
+      "guard": "ops.assert_step_up_bound("
+    },
+    {
+      "function": "commerce.api_release_credits_after_settle(uuid)",
+      "guard": "OBLIGATION_NOT_SETTLED_NOW"
+    },
+    {
+      "function": "commerce.api_release_held_credit(uuid,character,uuid,uuid)",
+      "guard": "ops.assert_step_up_in_tx("
+    },
+    {
+      "function": "commerce.api_resolve_obligation(uuid,character,uuid,text,timestamp with time zone,integer,text,text,text,text,boolean)",
+      "guard": "ops.assert_step_up_bound("
+    },
+    {
+      "function": "commerce.api_retry_obligation_now(uuid,character,uuid,text)",
+      "guard": "ops.assert_step_up_in_tx("
+    },
+    {
+      "function": "commerce.api_revoke_links_of_orders(uuid,character,uuid[])",
+      "guard": "ops.assert_step_up_in_tx("
+    },
+    {
+      "function": "commerce.api_self_approve_manual_refund(uuid,uuid,character,text)",
+      "guard": "commerce.refund_approve_core("
+    },
+    {
+      "function": "commerce.api_unlock_dispute_swap(uuid,uuid)",
+      "accepted": "session route by the matrix; acts only on `won` disputes and refuses while any dispute of the lineage is open; moves no money",
+      "ruling": "ARCHITECT-0045-RULING question A"
+    },
+    {
+      "function": "commerce.approve_refund_request(uuid,uuid,character)",
+      "guard": "commerce.refund_approve_core("
+    },
+    {
+      "function": "commerce.campaign_approve(uuid,character,uuid)",
+      "guard": "commerce.campaign_assert_step_up("
+    },
+    {
+      "function": "commerce.campaign_cancel(uuid,character,uuid)",
+      "guard": "commerce.campaign_assert_step_up("
+    },
+    {
+      "function": "commerce.campaign_end(uuid,character,uuid)",
+      "guard": "commerce.campaign_assert_step_up("
+    },
+    {
+      "function": "commerce.campaign_id_payload_sha(uuid)",
+      "accepted": "computes or reads with the login's own privileges, writes nothing",
+      "ruling": "ARCHITECT-0045-RULING question A"
+    },
+    {
+      "function": "commerce.campaign_payload_sha(uuid,text,integer,timestamp with time zone,timestamp with time zone,integer)",
+      "accepted": "computes or reads with the login's own privileges, writes nothing",
+      "ruling": "ARCHITECT-0045-RULING question A"
+    },
+    {
+      "function": "commerce.campaign_period(timestamp with time zone,timestamp with time zone,timestamp with time zone)",
+      "accepted": "computes or reads with the login's own privileges, writes nothing",
+      "ruling": "ARCHITECT-0045-RULING question A"
+    },
+    {
+      "function": "commerce.campaign_propose(uuid,uuid,text,text,text,integer,timestamp with time zone,timestamp with time zone,integer,text)",
+      "accepted": "writes a PROPOSED row only; approval recomputes the hash from the stored row and needs a passkey; the login cannot update the row",
+      "ruling": "ARCHITECT-0045-RULING question A"
+    },
+    {
+      "function": "commerce.campaign_reject(uuid,character,uuid)",
+      "guard": "commerce.campaign_assert_step_up("
+    },
+    {
+      "function": "commerce.campaign_seats_taken(uuid)",
+      "accepted": "computes or reads with the login's own privileges, writes nothing",
+      "ruling": "ARCHITECT-0045-RULING question A"
+    },
+    {
+      "function": "commerce.campaign_withdraw(uuid,uuid)",
+      "accepted": "ends a PROPOSED row; the price in force does not change",
+      "ruling": "ARCHITECT-0045-RULING question A"
+    },
+    {
+      "function": "commerce.lock_refund_request(uuid)",
+      "accepted": "called by the invoker trigger `commerce.guard_refund_obligation` on the login's own refund insert; locks one row",
+      "ruling": "ARCHITECT-0045-RULING question A"
+    },
+    {
+      "function": "commerce.manual_refund_self_approve_ceiling(text)",
+      "accepted": "computes or reads with the login's own privileges, writes nothing",
+      "ruling": "ARCHITECT-0045-RULING question A"
+    },
+    {
+      "function": "commerce.price_set_approve(uuid,character,uuid)",
+      "guard": "PRICE_SET_STEP_UP_MISSING"
+    },
+    {
+      "function": "commerce.price_set_cancel(uuid,character,uuid)",
+      "guard": "PRICE_SET_STEP_UP_MISSING"
+    },
+    {
+      "function": "commerce.price_set_id_payload_sha(uuid)",
+      "accepted": "computes or reads with the login's own privileges, writes nothing",
+      "ruling": "ARCHITECT-0045-RULING question A"
+    },
+    {
+      "function": "commerce.price_set_payload_sha(uuid,bigint,bigint,bigint,timestamp with time zone)",
+      "accepted": "computes or reads with the login's own privileges, writes nothing",
+      "ruling": "ARCHITECT-0045-RULING question A"
+    },
+    {
+      "function": "commerce.price_set_propose(uuid,uuid,bigint,bigint,bigint,timestamp with time zone,text)",
+      "accepted": "writes a PROPOSED row only; approval recomputes the hash from the stored row and needs a passkey; the login cannot update the row",
+      "ruling": "ARCHITECT-0045-RULING question A"
+    },
+    {
+      "function": "commerce.price_set_reject(uuid,uuid)",
+      "accepted": "ends a PROPOSED row; the price in force does not change",
+      "ruling": "ARCHITECT-0045-RULING question A"
+    },
+    {
+      "function": "commerce.price_set_withdraw(uuid,uuid)",
+      "accepted": "ends a PROPOSED row; the price in force does not change",
+      "ruling": "ARCHITECT-0045-RULING question A"
+    },
+    {
+      "function": "compliance.api_redact_order_pii(uuid,character,uuid,text)",
+      "guard": "ops.assert_step_up_bound("
+    },
+    {
+      "function": "econ.clear_breaker(text,text,uuid,character)",
+      "guard": "ops.assert_step_up_in_tx("
+    },
+    {
+      "function": "fb.fn_redact_comment(uuid,uuid,character,text)",
+      "guard": "ops.assert_step_up_bound("
+    },
+    {
+      "function": "identity.api_correct_applicant_profile(uuid,character,uuid,date,character,character,text,character,text)",
+      "guard": "ops.assert_step_up_bound("
+    },
+    {
+      "function": "identity.api_find_applicant_by_email_hmac(text)",
+      "accepted": "the login already reads `personal_email` of every applicant and needs the HMAC key to ask; no oracle beyond its SELECT",
+      "ruling": "ARCHITECT-0045-RULING question A"
+    },
+    {
+      "function": "identity.eu27()",
+      "accepted": "computes or reads with the login's own privileges, writes nothing",
+      "ruling": "ARCHITECT-0045-RULING question A"
+    },
+    {
+      "function": "msg.api_set_takeover(uuid,character,uuid,uuid,boolean,text,text)",
+      "guard": "ops.assert_step_up_bound("
+    },
+    {
+      "function": "ops.api_reset_role_permissions(uuid,character,bigint,text)",
+      "guard": "ops.assert_step_up_in_tx("
+    },
+    {
+      "function": "ops.api_set_role_permission(uuid,character,text,text[],bigint,text)",
+      "guard": "ops.assert_step_up_in_tx("
+    },
+    {
+      "function": "ops.assertion_sha256(bytea,bytea,bytea)",
+      "accepted": "computes or reads with the login's own privileges, writes nothing",
+      "ruling": "ARCHITECT-0045-RULING question A"
+    },
+    {
+      "function": "ops.canon_roles(text[])",
+      "accepted": "computes or reads with the login's own privileges, writes nothing",
+      "ruling": "ARCHITECT-0045-RULING question A"
+    },
+    {
+      "function": "ops.consume_webauthn_challenge(character,text,uuid,bytea,bigint,bytea,bytea,bytea)",
+      "guard": "STEP_UP_NOT_VERIFIED"
+    },
+    {
+      "function": "ops.raise_ticket(uuid,text,text,text,uuid,uuid,text,timestamp with time zone,jsonb,boolean)",
+      "guard": "raised_by_ops"
+    },
+    {
+      "function": "ops.restore_state()",
+      "accepted": "answers one word about a restore, takes no argument and writes nothing; the ops-api refuses to start on REPLAY_PENDING",
+      "ruling": "ARCHITECT-P17-3-RULING question Q3"
+    },
+    {
+      "function": "ops.role_may(text,text)",
+      "accepted": "computes or reads with the login's own privileges, writes nothing",
+      "ruling": "ARCHITECT-0045-RULING question A"
+    },
+    {
+      "function": "ops.ticket_auto_resolve(text,text)",
+      "accepted": "closes only auto_resolvable tickets, a power the login holds by column grant; since 0045 the page of a core-raised ticket does not depend on its status",
+      "ruling": "ARCHITECT-0045-RULING question A"
+    },
+    {
+      "function": "vault.api_override_document(uuid,character,uuid,text,text)",
+      "guard": "ops.assert_step_up_in_tx("
+    }
+  ]
+}

@@ -44,12 +44,9 @@ describe('[ADR-S-T7-23b R2][0032] the campaign schema: backfill, bridge, seed, c
     return { status: r.status ?? -1, out: `${r.stdout}${r.stderr}` };
   };
   const psqlArgs = (statement: string): string[] => [
-    'compose',
-    '-f',
-    COMPOSE,
-    'exec',
-    '-T',
-    'postgres',
+    ...(process.env['PG_CONTAINER']
+      ? ['exec', '-i', process.env['PG_CONTAINER']]
+      : ['compose', '-f', COMPOSE, 'exec', '-T', 'postgres']),
     'psql',
     '-U',
     env('PG_ADMIN_USER', 'postgres'),
@@ -81,6 +78,8 @@ describe('[ADR-S-T7-23b R2][0032] the campaign schema: backfill, bridge, seed, c
   };
   const through0031 = (): string => migrationsBefore('2026121800032');
   const through0032 = (): string => migrationsBefore('2026121800033');
+  /** The 0033 contract is the NEWEST migration of this test: 0034 (T8 P2, the ops-api grants) is not part of the scenario and is never applied here. */
+  const through0033 = (): string => migrationsBefore('2026121900034');
   const preflight = (): { status: number; out: string } => {
     const r = spawnSync(process.execPath, [join(REPO, 'scripts', 'db.mjs'), 'rollback-check'], {
       encoding: 'utf8',
@@ -466,7 +465,7 @@ describe('[ADR-S-T7-23b R2][0032] the campaign schema: backfill, bridge, seed, c
     expect(dbmate(through0032(), 'up').status).toBe(0);
     const terms0 = terms();
     expect(objects()).toBe('1/1/1');
-    const up = dbmate(MIGRATIONS, 'up');
+    const up = dbmate(through0033(), 'up');
     expect(up.status, up.out).toBe(0);
     expect(objects(), 'the column, the bridge and the index are gone').toBe('0/0/0');
     expect(bytes(), 'hash, intent, receipt, quote and status are not touched by the contract').toBe(bytes0);
@@ -496,7 +495,7 @@ describe('[ADR-S-T7-23b R2][0032] the campaign schema: backfill, bridge, seed, c
         `UPDATE commerce."order" SET campaign_id = '${OTHER}', campaign_pct = 20 WHERE id = '${OPEN}'`,
       ),
     );
-    const refusedDown = dbmate(MIGRATIONS, 'rollback');
+    const refusedDown = dbmate(through0033(), 'rollback');
     expect(refusedDown.status, refusedDown.out).not.toBe(0);
     expect(refusedDown.out).toMatch(/0033_DOWN_BLOCKED_CAMPAIGN_ORDERS/);
     const check = preflight();
@@ -511,7 +510,7 @@ describe('[ADR-S-T7-23b R2][0032] the campaign schema: backfill, bridge, seed, c
       unfrozen(`UPDATE commerce."order" SET campaign_id = '${SEED}', campaign_pct = 30 WHERE id = '${OPEN}'`),
     );
     expect(preflight().status).toBe(0);
-    const down = dbmate(MIGRATIONS, 'rollback');
+    const down = dbmate(through0033(), 'rollback');
     expect(down.status, down.out).toBe(0);
     expect(objects()).toBe('1/1/1');
     expect(flag()).toBe(
@@ -520,7 +519,7 @@ describe('[ADR-S-T7-23b R2][0032] the campaign schema: backfill, bridge, seed, c
         .join('\n'),
     );
     expect(bytes(), 'the down changed no order byte').toBe(bytes0);
-    expect(dbmate(MIGRATIONS, 'up').status).toBe(0);
+    expect(dbmate(through0033(), 'up').status).toBe(0);
     expect(objects()).toBe('0/0/0');
     expect(terms(), 'the up keeps the terms').toBe(terms0);
   }, 900_000);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ApiError } from '@prometheus/contracts';
+import { ApiError, FeedbackSubjectType } from '@prometheus/contracts';
 import { fixedClock, type IdGen, type Uuid } from '@prometheus/kernel';
 import {
   FATIGUE,
@@ -24,6 +24,7 @@ import {
 } from '../src/modules/fb/index.js';
 import { PARENT_COOKIE } from '../src/modules/fb/index.js';
 import { isParentTokenShape, newParentToken } from '../src/modules/fb/domain/parent-token.js';
+import { OnceClaims } from './support/job-claims.js';
 
 const KEY = 'k'.repeat(10) + 'Zx9'.repeat(12);
 const NOW = new Date('2027-01-10T10:00:00Z');
@@ -504,6 +505,19 @@ describe('[T6-M-B2][FIN-FB-01] FeedbackService (in memory)', () => {
     expect(sacred.released).toEqual([]);
   });
 
+  it('[T8-P13 COMM-ARCH-T8 section 2] nobody is asked before the first paid order: every subject is PRE_PAID, the parent payment included; the same request after it is offered', async () => {
+    for (const subject_type of FeedbackSubjectType.options) {
+      const ask = { ...req, subject_type };
+      const before = await service({ facts: { prePaid: true } }).svc.eligibility(APPLICANT, 's', ask);
+      expect([subject_type, before.eligible, before.suppressed_reason]).toEqual([
+        subject_type,
+        false,
+        'PRE_PAID',
+      ]);
+      expect((await service().svc.eligibility(APPLICANT, 's', ask)).eligible, subject_type).toBe(true);
+    }
+  });
+
   it('[architect TQ1] an answer does not touch the dismiss ladder; a replayed dismiss token does not climb it', async () => {
     const { svc, store } = service();
     const token = (await svc.eligibility(APPLICANT, 's', req)).prompt?.token ?? '';
@@ -633,19 +647,11 @@ describe('[T6-M-C1][reviewer N-1] scrubFeedbackRoute reads a percent-encoded rou
 });
 
 describe('[T6-M-B2-C1][reviewer M-6] FeedbackUpkeep', () => {
-  it('purges expired parent tokens once per cluster-hour (the cooldown is claimed first)', async () => {
+  it('purges expired parent tokens once per cluster-hour (the job is claimed first)', async () => {
     const store = new MemoryStore();
-    const claimed = new Set<string>();
     const upkeep = new FeedbackUpkeep({
       store,
-      rateLimit: {
-        hit: () => Promise.resolve({ allowed: true, retryAfterSeconds: 0 }),
-        peek: () => Promise.resolve({ allowed: true, retryAfterSeconds: 0 }),
-        startCooldown: (k) => Promise.resolve(!claimed.has(k) && (claimed.add(k), true)),
-        cooldownActive: () => Promise.resolve(false),
-        endCooldown: () => Promise.resolve(),
-        close: () => Promise.resolve(),
-      },
+      claims: new OnceClaims(),
     });
     expect(await upkeep.run()).toEqual({ tokensPurged: 3 });
     expect(await upkeep.run()).toEqual({ tokensPurged: 0 });

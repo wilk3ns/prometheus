@@ -52,7 +52,8 @@ describe('[T6-G3][6.4] frozen slot group (409 STATE_CONFLICT)', () => {
     const svc = new DocumentService({
       store,
       blobs: {
-        presign: () => Promise.resolve('https://x.test/put'),
+        presignGet: () => Promise.resolve('https://x.test/get'),
+        presignPut: () => Promise.resolve({ url: 'https://x.test/put', headers: {} }),
         head: () => Promise.resolve({ sizeBytes: 1 }),
       },
       validation: { start: () => (calls.push('start'), Promise.resolve()) },

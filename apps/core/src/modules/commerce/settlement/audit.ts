@@ -1,3 +1,4 @@
+import { holdPressureHigh } from '../domain/campaign-hold.js';
 import type { ObligationWriter } from '../infra/obligation-store.js';
 import { DeletionAudit } from './deletion-audit.js';
 import type { IntentConfirmationSweep } from './intent-confirmation.js';
@@ -24,6 +25,8 @@ import type { ReservationHealer } from './reservation-healer.js';
  *     `CLAIM_STALE` (a claimed obligation leaves the backlog count, so without this the money owed could go silent);
  * 10. `apps.wiki_verify_request` rows older than 7 days are pruned (ENG-T5 H4: the inbox of the wiki-curator);
  * 11. the refund-approval escalation ladder (`RefundApprovalWatch`, TC-21 B-7): 72 h and 20 d requests, awaiting legs that block an erasure.
+ * 12. campaign hold signals older than 7 days are purged, and open unpaid holds above a quarter of the seat cap raise P2
+ *     `CAMPAIGN_HOLD_PRESSURE` (daily; founder default D-1: an alert only, nothing is blocked);
  *  9. credit heads left RESERVED by a CANCELLED order, or a FAILED one whose refund succeeded, are released (`ReservationHealer`).
  *
  * Alert dedupe lives in process memory: after a restart, or on another replica, the same alert repeats once. That is
@@ -66,6 +69,7 @@ const AGE_FLOOR_S = AGE_LIMITS_S.SEND_RECEIPT.p1;
 
 export class SettlementAudit {
   private lastManualAlertDay = '';
+  private lastHoldPressureDay = '';
   /** Obligation id -> UTC day of its last `CLAIM_STALE` alert. */
   private readonly staleAlertDay = new Map<string, string>();
   /** Highest severity already raised per obligation: an alert fires once per severity crossing, not once per sweep. */
@@ -89,6 +93,7 @@ export class SettlementAudit {
     const { kicks, ...out } = repaired;
     const deletion = await this.deletions.run(now);
     await this.alertManual(now);
+    await this.alertHoldPressure(now);
     await this.alertStaleClaims(now);
     if (kicks.length > 0) await this.d.kick(kicks).catch(() => undefined);
     await this.d.intentConfirmation.run(now).catch((e: unknown) => {
@@ -145,6 +150,21 @@ export class SettlementAudit {
       this.lastManualAlertDay = day;
       this.d.log({ event: 'MANUAL_PAYOUT_BACKLOG', severity: 'P0', open });
     }
+  }
+
+  private async alertHoldPressure(now: Date): Promise<void> {
+    const day = now.toISOString().slice(0, 10);
+    if (day === this.lastHoldPressureDay) return;
+    const holds = await this.store.openCampaignHolds();
+    if (holds === undefined || !holdPressureHigh(holds.open, holds.seatCap)) return;
+    this.lastHoldPressureDay = day;
+    this.d.log({
+      event: 'CAMPAIGN_HOLD_PRESSURE',
+      severity: 'P2',
+      campaignId: holds.campaignId,
+      openHolds: holds.open,
+      seatCap: holds.seatCap,
+    });
   }
 
   /** A claim (`CLAIM_IN_PROGRESS`) that outlives its TTL: P0 once per UTC day per obligation until settled or aborted. */

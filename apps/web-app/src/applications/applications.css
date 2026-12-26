@@ -355,3 +355,45 @@
     flex-wrap: wrap;
   }
 }
+
+/* the Art. 9 withdrawal: a text action that wraps (its COPY-U1 label is a sentence in az/ru) */
+.app-art9-withdrawal:empty {
+  display: none;
+}
+
+.art9-withdraw {
+  flex-shrink: 1;
+  padding: 0;
+  text-align: left;
+  white-space: normal;
+}
+
+/* the same sentence as the dialog's button: two lines at 390 px */
+.modal-actions-row > .settings-danger-confirm {
+  height: auto;
+  min-height: 44px;
+  padding-block: 10px;
+}
+
+.essay-disclosure {
+  margin: 0 0 16px;
+}
+
+/* the owed minor notice (portal/MinorReack.tsx) */
+.minor-reack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 16px;
+  padding: 20px;
+}
+
+.minor-reack > p,
+.minor-reack > .forgiving-helper {
+  margin: 0;
+}
+
+/* focused by the page when it appears; it is no control */
+#minorReackTitle:focus {
+  outline: none;
+}

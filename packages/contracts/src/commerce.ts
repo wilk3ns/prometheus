@@ -45,6 +45,8 @@ export const CloseReason = z.enum([
   'OPS',
   /** ENG-T7 M-Q (ADR-S-T7-21): the vendor reported the capped number of failed confirmations of the order's PaymentIntent in 24 h; the intent was cancelled. */
   'ATTEMPTS_EXHAUSTED',
+  /** ENG-T8 M-10: an ops correction made the buyer a minor; an order opened without the guardian's consent is closed, never paid. */
+  'MINOR_REATTEST',
 ]);
 export type CloseReason = z.infer<typeof CloseReason>;
 
@@ -97,12 +99,19 @@ export const Guardian = z.strictObject({
 });
 export type Guardian = z.infer<typeof Guardian>;
 
+/**
+ * A Turnstile token of action `checkout`, one per attempt (also after a 409). Needed exactly when the quote is campaign-priced: without a
+ * valid one the answer is `403 TURNSTILE_FAILED`.
+ */
+const TurnstileToken = z.string().min(1).max(2048);
+
 export const CreateOrderRequest = z.strictObject({
   quote_id: z.uuid(),
   /** Locale of the attestation strings shown (defaults to the applicant's preferred language). */
   locale: Locale.optional(),
   attestations: z.array(Attestation).min(1).max(6),
   guardian: Guardian.optional(),
+  turnstile_token: TurnstileToken.optional(),
 });
 export type CreateOrderRequest = z.infer<typeof CreateOrderRequest>;
 
@@ -116,6 +125,7 @@ export const ParentLinkRequest = z.strictObject({
    * open order and its link are closed and a new order and link are minted. A `parent_email` is only used when a link is minted (the mail carries the token the server never keeps).
    */
   replace: z.boolean().optional(),
+  turnstile_token: TurnstileToken.optional(),
 });
 export type ParentLinkRequest = z.infer<typeof ParentLinkRequest>;
 

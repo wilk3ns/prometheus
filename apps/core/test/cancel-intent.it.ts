@@ -21,6 +21,7 @@ import {
   settlementStoreFor,
   type Catalog,
 } from './support/commerce-it.js';
+import { retireEarlierOrdersFromSweep } from './support/it-isolation.js';
 import { captureEvents } from './support/voice-it.js';
 
 /**
@@ -34,6 +35,7 @@ describe('[T4-G5][M-B] CANCEL_INTENT split, reserved lane and orphan-intent swee
   beforeAll(async () => {
     h = await openHarness({ PRICING_CATALOG: 'OPTION_C_VAT_INCLUSIVE', CAMPAIGNS_ENABLED: 'false' });
     cat = await seedCatalog(randomUUID().slice(0, 6));
+    retireEarlierOrdersFromSweep();
   });
   afterAll(async () => {
     await h?.close();
@@ -182,10 +184,9 @@ describe('[T4-G5][M-B] CANCEL_INTENT split, reserved lane and orphan-intent swee
   const firstPass = async (orderId: string) => new Date((await windowEnd(orderId)).getTime() + 20 * MIN);
   const confirmPass = async (orderId: string) =>
     new Date((await windowEnd(orderId)).getTime() + 25 * 60 * MIN);
-  /** Runs the audit until `done` holds (the batch is shared with the other orders of the test database). */
+  /** Runs the audit until `done` holds (earlier files' orders are retired in `beforeAll`). */
   const sweepUntil = async (at: Date, done: () => Promise<boolean>) => {
-    // a batch is 20 orders, oldest first: every paid order of every file that ran before this one is swept ahead of this order, so the bound is
-    // generous (an early exit as soon as `done` holds: it costs nothing when the database is small)
+    // a batch is 20 orders, oldest first, and the orders of this file share it: an early exit as soon as `done` holds
     for (let i = 0; i < 400; i += 1) {
       await h.runtime.commerce.audit.run(at);
       if (await done()) return;

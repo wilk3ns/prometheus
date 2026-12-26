@@ -1,23 +1,40 @@
-/* The generic campaign landing card (CampaignCard.astro): layout only; the card grammar is the pricing band's (mockup/landing.css). */
+/* The landing's campaign card (CampaignCard.astro): the price deck's side-card surface, laid out as one quiet strip under the deck. */
 .campaign-card {
-  display: flex;
-  flex-direction: column;
+  display: grid;
   gap: 8px;
-}
-.campaign-card-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 12px;
-}
-.campaign-card-offer {
-  margin: 0;
-  color: var(--color-ink-secondary);
+  max-width: 760px;
+  margin: 48px auto 0;
+  padding: 20px 24px;
+  border: 1px solid var(--stone);
+  border-radius: var(--radius-card);
+  background: var(--bg-hero);
+  color: var(--ink-primary);
+  text-align: left;
   overflow-wrap: anywhere;
 }
-.campaign-card-ends {
-  margin: 0;
-  font-size: 0.8125rem;
-  color: var(--color-ink-secondary);
+
+.campaign-card[hidden],
+.campaign-card [hidden] {
+  display: none;
+}
+
+.campaign-card-title {
+  font-size: 18px;
+  font-weight: 800;
+  line-height: 1.25;
+}
+
+.campaign-card-body {
+  font-size: 14.5px;
+  line-height: 1.55;
+  color: var(--ink-muted);
+}
+
+.campaign-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.5;
 }

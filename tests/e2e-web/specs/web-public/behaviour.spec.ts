@@ -97,7 +97,7 @@ test.describe('locale routing', () => {
     await group.getByRole('link', { name: 'RU', exact: true }).click();
     await expect(page).toHaveURL(url(PORT.public, '/ru/refund-policy/'));
     await expect(page.locator('html')).toHaveAttribute('lang', 'ru');
-    await expect(page.locator('h1')).toHaveText('Политика возврата');
+    await expect(page.locator('h1')).toHaveText('Политика возврата и замены программ');
   });
 
   test('header anchors reach the landing sections from another page', async ({ page }) => {
@@ -172,34 +172,69 @@ test.describe('keyboard', () => {
   });
 });
 
-test.describe('legal pages (legal/01 §3.5, comm 2026-12-13 §2)', () => {
-  test('imprint: verbatim notice, Estonian dispute bodies linked safely, no EU ODR link', async ({
-    page,
-  }) => {
-    await page.goto(url(PORT.public, '/ru/legal/imprint/'));
-    const notice = page.locator('dl[lang="en"]');
-    await expect(notice).toContainText('Prometheus OÜ');
-    await expect(notice).toContainText('support@prometheusedu.eu');
-    await expect(notice).toContainText('Pricing Notice (InfoTS § 4):');
-    for (const host of ['https://komisjon.ee/', 'https://ttja.ee/']) {
-      const link = page.locator(`a[href="${host}"]`);
-      await expect(link).toHaveAttribute('rel', 'noopener noreferrer');
-    }
-    expect(await page.locator('a[href*="odr"]').count()).toBe(0);
-    await expect(page.locator('[data-legal-pending="imprint"]')).toHaveCount(1);
-  });
-
-  for (const [path, id] of [
-    ['/terms/', 'terms'],
-    ['/privacy/', 'privacy'],
-    ['/refund-policy/', 'refundPolicy'],
+test.describe('legal pages (legal/03, verbatim az/ru/en)', () => {
+  for (const [locale, entity, pending] of [
+    ['az', 'Hüquqi şəxs (Xidmət təminatçısı):', 'Lokal özünə-hostinq nüsxəsi — Şirkət qeydiyyatı gözlənilir'],
+    [
+      'ru',
+      'Юридическое лицо (Поставщик услуг):',
+      'Локальный self-hosted экземпляр — регистрация компании ожидается',
+    ],
+    ['en', 'Legal Entity (Service Provider):', 'Local Self-Hosted Instance — Corporate Registration Pending'],
   ] as const) {
-    test(`${path} is marked pending until legal issues its text (never paraphrased)`, async ({ page }) => {
-      await page.goto(url(PORT.public, `/en${path}`));
-      await expect(page.locator(`[data-legal-pending="${id}"]`)).toHaveCount(1);
-      await expect(page.locator('footer a[aria-current="page"]')).toHaveCount(1);
+    test(`imprint (${locale}): localized lines, Estonian dispute bodies linked safely, no EU ODR link`, async ({
+      page,
+    }) => {
+      await page.goto(url(PORT.public, `/${locale}/legal/imprint/`));
+      const notice = page.locator('main dl');
+      await expect(notice.locator('dt')).toHaveCount(7);
+      await expect(notice).toContainText(entity);
+      await expect(notice.locator('[data-imprint-field="registry_code"] dd')).toHaveText(pending);
+      await expect(notice.locator('a[href="mailto:support@prometheusedu.eu"]')).toHaveCount(1);
+      for (const host of ['https://komisjon.ee/', 'https://ttja.ee/'])
+        await expect(notice.locator(`a[href="${host}"]`)).toHaveAttribute('rel', 'noopener noreferrer');
+      expect(await page.locator('a[href*="odr"]').count()).toBe(0);
+      // the registration values cannot reach the page yet: flagged, so the release gate refuses this build
+      await expect(
+        page.locator('[data-legal-pending="imprint"][data-imprint-mode="local-pending"]'),
+      ).toHaveCount(1);
     });
   }
+
+  for (const [path, sections, titles] of [
+    ['/terms/', 8, { az: 'İstifadə Şərtləri', ru: 'Условия использования', en: 'Terms of Service' }],
+    ['/privacy/', 6, { az: 'Məxfilik Siyasəti', ru: 'Политика конфиденциальности', en: 'Privacy Policy' }],
+    [
+      '/refund-policy/',
+      5,
+      {
+        az: 'Geri Ödəniş və Proqram Dəyişmə Siyasəti',
+        ru: 'Политика возврата и замены программ',
+        en: 'Refund & Program-Swap Policy',
+      },
+    ],
+  ] as const) {
+    test(`${path} shows the approved text of its locale, with no pending marker and no raw Markdown`, async ({
+      page,
+    }) => {
+      for (const locale of ['az', 'ru', 'en'] as const) {
+        await page.goto(url(PORT.public, `/${locale}${path}`));
+        await expect(page.locator('h1')).toHaveText(titles[locale]);
+        await expect(page.locator('main h2')).toHaveCount(sections);
+        await expect(page.locator('main [data-legal-pending]')).toHaveCount(0);
+        expect(await page.locator('main').innerText()).not.toMatch(/\*\*|`|\]\(|####/);
+        await expect(page.locator('footer a[aria-current="page"]')).toHaveCount(1);
+      }
+    });
+  }
+
+  test('the terms link the refund policy of the same locale', async ({ page }) => {
+    for (const locale of ['az', 'ru', 'en']) {
+      await page.goto(url(PORT.public, `/${locale}/terms/`));
+      await page.locator('main a[href$="/refund-policy/"]').click();
+      await expect(page).toHaveURL(url(PORT.public, `/${locale}/refund-policy/`));
+    }
+  });
 });
 
 test('the prerendered mailbox pages offer no action before the island has read its token', async ({
@@ -260,7 +295,7 @@ test.describe('1-tap portal reminder mute (POST /api/v1/public/reminders/mute)',
     await expect(page.getByRole('group', { name: copyString('ru', 'msg.portal_mute.prompt') })).toBeVisible();
     await axe(page);
     await page.getByRole('button', { name: copyString('ru', 'msg.portal_mute.accepted') }).click();
-    await expect(page.getByRole('status')).toHaveText('Напоминания для этого университета отключены.');
+    await expect(page.getByRole('status')).toHaveText(copyString('ru', 'msg.portal_mute.confirmed'));
     expect(sent.map((r) => r.postDataJSON() as unknown)).toEqual([{ token: TOKEN, outcome: 'ACCEPTED' }]);
     await axe(page);
   });

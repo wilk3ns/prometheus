@@ -152,18 +152,6 @@ export interface BreakerClearPort {
   ): Promise<{ readonly fromState: string }>;
 }
 
-/** The curator outcomes that call for a P1 and have none yet (the curator writes the outcome; the ops-api, which holds the ticket grants, raises the ticket). */
-export interface RejectedRequestSource {
-  unticketed(limit: number): Promise<ReadonlyArray<{ readonly requestId: string; readonly detail: string }>>;
-  /** Requests the curator closed as `APPLY_ERROR` that never had a ticket. */
-  applyErrors(limit: number): Promise<ReadonlyArray<{ readonly requestId: string; readonly kind: string }>>;
-  /** Urgent quarantines with no outcome after `olderThanMinutes` and no OPEN ticket, none raised in the last 24 hours (N-8: a resolved ticket is re-raised once per 24 h while the request is still unapplied). */
-  stuckUrgent(
-    limit: number,
-    olderThanMinutes: number,
-  ): Promise<ReadonlyArray<{ readonly requestId: string; readonly source: string }>>;
-}
-
 export interface AllowlistRow {
   readonly host: string;
   readonly countryIso2: string;

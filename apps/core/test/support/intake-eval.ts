@@ -14,7 +14,7 @@ import { intakeChatVars } from '../../src/modules/intake/index.js';
  * SYNTHESIZED from the corpus: the scripted RTE-intake.chat output proposes exactly the expected slots and a neutral
  * reply in the case's language. The replay eval therefore measures the deterministic pipeline (schema parse, slot
  * validators, reply language, guarantee / URL safety screens) end to end, NOT a model's extraction quality. Model
- * quality is measured only by the opt-in live run (`pnpm --filter @prometheus/core eval:intake-live`, AI_MODE=live).
+ * quality is measured only by the live `eval:intake` variant the cutover runner starts (`apps/core/src/evals/live.ts`).
  */
 export const EVAL_FIXTURE = fileURLToPath(new URL('../fixtures/eval-intake-chat-30.json', import.meta.url));
 export const EVAL_FIXTURE_SHA256 = 'dafd23796ed0b721cf582bc20adcd1c501b3f5340b3f1751e75662dc0b6bbdc6';

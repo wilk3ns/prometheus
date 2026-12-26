@@ -42,12 +42,9 @@ describe('[T7-M-P][0027, 0028] the downs: guarded, exact, and re-appliable', () 
     execFileSync(
       'docker',
       [
-        'compose',
-        '-f',
-        COMPOSE,
-        'exec',
-        '-T',
-        'postgres',
+        ...(process.env['PG_CONTAINER']
+          ? ['exec', '-i', process.env['PG_CONTAINER']]
+          : ['compose', '-f', COMPOSE, 'exec', '-T', 'postgres']),
         'psql',
         '-U',
         env('PG_ADMIN_USER', 'postgres'),

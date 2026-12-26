@@ -1,0 +1,27 @@
+{
+  "name": "@prometheus/secrets-file",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": {
+      "@prometheus/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint src"
+  },
+  "dependencies": {
+    "@azure/identity": "4.14.1",
+    "@azure/keyvault-secrets": "4.12.0",
+    "@prometheus/contracts": "workspace:*",
+    "@prometheus/infra-ports": "workspace:*"
+  }
+}

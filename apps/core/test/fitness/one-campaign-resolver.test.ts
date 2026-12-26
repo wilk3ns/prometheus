@@ -37,6 +37,13 @@ describe('[review F-5] one producer of campaign terms', () => {
     expect(hand.test(files.find((f) => f.path === OWNER)?.text ?? '')).toBe(true); // the control: the rule sees the real producer
   });
 
+  it('only the margin proof asks for terms that price no order (proofCampaignTerms)', () => {
+    const using = files
+      .filter((f) => f.path !== OWNER && /\bproofCampaignTerms\b/.test(f.text))
+      .map((f) => f.path);
+    expect(using).toEqual(['modules/commerce/domain/campaign-policy.ts']);
+  });
+
   it('only the cart assembly, the public quote and the order-create seat lock call resolveCampaign', () => {
     const using = files
       .filter((f) => f.path !== OWNER && /\bresolveCampaign\s*\(/.test(f.text))

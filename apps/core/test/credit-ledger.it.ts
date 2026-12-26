@@ -35,8 +35,11 @@ describe('[T4-G4] credit ledger: append-only, leaf conservation, concurrency, se
     }
   };
 
-  /** A minimal order row the reservations can point at (app_core may write orders; only the ledger is walled). */
-  const newOrder = async (applicantId: string): Promise<string> => {
+  /**
+   * A minimal order row the reservations can point at (app_core may write orders; only the ledger is walled). `null`: an order with
+   * no applicant (an applicant has at most one OPEN cart order, and the ledger functions never read the order's owner).
+   */
+  const newOrder = async (applicantId: string | null): Promise<string> => {
     const id = randomUUID();
     await h.runtime.db
       .insertInto('commerce.order')
@@ -68,6 +71,16 @@ describe('[T4-G4] credit ledger: append-only, leaf conservation, concurrency, se
         trx,
       ),
     );
+
+  /** The originating PROMO_CREDIT roots of an applicant, summed: what the season cap bounds. */
+  const promoTotal = async (applicantId: string): Promise<number> => {
+    const { rows } = await sql<{ n: string }>`
+      SELECT coalesce(sum(amount_eur_cents), 0) AS n FROM commerce.credit_ledger
+       WHERE applicant_id = ${applicantId}::uuid AND credit_type = 'PROMO_CREDIT' AND root_id = id`.execute(
+      h.runtime.db,
+    );
+    return Number(rows[0]?.n);
+  };
 
   it('app_core: direct INSERT / UPDATE / DELETE / TRUNCATE on commerce.credit_ledger fail 42501', async () => {
     const s = await completedAccount(h, 'ledger-wall');
@@ -104,25 +117,28 @@ describe('[T4-G4] credit ledger: append-only, leaf conservation, concurrency, se
     expect(await code(() => earn(h.runtime.db, s.applicantId, 'PROMO_CREDIT', 1, 'PENDING_VEST'))).toBe(
       '23514',
     );
-    // concurrent earns from three sessions can never jointly cross the cap
+    // concurrent earns from three sessions can never jointly cross the cap. How many of them commit at once is not the guarantee: a loser of the race may run out of its immediate retries
     const t = await completedAccount(h, 'ledger-cap-race');
-    const outcomes = await Promise.all(
-      Array.from({ length: 9 }, (_, i) =>
-        code(() => earn(sessions[i % 3] as Database, t.applicantId, 'PROMO_CREDIT', 2500, 'PENDING_VEST')),
-      ),
-    );
-    expect(outcomes.filter((o) => o === 'OK')).toHaveLength(6);
+    const earnPromo = (i: number): Promise<string> =>
+      code(() => earn(sessions[i % 3] as Database, t.applicantId, 'PROMO_CREDIT', 2500, 'PENDING_VEST'));
+    const outcomes = await Promise.all(Array.from({ length: 9 }, (_, i) => earnPromo(i)));
+    const committed = outcomes.filter((o) => o === 'OK').length;
+    expect(committed).toBeLessThanOrEqual(6);
+    // the cap refuses only what would cross it: a 23514 while a seat under the cap was still free would be a false refusal
+    if (outcomes.includes('23514')) expect(committed).toBe(6);
     expect(
       outcomes
         .filter((o) => o !== 'OK')
         .every((o) => o === '23514' || o === 'SerializableRetriesExhaustedError'),
     ).toBe(true);
-    const total = await sql<{ n: string }>`
-      SELECT coalesce(sum(amount_eur_cents), 0) AS n FROM commerce.credit_ledger
-       WHERE applicant_id = ${t.applicantId}::uuid AND credit_type = 'PROMO_CREDIT' AND root_id = id`.execute(
-      h.runtime.db,
-    );
-    expect(Number(total.rows[0]?.n)).toBeLessThanOrEqual(15_000);
+    expect(await promoTotal(t.applicantId)).toBe(committed * 2500);
+    // the losers that never got a verdict, retried one after the other: the cap fills to exactly six, and every other earn is refused by the cap itself
+    const settled: string[] = [];
+    for (const [i, o] of outcomes.entries())
+      settled.push(o === 'SerializableRetriesExhaustedError' ? await earnPromo(i) : o);
+    expect(settled.filter((o) => o === 'OK')).toHaveLength(6);
+    expect(settled.filter((o) => o === '23514')).toHaveLength(3);
+    expect(await promoTotal(t.applicantId)).toBe(15_000);
   });
 
   type Op =
@@ -202,11 +218,7 @@ describe('[T4-G4] credit ledger: append-only, leaf conservation, concurrency, se
           const s = await completedAccount(h, 'ledger-prop');
           await earn(h.runtime.db, s.applicantId, 'SWAP_CREDIT', 4000);
           await earn(h.runtime.db, s.applicantId, 'SWAP_CREDIT', 2500);
-          const orders = [
-            await newOrder(s.applicantId),
-            await newOrder(s.applicantId),
-            await newOrder(s.applicantId),
-          ];
+          const orders = [await newOrder(null), await newOrder(null), await newOrder(null)];
           const outcomes = await Promise.all(
             lanes.map(async (ops, lane) => {
               const out: string[] = [];

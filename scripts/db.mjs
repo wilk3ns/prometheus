@@ -21,7 +21,14 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { runPreflight } from './db-rollback-preflights.mjs';
+import { assertT8Campaigns } from './db-campaigns.mjs';
+import { assertOpsWriteSurface } from './db-ops-write-surface.mjs';
+import { assertT8P13Definers } from './db-p13-definers.mjs';
+import { TERMINATE_FNS, assertT8P13bStepUp } from './db-p13b-step-up.mjs';
+import { assertT8R5Fences } from './db-r5-fences.mjs';
+import { assertMayRollBack0034, rollbackNotice, runPreflight } from './db-rollback-preflights.mjs';
+import { assertT8PageRecord } from './db-t8-page-record.mjs';
+import { assertT8RestoreWindow } from './db-t8-restore-window.mjs';
 import { REPO_ROOT, adminUrl, applyLocalDefaults, required } from './env.mjs';
 
 applyLocalDefaults();
@@ -78,6 +85,18 @@ function withoutFoundingBetaColumn(dump) {
 }
 
 /**
+ * The docker invocation prefix of the postgres container the tooling shells into (pg_dump, psql). Default: the compose stack's `postgres` service.
+ * `PG_CONTAINER=<name>` points it at a throwaway container instead (ENG-T8 P2: roles are CLUSTER-wide, so a migration that revokes a role membership
+ * must be developed against its own Postgres, never the shared dev one). It must be set together with `PG_PORT`, which dbmate and the tests use.
+ */
+function postgresExec() {
+  const container = process.env.PG_CONTAINER;
+  return container === undefined || container === ''
+    ? ['compose', '-f', COMPOSE_FILE, 'exec', '-T', 'postgres']
+    : ['exec', '-i', container];
+}
+
+/**
  * Schema-only dump via the postgres container's own pg_dump (matches the server major version; no host
  * client required). Privileges are kept on purpose: the GRANT/REVOKE set IS the role-isolation contract.
  */
@@ -85,12 +104,7 @@ function dumpSchema(database) {
   const ddl = execFileSync(
     'docker',
     [
-      'compose',
-      '-f',
-      COMPOSE_FILE,
-      'exec',
-      '-T',
-      'postgres',
+      ...postgresExec(),
       'pg_dump',
       '-U',
       required('PG_ADMIN_USER'),
@@ -110,12 +124,7 @@ function dumpSchema(database) {
   const versions = execFileSync(
     'docker',
     [
-      'compose',
-      '-f',
-      COMPOSE_FILE,
-      'exec',
-      '-T',
-      'postgres',
+      ...postgresExec(),
       'psql',
       '-U',
       required('PG_ADMIN_USER'),
@@ -173,12 +182,7 @@ function psql(database, sql) {
   return execFileSync(
     'docker',
     [
-      'compose',
-      '-f',
-      COMPOSE_FILE,
-      'exec',
-      '-T',
-      'postgres',
+      ...postgresExec(),
       'psql',
       '-U',
       required('PG_ADMIN_USER'),
@@ -207,15 +211,33 @@ function latestVersion(db) {
   return v === '' ? undefined : v;
 }
 
-/** Runs the registered preflight of `version`; throws its refusal (code + counts, no data) so no rollback starts. */
+/** Runs the registered preflight of `version`; throws its refusal (code + counts, no data) so no rollback starts, and prints what an allowed one drops. */
 function assertRollbackAllowed(db, version) {
   const refusal = version === undefined ? undefined : runPreflight(psql, db, version);
   if (refusal !== undefined) throw new Error(`${refusal.code}: ${refusal.detail}`);
+  const notice = version === undefined ? undefined : rollbackNotice(psql, db, version);
+  if (notice !== undefined) console.warn(`NOTICE ${notice}`);
+}
+
+const V0034 = '2026121900034';
+const OPS_API_LOGIN = 'ops_api_server';
+
+/** Puts the 0034 role state back (idempotent): used after a scratch run that went through the 0034 down, so an aborted run never leaves the cluster with the old rights. */
+function restoreOpsApiCut(db) {
+  psql(
+    db,
+    `DO $r$ BEGIN
+       IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${OPS_API_LOGIN}') THEN REVOKE app_core FROM ${OPS_API_LOGIN}; END IF;
+       ALTER ROLE ops_api NOINHERIT;
+     END $r$`,
+  );
 }
 
 /** ONE rollback step, guarded by the preflight of the migration it reverses (the only way `rollback` and `verify` go down). */
 function rollbackOne(db) {
-  assertRollbackAllowed(db, latestVersion(db));
+  const version = latestVersion(db);
+  if (version === V0034) assertMayRollBack0034();
+  assertRollbackAllowed(db, version);
   dbmate(db, 'rollback');
 }
 
@@ -242,8 +264,25 @@ function devSecret(name, fallback) {
  * Roles are CLUSTER-wide: two `dev-roles` runs at once (the IT suite's migrator-role / dev-roles files next to a smoke, or two shells) failed
  * with `tuple concurrently updated` on `ALTER ROLE`. Every block takes the same transaction-level advisory lock first, so concurrent runs
  * queue instead of colliding (the lock is released at the end of the block's implicit transaction).
+ *
+ * ENG-T8 P2 / 0034: `ops_api_server` holds `ops_api` ONLY (INHERIT TRUE, SET FALSE); it no longer inherits `app_core`, and this command removes an old membership. Because roles are CLUSTER-wide,
+ * running it (or the 0034 migration) on a shared Postgres changes the ops-api login of EVERY database on it: a database still at 0033 has an ops-api that cannot work until it is migrated.
+ * Develop and test this on a throwaway Postgres (`PG_PORT` + `PG_CONTAINER`, see src/README.md).
  */
 const ROLES_LOCK = 'SELECT pg_advisory_xact_lock(7240001);';
+
+/**
+ * Role-level bounds of the ops-api login (reviewer R3 M-4). They bound STUCK CODE, not a compromised login: any session can `SET` these timeouts to 0 for itself, so they are no defence against an attacker
+ * (ARCHITECT-D1-L0-RULING.md; the answer to a hostile holder of L0 is the core watchdog of P13b / 0041). What they do: the app bounds its own transactions through the prelude (`SET LOCAL`, packages/db/src/tx.ts),
+ * a raw connection never sends it, so a buggy or hung ops-api session that takes the L0 advisory lock (7401, 1) is still cut off by the server. Each value is the LARGEST bound a legitimate ops transaction sets for itself:
+ *   statement_timeout                    10s   DEFAULT-class prelude 10 s (COMMERCE 5 s)
+ *   lock_timeout                         5s    COMMERCE prelude 3 s; DEFAULT-class ops transactions set none
+ *   idle_in_transaction_session_timeout  5s    every class's prelude: 5 s. A session that stops talking while holding L0 is killed by the server
+ * NOT set: transaction_timeout (`connectAs*` refuses a login whose session value is not 0: factory.ts `assertNoSessionTransactionTimeout`). Production provisioning (T8 P5) applies the same three settings.
+ */
+const OPS_API_SERVER_TIMEOUTS_SQL = `ALTER ROLE ops_api_server SET statement_timeout = '10s';
+     ALTER ROLE ops_api_server SET lock_timeout = '5s';
+     ALTER ROLE ops_api_server SET idle_in_transaction_session_timeout = '5s'`;
 
 function devRoles(db = database) {
   if ((process.env.INFRA_PROFILE ?? 'local') !== 'local')
@@ -290,8 +329,8 @@ function devRoles(db = database) {
      REVOKE app_core FROM ops_api_server;
      REVOKE ops_api FROM ops_api_server;
      REVOKE ops_admin FROM ops_api_server;
-     GRANT app_core TO ops_api_server WITH INHERIT TRUE, SET FALSE;
-     GRANT ops_api TO ops_api_server WITH INHERIT TRUE, SET FALSE`,
+     GRANT ops_api TO ops_api_server WITH INHERIT TRUE, SET FALSE;
+     ${OPS_API_SERVER_TIMEOUTS_SQL}`,
   );
   // M-C2a (architect M-C1 C1 section 3): the interim refund-approval login is retired. ops_api_server is the only ops-api login and never holds
   // ops_admin; every ops_admin capability the ops-api needs is a migrator-owned api_* wrapper that asserts the step-up in the transaction.
@@ -424,7 +463,7 @@ function assertT6Roles(db) {
 /** The four underlying ops_admin functions the api_* wrappers delegate to (and which ops_api must never reach directly). */
 const WRAPPED = [
   [
-    'identity.api_correct_applicant_profile(uuid,char,uuid,date,char,char,timestamptz,char)',
+    'identity.api_correct_applicant_profile(uuid,char,uuid,date,char,char,text,char,text)',
     'identity.ops_correct_applicant_profile(uuid,date,char,char,timestamptz,char)',
   ],
   ['compliance.api_redact_order_pii(uuid,char,uuid,text)', 'compliance.redact_order_pii(uuid,text)'],
@@ -581,7 +620,7 @@ function assertMc3ManualResolution(db) {
       `SELECT p.prosecdef AND pg_get_userbyid(p.proowner) = 'migrator' AND p.proconfig @> ARRAY['search_path=pg_catalog, pg_temp']
               AND has_function_privilege('ops_api', p.oid, 'EXECUTE') AND NOT has_function_privilege('public', p.oid, 'EXECUTE')
               AND NOT has_function_privilege('wiki_writer', p.oid, 'EXECUTE') AND NOT has_function_privilege('telemetry_writer', p.oid, 'EXECUTE')
-         FROM pg_proc p WHERE p.oid = 'vault.api_override_document(uuid, char, uuid, text)'::regprocedure`,
+         FROM pg_proc p WHERE p.oid = 'vault.api_override_document(uuid, char, uuid, text, text)'::regprocedure`,
     ) !== 't'
   )
     fail(
@@ -607,7 +646,7 @@ function assertMc3ManualResolution(db) {
       `SELECT p.prosecdef AND pg_get_userbyid(p.proowner) = 'migrator' AND p.proconfig @> ARRAY['search_path=pg_catalog, pg_temp']
               AND has_function_privilege('ops_api', p.oid, 'EXECUTE') AND NOT has_function_privilege('public', p.oid, 'EXECUTE')
               AND NOT has_function_privilege('wiki_writer', p.oid, 'EXECUTE') AND NOT has_function_privilege('telemetry_writer', p.oid, 'EXECUTE')
-         FROM pg_proc p WHERE p.oid = 'commerce.api_mint_promo(uuid, char, text, text, text, bigint)'::regprocedure`,
+         FROM pg_proc p WHERE p.oid = 'commerce.api_mint_promo(uuid, char, text, text, text, bigint, text)'::regprocedure`,
     ) !== 't'
   )
     fail(
@@ -726,6 +765,161 @@ function assertT7IntentConfirmation(db) {
     fail('app_core cannot read and write commerce.intent_confirmation');
 }
 
+/**
+ * T8 P2 / 0034: the ops-api login holds `ops_api` and nothing of `app_core` (asserted on the post-condition, `pg_has_role`, not on the statement), the e-mail HMAC and the other secret columns
+ * are unreadable, the lock and release definers exist, pin their search_path, belong to the migrator and are executable by `ops_api` only (never PUBLIC, never `app_core`), and the deployment
+ * marker is one row that cannot be deleted or turned back.
+ */
+function assertT8OpsApi(db) {
+  const fail = (msg) => {
+    throw new Error(`0034 assertion failed: ${msg}`);
+  };
+  const one = (sql) => psql(db, sql);
+  if (
+    one(
+      `SELECT pg_has_role('ops_api_server', 'app_core', 'MEMBER') OR pg_has_role('ops_api', 'app_core', 'MEMBER')`,
+    ) !== 'f'
+  )
+    fail('the ops-api login or ops_api still reaches app_core');
+  if (one(`SELECT pg_has_role('ops_api_server', 'ops_api', 'USAGE')`) !== 't')
+    fail('ops_api_server lost ops_api');
+  for (const [relation, col] of [
+    ['identity.applicant', 'email_canonical_hmac'],
+    ['identity.applicant', 'identity_anchor_hmac'],
+    ['identity.applicant', 'google_sub'],
+    ['identity.applicant', 'apple_sub'],
+    ['identity.applicant', 'telegram_link_token_sha256'],
+    ['commerce.order', 'payer_email'],
+    ['commerce.parent_pay_link', 'token_sha256'],
+    ['vault.document', 'extracted_text'],
+    ['vault.document', 'icao_mrz_hmac'],
+    ['commerce.fraud_identity_signal', 'email_canonical_hmac'],
+    ['apps.compiled_blueprint', 'composite_key'],
+  ])
+    if (one(`SELECT has_column_privilege('ops_api_server', '${relation}', '${col}', 'SELECT')`) !== 'f')
+      fail(`ops_api_server can read ${relation}.${col}`);
+  for (const relation of ['identity.auth_session', 'identity.email_otp_challenge', 'identity.oidc_nonce'])
+    if (one(`SELECT has_any_column_privilege('ops_api_server', '${relation}', 'SELECT')`) !== 'f')
+      fail(`ops_api_server can read ${relation}`);
+  for (const relation of [
+    'commerce.credit_ledger',
+    'commerce.settlement_obligation',
+    'commerce.promo_code',
+    'commerce."order"',
+    'vault.document',
+    'identity.applicant',
+  ])
+    if (
+      one(
+        `SELECT has_any_column_privilege('ops_api_server', '${relation}', 'UPDATE') OR has_table_privilege('ops_api_server', '${relation}', 'DELETE')`,
+      ) !== 'f'
+    )
+      fail(`ops_api_server can UPDATE or DELETE ${relation}`);
+  const definers = [
+    'commerce.api_lock_applicant(uuid)',
+    'commerce.api_lock_order(uuid)',
+    'commerce.api_unlock_dispute_swap(uuid, uuid)',
+    'commerce.api_release_held_credit(uuid, char, uuid, uuid)',
+    'commerce.api_release_credits_after_settle(uuid)',
+    'identity.api_find_applicant_by_email_hmac(text)',
+  ];
+  for (const sig of definers) {
+    const row = one(
+      `SELECT p.prosecdef || '/' || pg_get_userbyid(p.proowner) || '/' || coalesce(array_to_string(p.proconfig, ','), '') || '/' || has_function_privilege('ops_api', p.oid, 'EXECUTE') || '/' || has_function_privilege('app_core', p.oid, 'EXECUTE') || '/' || has_function_privilege('public', p.oid, 'EXECUTE') FROM pg_proc p WHERE p.oid = to_regprocedure('${sig}')`,
+    );
+    if (row !== 'true/migrator/search_path=pg_catalog, pg_temp/true/false/false')
+      fail(`${sig} is not SECURITY DEFINER / migrator / pinned / ops_api-only (${row})`);
+  }
+  if (one(`SELECT to_regprocedure('commerce.api_lock_obligation(uuid)') IS NULL`) !== 't')
+    fail('commerce.api_lock_obligation exists (the ruling dropped it)');
+  if (
+    one(`SELECT count(*) FROM pg_trigger WHERE tgname = 'trg_so_ops_insert_guard' AND NOT tgisinternal`) !==
+    '1'
+  )
+    fail('trg_so_ops_insert_guard is missing');
+  if (one(`SELECT count(*), bool_or(rehearsal_ever) FROM ops.deployment_marker`) !== '1|f')
+    fail('ops.deployment_marker is not one false row');
+  if (
+    one(
+      `SELECT count(*) FROM pg_trigger WHERE tgrelid = 'ops.deployment_marker'::regclass AND NOT tgisinternal`,
+    ) !== '2'
+  )
+    fail('ops.deployment_marker lacks its row and truncate triggers');
+}
+
+/**
+ * T8 P8a / 0035 + 0036: the Article 9 lock and the Wiki spend gate. Every function pins its search_path, is owned by the migrator and is revoked from PUBLIC; the 4-argument override is gone; the erasure
+ * ledger is granted to nobody (the definers write it as the owner) and the withdrawal definer is executable by app_core only.
+ */
+function assertT8Art9(db) {
+  const fail = (msg) => {
+    throw new Error(`0035/0036 assertion failed: ${msg}`);
+  };
+  const one = (sql) => psql(db, sql);
+  const definers = [
+    // [signature, SECURITY DEFINER, roles that may EXECUTE (the others may not)]
+    ['vault.api_override_document(uuid, char, uuid, text, text)', true, ['ops_api']],
+    ['vault.withdraw_art9_upload(uuid, uuid, uuid)', true, ['app_core']],
+    ['vault.is_art9_special_category(text, text)', false, []],
+    ['vault.art9_consent_required(text)', false, []],
+    ['ops.raise_ticket_once(uuid, text, text, text, jsonb)', true, ['app_core']],
+    ['compliance.purge_erasure_ledger(integer)', true, []],
+    ['compliance.guard_erasure_ledger()', false, []],
+    ['econ.wiki_spend_gate()', true, ['wiki_writer']],
+  ];
+  for (const [sig, definer, allowed] of definers) {
+    const row = one(
+      `SELECT p.prosecdef || '/' || pg_get_userbyid(p.proowner) || '/' || coalesce(array_to_string(p.proconfig, ','), '') || '/' || has_function_privilege('public', p.oid, 'EXECUTE') FROM pg_proc p WHERE p.oid = to_regprocedure('${sig}')`,
+    );
+    if (!row.startsWith(`${definer}/migrator/search_path=pg_catalog`) || !row.endsWith('/false'))
+      fail(`${sig} is not owned by the migrator with a pinned search_path and no PUBLIC execute (${row})`);
+    for (const role of ['app_core', 'ops_api', 'ops_api_server', 'wiki_writer', 'telemetry_writer']) {
+      const may =
+        one(`SELECT has_function_privilege('${role}', to_regprocedure('${sig}'), 'EXECUTE')`) === 't';
+      // the ops-api login holds ops_api (and nothing of app_core, 0034), so it may execute what ops_api may
+      const expected = allowed.includes(role) || (role === 'ops_api_server' && allowed.includes('ops_api'));
+      if (may !== expected) fail(`${sig}: ${role} ${may ? 'may' : 'may not'} EXECUTE, expected the opposite`);
+    }
+  }
+  if (one(`SELECT to_regprocedure('vault.api_override_document(uuid, char, uuid, text)') IS NULL`) !== 't')
+    fail('the 4-argument vault.api_override_document still exists (F-7 dropped it)');
+  // the erasure ledger: kind and subject only, no grant to anyone but the owner
+  if (
+    one(
+      `SELECT string_agg(attname || ':' || format_type(atttypid, atttypmod), ',' ORDER BY attnum) FROM pg_attribute WHERE attrelid = 'compliance.erasure_ledger'::regclass AND attnum > 0 AND NOT attisdropped`,
+    ) !== 'kind:text,subject_id:uuid,erased_at:timestamp with time zone'
+  )
+    fail('compliance.erasure_ledger is not (kind, subject_id, erased_at)');
+  const ledgerReaders = one(
+    `SELECT string_agg(r.rolname, ',') FROM pg_roles r WHERE r.rolname !~ '^pg_' AND NOT r.rolsuper AND r.rolname <> 'migrator'
+        AND (has_any_column_privilege(r.oid, 'compliance.erasure_ledger', 'SELECT,INSERT,UPDATE,REFERENCES') OR has_table_privilege(r.oid, 'compliance.erasure_ledger', 'DELETE,TRUNCATE'))`,
+  );
+  if (ledgerReaders !== '' && ledgerReaders !== null)
+    fail(`${ledgerReaders} holds a privilege on compliance.erasure_ledger`);
+  if (
+    one(
+      `SELECT count(*) FROM pg_trigger WHERE tgrelid = 'compliance.erasure_ledger'::regclass AND NOT tgisinternal AND tgname IN ('trg_erasure_ledger_row', 'trg_erasure_ledger_truncate')`,
+    ) !== '2'
+  )
+    fail('compliance.erasure_ledger lacks its row and truncate guards');
+  if (
+    one(
+      `SELECT count(*) FROM pg_indexes WHERE schemaname = 'econ' AND indexname = 'ix_ai_usage_ledger_wiki_recent'`,
+    ) !== '1'
+  )
+    fail('the Wiki ledger index of the spend gate is missing');
+}
+
+/** M-6: the 0034 down restores the T7 role state (checked on the real login name, not assumed): the login is a member of app_core again and ops_api inherits. */
+function assertOpsApiRolesRestoredBy0034Down(db) {
+  const row = psql(
+    db,
+    `SELECT CASE WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${OPS_API_LOGIN}') THEN pg_has_role('${OPS_API_LOGIN}', 'app_core', 'MEMBER')::text ELSE 'no-login' END || '/' || (SELECT rolinherit::text FROM pg_roles WHERE rolname = 'ops_api')`,
+  );
+  if (row !== 'true/true' && row !== 'no-login/true')
+    throw new Error(`the 0034 down did not restore the T7 role state (membership/inherit: ${row})`);
+}
+
 /** T7 M-R2 R2+R4 / 0032+0033: the campaign table holds exactly the seed under its fixed id, one campaign is in force, the orders carry the frozen terms (and no longer the old founding-beta flag) and the core may read but not write them. */
 function assertT7Campaigns(db) {
   const fail = (msg) => {
@@ -837,7 +1031,7 @@ function assertT7M02(db) {
     ) !== 't'
   )
     fail('fb.fn_enrich_feedback is not a closed definer (or app_core can UPDATE the answers)');
-  // R1: ops_api_server inherits app_core, so the definer itself refuses an ops-api login
+  // R1: the ops-api login is not a member of app_core any more (0034), so the grant is gone: the definer's own body still refuses an ops-api session (second fence)
   if (
     psql(
       db,
@@ -905,8 +1099,8 @@ function assertMc2aHardening(db) {
   )
     fail('ops_api_server can EXECUTE ops.fn_advance_credential_counter');
   // the 45 of 0021, the two route capabilities 0026 seeds (EXPERIMENT_WORK, CHANNEL_SPEND_WORK; asserted by assertT7M02) and the four of 0028 (the price lists)
-  if (psql(db, 'SELECT count(*) FROM ops.role_permission') !== '51')
-    fail('ops.role_permission is not the 51-row seed');
+  if (psql(db, 'SELECT count(*) FROM ops.role_permission') !== '58')
+    fail('ops.role_permission is not the 58-row seed');
 }
 
 /**
@@ -966,6 +1160,7 @@ if (command === 'migrate' || command === 'reset-local') {
     process.exit(1);
   }
 } else if (command === 'verify') {
+  assertMayRollBack0034();
   const scratch = `${database}_migcheck`;
   dbmate(scratch, 'drop');
   try {
@@ -991,9 +1186,32 @@ if (command === 'migrate' || command === 'reset-local') {
     assertT7Art9Consent(scratch);
     assertT7IntentConfirmation(scratch);
     assertT7Campaigns(scratch);
+    assertT8OpsApi(scratch);
+    assertT8Art9(scratch);
+    assertT8Campaigns((statement) => psql(scratch, statement));
+    assertT8P13Definers((statement) => psql(scratch, statement));
+    assertT8P13bStepUp((statement) => psql(scratch, statement));
+    assertT8R5Fences((statement) => psql(scratch, statement));
+    assertT8PageRecord((statement) => psql(scratch, statement));
+    assertT8RestoreWindow((statement) => psql(scratch, statement));
+    assertOpsWriteSurface((statement) => psql(scratch, statement));
     const first = dumpSchema(scratch);
     // each of the newest migrations in turn: its down alone must leave EXACTLY the schema of the migrations before it (compared with a database migrated only that far)
     for (const [label, before, previous] of [
+      ['0047', '2026122600047', '0046'],
+      ['0046', '2026122500046', '0045'],
+      ['0045', '2026122400045', '0044'],
+      ['0044', '2026122400044', '0043'],
+      ['0043', '2026122400043', '0042'],
+      ['0042', '2026122400042', '0041'],
+      ['0041', '2026122400041', '0040'],
+      ['0040', '2026122300040', '0039'],
+      ['0039', '2026122300039', '0038'],
+      ['0038', '2026121900038', '0037'],
+      ['0037', '2026121900037', '0036'],
+      ['0036', '2026121900036', '0035'],
+      ['0035', '2026121900035', '0034'],
+      ['0034', '2026121900034', '0033'],
       ['0033', '2026121800033', '0032'],
       ['0032', '2026121800032', '0031'],
       ['0031', '2026121800031', '0030'],
@@ -1012,6 +1230,7 @@ if (command === 'migrate' || command === 'reset-local') {
       ['0018', '2026120800018', '0017'],
     ]) {
       rollbackOne(scratch);
+      if (label === '0034') assertOpsApiRolesRestoredBy0034Down(scratch);
       const reference = `${scratch}_at${previous}`;
       dbmate(reference, 'drop');
       try {
@@ -1039,7 +1258,7 @@ if (command === 'migrate' || command === 'reset-local') {
       throw new Error(
         'the 0017 down did not restore commerce.credit_before_insert_guard / identity.snapshot_quota_tombstone_before_delete byte-for-byte',
       );
-    for (let i = 17; i < migrationCount(); i += 1) rollbackOne(scratch); // 0033, 0032, 0031, 0030, 0029, 0028, 0027, 0026, 0025, 0024, 0023, 0022, 0021, 0020, 0019, 0018 and 0017 are already down
+    for (let i = 31; i < migrationCount(); i += 1) rollbackOne(scratch); // 0047, 0046, 0045, 0044, 0043, 0042, 0041, 0040, 0039, 0038, 0037, 0036, 0035, 0034, 0033, 0032, 0031, 0030, 0029, 0028, 0027, 0026, 0025, 0024, 0023, 0022, 0021, 0020, 0019, 0018 and 0017 are already down
     const leftover = psql(
       scratch,
       `SELECT count(*) FROM pg_namespace WHERE nspname IN (${APP_SCHEMAS_SQL}, 'dbos_core') AND nspname <> 'public'`,
@@ -1068,10 +1287,10 @@ if (command === 'migrate' || command === 'reset-local') {
     if (unpinned !== '0')
       throw new Error(`${unpinned} app function(s) without a pinned pg_catalog-first search_path`);
     // ENG-T5 §2.1 / A6: every SECURITY DEFINER function is owned by the NON-superuser `migrator` (never by the dbmate
-    // superuser, never by a runtime role), and no runtime / ops role is a member of it.
+    // superuser, never by a runtime role), and no runtime / ops role is a member of it. The one exception is the watchdog's function, whose owner assertT8P13bStepUp pins.
     const foreignDefiners = psql(
       scratch,
-      `SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace JOIN pg_roles r ON r.oid = p.proowner WHERE n.nspname IN (${APP_SCHEMAS_SQL}) AND p.prosecdef AND (r.rolname <> 'migrator' OR r.rolsuper OR r.rolbypassrls)`,
+      `SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace JOIN pg_roles r ON r.oid = p.proowner WHERE n.nspname IN (${APP_SCHEMAS_SQL}) AND p.prosecdef AND p.oid NOT IN (${TERMINATE_FNS.map((fn) => `'${fn}'::regprocedure`).join(', ')}) AND (r.rolname <> 'migrator' OR r.rolsuper OR r.rolbypassrls)`,
     );
     if (foreignDefiners !== '0')
       throw new Error(
@@ -1120,6 +1339,13 @@ if (command === 'migrate' || command === 'reset-local') {
     console.log('db:verify OK -> up/down/up clean; schema.sql and Kysely types match a fresh migration');
   } finally {
     dbmate(scratch, 'drop');
+    // the 0034 down flipped the ops-api roles cluster-wide: whatever happened above, leave the cluster in the 0034 state when the real database is at 0034 (reviewer P2 M-6)
+    try {
+      const at = latestVersion(database);
+      if (at === undefined || at >= V0034) restoreOpsApiCut(database);
+    } catch {
+      // the real database does not exist (nothing was migrated): there is no 0034 state to put back
+    }
   }
 } else {
   console.error(

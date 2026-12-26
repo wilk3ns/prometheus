@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { onForget } from '../forget';
 import { locale } from '../locale';
 import { Modal } from '../portal/Modal';
-import { failureText } from '../regulated';
+import { failureText, regulated } from '../regulated';
 import { requestEssayReview, type EssayReviewView } from './api';
 import { APPS_COPY } from './copy';
 
@@ -92,6 +92,11 @@ export function EssayReview(props: {
           ✕
         </button>
       </div>
+
+      {/* EU AI Act Art. 50 (COPY-U1): on the sheet from the moment it opens, whatever the review's state */}
+      <p class="app-issue essay-disclosure" role="note">
+        {regulated('essay.ai_disclosure')}
+      </p>
 
       {review === null && failure === null && (
         <p class="essay-state" role="status" data-copy-pending="apps-state">

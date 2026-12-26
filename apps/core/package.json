@@ -3,8 +3,12 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "files": [
+    "dist-prod"
+  ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
+    "build:prod": "tsc -p tsconfig.prod.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint src test",
     "start": "node ../../scripts/with-local-env.mjs node dist/server.js",
@@ -13,26 +17,32 @@
     "chain-verify": "node ../../scripts/with-local-env.mjs node dist/cli/chain-verify.js",
     "ops:re-resolve": "node ../../scripts/with-local-env.mjs node dist/cli/re-resolve.js",
     "ops:resolve-obligation": "node ../../scripts/with-local-env.mjs node dist/cli/resolve-obligation.js",
-    "eval:intake-live": "node ../../scripts/with-local-env.mjs AI_MODE=live node dist/cli/eval-intake-live.js"
+    "eval:intake": "node --conditions=@prometheus/source --import tsx src/cli/eval.ts intake",
+    "eval:doc-vlm": "node --conditions=@prometheus/source --import tsx src/cli/eval.ts doc-vlm",
+    "eval:essay-review": "node --conditions=@prometheus/source --import tsx src/cli/eval.ts essay-review"
   },
   "dependencies": {
     "@dbos-inc/dbos-sdk": "^5.7.0",
     "@hono/node-server": "^2.1.11",
     "@prometheus/ai": "workspace:*",
+    "@prometheus/boot": "workspace:*",
     "@prometheus/claim-validator": "workspace:*",
     "@prometheus/config": "workspace:*",
     "@prometheus/contracts": "workspace:*",
     "@prometheus/copy": "workspace:*",
     "@prometheus/db": "workspace:*",
+    "@prometheus/erasures-export": "workspace:*",
     "@prometheus/infra-adapters": "workspace:*",
     "@prometheus/infra-ports": "workspace:*",
     "@prometheus/kernel": "workspace:*",
+    "@prometheus/serve": "workspace:*",
     "hono": "^4.13.22",
     "jose": "^6.2.18",
     "kysely": "^0.29.9",
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@prometheus/evals": "workspace:*",
     "jszip": "^3.10.2",
     "mrz": "^5.0.2"
   }

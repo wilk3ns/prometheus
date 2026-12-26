@@ -43,7 +43,6 @@ export {
   type PricingContext,
 } from './domain/cart-pricing.js';
 export {
-  nonEuGate,
   checkCartItem,
   eurAmount,
   referralRewardCents,
@@ -68,8 +67,6 @@ export {
   CheckoutService,
   tokenSha256,
   type CheckoutServiceDeps,
-  type RejectedEvidencePort,
-  type RejectedWrite,
   type RequestFacts,
 } from './app/checkout-service.js';
 export { PayService, type PayIdempotencyPort } from './app/pay-service.js';
@@ -88,6 +85,7 @@ export {
   type ErasureBlockReason,
   type ErasureFacts,
 } from './domain/erasure.js';
+export { InProcessCooldown } from './infra/in-process-cooldown.js';
 export { assertAttestations, renderReceipt, WAIVER_KEYS, GUARDIAN_KEY } from './app/copy-bound.js';
 export {
   CommerceRunner,
@@ -118,18 +116,25 @@ export {
   type PublicPriceQuote,
 } from './app/public-quote-service.js';
 export { KyselyPostPaymentStore } from './infra/kysely-post-payment-store.js';
-export { KyselyErasureStore } from './infra/kysely-erasure-store.js';
+export {
+  KyselyErasureStore,
+  replayErasureIn,
+  requeueErasureRequest,
+  type ReplayedErasure,
+} from './infra/kysely-erasure-store.js';
 export type { ErasureOutcome } from './domain/erasure.js';
 export { KyselySwapStore } from './infra/kysely-swap-store.js';
 export { KyselyScenarioAStore } from './infra/scenario-a-store.js';
 export { KyselyMaterialBaselineReader } from './infra/material-baseline-reader.js';
 export { KyselyResolutionEvents } from './infra/resolution-events.js';
 export { RefundApprovalStore, type OpenRefundRequest } from './infra/refund-approval-store.js';
+export { KyselyApplicantOrders } from './infra/admin/applicant-orders.js';
 export { KyselyManualRefund } from './infra/admin/manual-refund.js';
 export { KyselyDisputeUnlock } from './infra/admin/dispute-unlock.js';
 export { KyselySiblingHold } from './infra/admin/sibling-hold.js';
 export { KyselyPromoMint } from './infra/admin/promo-mint.js';
 export { KyselyPricingAdmin } from './infra/admin/pricing-admin.js';
+export { KyselyCampaignAdmin, type CampaignAdminOptions } from './infra/admin/campaign-admin.js';
 export {
   validatePriceSet,
   worstMargin,
@@ -141,6 +146,7 @@ export {
 } from './domain/price-policy.js';
 export { KyselyOrderOps } from './infra/admin/order-ops.js';
 export { KyselySettlementAdmin } from './infra/admin/settlement-admin.js';
+export { KyselyMinorCorrection } from './infra/admin/minor-correction.js';
 export { KyselyRefundApprover } from './infra/refund-approver.js';
 export {
   canApprove,
@@ -166,6 +172,7 @@ export {
   guardInviteMailAgainstL0,
   guardPaymentReadsAgainstL0,
   guardPaymentsAgainstL0,
+  guardBotProtectionAgainstL0,
 } from './infra/l0-guard.js';
 export { SettlementHandlers } from './settlement/handlers.js';
 export { SettlementDriver, DEFAULT_DRIVER } from './settlement/driver.js';
@@ -207,3 +214,4 @@ export {
 } from './domain/resolution.js';
 
 export { KyselyMrzReferralReconciler, type MrzReconcileOutcome } from './infra/mrz-reconcile.js';
+export { UNKNOWN_ORIGIN, holdPressureHigh, type HoldOrigin } from './domain/campaign-hold.js';

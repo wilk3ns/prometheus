@@ -10,12 +10,13 @@ export const WEB_ALLOWED_PACKAGES = [
   'api-client',
   'telemetry-core',
   'feedback-whisper',
+  'runtime-config',
 ];
 
 /** Every T7 frontend TypeScript source (typed linting). */
 export const WEB_TS_FILES = [
   'apps/web-{public,app,ops}/**/*.{ts,tsx}',
-  'packages/{ui-tokens,telemetry-core,feedback-whisper,api-client}/**/*.{ts,tsx}',
+  'packages/{ui-tokens,telemetry-core,feedback-whisper,api-client,runtime-config}/**/*.{ts,tsx}',
 ];
 
 /** Every T7 frontend file the markup bans apply to (`*.astro/*` are the script blocks eslint-plugin-astro extracts). */
@@ -34,7 +35,7 @@ export const WEB_FILES = [
  * own narrowly scoped override, in review.
  */
 export const ZERO_STORAGE_FILES = [
-  'packages/{ui-tokens,telemetry-core,feedback-whisper,api-client}/src/**/*.{ts,tsx,js,mjs}',
+  'packages/{ui-tokens,telemetry-core,feedback-whisper,api-client,runtime-config}/src/**/*.{ts,tsx,js,mjs}',
   'apps/web-{app,ops}/src/**/*.{ts,tsx,js,mjs}',
   'apps/web-public/**/*.{ts,tsx,js,mjs,astro}',
   'apps/web-public/**/*.astro/*.{js,ts}',

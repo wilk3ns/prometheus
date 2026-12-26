@@ -5,8 +5,8 @@ export const COPY_U1 = {
   "source": {
     "path": "communication/2026-11-26-trilingual-copy-pack-u1.md",
     "docId": "COPY-U1-2026-11-26",
-    "status": "FINAL v1.6 — READY FOR packages/copy (117 KEYS: FULL T1–T7 REGULATED, TRANSACTIONAL, COMPLIANCE & EDGE-STATE TRILINGUAL PACK)",
-    "documentSha256": "6e0225b6fb263e5536dee50c16c6834395639c4de188328ef48947a8063879ec"
+    "status": "FINAL v1.7 — READY FOR packages/copy (138 KEYS: FULL T1–T8 REGULATED, CAMPAIGN, TRANSACTIONAL, COMPLIANCE & EDGE-STATE TRILINGUAL PACK)",
+    "documentSha256": "c4fa9c4f576371c6345775d138dc4c0c07ab637697019aa5e72d8ad93b0fb066"
   },
   "entries": {
     "account.delete.blocked_dispute": {
@@ -204,6 +204,123 @@ export const COPY_U1 = {
         "en": "3422f19e22ab3395232b2f01f4189cde3d91127f291bf5820cfb4ee188202c5e"
       }
     },
+    "campaign.founding_beta": {
+      "section": "8. `T8` Price Campaigns, Portal Reminder Mute, `Art. 9` Health Withdrawal, Essay AI Disclosure & Closed Document Refusal Reasons (`campaign.*`, `msg.*`, `email.*`, `consent.*`, `essay.*`, `doc.refusal.*`)",
+      "text": {
+        "az": "İlk Qurucu Qrup (Founding Beta)",
+        "ru": "Первый набор (Founding Beta)",
+        "en": "Founding Beta"
+      },
+      "sha256": {
+        "az": "3ba2207a6d7d47b45d5b47366cab964b1d337d8a887418497d6fccc540801af9",
+        "ru": "951043e763f27caa7d1a2847b8307d68dc2cfc216d354c01a1ac1738c6a06f77",
+        "en": "84e088df71a674ca4bde6fd49f1f9e110615faff745d4e70caea6c03cb4f3616"
+      }
+    },
+    "campaign.founding_beta.body": {
+      "section": "8. `T8` Price Campaigns, Portal Reminder Mute, `Art. 9` Health Withdrawal, Essay AI Disclosure & Closed Document Refusal Reasons (`campaign.*`, `msg.*`, `email.*`, `consent.*`, `essay.*`, `doc.refusal.*`)",
+      "text": {
+        "az": "Seçdiyiniz hər universitet üzrə xidmət haqqı birbaşa {pct}% endirimlə hesablanır (ƏDV-dən əvvəlki baza siyahısı üzrə; standart paket endirimlərini və promo-kodları əvəz edir). Universitetlərin öz rəsmi portal rüsumları ayrıca ödənilir.",
+        "ru": "Сервисный сбор за каждый выбранный вуз рассчитывается со скидкой {pct}% от базового прейскуранта до НДС (заменяет стандартные пакетные скидки и промокоды). Официальные сборы самих вузов оплачиваются отдельно.",
+        "en": "Per-university service fees are quoted at {pct}% off our pre-VAT list catalog on initial orders (replaces standard multi-application bundle discounts and promo codes). Official university portal fees are paid separately."
+      },
+      "sha256": {
+        "az": "873ea1f6b0e323b5be9a0eee93c350619c79f92a63ed61f6aa5737cadf125645",
+        "ru": "d083e9869609f9bf4785b49986ebae9c0e4e954110458d58d80ceafcbaa07b10",
+        "en": "501d7191a778193725e19e49ff82c6d317079432a56d4599e3b232908a146d55"
+      }
+    },
+    "campaign.founding_beta.headline": {
+      "section": "8. `T8` Price Campaigns, Portal Reminder Mute, `Art. 9` Health Withdrawal, Essay AI Disclosure & Closed Document Refusal Reasons (`campaign.*`, `msg.*`, `email.*`, `consent.*`, `essay.*`, `doc.refusal.*`)",
+      "text": {
+        "az": "İlkin müraciət sifarişlərinə {pct}% Founding Beta endirimi tətbiq olunur",
+        "ru": "На первичные заказы действует скидка Founding Beta −{pct}%",
+        "en": "{pct}% Founding Beta discount applied to initial orders"
+      },
+      "sha256": {
+        "az": "37e480655c521f776079d213b3e6918db6dc111a77ba9b03687d32891b6e8829",
+        "ru": "ab20d9c39ce334bb910a3a772084713148108b6e345643354c7a5baf5d5d54a4",
+        "en": "99fc3e61db5d41b121d212453930da3f7515a263e1173438d81cad2b3d2c3db8"
+      }
+    },
+    "campaign.meta.ends_at": {
+      "section": "8. `T8` Price Campaigns, Portal Reminder Mute, `Art. 9` Health Withdrawal, Essay AI Disclosure & Closed Document Refusal Reasons (`campaign.*`, `msg.*`, `email.*`, `consent.*`, `essay.*`, `doc.refusal.*`)",
+      "text": {
+        "az": "Kampaniya şərtləri {ends_date} tarixinədək qüvvədədir.",
+        "ru": "Условия предложения действуют до {ends_date}.",
+        "en": "Campaign pricing is valid through {ends_date}."
+      },
+      "sha256": {
+        "az": "2e0e15f25731b2c6590af124a9a692c4b2b6b076c502943076e5aeb4c1ad0b32",
+        "ru": "4a33f3ab4ee3893deaf9831bd5b0eae2c29abef23feeb31f8c40d639dfa830f6",
+        "en": "05d42460f4f0c80d3c5fe733e3c543b6c4966d5b99a9a9197f324861624d08ca"
+      }
+    },
+    "campaign.meta.seat_limited": {
+      "section": "8. `T8` Price Campaigns, Portal Reminder Mute, `Art. 9` Health Withdrawal, Essay AI Disclosure & Closed Document Refusal Reasons (`campaign.*`, `msg.*`, `email.*`, `consent.*`, `essay.*`, `doc.refusal.*`)",
+      "text": {
+        "az": "Kampaniya üzrə təqdim olunan ilkin sifariş yerlərinin sayı məhduddur.",
+        "ru": "Предложение действует для ограниченного числа первичных заказов.",
+        "en": "Available for a limited allocation of initial orders."
+      },
+      "sha256": {
+        "az": "871f5b6c002b379258cb879184ab56986f151462b507fc0e2cf926bcdd9049eb",
+        "ru": "fa86c4b8e6b959ee767f452d8c8a6af0d4b2f3e9e3b550bf179d285cf128c38f",
+        "en": "f68c441de250f038d83e49e06fcf48b28d42e6b47e793ca2f7a1794e14ac8201"
+      }
+    },
+    "campaign.quote.applied_note": {
+      "section": "8. `T8` Price Campaigns, Portal Reminder Mute, `Art. 9` Health Withdrawal, Essay AI Disclosure & Closed Document Refusal Reasons (`campaign.*`, `msg.*`, `email.*`, `consent.*`, `essay.*`, `doc.refusal.*`)",
+      "text": {
+        "az": "{label} (−{pct}%) ilkin sifarişə tətbiq olundu; standart paket endirimləri və promo-kodlarla cəmlənmir.",
+        "ru": "Применено условие «{label}» (−{pct}%) на первичный заказ; не суммируется с пакетными скидками и промокодами.",
+        "en": "{label} (−{pct}%) applied to initial order; does not stack with bundle discounts or promo codes."
+      },
+      "sha256": {
+        "az": "a3257c7bc2ea1ead25523187358cfc4baf2783a46f46de7a9adfc654be34c44e",
+        "ru": "e13945fd7dd04d014ab401b4d7d7fcb1db1aee06d02aaa80763fb928eb072fb4",
+        "en": "58671db075e039757b97de32ef98ded1eddbb55b43b9a9fef6ae2de9144e297a"
+      }
+    },
+    "campaign.sale": {
+      "section": "8. `T8` Price Campaigns, Portal Reminder Mute, `Art. 9` Health Withdrawal, Essay AI Disclosure & Closed Document Refusal Reasons (`campaign.*`, `msg.*`, `email.*`, `consent.*`, `essay.*`, `doc.refusal.*`)",
+      "text": {
+        "az": "Mövsümi Kampaniya",
+        "ru": "Сезонное предложение",
+        "en": "Seasonal Offer"
+      },
+      "sha256": {
+        "az": "2bd05acbb9564f223ac3725230af8b73ce718deb974be0ad0eeafd6ef544c65e",
+        "ru": "9ad78a170c7f9e6746488c394c181910626adfe99909cee98b139a5bbfe2ea5a",
+        "en": "aea358bd38762e07859e183f8b95a5ee1a1eac856d3f706beba883fad3e7ca69"
+      }
+    },
+    "campaign.sale.body": {
+      "section": "8. `T8` Price Campaigns, Portal Reminder Mute, `Art. 9` Health Withdrawal, Essay AI Disclosure & Closed Document Refusal Reasons (`campaign.*`, `msg.*`, `email.*`, `consent.*`, `essay.*`, `doc.refusal.*`)",
+      "text": {
+        "az": "İlkin sifarişlərdə seçilmiş hər universitet üzrə xidmət haqqına avtomatik olaraq {pct}% endirim tətbiq edilir (standart paket endirimlərini və promo-kodları əvəz edir). Universitetlərin rəsmi portal rüsumları birbaşa universitetə ayrıca ödənilir.",
+        "ru": "На первичные заказы автоматически применяется скидка {pct}% на сервисный сбор по каждому выбранному вузу (заменяет стандартные пакетные скидки и промокоды). Официальные сборы порталов оплачиваются напрямую вузам отдельно.",
+        "en": "Initial orders automatically receive {pct}% off the per-university service fee across all selected programs (replaces standard bundle discounts and promo codes). Official university portal fees are paid separately to each university."
+      },
+      "sha256": {
+        "az": "8f3a80acc01b61df949a9d8a72f9d167f9ac10c9389208e1fb0c6568887fefc9",
+        "ru": "e6f311a7aaec60c68b100125e1189bc97fecd1c113830448b107564b796b692d",
+        "en": "9c293bad3a3d4759731dcfd5273c7b866cc4a480cccc3aaa9545974c88c8f7d3"
+      }
+    },
+    "campaign.sale.headline": {
+      "section": "8. `T8` Price Campaigns, Portal Reminder Mute, `Art. 9` Health Withdrawal, Essay AI Disclosure & Closed Document Refusal Reasons (`campaign.*`, `msg.*`, `email.*`, `consent.*`, `essay.*`, `doc.refusal.*`)",
+      "text": {
+        "az": "Universitet müraciəti xidmət haqqına {pct}% kampaniya endirimi",
+        "ru": "Скидка {pct}% на сервисный сбор за сопровождение подачи",
+        "en": "{pct}% campaign discount on per-university service fees"
+      },
+      "sha256": {
+        "az": "38796bb2b2469ff4797aac9e2d44db0d959215ab5487a78e89af70d09b7e3791",
+        "ru": "683cefef2ffc76355597675f785868bce91c9c09919ac33ad1d35d4e6f4361a4",
+        "en": "98d747c47ec5205679de2b2566b51b1ea1efe9a7a5f7ab428059769bdd390997"
+      }
+    },
     "checkout.guardian.checkbox": {
       "section": "2. Checkout Attestations & `<18` Guardian (`checkout.*`)",
       "text": {
@@ -293,6 +410,45 @@ export const COPY_U1 = {
         "az": "2bd06a8d2ec830dacc387b89d3903a043a920337c98a8bec1e2a7be429079908",
         "ru": "cc2fba6af5509b57d74def8e0c38950332d1cdfef1b3926124aaa99afc2ee74b",
         "en": "78b296fe795c3e8f8b48bac731ccb4bbdace0f2d7d30f3c4248d522b107e7b59"
+      }
+    },
+    "consent.art9_health.withdraw_confirm": {
+      "section": "8. `T8` Price Campaigns, Portal Reminder Mute, `Art. 9` Health Withdrawal, Essay AI Disclosure & Closed Document Refusal Reasons (`campaign.*`, `msg.*`, `email.*`, `consent.*`, `essay.*`, `doc.refusal.*`)",
+      "text": {
+        "az": "Tibbi və sağlamlıq sənədlərinin saxlanılması üzrə razılığınızı (GDPR Maddə 9(2)(a)) geri götürmək istəyirsiniz? Anbardakı bütün tibbi fayllar və əlaqəli qeydlər dərhal həmişəlik silinəcək, müvafiq siyahı bəndləri isə heç bir cərimə olmadan yenidən «Tələb olunur» statusuna qaytarılacaq.",
+        "ru": "Вы хотите отозвать согласие на хранение медицинских документов (ст. 9(2)(a) GDPR)? Все медицинские файлы и связанные записи в Хранилище будут немедленно и безвозвратно удалены, а соответствующие пункты чек-листа вернутся в статус «Требуется» без каких-либо штрафов для ваших заявок.",
+        "en": "Withdraw your consent for storing medical/health documents (GDPR Art. 9(2)(a))? All stored health files and related fields in your Vault will be permanently deleted immediately, and affected checklist items will return to \"Required\" status without any penalty to your applications."
+      },
+      "sha256": {
+        "az": "11313f59e062db847667c3a5a17b5fb18533ddb7c3858ee138a95f603bdb3d59",
+        "ru": "c786685c8faee01f6574a8d875b1371ffe3e84121e1481decf0b06554052d953",
+        "en": "64dcf3429fa4feed6db03f2a31ea9faf6021bb7deeb1f2ac29adf461f808792d"
+      }
+    },
+    "consent.art9_health.withdraw_label": {
+      "section": "8. `T8` Price Campaigns, Portal Reminder Mute, `Art. 9` Health Withdrawal, Essay AI Disclosure & Closed Document Refusal Reasons (`campaign.*`, `msg.*`, `email.*`, `consent.*`, `essay.*`, `doc.refusal.*`)",
+      "text": {
+        "az": "Tibbi sənəd razılığını geri götür və tibbi faylları sil",
+        "ru": "Отозвать согласие по меддокументам и удалить медицинские файлы",
+        "en": "Withdraw medical-data consent & delete health files"
+      },
+      "sha256": {
+        "az": "33508e91d67c66cb0d85db3cee5b9a515716ea6af62c6591fa14ce9e074a87df",
+        "ru": "f437ad057670c63e28eea8e3e634d78a638c9cf47e446d96dcab7ce70dae386a",
+        "en": "df4b3280a814616e17bd2a542c1dfd32a7e65275d8d3e1a9397d0741bae60ad8"
+      }
+    },
+    "consent.art9_health.withdrawn_notice": {
+      "section": "8. `T8` Price Campaigns, Portal Reminder Mute, `Art. 9` Health Withdrawal, Essay AI Disclosure & Closed Document Refusal Reasons (`campaign.*`, `msg.*`, `email.*`, `consent.*`, `essay.*`, `doc.refusal.*`)",
+      "text": {
+        "az": "Tibbi məlumat razılığınız geri götürüldü və saxlanılan bütün tibbi fayllar Anbardan həmişəlik silindi.",
+        "ru": "Согласие на обработку медицинских данных отозвано; все медицинские файлы безвозвратно удалены из Хранилища.",
+        "en": "Your medical-data consent has been withdrawn and all stored health files have been permanently deleted from your Vault."
+      },
+      "sha256": {
+        "az": "26646e08a11b104f90c411fcd2e3a4be3fa97b840a43a7c59026decea9bdfa35",
+        "ru": "60d55322654f8fc3f3041daed3f35db8f7b82489733c0cca99749a9426070b1a",
+        "en": "f973257f255a4b88f890bc2e46c8ab83b9efc13a3ebe040cc37635af07824d61"
       }
     },
     "counselor.human_takeover_active_banner": {
@@ -436,6 +592,84 @@ export const COPY_U1 = {
         "az": "72cf78bc3ff34c467d991e00f9d4f5c099cb552acd7026aa13353ba6296194c5",
         "ru": "6c45aed35db0dac8a9e3a90dc3d7c85feae8442c3df3f3ec43616f76bf7d4497",
         "en": "1cd5b29a11f553353799f1192a8a6978114a88d816712da9378d331fd48f4a9c"
+      }
+    },
+    "doc.refusal.expired_document": {
+      "section": "8. `T8` Price Campaigns, Portal Reminder Mute, `Art. 9` Health Withdrawal, Essay AI Disclosure & Closed Document Refusal Reasons (`campaign.*`, `msg.*`, `email.*`, `consent.*`, `essay.*`, `doc.refusal.*`)",
+      "text": {
+        "az": "Sənədin etibarlılıq müddəti başa çatıb və ya universitetin tələb etdiyi minimum qüvvədə olma müddətini ödəmir — qüvvədə olan yenilənmiş sənədi yükləyin.",
+        "ru": "Срок действия документа истёк или не покрывает минимальный период действительности, требуемый вузом — загрузите действующий обновлённый документ.",
+        "en": "Document has expired or does not meet the university's minimum remaining validity requirement — please upload a valid, up-to-date document."
+      },
+      "sha256": {
+        "az": "f6890f75c912ebf45cf7ec9bff588e92d6ff8f18d8a7876d03707f165d71e60d",
+        "ru": "a779b78881d3d627de8765389227036dfa8054bf49f190b79f1c4f2aa78bf3f8",
+        "en": "1f25247e34ddbbced86ecc5242ecd58ef07ac2c8e1576fa90a8a78948b8a0f2f"
+      }
+    },
+    "doc.refusal.illegible_or_cropped": {
+      "section": "8. `T8` Price Campaigns, Portal Reminder Mute, `Art. 9` Health Withdrawal, Essay AI Disclosure & Closed Document Refusal Reasons (`campaign.*`, `msg.*`, `email.*`, `consent.*`, `essay.*`, `doc.refusal.*`)",
+      "text": {
+        "az": "Sənəd oxunaqlı deyil və ya kənarları kəsilib — bütün mətn, möhürlər və dörd kənar tam aydın görünən yüksək keyfiyyətli skan və ya foto yükləyin.",
+        "ru": "Документ нечитаем или обрезан — загрузите чёткий скан или фото в хорошем разрешении, где полностью видны весь текст, печати и все четыре края документа.",
+        "en": "Document is illegible or cropped — please upload a sharp, full-page scan or photo showing all text, stamps, and all four edges clearly."
+      },
+      "sha256": {
+        "az": "7af4a3ae55e897ad2a1dec74837872f09a7b5dc2e4a373bf261198a2bde02886",
+        "ru": "f80e052780f3b51ebc7457ab7fe61c6fe447a7a36754bdb42ce1843c54abf9cb",
+        "en": "6d70e9edfe173cd116c089a6ab0bfe020e3b63a3fbdb9d76e3cacb2a25e648cc"
+      }
+    },
+    "doc.refusal.missing_translation_or_apostille": {
+      "section": "8. `T8` Price Campaigns, Portal Reminder Mute, `Art. 9` Health Withdrawal, Essay AI Disclosure & Closed Document Refusal Reasons (`campaign.*`, `msg.*`, `email.*`, `consent.*`, `essay.*`, `doc.refusal.*`)",
+      "text": {
+        "az": "Universitetin tələb etdiyi rəsmi təsdiqli tərcümə və ya apostil (leqallaşdırma) sənəddə yoxdur — əsl sənədi təsdiqli tərcümə/apostil səhifələri ilə birlikdə vahid fayl kimi yükləyin.",
+        "ru": "В документе отсутствует требуемый вузом нотариально заверенный перевод или апостиль (легализация) — объедините оригинал и страницы перевода/апостиля в один файл и загрузите снова.",
+        "en": "Required certified translation or apostille (legalization) is missing — please combine the original document with its certified translation/apostille pages into a single file and re-upload."
+      },
+      "sha256": {
+        "az": "f39a1d19642172afbe8fb41f6381576de5c52aca2864a0042b66f0ce92da6e8a",
+        "ru": "368e774496b6dc9877b7f66162af6e341ac59e5e5db078106191c24e2138d926",
+        "en": "aa181940a2840c667298d9d02138f14071a3e18b4659423dbef7e01990332feb"
+      }
+    },
+    "doc.refusal.name_or_identity_mismatch": {
+      "section": "8. `T8` Price Campaigns, Portal Reminder Mute, `Art. 9` Health Withdrawal, Essay AI Disclosure & Closed Document Refusal Reasons (`campaign.*`, `msg.*`, `email.*`, `consent.*`, `essay.*`, `doc.refusal.*`)",
+      "text": {
+        "az": "Sənəddəki ad, soyad və ya şəxsi məlumatlar müraciətçi profilinizlə (və ya pasport yazılışı ilə) uyğun gəlmir — eyni şəxsə aid düzgün sənədi və ya rəsmi ad dəyişikliyi təsdiqini yükləyin.",
+        "ru": "Имя, фамилия или личные данные в документе не совпадают с профилем абитуриента (или написанием в загранпаспорте) — загрузите документ владельца профиля либо официальное подтверждение смены имени.",
+        "en": "Name or identity details on the document do not match your applicant profile (or passport spelling) — please upload the matching applicant document or official name-change proof."
+      },
+      "sha256": {
+        "az": "acf66ae6e0a0be0983b5e1f279db79896655dbdf6baa373d62f80a1aaa59341b",
+        "ru": "00f10dfaa3af008185b26684c6b25b7d9e6abd12265fe19779176e23c9ebfbdc",
+        "en": "5ff320f82a14bc18b398ffd3a69c53f46393ab5d332829a4bf820cd9261da899"
+      }
+    },
+    "doc.refusal.untrusted_or_altered_file": {
+      "section": "8. `T8` Price Campaigns, Portal Reminder Mute, `Art. 9` Health Withdrawal, Essay AI Disclosure & Closed Document Refusal Reasons (`campaign.*`, `msg.*`, `email.*`, `consent.*`, `essay.*`, `doc.refusal.*`)",
+      "text": {
+        "az": "Fayl bütövlük yoxlamasından keçmədi (redaktə, montaj, ekran görüntüsü və ya icazəsiz dəyişiklik əlamətləri aşkarlandı) — birbaşa rəsmi əsl sənəddən çəkilmiş dəyişdirilməmiş skan və ya rəsmi PDF yükləyin.",
+        "ru": "Файл не прошёл проверку подлинности и целостности (обнаружены признаки редактирования, склейки или скриншота) — загрузите неизменённый скан оригинала или официальный PDF от выдавшего органа.",
+        "en": "File could not be verified as an unaltered original (signs of editing, compositing, or screenshot capture detected) — please upload an unmodified scan of the original document or an official issuer PDF."
+      },
+      "sha256": {
+        "az": "481442da939821e7b2663c29b2bad45596da71a52b1adfdd9e75c15114c1087e",
+        "ru": "b524d68c29b093814adf32b702c93825622ca8f3ed4a5ecfe004275f75d005e5",
+        "en": "ac2ee2aeed4f710753aab96491e8e3b23d830dfe0fc12929dfd921656e431e81"
+      }
+    },
+    "doc.refusal.wrong_document_type": {
+      "section": "8. `T8` Price Campaigns, Portal Reminder Mute, `Art. 9` Health Withdrawal, Essay AI Disclosure & Closed Document Refusal Reasons (`campaign.*`, `msg.*`, `email.*`, `consent.*`, `essay.*`, `doc.refusal.*`)",
+      "text": {
+        "az": "Yüklənmiş fayl bu bənd üzrə tələb olunan sənəd növünə uyğun deyil — tələbi yoxlayın və düzgün sənədi yükləyin.",
+        "ru": "Загруженный файл не соответствует типу документа для этого пункта — проверьте описание требования и загрузите нужный документ.",
+        "en": "Uploaded file does not match the required document type for this item — please check the requirement description and upload the correct document."
+      },
+      "sha256": {
+        "az": "a730bf36e4b520692ec1e49c2e5b179b7058e54e66783a5f721186cfb92db4cb",
+        "ru": "fe47993034c1777ebc3f74eb0257a6cca9588d9e4083126fe3d59b9fb92e97de",
+        "en": "ae1ba356debd007d45d064206b01b738d062d15806e865ee122e98daf8eab82f"
       }
     },
     "email.checklist_ready.subject": {
@@ -618,6 +852,19 @@ export const COPY_U1 = {
         "az": "a54f74be866a2c83fa79918b84db2736c87e14709da13a0864802fd089547015",
         "ru": "e887fcf3d4acfad53179fbbfcb732f13693c2c3b5fbb7d9e4934f4a22bc7ba61",
         "en": "33c61f2e50e6b743daa7a9a0df5784a839503ed376810ce8c3097c707aa20ec2"
+      }
+    },
+    "email.portal_check_reminder.body": {
+      "section": "8. `T8` Price Campaigns, Portal Reminder Mute, `Art. 9` Health Withdrawal, Essay AI Disclosure & Closed Document Refusal Reasons (`campaign.*`, `msg.*`, `email.*`, `consent.*`, `essay.*`, `doc.refusal.*`)",
+      "text": {
+        "az": "Salam {first_name},<br><br>{university_name} üzrə yeni cavab və ya status dəyişikliyi olub-olmadığını görmək üçün şəxsi e-poçt qutunuzu və rəsmi universitet portalını yoxlamağınız tövsiyə olunur: {uni_portal_url}<br><br>Bu universitet üzrə xatırlatmaları 1 toxunuşla dayandırmaq üçün keçid: {mute_url}<br><br>Hörmətlə, Prometheus Komandası",
+        "ru": "Здравствуйте, {first_name}!<br><br>Рекомендуем проверить вашу личную почту и официальный портал {university_name} на наличие новых сообщений или обновления статуса заявки: {uni_portal_url}<br><br>Отключить напоминания по этому вузу в 1 клик: {mute_url}<br><br>С уважением, команда Prometheus",
+        "en": "Hi {first_name},<br><br>Please check your personal email inbox and the official {university_name} portal for any new admissions messages or status updates: {uni_portal_url}<br><br>Turn off reminders for this university in 1 click: {mute_url}<br><br>Best regards, The Prometheus Team"
+      },
+      "sha256": {
+        "az": "5401cd785d4ba1e10f138c794966bb768200333a4a2e22f809c9203ae5046cfd",
+        "ru": "66bf3c2bfe10da0f5b0c0028264da88fd2191d3f295e61bb5d05c842143fc362",
+        "en": "29030069671a028bd87a0c4655f72629d15533c7d7a7505151cf7590629cf40f"
       }
     },
     "email.portal_check_reminder.subject": {
@@ -865,6 +1112,19 @@ export const COPY_U1 = {
         "az": "f1373d308ee756419ecbcd81dfca7a27b9cb697fdacb8ad2f83a7b7447d5dfb8",
         "ru": "950e7c0de332bbe9964a1beb488a292d1d10659c454756a303ac9af4c64e2e1c",
         "en": "019f22fc6eb367e1178c517c71523767b359788fed5dd90ef10786a08748c521"
+      }
+    },
+    "essay.ai_disclosure": {
+      "section": "8. `T8` Price Campaigns, Portal Reminder Mute, `Art. 9` Health Withdrawal, Essay AI Disclosure & Closed Document Refusal Reasons (`campaign.*`, `msg.*`, `email.*`, `consent.*`, `essay.*`, `doc.refusal.*`)",
+      "text": {
+        "az": "AI Şəffaflıq Bildirişi (Aİ AI Aktı Maddə 50): Buradakı rəylər yalnız struktur, aydınlıq və mövzuya uyğunluq üzrə süni intellekt (AI) tərəfindən yaradılır. Prometheus sizin əvəzinizə mətn yazmır və bu tövsiyələrin tətbiqi universitetə qəbul və ya təqaüd qazanılmasına zəmanət vermir.",
+        "ru": "Уведомление об ИИ (ст. 50 Регламента ЕС об ИИ): комментарии ниже сформированы искусственным интеллектом исключительно по структуре, ясности и соответствию теме. Prometheus не пишет тексты за вас, а внесение правок не гарантирует зачисление или получение стипендии.",
+        "en": "AI Disclosure (EU AI Act Art. 50): Feedback in Essay Review is generated by an AI system strictly for structure, clarity, and prompt alignment. Prometheus never writes or ghostwrites essays for you, and applying this feedback does not guarantee university admission or scholarship selection."
+      },
+      "sha256": {
+        "az": "ee5bb3c043c581882ba972231caa4f41794914ff8a7083a8b13cec4638317aac",
+        "ru": "3bedf1d5a1742f4f42d4084b6888f744dda5d5c9129972f4767bd4bc9f91df58",
+        "en": "87c51a664c3002385a516440ce7592791f22022c692e2ad788ffc0e498b638d1"
       }
     },
     "footer.legal.disclaimer": {
@@ -1125,6 +1385,19 @@ export const COPY_U1 = {
         "az": "8512eba843eb7cbc3030ed692af1547794565541758fc6a13f095cf4d19efd22",
         "ru": "d1ba86b75de7c5d7c30ba3c82ad4ca927608178a0b292709d3703682f927c470",
         "en": "1cfcceb2a9f3c60d0bd4ac2751f5473c45803ad0f88412358d9ef1bfcbd1b52a"
+      }
+    },
+    "msg.portal_mute.confirmed": {
+      "section": "8. `T8` Price Campaigns, Portal Reminder Mute, `Art. 9` Health Withdrawal, Essay AI Disclosure & Closed Document Refusal Reasons (`campaign.*`, `msg.*`, `email.*`, `consent.*`, `essay.*`, `doc.refusal.*`)",
+      "text": {
+        "az": "Bu universitet üzrə portal və e-poçt xatırlatmaları dayandırıldı. Digər aktiv müraciətləriniz üzrə bildirişlər dəyişməz qalır.",
+        "ru": "Напоминания о проверке портала и почты для этого вуза отключены. Уведомления по остальным активным заявкам продолжат приходить.",
+        "en": "Portal and inbox reminders for this university are now turned off. Notifications for your other active applications remain active."
+      },
+      "sha256": {
+        "az": "3c1485f979c8483544840b80e4a548332598e18589f6f58e7c36d99859e88ef8",
+        "ru": "31d8d775ca5eb52902d233feefacb344e37b5c6917947e0afbb532112b9c6be1",
+        "en": "e773adbc7176fe4473ca7edd4f91b68029d3a8395f45b22b7a2fb9dfedd9c3a3"
       }
     },
     "msg.portal_mute.just_mute": {

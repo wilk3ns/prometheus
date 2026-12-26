@@ -26,7 +26,8 @@ import { cancelTimersIn, lockApplicationForPackIn, scheduleTimerIn } from './kys
 type Trx = Transaction<DB>;
 
 const DAY_MS = 86_400_000;
-const PORTAL_CHECK_MS = 7 * DAY_MS;
+/** The first check-in after a submission; `apps.guard_application_ops` lets the ops-api arm one at most 8 days ahead. */
+export const PORTAL_CHECK_MS = 7 * DAY_MS;
 
 /**
  * Stage 6 over `app_core` (ENG-T5 5.4, TECH_CONSULT-9 M2): non-commerce transactions, never L0 / L1 / L2. Order of every writer:

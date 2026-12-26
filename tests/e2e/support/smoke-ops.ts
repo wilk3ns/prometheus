@@ -2,12 +2,13 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createConnection } from 'node:net';
-import { ROOT, StepFailed, waitFor, type Reply } from './smoke-kit.js';
+import { CoreProcess, ROOT, StepFailed, waitFor, type Reply } from './smoke-kit.js';
 
 /** The ops-api of the smoke: its own port, never the public core's. */
 export const OPS_PORT = process.env['OPS_API_HTTP_PORT'] ?? '8788';
 export const OPS_BASE = `http://127.0.0.1:${OPS_PORT}`;
 export const OPS_ENTRY = `${ROOT}apps/core/dist/ops-server.js`;
+const CORE_ENTRY = `${ROOT}apps/core/dist/server.js`;
 export const OPS_ADMIN_CLI = `${ROOT}apps/core/dist/cli/ops-admin.js`;
 /** The relying party and origin of the local profile (the defaults of `loadOpsApiConfig`): the soft authenticator signs for them. */
 /** The `__Host-ops_session` value a login response set. */
@@ -110,6 +111,21 @@ export class OpsApiProcess {
     this.stopped = true;
     this.proc.kill();
   }
+}
+
+/**
+ * The core next to the ops-api, for every stage that signs a step-up (s7, s8, s9): the core confirms each one (T8 P13b), and without it the route answers 403 STEP_UP_REQUIRED.
+ * It sweeps every second. One that never gets healthy is stopped here, so its port is free for the next stage.
+ */
+export async function startStepUpCore(): Promise<CoreProcess> {
+  const core = await CoreProcess.start(CORE_ENTRY, '1000');
+  try {
+    await core.waitHealthy(60_000);
+  } catch (error) {
+    core.stop();
+    throw error;
+  }
+  return core;
 }
 
 export async function opsApi(

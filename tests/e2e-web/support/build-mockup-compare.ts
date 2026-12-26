@@ -16,8 +16,6 @@ const result = spawnSync('pnpm exec astro build', {
     WEB_PUBLIC_MOCKUP_COMPARE: '1',
     WEB_PUBLIC_PROBES: '0',
     WEB_PUBLIC_STRIPE_SPEC: '0',
-    PUBLIC_STRIPE_PUBLISHABLE_KEY: '',
-    PUBLIC_SITE_ORIGIN: 'https://prometheusedu.eu',
     ASTRO_TELEMETRY_DISABLED: '1',
   },
 });

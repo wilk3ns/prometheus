@@ -3,7 +3,7 @@
 // `GET /__stub-control/log` and `POST /__stub-control/reset` are its own control plane; the edge forwards neither.
 //   `<anything>/__stub/cookie` sets the `__Host-` session cookie for that upstream, `<anything>/__stub/echo` returns what it received.
 import { createServer, type IncomingHttpHeaders, type Server } from 'node:http';
-import { STUB_PORT, type UpstreamName } from './edge.ts';
+import { STUB_PORT, stubListenAddress, type UpstreamName } from './edge.ts';
 
 export interface Seen {
   readonly upstream: UpstreamName;
@@ -55,7 +55,7 @@ function stub(name: UpstreamName, port: number): Promise<Server> {
   });
   return new Promise((resolve, reject) => {
     server.once('error', reject);
-    server.listen(port, '127.0.0.1', () => resolve(server));
+    server.listen(port, stubListenAddress(), () => resolve(server));
   });
 }
 
@@ -72,7 +72,7 @@ export async function startStubs(): Promise<() => Promise<void>> {
 }
 
 const control = async (name: UpstreamName, path: string, method = 'GET'): Promise<Response> =>
-  fetch(`http://127.0.0.1:${String(STUB_PORT[name])}/__stub-control${path}`, { method });
+  fetch(`http://${stubListenAddress()}:${String(STUB_PORT[name])}/__stub-control${path}`, { method });
 
 export async function resetStubs(): Promise<void> {
   await Promise.all(

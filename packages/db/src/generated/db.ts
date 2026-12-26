@@ -166,6 +166,14 @@ export interface CommerceCacPayout {
   status: Generated<string>;
 }
 
+export interface CommerceCampaignHoldSignal {
+  campaign_id: string;
+  created_at: Generated<Timestamp>;
+  ip_hmac: string;
+  order_id: string;
+  trusted_net: boolean;
+}
+
 export interface CommerceCatalogPrice {
   catalog: string;
   price_eur_cents: Int8;
@@ -511,6 +519,12 @@ export interface ComplianceCheckoutAttestationLog {
   vos_55_email_delivered_at: Timestamp | null;
 }
 
+export interface ComplianceErasureLedger {
+  erased_at: Generated<Timestamp>;
+  kind: string;
+  subject_id: string;
+}
+
 export interface ComplianceNonEuVatEvidence {
   asn: number | null;
   attempt_id: string;
@@ -536,6 +550,13 @@ export interface ComplianceNonEuVatEvidence {
 export interface CompliancePrivilegedRedactionGuard {
   row_id: string;
   table_name: string;
+}
+
+export interface ComplianceRestoreWindow {
+  backup_created_at: Timestamp;
+  confirmed_at: Timestamp | null;
+  opened_at: Generated<Timestamp>;
+  replayed_at: Timestamp | null;
 }
 
 export interface EconAiUsageLedger {
@@ -709,6 +730,7 @@ export interface IdentityApplicant {
   last_login_at: Timestamp | null;
   minor_notice_ack_at: Timestamp | null;
   minor_notice_copy_sha256: string | null;
+  minor_reack_required_at: Timestamp | null;
   personal_email: string;
   phone_e164: string | null;
   preferred_channel: Generated<string>;
@@ -1107,6 +1129,18 @@ export interface OpsBreakGlassGrant {
   target_kind: string;
 }
 
+export interface OpsCoreJobClaim {
+  claimed_at: Timestamp;
+  claimed_until: Timestamp;
+  job: string;
+}
+
+export interface OpsDeploymentMarker {
+  first_rehearsal_at: Timestamp | null;
+  rehearsal_ever: Generated<boolean>;
+  singleton: Generated<boolean>;
+}
+
 export interface OpsDiscrepancyTicket {
   applicant_id: string | null;
   application_id: string | null;
@@ -1117,7 +1151,9 @@ export interface OpsDiscrepancyTicket {
   dedupe_key: string;
   id: string;
   official_deadline_at: Timestamp | null;
+  ops_moved_unpaged_at: Timestamp | null;
   priority: string;
+  raised_by_ops: Generated<boolean>;
   resolution_note: string | null;
   resolved_at: Timestamp | null;
   resolved_by_admin_id: string | null;
@@ -1170,6 +1206,27 @@ export interface OpsSiblingCardOverride {
   stripe_card_fingerprint_hmac: string;
 }
 
+export interface OpsStepUpSubmission {
+  action_type: string;
+  assertion_sha256: string;
+  authenticator_data: Buffer;
+  challenge_sha256: string;
+  client_data_json: Buffer;
+  credential_id: Buffer;
+  expires_at: Timestamp;
+  signature: Buffer;
+  submitted_at: Timestamp;
+}
+
+export interface OpsStepUpVerification {
+  assertion_sha256: string;
+  challenge_sha256: string;
+  credential_id: Buffer;
+  reason_code: string;
+  verdict: string;
+  verified_at: Generated<Timestamp>;
+}
+
 export interface OpsSystemFeatureFlag {
   enabled: Generated<boolean>;
   flag_key: string;
@@ -1188,6 +1245,12 @@ export interface OpsSweepWatermark {
   pass_started_at: Timestamp | null;
   sweep_key: string;
   watermark_at: Timestamp;
+}
+
+export interface OpsTicketPageSent {
+  claimed_at: Generated<Timestamp>;
+  sent_at: Timestamp | null;
+  ticket_id: string;
 }
 
 export interface OpsWebauthnAssertionVerdict {
@@ -1262,6 +1325,9 @@ export interface TelProductExperiment {
   created_at: Generated<Timestamp>;
   created_by_admin_id: string;
   experiment_key: string;
+  halt_reason: string | null;
+  halt_stats: Json | null;
+  halted_at: Timestamp | null;
   slot_key: string;
   started_at: Timestamp | null;
   status: Generated<string>;
@@ -1727,6 +1793,7 @@ export interface DB {
   "apps.wiki_curator_request": AppsWikiCuratorRequest;
   "apps.wiki_verify_request": AppsWikiVerifyRequest;
   "commerce.cac_payout": CommerceCacPayout;
+  "commerce.campaign_hold_signal": CommerceCampaignHoldSignal;
   "commerce.catalog_price": CommerceCatalogPrice;
   "commerce.credit_head": CommerceCreditHead;
   "commerce.credit_ledger": CommerceCreditLedger;
@@ -1752,8 +1819,10 @@ export interface DB {
   "compliance.applicant_vat_evidence_link": ComplianceApplicantVatEvidenceLink;
   "compliance.chain_head": ComplianceChainHead;
   "compliance.checkout_attestation_log": ComplianceCheckoutAttestationLog;
+  "compliance.erasure_ledger": ComplianceErasureLedger;
   "compliance.non_eu_vat_evidence": ComplianceNonEuVatEvidence;
   "compliance.privileged_redaction_guard": CompliancePrivilegedRedactionGuard;
+  "compliance.restore_window": ComplianceRestoreWindow;
   "econ.ai_usage_ledger": EconAiUsageLedger;
   "econ.breaker_event": EconBreakerEvent;
   "econ.breaker_state": EconBreakerState;
@@ -1798,13 +1867,18 @@ export interface DB {
   "ops.admin_webauthn_challenge": OpsAdminWebauthnChallenge;
   "ops.alert_throttle_bucket": OpsAlertThrottleBucket;
   "ops.break_glass_grant": OpsBreakGlassGrant;
+  "ops.core_job_claim": OpsCoreJobClaim;
+  "ops.deployment_marker": OpsDeploymentMarker;
   "ops.discrepancy_ticket": OpsDiscrepancyTicket;
   "ops.instance_epoch": OpsInstanceEpoch;
   "ops.role_permission": OpsRolePermission;
   "ops.role_permission_change": OpsRolePermissionChange;
   "ops.sibling_card_override": OpsSiblingCardOverride;
+  "ops.step_up_submission": OpsStepUpSubmission;
+  "ops.step_up_verification": OpsStepUpVerification;
   "ops.system_feature_flag": OpsSystemFeatureFlag;
   "ops.sweep_watermark": OpsSweepWatermark;
+  "ops.ticket_page_sent": OpsTicketPageSent;
   "ops.webauthn_assertion_verdict": OpsWebauthnAssertionVerdict;
   "tel.analytics_session": TelAnalyticsSession;
   "tel.experiment_assignment": TelExperimentAssignment;

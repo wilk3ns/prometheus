@@ -1,3 +1,4 @@
+import type { HoldOrigin } from '../domain/campaign-hold.js';
 import type {
   Attestation,
   AzVatRegime,
@@ -39,6 +40,8 @@ export interface Buyer {
   readonly preferredLanguage: Locale;
   /** `identity.applicant.deletion_requested_at IS NOT NULL`: the account is being deleted (U-2). */
   readonly deletionRequested: boolean;
+  /** `identity.applicant.minor_reack_required_at IS NOT NULL`: an ops correction made the buyer a minor who has not answered the minor notice (ENG-T8 M-10). */
+  readonly minorNoticePending: boolean;
 }
 
 /** Non-price inputs of a priced cart, frozen in `quote.inputs_json` and `order.priced_inputs_json`. */
@@ -175,6 +178,17 @@ export interface NewOrderRequest {
   readonly requiresGuardian: boolean;
   /** PARENT: the capability token's SHA-256 (the raw token never reaches the store). */
   readonly linkTokenSha256: string | null;
+  /** Where the request comes from, for the campaign's address cap. */
+  readonly origin: HoldOrigin;
+  /** A Turnstile check of this request passed: without it the order takes no campaign seat (ADR-S-T8-11 item 1). */
+  readonly humanVerified: boolean;
+}
+
+export interface OpenOrderState {
+  readonly id: string;
+  readonly hasIntent: boolean;
+  /** Money is moving: a close saw its intent `processing`, or found it succeeded and handed it to the paid commit. */
+  readonly paying: boolean;
 }
 
 export type NewOrderOutcome =
@@ -183,12 +197,21 @@ export type NewOrderOutcome =
       readonly order: OrderView;
       /** The zero-gross order's `ORDER_PAID` obligation to kick (no PaymentIntent is ever minted for it). */
       readonly obligationId: string | null;
+      /** Earlier open CART orders (no intent) this creation closed in the same transaction. */
+      readonly closedOrderIds: readonly string[];
     }
+  /** An earlier open CART order is still being closed, or has its intent being created (409, retry shortly). */
+  | { readonly kind: 'ORDER_CLOSING' }
+  /** An earlier open CART order is being paid (a pending `ORDER_PAID`): it is neither closed nor replaced. */
+  | { readonly kind: 'PAYMENT_PENDING' }
+  | { readonly kind: 'HUMAN_CHECK_REQUIRED' }
   | { readonly kind: 'QUOTE_EXPIRED' }
   /** ENG-T7 M-Q: a programme of the quote is already held by a paid order, or by an open order the new one does not replace (re-checked in the order's transaction after the buyer lock). */
   | { readonly kind: 'PROGRAM_HELD'; readonly conflicts: readonly HoldConflict[] }
   /** The buyer is mid-deletion (U-2): no new order. */
   | { readonly kind: 'APPLICANT_GONE' }
+  /** The buyer became a minor by an ops correction and has not answered the minor notice (ENG-T8 M-10): no new order. */
+  | { readonly kind: 'MINOR_NOTICE_PENDING' }
   | { readonly kind: 'PRICE_CHANGED'; readonly cart: PricedCart }
   | { readonly kind: 'PRICING_FAILED'; readonly failure: PricingFailure };
 
@@ -251,7 +274,12 @@ export interface ReferralLedgerView {
 export interface OrderStore {
   readBuyer(applicantId: string): Promise<Buyer | undefined>;
   /** Prices a cart against live wiki / catalog / promo / credit state (AVAILABLE heads + those reserved by `reservedFor`). */
-  price(buyer: Buyer, inputs: QuoteInputs, reservedFor: readonly string[]): Promise<PricingOutcome>;
+  price(
+    buyer: Buyer,
+    inputs: QuoteInputs,
+    reservedFor: readonly string[],
+    origin: HoldOrigin,
+  ): Promise<PricingOutcome>;
   insertQuote(quote: QuoteRow, cart: PricedCart): Promise<void>;
   findQuote(quoteId: string, applicantId: string): Promise<QuoteRow | undefined>;
   /** T-CREATE: re-price (hash must match the quote), insert order + items, reserve credits, timers, logs, link. */
@@ -270,6 +298,8 @@ export interface OrderStore {
   findOrder(orderId: string): Promise<OrderView | undefined>;
   findOrderByIntent(intentId: string): Promise<OrderView | undefined>;
   openOrderIds(applicantId: string, scope?: OpenOrderScope): Promise<string[]>;
+  /** The same orders with what a replacement needs to know about each. */
+  openOrders(applicantId: string, scope: OpenOrderScope): Promise<OpenOrderState[]>;
   findLink(tokenSha256: string): Promise<PayLinkView | undefined>;
   /** Public Wiki names of programmes (PII-free): what the payer's lines show beside the ids. */
   programFacts(programIds: readonly string[]): Promise<ReadonlyMap<string, ProgramFacts>>;
@@ -381,7 +411,11 @@ export type ScenarioAOutcome =
       readonly reason: 'NOT_PENDING' | 'ACCOUNT_DELETING' | 'LINEAGE_UNREADABLE';
     };
 
-/** The Scenario A unit of work (`T-SCEN`, one `commerceTx`): `L0, L1 + referrers, L2 lineage orders, L4, L5, L6, L8, L9`. */
+/**
+ * The Scenario A unit of work (`T-SCEN`, one `commerceTx`): `L0, L1 + referrers, L2 lineage orders, L4, L5, L6, L8, L9`. The ratified order is
+ * `L0 -> L1 -> L2 -> L3 -> {L4 -> L5 | L6}` (architect ruling 2026-12-16): a driver commit may take L4 / L5 after its own L6 fence only because
+ * L0 is held first; outside L0, L6 is never taken while L4 / L5 are held.
+ */
 export interface ScenarioAStore {
   choose(
     applicantId: string,

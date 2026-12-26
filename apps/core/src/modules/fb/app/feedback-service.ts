@@ -117,12 +117,8 @@ export class FeedbackService {
   > {
     const now = this.d.clock.now();
     const facts = await this.d.sacred.read(applicantId, now);
-    const sacred = sacredSuppression({
-      ...facts,
-      afterServerError: s.afterServerError,
-      // the parent's page is always after the payment
-      prePaid: facts.prePaid && s.subjectType !== 'PARENT_PAY',
-    });
+    // no subject is exempt: before the first paid order nobody is asked anything (the parent's receipt page has its own flow, which demands the PAID link)
+    const sacred = sacredSuppression({ ...facts, afterServerError: s.afterServerError });
     if (sacred !== null) return { prompt: null, reason: sacred };
     // the cheap, shared check first: a session that was already asked is not asked again, and nothing is written for it
     if (!(await this.d.sessionGate.claim(sessionId))) return { prompt: null, reason: 'SESSION_LIMIT' };

@@ -72,8 +72,25 @@ export type UploadUrlResponse = z.infer<typeof UploadUrlResponse>;
 export const ConfirmRequest = z.strictObject({ sha256: Sha256Hex });
 export type ConfirmRequest = z.infer<typeof ConfirmRequest>;
 
+/**
+ * `POST /api/v1/me/consents/art9-health/withdraw` (T8 P8a, A1 H-4): the student withdraws the GDPR Art. 9 consent. With a `document_id`: of that ONE upload (a document that is not the caller's, or has no
+ * health consent, is a 404). Without: of EVERY upload of the caller that carries an Art. 9 consent, in one transaction (all or nothing); a student with none gets 200 `{withdrawn_at: null, withdrawn_count: 0}`.
+ * The documents are rejected and erased, their derived data and every archive that may hold them go too. Idempotent: a repeat answers the same instant and count.
+ */
+export const Art9WithdrawRequest = z.strictObject({ document_id: z.uuid().optional() });
+export type Art9WithdrawRequest = z.infer<typeof Art9WithdrawRequest>;
+export const Art9WithdrawResponse = z.strictObject({
+  /** The instant of the (latest) withdrawal record of the documents addressed; `null` when the student has no health document. */
+  withdrawn_at: z.iso.datetime().nullable(),
+  /** How many documents the request addressed (all of them are withdrawn afterwards; a repeat answers the same number). */
+  withdrawn_count: z.number().int().nonnegative(),
+});
+export type Art9WithdrawResponse = z.infer<typeof Art9WithdrawResponse>;
+
 /** Why a document was refused or parked (stable codes; the UI text is a client-side COPY-U1 concern). */
 export const DocumentReasonCode = z.enum([
+  /** The student withdrew the Art. 9 consent of this upload: the file and everything derived from it are erased. */
+  'CONSENT_WITHDRAWN',
   // sandbox
   'MAGIC_BYTES_MISMATCH',
   'INFECTED',
@@ -148,20 +165,37 @@ export const SandboxRejectCode = z.enum([
 ]);
 export type SandboxRejectCode = z.infer<typeof SandboxRejectCode>;
 
-export const SandboxJobRequest = z.strictObject({
-  job_id: z.uuid(),
-  /** Presigned GET of the quarantined object (sandbox endpoint). Never logged. */
-  input_url: HttpUrl,
-  declared_sha256: Sha256Hex,
-  declared_mime: DocumentMime,
-  declared_type: RequirementCode,
-  /** Presigned PUT targets in `clean-vault` (sandbox endpoint). `preview_put_url` is absent when no preview is wanted. */
-  clean_put_url: HttpUrl,
-  preview_put_url: HttpUrl.optional(),
-  /** Extract bounded text (essay / CV types). */
-  want_text: z.boolean(),
-  max_pages: z.int().min(1).max(50),
+/**
+ * The headers a store requires on an upload link, as the sandbox may send them (ADR-S-T8-17 decisions 2 and 4): a closed list of names, each with its closed list of values. They are covered by the signature of
+ * the job, so nobody but the core can add, change or remove one. A new name is an amendment of that ADR.
+ */
+export const SandboxPutHeaders = z.strictObject({
+  'content-type': DocumentMime.optional(),
+  'x-ms-blob-type': z.literal('BlockBlob').optional(),
 });
+export type SandboxPutHeaders = z.infer<typeof SandboxPutHeaders>;
+
+export const SandboxJobRequest = z
+  .strictObject({
+    job_id: z.uuid(),
+    /** Presigned GET of the quarantined object (sandbox endpoint). Never logged. */
+    input_url: HttpUrl,
+    declared_sha256: Sha256Hex,
+    declared_mime: DocumentMime,
+    declared_type: RequirementCode,
+    /** Presigned PUT targets in `clean-vault` (sandbox endpoint), each with its headers. The preview pair is absent when no preview is wanted. */
+    clean_put_url: HttpUrl,
+    clean_put_headers: SandboxPutHeaders,
+    preview_put_url: HttpUrl.optional(),
+    preview_put_headers: SandboxPutHeaders.optional(),
+    /** Extract bounded text (essay / CV types). */
+    want_text: z.boolean(),
+    max_pages: z.int().min(1).max(50),
+  })
+  .refine((job) => (job.preview_put_url === undefined) === (job.preview_put_headers === undefined), {
+    path: ['preview_put_headers'],
+    message: 'present exactly when preview_put_url is',
+  });
 export type SandboxJobRequest = z.infer<typeof SandboxJobRequest>;
 
 /** How the page-1 preview of a PASSPORT_BIO was framed (TECH_CONSULT-9 M8). */

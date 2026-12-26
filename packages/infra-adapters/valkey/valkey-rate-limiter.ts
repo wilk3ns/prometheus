@@ -1,4 +1,5 @@
 import { Valkey } from 'iovalkey';
+import { reportConnectionErrors, valkeyOptions } from './connection.js';
 import type { RateLimitDecision, RateLimitPort } from '@prometheus/infra-ports';
 
 /**
@@ -19,8 +20,10 @@ export class ValkeyRateLimiter implements RateLimitPort {
   constructor(
     url: string,
     private readonly prefix = 'rl:',
+    caPath?: string,
   ) {
-    this.client = new Valkey(url, { lazyConnect: true, maxRetriesPerRequest: 2 });
+    this.client = new Valkey(url, valkeyOptions(caPath));
+    reportConnectionErrors(this.client, 'rate-limiter');
   }
 
   async hit(key: string, limit: number, windowSeconds: number): Promise<RateLimitDecision> {
@@ -54,6 +57,12 @@ export class ValkeyRateLimiter implements RateLimitPort {
 
   async endCooldown(key: string): Promise<void> {
     await this.client.del(`${this.prefix}cd:${key}`);
+  }
+
+  /** Readiness only: resolves when the server answers PONG, rejects otherwise. */
+  async ping(): Promise<void> {
+    const answer = await this.client.ping();
+    if (answer !== 'PONG') throw new Error('valkey: unexpected answer to PING');
   }
 
   async close(): Promise<void> {

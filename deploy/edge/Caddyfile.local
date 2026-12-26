@@ -68,6 +68,13 @@ http://prometheusedu.localhost {
 		header Content-Type "application/problem+json"
 		respond `{"type":"about:blank","title":"Not Found","status":404}` 404
 	}
+	handle /runtime-config.js {
+		root * /srv/public
+		header Cache-Control "no-store"
+		file_server {
+			hide .*
+		}
+	}
 	@entry path /
 	handle @entry {
 		route {
@@ -167,6 +174,13 @@ http://pay.prometheusedu.localhost {
 		header Content-Type "application/problem+json"
 		respond `{"type":"about:blank","title":"Not Found","status":404}` 404
 	}
+	handle /runtime-config.js {
+		root * /srv/public
+		header Cache-Control "no-store"
+		file_server {
+			hide .*
+		}
+	}
 	handle /p/* {
 		rewrite * /pay/index.html
 		root * /srv/public
@@ -241,6 +255,13 @@ http://app.prometheusedu.localhost {
 		header Content-Type "application/problem+json"
 		respond `{"type":"about:blank","title":"Not Found","status":404}` 404
 	}
+	handle /runtime-config.js {
+		root * /srv/app
+		header Cache-Control "no-store"
+		file_server {
+			hide .*
+		}
+	}
 	@immutable path /assets/*
 	handle @immutable {
 		root * /srv/app
@@ -314,6 +335,13 @@ http://ops.prometheusedu.localhost {
 	handle /api/* {
 		header Content-Type "application/problem+json"
 		respond `{"type":"about:blank","title":"Not Found","status":404}` 404
+	}
+	handle /runtime-config.js {
+		root * /srv/ops
+		header Cache-Control "no-store"
+		file_server {
+			hide .*
+		}
 	}
 	@immutable path /assets/*
 	handle @immutable {

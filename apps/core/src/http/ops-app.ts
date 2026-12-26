@@ -14,6 +14,8 @@ import {
   ChannelSpendService,
   ExperimentService,
   PricingAdminService,
+  CampaignAdminService,
+  type CampaignAdminPort,
   DocumentBreakGlassService,
   DocumentOverrideService,
   ProfileCorrectionService,
@@ -42,6 +44,7 @@ import {
   type ExperimentAdminPort,
   type PricingAdminPort,
   type CrawlerAdminReadPort,
+  type ApplicantOrdersReadPort,
   type DirectoryReadPort,
   type EconomicsReadPort,
   type CrawlerPolicyEnv,
@@ -61,6 +64,7 @@ import {
 } from '../modules/admin/index.js';
 import type { IncidentSinkPort } from '../modules/ops/index.js';
 import { installCommonHttp } from './common.js';
+import type { ClientAddressGate } from './client-address.js';
 import type { AppEnv } from './context.js';
 
 export interface OpsAppDeps {
@@ -80,6 +84,8 @@ export interface OpsAppDeps {
   readonly crawler: CrawlerAdminReadPort;
   /** The student / promo / settlement directories (ENG-T7 M-0.2b). */
   readonly directory: DirectoryReadPort;
+  /** One student's orders for support (ENG-T8 H-11). */
+  readonly applicantOrders: ApplicantOrdersReadPort;
   readonly economics: EconomicsReadPort;
   /** M1: the inbox's read and work sides over `ops.discrepancy_ticket`. */
   readonly tickets: TicketReadPort & TicketWorkPort;
@@ -93,6 +99,7 @@ export interface OpsAppDeps {
   readonly growth: { readonly experiments: ExperimentAdminPort; readonly channelSpend: ChannelSpendPort };
   /** M6: the price lists (ADR-S-T7-23), implemented by the commerce module that owns `commerce.price_set`. */
   readonly pricing: PricingAdminPort;
+  readonly campaigns: CampaignAdminPort;
   /** M3: the break-glass grants (`ops.break_glass_grant`, owned by the admin plane). */
   readonly grants: BreakGlassPort;
   /** M7 / M8: the Looking Glass and the Observatory readers (K5 and FULL) and the loop actions on a feedback event. */
@@ -107,7 +114,7 @@ export interface OpsAppDeps {
   readonly ipHmac: (ip: string | undefined) => string;
   /** The keys of the applicant directory search (exact e-mail by HMAC, keyed query digest in the audit row). */
   readonly directorySearch: DirectorySearchKeys;
-  readonly clientIpHeader: string | undefined;
+  readonly clientAddress: ClientAddressGate;
 }
 
 export interface BuiltOpsApp {
@@ -122,7 +129,7 @@ export interface BuiltOpsApp {
  */
 export function buildOpsApp(deps: OpsAppDeps): BuiltOpsApp {
   const app = new Hono<AppEnv>();
-  installCommonHttp(app, deps.clientIpHeader);
+  installCommonHttp(app, deps.clientAddress);
   app.get('/healthz', (c) => c.json({ status: 'ok', service: 'ops-api' }));
   const rolePermissions = new RolePermissionService(deps.rolePermissions, deps.incidents);
   const wiki = new WikiRequestService(deps.curatorInbox, deps.crawler, deps.crawlerPolicy);
@@ -150,6 +157,7 @@ export function buildOpsApp(deps: OpsAppDeps): BuiltOpsApp {
   });
   const routes = registerAdminRoutes({
     app,
+    clientAddress: deps.clientAddress,
     authenticate: (sessionToken) => auth.authenticate(sessionToken),
     origin: deps.origin,
     runner: actions,
@@ -167,10 +175,12 @@ export function buildOpsApp(deps: OpsAppDeps): BuiltOpsApp {
       crawler: deps.crawler,
       economics: deps.economics,
       directory: deps.directory,
+      applicantOrders: deps.applicantOrders,
       applicantDirectory: new ApplicantDirectoryService(deps.directory, deps.directorySearch),
       experiments: new ExperimentService(deps.growth.experiments),
       channelSpend: new ChannelSpendService(deps.growth.channelSpend, () => new Date()),
       pricing: new PricingAdminService(deps.pricing),
+      campaigns: new CampaignAdminService(deps.campaigns),
       inbox: new InboxService(deps.tickets, deps.tickets),
       studio: deps.studio,
       portals: deps.studio,
@@ -187,7 +197,11 @@ export function buildOpsApp(deps: OpsAppDeps): BuiltOpsApp {
         () => new Date(),
       ),
       documentOverride: new DocumentOverrideService(deps.resolution.documents),
-      profileCorrection: new ProfileCorrectionService(deps.resolution.profiles),
+      profileCorrection: new ProfileCorrectionService(
+        deps.resolution.profiles,
+        deps.resolution.minorOrders,
+        deps.resolution.minorChecklists,
+      ),
       applicantMessages: new ApplicantMessageService(deps.resolution.messages),
       applicationOps: new ApplicationOpsService(
         deps.resolution.applications,

@@ -238,13 +238,12 @@ export class PayService {
     if (prior?.status === 'processing' || prior?.status === 'succeeded') {
       throw new ApiError('PAYMENT_IN_PROGRESS', 'a payment for this order is being processed');
     }
-    // a card the vendor already saw on this order (declined attempt) is part of the gate's evidence
-    await this.deps.checkout.assertNonEu(buyer, facts, order.id, prior?.cardBinCountry);
     const minor = buyer.dob !== null && this.deps.isMinor(buyer.dob, this.deps.clock.now());
     assertAttestations(body.locale, body.attestations, minor, body.guardian);
     const outcome = await this.deps.orders.payCheckout(
       linkId,
       body.priced_sha256,
+      // a card the vendor already saw on this order (a declined attempt) is part of the evidence
       this.deps.checkout.logsOf(buyer, facts, body, body.locale, prior?.cardBinCountry),
       minor,
       body.payer_email ?? null,

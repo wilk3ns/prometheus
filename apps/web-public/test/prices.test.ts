@@ -8,6 +8,7 @@ import {
   applyPrices,
   fillOffer,
   formatEur,
+  isPublicPriceQuote,
   offerOf,
   priceTexts,
   wirePrices,
@@ -62,6 +63,7 @@ const OPTION_C: LandingQuotes = {
 function mountPage(): void {
   const seed = priceTexts(SEED_BETA_QUOTES);
   const beta = offerLabels('en', 'FOUNDING_BETA');
+  const sale = offerLabels('en', 'SALE');
   const bundle = offerLabels('en', 'BUNDLE_10');
   const figures = Object.entries(seed.figures).map(([slot, figure]) => {
     const element = document.createElement('strong');
@@ -74,6 +76,7 @@ function mountPage(): void {
       const element = document.createElement('span');
       element.dataset['offer'] = key;
       element.dataset['offerBeta'] = beta[key];
+      element.dataset['offerSale'] = sale[key];
       element.dataset['offerBundle'] = bundle[key];
       element.textContent = fillOffer(beta[key], seed.values);
       return element;
@@ -105,6 +108,7 @@ describe('landing price slots and offer labels (GET /public/price-quote)', () =>
       'bundle:discount': '−€64.50',
     });
     expect(seed.values).toEqual({
+      pct: '30',
       azn: '283',
       t1: '€31.50',
       t2: '€45.50',
@@ -121,7 +125,7 @@ describe('landing price slots and offer labels (GET /public/price-quote)', () =>
     expect(offerOf(SEED_BETA_QUOTES)).toBe('FOUNDING_BETA');
     expect(offerOf(OPTION_C)).toBe('BUNDLE_10');
     mountPage();
-    expect(text('[data-offer="c2R3"]')).toBe('30% Founding Beta discount');
+    expect(text('[data-offer="c2R3"]')).toBe('Founding Beta −30%');
     expect(text('[data-offer="c2Azn"]')).toBe('≈ 283 AZN · 3-uni example (30% off)');
     expect(applyPrices(document, OPTION_C)).toBe(14);
     expect(text('[data-price="bundle:gross"]')).toBe('€215.10');
@@ -142,7 +146,7 @@ describe('landing price slots and offer labels (GET /public/price-quote)', () =>
     );
   });
 
-  it('ADR-S-T7-23b: a campaign is applied iff campaign !== null; a campaign the page cannot word keeps it prerendered (controls)', () => {
+  it('ADR-S-T7-23b: a campaign is applied iff campaign !== null; answers that do not agree on one offer keep it prerendered (controls)', () => {
     const withCampaign = (
       q: LandingQuotes,
       campaign: PublicPriceQuote['campaign'],
@@ -161,12 +165,39 @@ describe('landing price slots and offer labels (GET /public/price-quote)', () =>
     });
     expect(offerOf(SEED_BETA_QUOTES)).toBe('FOUNDING_BETA');
     expect(offerOf(OPTION_C)).toBe('BUNDLE_10');
-    // controls: no wording for a sale, nor for a beta at another percent; CAMPAIGN kind with campaign null is no campaign
-    expect(offerOf(withCampaign(SEED_BETA_QUOTES, campaign('campaign.sale', 20)))).toBeNull();
+    const sale = withCampaign(SEED_BETA_QUOTES, campaign('campaign.sale', 20));
+    expect(offerOf(sale)).toBe('SALE');
+    // controls: a beta at another percent, CAMPAIGN kind without a campaign, two campaigns or two percents on one page
     expect(offerOf(withCampaign(SEED_BETA_QUOTES, campaign('campaign.founding_beta', 25)))).toBeNull();
     expect(offerOf(withCampaign(SEED_BETA_QUOTES, null))).toBeNull();
+    expect(offerOf({ ...sale, pair: SEED_BETA_QUOTES.pair })).toBeNull();
+    const at25 = withCampaign(SEED_BETA_QUOTES, campaign('campaign.sale', 25));
+    expect(offerOf({ ...sale, units: at25.units })).toBeNull();
+  });
+
+  it('a sale campaign: COPY-U1 words at the percent the server sent, and nothing of the Founding Beta left on the band', () => {
+    const add = (q: PublicPriceQuote | null): PublicPriceQuote | null =>
+      q === null
+        ? null
+        : {
+            ...q,
+            campaign: {
+              code: 'SPRING_27',
+              label_key: 'campaign.sale',
+              percent: 20,
+              ends_at: '2027-02-01T00:00:00.000Z',
+              seat_limited: false,
+            },
+          };
     mountPage();
-    expect(applyPrices(document, withCampaign(SEED_BETA_QUOTES, campaign('campaign.sale', 20)))).toBe(0);
+    const { units, bundle, pair } = SEED_BETA_QUOTES;
+    expect(applyPrices(document, { units: add(units), bundle: add(bundle), pair: add(pair) })).toBe(14);
+    expect(text('[data-offer="sub"]')).toBe('20% campaign discount on per-university service fees');
+    expect(text('[data-offer="c2Title"]')).toBe('Seasonal Offer');
+    expect(text('[data-offer="c2R3"]')).toBe('Seasonal Offer −20%');
+    expect(text('[data-offer="c2Azn"]')).toBe('≈ 283 AZN · 3-uni example (20% off)');
+    expect(text('[data-offer="c1FootR"]')).toBe('−20%: €31.50–€45.50');
+    expect(document.body.textContent).not.toMatch(/beta|30%/i);
   });
 
   it('mixed or unknown answers rewrite NOTHING (never two catalogues on one page) — failing controls', () => {
@@ -198,6 +229,41 @@ describe('landing price slots and offer labels (GET /public/price-quote)', () =>
     expect(applyPrices(document, noAzn)).toBe(0);
     expect(document.body.innerHTML).toBe(before);
     expect(fillOffer('≈ {azn} AZN', {})).toBeNull();
+  });
+
+  it('an answer that is not a quote (partial, older, another service) keeps the prerendered page and never throws; control: the real shape is accepted', async () => {
+    const real = SEED_BETA_QUOTES.bundle as PublicPriceQuote;
+    expect(isPublicPriceQuote(real)).toBe(true);
+    expect(isPublicPriceQuote({ ...real, campaign: null })).toBe(true);
+    const { campaign: _campaign, ...noCampaign } = real;
+    for (const bad of [
+      noCampaign,
+      { ...real, campaign: 'x' },
+      { ...real, campaign: { percent: 30 } },
+      { ...real, lines: 'x' },
+      { ...real, lines: [{ pricing_tier: 'T9', unit_price_eur_cents: 1 }] },
+      { ...real, gross_eur_cents: '15050' },
+      { method: 'GET', url: '/api/v1/public/price-quote', headers: {}, body: '' },
+      null,
+      [],
+      'quote',
+    ])
+      expect(isPublicPriceQuote(bad), JSON.stringify(bad)).toBe(false);
+    mountPage();
+    const before = document.body.innerHTML;
+    const client = createApiClient({
+      origin: 'http://localhost:3000',
+      retryDelaysMs: [],
+      fetch: () =>
+        Promise.resolve(
+          new Response(JSON.stringify({ method: 'GET', url: '/x', headers: {}, body: '' }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+        ),
+    });
+    expect(await wirePrices(document, client)).toBe(0);
+    expect(document.body.innerHTML).toBe(before);
   });
 
   it('requests exactly the three carts, same-origin; a throttled cart keeps the prerendered page as a whole', async () => {
@@ -235,13 +301,18 @@ describe('landing price slots and offer labels (GET /public/price-quote)', () =>
     expect(text('[data-offer="c2Title"]')).toBe('Founding Beta');
   });
 
-  it('every locale has both wordings; the bundle wording is the mockup text with only its AZN sample made a placeholder', () => {
+  it('every locale words every offer; the bundle wording is the mockup text with only its AZN sample made a placeholder', () => {
     for (const locale of ['az', 'ru', 'en'] as const) {
       const beta = offerLabels(locale, 'FOUNDING_BETA');
       const bundle = offerLabels(locale, 'BUNDLE_10');
       expect(Object.keys(beta).sort()).toEqual(Object.keys(bundle).sort());
       expect(bundle.c2Azn).toContain('{azn}');
-      expect(beta.c2Azn).toContain('{azn}');
+      for (const kind of ['FOUNDING_BETA', 'SALE'] as const) {
+        const { sub, c2Azn, c2R3 } = offerLabels(locale, kind);
+        for (const label of [sub, c2Azn, c2R3]) expect(label).toContain('{pct}');
+        expect(c2Azn).toContain('{azn}');
+        expect(c2Azn).not.toContain('10%');
+      }
       for (const text of Object.values(beta)) expect(text).not.toMatch(/WhatsApp/i);
     }
   });

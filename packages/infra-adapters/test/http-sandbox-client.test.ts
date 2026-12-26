@@ -20,6 +20,7 @@ const job = (): SandboxJobRequest => ({
   declared_mime: 'application/pdf',
   declared_type: 'TRANSCRIPT',
   clean_put_url: 'http://minio:9000/clean-vault/doc/x/c',
+  clean_put_headers: {},
   want_text: false,
   max_pages: 50,
 });

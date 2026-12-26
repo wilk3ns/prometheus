@@ -1,7 +1,7 @@
 import { uuidOf } from './support/ids.js';
 import { describe, expect, it } from 'vitest';
 import { SandboxBusyError, SandboxJobFailedError } from '@prometheus/infra-ports';
-import type { SandboxJobRequest } from '@prometheus/contracts';
+import { SandboxJobRequest } from '@prometheus/contracts';
 import {
   WorkflowInterrupted,
   type SandboxJobPort,
@@ -70,6 +70,13 @@ describe('[T5-M-C][gate 6] WF-04 DocumentValidate', () => {
     expect(job.input_url).toBe(`https://store.test/SANDBOX/GET/quarantine/${t.work.quarantineKey}`);
     expect(job.clean_put_url).toContain('/SANDBOX/PUT/clean-vault/');
     expect(job.preview_put_url).toContain('/SANDBOX/PUT/clean-vault/');
+    // ADR-S-T8-17: exactly what the store said, beside the URL it said it about; the clean link signs no type
+    expect(job.clean_put_headers).toEqual({ 'x-ms-blob-type': 'BlockBlob' });
+    expect(job.preview_put_headers).toEqual({
+      'content-type': 'image/jpeg',
+      'x-ms-blob-type': 'BlockBlob',
+    });
+    expect(SandboxJobRequest.safeParse(job).success).toBe(true);
     expect(JSON.stringify(job)).not.toMatch(/Mammadov|1999-05-04|22222222-2222/);
     expect(job).toMatchObject({
       declared_sha256: INPUT_SHA,
@@ -587,6 +594,17 @@ describe('[T5-M-C][TC-14 HIGH-3] terminal path, sandbox failures, erasure race',
     expect(t.deletedClean.sort()).toEqual([`doc/${t.work.documentId}/c`, `doc/${t.work.documentId}/p`]);
     expect(t.notices).toEqual([]);
     expect(t.calls).not.toContain('link');
+  });
+
+  it('[late CDR] recordCdr answers GONE (the row is no longer VALIDATING): no vision call, no metering, the verdict settle loses and the cleanup deletes the sandbox objects', async () => {
+    const t = build({ cdr: 'GONE', finish: { applied: false, missing: true } });
+    expect(await t.run()).toBe('REJECTED');
+    expect(t.calls).toContain('cdr');
+    expect(t.calls).not.toContain('vlm');
+    expect(t.calls).not.toContain('meter');
+    expect(t.calls).not.toContain('link');
+    expect(t.deletedClean.sort()).toEqual([`doc/${t.work.documentId}/c`, `doc/${t.work.documentId}/p`]);
+    expect(t.notices).toEqual([]);
   });
 
   it('CONTROL: an ordinary finished run deletes no clean-vault object and a row decided by another run (applied false, not missing) keeps them', async () => {

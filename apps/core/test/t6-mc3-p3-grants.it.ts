@@ -44,7 +44,21 @@ describe('[T6-M-C3][P3] ops_api_server holds exactly the grants the P3 routes ne
       'step_up_challenge_sha256',
     ])
       expect(column('INSERT', 'commerce.refund_approval_request', c), `${c} is the definer's`).toBe(false);
-    expect(table('INSERT', 'commerce.settlement_obligation')).toBe(true);
+    // T8 0034: was a table-wide INSERT inherited from app_core; now the ten columns ObligationWriter writes (the kinds are fenced by trg_so_ops_insert_guard)
+    expect(table('INSERT', 'commerce.settlement_obligation')).toBe(false);
+    for (const c of [
+      'id',
+      'dedupe_key',
+      'kind',
+      'order_id',
+      'amount_eur_cents',
+      'reason_code',
+      'status',
+      'refund_approval_request_id',
+    ])
+      expect(column('INSERT', 'commerce.settlement_obligation', c), c).toBe(true);
+    expect(column('INSERT', 'commerce.settlement_obligation', 'ops_resolution')).toBe(false);
+    expect(table('UPDATE', 'commerce.settlement_obligation')).toBe(false);
     expect(table('INSERT', 'apps.due_timer')).toBe(true);
     expect(table('SELECT', 'ops.admin_user')).toBe(true);
     expect(column('SELECT', 'ops.admin_user', 'refund_cap_eur_cents')).toBe(true);
@@ -54,20 +68,30 @@ describe('[T6-M-C3][P3] ops_api_server holds exactly the grants the P3 routes ne
 
   it('sibling hold: the override insert (its trigger proves the step-up), the credit-ledger definers, the signals and the buyer lock', () => {
     expect(table('INSERT', 'ops.sibling_card_override')).toBe(true);
-    expect(table('SELECT', 'commerce.fraud_identity_signal')).toBe(true);
-    expect(fn('commerce.credit_transition(uuid,uuid,text,text,text)')).toBe(true);
+    // T8 0034: the signal table by column (card and passport: the two the hold decision uses); the e-mail and phone HMACs are out
+    expect(table('SELECT', 'commerce.fraud_identity_signal')).toBe(false);
+    for (const c of ['applicant_id', 'card_fingerprint_hmac', 'icao_mrz_hmac'])
+      expect(column('SELECT', 'commerce.fraud_identity_signal', c), c).toBe(true);
+    for (const c of ['email_canonical_hmac', 'phone_hmac'])
+      expect(column('SELECT', 'commerce.fraud_identity_signal', c), c).toBe(false);
+    // was: credit_transition inherited from app_core; now only the wrapper that checks the step-up and the override row of this transaction
+    expect(fn('commerce.credit_transition(uuid,uuid,text,text,text)')).toBe(false);
+    expect(fn('commerce.api_release_held_credit(uuid,char,uuid,uuid)')).toBe(true);
     expect(table('INSERT', 'commerce.credit_ledger'), 'the ledger is written through its definers only').toBe(
       false,
     );
     expect(table('UPDATE', 'commerce.credit_ledger')).toBe(false);
     expect(
       can(`SELECT has_any_column_privilege('ops_api_server', 'identity.applicant', 'UPDATE')`),
-      'FOR NO KEY UPDATE on the buyer (L1)',
-    ).toBe(true);
+      'was inherited (FOR NO KEY UPDATE on the buyer, L1); now the buyer lock is commerce.api_lock_applicant and the login holds no UPDATE column',
+    ).toBe(false);
+    expect(fn('commerce.api_lock_applicant(uuid)')).toBe(true);
   });
 
-  it('promo mint: the promo table through app_core; the pinned discount is a column CHECK, not a grant', () => {
-    expect(table('INSERT', 'commerce.promo_code')).toBe(true);
+  it('promo mint: the promo table is read-only for the login (the mint is a definer since T7); the pinned discount is a column CHECK, not a grant', () => {
+    // was true (inherited INSERT from app_core, fenced by a table guard); now the login holds no INSERT at all
+    expect(table('INSERT', 'commerce.promo_code')).toBe(false);
+    expect(table('SELECT', 'commerce.promo_code')).toBe(true);
     expect(
       adminSql(
         `SELECT count(*) FROM pg_constraint WHERE conrelid = 'commerce.promo_code'::regclass AND pg_get_constraintdef(oid) LIKE '%discount_eur_cents = 2000%'`,

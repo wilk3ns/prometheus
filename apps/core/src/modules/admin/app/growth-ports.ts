@@ -1,4 +1,4 @@
-import type { ExperimentStatus } from '@prometheus/contracts';
+import type { ExperimentHaltReason, ExperimentStatus } from '@prometheus/contracts';
 import type { TxScope } from '@prometheus/db';
 
 /**
@@ -14,6 +14,12 @@ export interface ExperimentRecord {
   readonly createdAt: string;
   readonly startedAt: string | null;
   readonly stoppedAt: string | null;
+  /** Set exactly when the status is HALTED: when, why and on which measured counts WF-15 stopped it. */
+  readonly halt: {
+    readonly at: string;
+    readonly reason: ExperimentHaltReason;
+    readonly stats: Readonly<Record<string, unknown>>;
+  } | null;
 }
 
 export interface ExperimentAdminPort {

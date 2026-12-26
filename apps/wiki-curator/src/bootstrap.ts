@@ -1,11 +1,11 @@
-import type { AiConfig, CacheConfig, WikiCuratorConfig } from '@prometheus/config';
+import { pgUrlSslQuery, type AiConfig, type CacheConfig, type WikiCuratorConfig } from '@prometheus/config';
 import { buildAdapters, KyselyEconomics, ModelRouter } from '@prometheus/ai';
-import { connectAs, type Database } from '@prometheus/db';
-import { FileSecretsAdapter, S3BlobStoreAdapter } from '@prometheus/infra-adapters/local';
+import type { Database } from '@prometheus/db';
 import { ValkeyCacheAdapter } from '@prometheus/infra-adapters/valkey';
 import type { BlobStorePort, SecretsPort } from '@prometheus/infra-ports';
 import { SimpleWebAuthnVerifier } from '@prometheus/infra-adapters/webauthn';
 import { createUuidV7Generator, systemClock, type ClockPort, type IdGen } from '@prometheus/kernel';
+import type { CuratorInfra } from './composition/infra.js';
 import { DomainAllowlist } from './crawler/allowlist.js';
 import { GuardedHttpClient } from './crawler/guarded-http.js';
 import { CrawlRunner } from './crawler/crawl-runner.js';
@@ -26,8 +26,11 @@ import { logEvent } from './curator/log.js';
 import { InboxProcessor } from './inbox/request-processor.js';
 import { CrawlRunExecutor, type CrawlRunWork } from './ops/crawl-run-executor.js';
 import { CrawlRunGate } from './ops/crawl-run-gate.js';
+import { serveLoops, type ServeLoops } from './ops/serve-loops.js';
+import { VerifyRequestServer } from './ops/verify-requests.js';
 import { KyselyCrawlRunStore } from './persistence/kysely-crawl-run-store.js';
 import { KyselyInboxStore } from './persistence/kysely-inbox-store.js';
+import { KyselyVerifyRequestSource } from './persistence/kysely-verify-request-source.js';
 import { launchDurable, shutdownDurable } from './curator/durable.js';
 import { registerCuratorWorkflows, type BaselineGate, type CuratorWorkflows } from './curator/workflows.js';
 import {
@@ -38,11 +41,7 @@ import { KyselyWikiRepository } from './persistence/kysely-wiki-repository.js';
 import type { WikiLayerRepository } from './persistence/wiki-layer-repository.js';
 import type { WikiRepository } from './persistence/wiki-repository.js';
 
-/** Composition root of the wiki-curator. The only place adapters are chosen. */
-
-export class UnsupportedProfileError extends Error {
-  override readonly name = 'UnsupportedProfileError';
-}
+/** Wiring of the wiki-curator over an opened {@link CuratorInfra}. The adapters are chosen by `composition/dev.ts` or `composition/prod.ts`, never here. */
 
 export interface CuratorRuntime {
   readonly db: Database;
@@ -55,23 +54,8 @@ export interface CuratorRuntime {
   close(): Promise<void>;
 }
 
-export async function openRuntime(config: WikiCuratorConfig): Promise<CuratorRuntime> {
-  if (config.profile !== 'local') {
-    // The Azure composition (Key Vault SecretsPort + managed-identity Blob client) is delivered in T8.
-    throw new UnsupportedProfileError('INFRA_PROFILE=azure is not composable before tranche T8');
-  }
-  const secrets = new FileSecretsAdapter(config.secretsDir);
-  // The curator connects ONLY as wiki_writer; connectAs verifies current_user before returning.
-  const db = await connectAs('wiki_writer', {
-    ...config.postgres,
-    password: await secrets.getSecret('wiki_writer_db_password'),
-    applicationName: 'wiki-curator',
-  });
-  const blobs = new S3BlobStoreAdapter({
-    ...config.s3,
-    secretAccessKey: await secrets.getSecret('s3_secret_access_key'),
-    bucket: config.snapshotBucket,
-  });
+export function assembleRuntime(config: WikiCuratorConfig, infra: CuratorInfra): CuratorRuntime {
+  const { db, blobs, secrets } = infra;
   const clock = systemClock;
   return {
     db,
@@ -97,7 +81,7 @@ export interface WikiServices {
 }
 
 export function openWikiServices(runtime: CuratorRuntime, cache: CacheConfig): WikiServices {
-  const valkey = new ValkeyCacheAdapter(cache.valkeyUrl);
+  const valkey = new ValkeyCacheAdapter(cache.valkeyUrl, cache.valkeyCaPath);
   return {
     layers: new KyselyWikiLayerRepository(runtime.db, runtime.ids),
     materializer: new Materializer(),
@@ -165,7 +149,7 @@ export async function openDurableCurator(
   const pg = runtime.config.postgres;
   const password = encodeURIComponent(await runtime.secrets.getSecret('wiki_writer_db_password'));
   await launchDurable({
-    systemDatabaseUrl: `postgres://wiki_writer:${password}@${pg.host}:${pg.port}/${pg.database}?sslmode=${pg.sslmode}`,
+    systemDatabaseUrl: `postgres://wiki_writer:${password}@${pg.host}:${pg.port}/${pg.database}?${pgUrlSslQuery(pg)}`,
   });
   return { workflows, close: () => shutdownDurable() };
 }
@@ -182,7 +166,7 @@ export async function openCrawlSession(runtime: CuratorRuntime): Promise<CrawlSe
   // host-scoped: only these hostnames may resolve to non-public addresses or use non-default ports.
   const exempt: ReadonlySet<string> = new Set(runtime.config.crawler.localFixtureHosts);
   const allowlist = new DomainAllowlist(await runtime.repo.loadAllowlist(), { nonDefaultPortHosts: exempt });
-  const guard = new RequestGuard(allowlist, { nonPublicAllowedHosts: exempt });
+  const guard = new RequestGuard(allowlist, { nonPublicAllowedHosts: exempt }, { plainHttpHosts: exempt });
   const client = new GuardedHttpClient(guard, { userAgent: runtime.config.crawler.userAgent });
   const guardedHttp = new UndiciHttpFetcher(client);
   // Politeness (robots.txt + per-host token bucket) on every non-fixture host; robots.txt itself is
@@ -219,10 +203,12 @@ export async function openCrawlSession(runtime: CuratorRuntime): Promise<CrawlSe
 export interface RequestServices {
   readonly processor: InboxProcessor;
   readonly executor: CrawlRunExecutor;
+  readonly verify: VerifyRequestServer;
 }
 
 /**
- * The backoffice request server: the inbox processor (re-verifies and applies what the ops-api queued) and the crawl-run executor (drives the runs it queued).
+ * The request server: the inbox processor (re-verifies and applies what the ops-api queued), the crawl-run executor (drives the runs it queued) and the verification
+ * server (starts WF-03 for the BASELINE nodes the core's Blueprint compiler waits on; it never waits for a run, the deterministic workflow id is the single-flight).
  * The WebAuthn relying party is the ops one, `ops.<publicBaseDomain>` (ADR-020); a crawl gets a fresh session per target, so an allow-list change made
  * through the backoffice is in force on the very next fetch (no stale cache).
  */
@@ -267,5 +253,34 @@ export function openRequestServices(
       now: () => runtime.clock.now(),
       log: logEvent,
     }),
+    verify: new VerifyRequestServer({
+      source: new KyselyVerifyRequestSource(runtime.db),
+      layers: services.layers,
+      targets: runtime.repo,
+      start: (target, version) => durable.workflows.startVerify(target, version),
+      log: logEvent,
+    }),
   };
+}
+
+export interface RequestServer extends RequestServices {
+  /** What `serveRequestLoops` runs. */
+  readonly loops: ServeLoops;
+  close(): Promise<void>;
+}
+
+/**
+ * What `serve-requests` runs, in the CLI and in production alike: ONE gated durable curator, and over it the inbox processor, the crawl-run executor and the
+ * verification server.
+ */
+export async function openRequestServer(
+  runtime: CuratorRuntime,
+  services: WikiServices,
+  router: ModelRouter,
+): Promise<RequestServer> {
+  const durable = await openDurableCurator(runtime, services, router, {
+    baselineGate: openCrawlRunGate(runtime),
+  });
+  const requests = openRequestServices(runtime, services, durable);
+  return { ...requests, loops: serveLoops(requests), close: () => durable.close() };
 }

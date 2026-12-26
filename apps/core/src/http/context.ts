@@ -1,4 +1,5 @@
 import type { Context, MiddlewareHandler } from 'hono';
+import type { ClientAddressFault } from '@prometheus/config';
 
 /**
  * Shared HTTP request context of apps/core. Module HTTP adapters (`modules/<m>/http`) and the route table use it;
@@ -23,6 +24,8 @@ export interface AppEnv {
   Variables: {
     traceId: string;
     clientIp: string | undefined;
+    /** Set (production profiles only) when the edge supplied no usable client address; the route guard answers it (`ClientAddressGate.guard`). */
+    clientAddressFault: ClientAddressFault | undefined;
     auth: AuthContext | undefined;
     admin: AdminContext | undefined;
     /** Route pattern (`POST /api/v1/intake/sessions/:id/messages`) set by the route table. */
@@ -64,6 +67,11 @@ export interface RouteSpec {
   readonly audience: Audience;
   /** Requires `Idempotency-Key: <uuid>` (ENG-T3 §3.1). */
   readonly idempotent?: boolean;
+  /**
+   * Top-level body members that are credentials of ONE attempt (a bot-check token), like the `Authorization` header: a retry under the same
+   * `Idempotency-Key` carries a fresh one, so they are left out of the request hash. Everything else must still be the same request.
+   */
+  readonly idempotencyCredentialFields?: readonly string[];
   /**
    * T3 review MEDIUM-3: the ONLY part of a 2xx response stored for idempotent replay. It must contain no bearer
    * secret (conversation tokens, deep-link tokens) and no personal data; the full body is kept as a hash only.

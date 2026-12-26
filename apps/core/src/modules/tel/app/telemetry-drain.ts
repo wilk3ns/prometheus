@@ -1,4 +1,5 @@
-import type { RateLimitPort, StreamPort } from '@prometheus/infra-ports';
+import type { StreamPort } from '@prometheus/infra-ports';
+import type { JobClaimPort } from '../../ops/index.js';
 import { TELEMETRY_STREAM, type TelemetryRecord } from '../domain/rules.js';
 import { parseTelemetryRecord } from '../domain/record-schema.js';
 import type { TelemetrySink } from './ports.js';
@@ -14,7 +15,7 @@ export const DRAIN_LAG_ALERT_REPEAT_MS = 5 * 60_000;
 export interface TelemetryDrainDeps {
   readonly stream: StreamPort;
   readonly sink: TelemetrySink;
-  readonly rateLimit: RateLimitPort;
+  readonly claims: JobClaimPort;
   readonly now: () => Date;
   readonly log: (event: Record<string, unknown>) => void;
 }
@@ -39,7 +40,7 @@ export class TelemetryDrain {
 
   /** One drain pass; returns how many records were written. */
   async drainOnce(): Promise<{ readonly written: number; readonly dropped: number }> {
-    if (!(await this.d.rateLimit.startCooldown('telemetry:drain', DRAIN_INTERVAL_MS - 500)))
+    if (!(await this.d.claims.claim('telemetry:drain', DRAIN_INTERVAL_MS - 500)))
       return { written: 0, dropped: 0 };
     let written = 0;
     let dropped = 0;
@@ -71,7 +72,7 @@ export class TelemetryDrain {
     if (
       age !== undefined &&
       age > DRAIN_LAG_ALERT_MS &&
-      (await this.d.rateLimit.startCooldown('telemetry:drain-lag-alert', DRAIN_LAG_ALERT_REPEAT_MS))
+      (await this.d.claims.claim('telemetry:drain-lag-alert', DRAIN_LAG_ALERT_REPEAT_MS))
     )
       this.d.log({
         event: 'TELEMETRY_DRAIN_LAG',

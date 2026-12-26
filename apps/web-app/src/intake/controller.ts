@@ -125,10 +125,14 @@ const VOICE_UNAVAILABLE: FailureLike = { status: 503, code: 'VOICE_UNAVAILABLE' 
 const problemOf = (failure: unknown): FailureLike =>
   failure instanceof VendorStepError ? { kind: 'network' } : failureView(failure);
 
-export function createIntakeController(deps: IntakeDeps, channel: Channel): IntakeController {
+export function createIntakeController(
+  deps: IntakeDeps,
+  channel: Channel,
+  voiceOff = false,
+): IntakeController {
   const pollMs = deps.pollMs ?? POLL_MS;
   const reviewPollMs = deps.reviewPollMs ?? REVIEW_POLL_MS;
-  const state = signal<IntakeState>(initialState(channel));
+  const state = signal<IntakeState>(initialState(channel, voiceOff));
   const slots = signal<SlotMap>({});
   const edited = signal<ReadonlySet<SlotKey>>(new Set());
   const completeness = signal(0);
@@ -297,7 +301,7 @@ export function createIntakeController(deps: IntakeDeps, channel: Channel): Inta
 
   async function captcha(): Promise<string> {
     const vendors = await deps.vendors();
-    return vendors.captcha.token(deps.captchaHost(), deps.locale());
+    return vendors.captcha.token(deps.captchaHost(), deps.locale(), 'intake_session');
   }
 
   async function startVoice(): Promise<void> {

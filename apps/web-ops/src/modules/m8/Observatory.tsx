@@ -13,8 +13,10 @@ import {
 } from '../../data';
 import { LockIcon, Sparkline } from '../../mockup/icons';
 import { showToast } from '../../toast';
+import { utc } from '../../ui/format';
 import styles from '../../ui/ops.module.css';
 import { AuditModal, Bar, Drawer } from '../../ui/overlays';
+import { OpsProblem } from '../../ui/problem';
 import { Loading, NotMeasured, Note, ProblemNote } from '../../ui/states';
 import { OBS_WINDOWS, SUBJECT_OF_STEP, m7Cohort, m8Compare, m8Highlight, m8Window } from '../state';
 import {
@@ -817,6 +819,42 @@ function ZoneFour() {
   );
 }
 
+const EXPERIMENT_TONE: Readonly<Record<Experiment['status'], string>> = {
+  DRAFT: 'neutral',
+  RUNNING: 'cobalt',
+  STOPPED: 'neutral',
+  HALTED: 'crimson',
+};
+const HALT_TEXT: Readonly<Record<NonNullable<Experiment['halt_reason']>, string>> = {
+  SRM: 'The split between the variants was not even, so no comparison would be valid.',
+  ABANDONMENT: 'More people gave up in a variant than in the control.',
+  BREAKER: 'An economics circuit breaker went red.',
+};
+
+/** Why and when the server stopped an experiment, with the figures of the rule as it recorded them. */
+function HaltNote({ experiment: e }: { readonly experiment: Experiment }) {
+  const stats = Object.entries(e.halt_stats ?? {});
+  return (
+    <div class={styles.halt} data-testid="exp-halt">
+      <p>
+        <strong>Halted automatically {e.halted_at == null ? '' : utc(e.halted_at)}.</strong>{' '}
+        {e.halt_reason == null ? 'Reason: not measured.' : HALT_TEXT[e.halt_reason]} Everyone sees the
+        control.
+      </p>
+      {stats.length === 0 ? null : (
+        <dl class="mono">
+          {stats.map(([k, v]) => (
+            <div key={k}>
+              <dt>{k.replaceAll('_', ' ')}</dt>
+              <dd>{typeof v === 'object' ? v.join(', ') : String(v)}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+    </div>
+  );
+}
+
 function Experiments({ canWork }: { readonly canWork: boolean }) {
   const list = useQuery(experimentsQuery);
   const [editing, setEditing] = useState<Experiment | null>(null);
@@ -852,9 +890,7 @@ function Experiments({ canWork }: { readonly canWork: boolean }) {
               <div class="exp-card-top">
                 <span class="exp-id mono">{e.experiment_key}</span>
                 {/* the drawn pill is the confidence ("RUNNING · 92.8% conf"): no route computes one (C-4) */}
-                <span
-                  class={`semantic-pill semantic-pill--${e.status === 'RUNNING' ? 'cobalt' : 'neutral'} mono`}
-                >
+                <span class={`semantic-pill semantic-pill--${EXPERIMENT_TONE[e.status]} mono`}>
                   {e.status === 'RUNNING' ? 'RUNNING · CONF NOT MEASURED' : e.status}
                 </span>
               </div>
@@ -884,9 +920,10 @@ function Experiments({ canWork }: { readonly canWork: boolean }) {
                 <span>Lift, n, p-value and SRM: not measured</span>
                 <span>Guardrails: not measured</span>
               </div>
+              {e.status === 'HALTED' ? <HaltNote experiment={e} /> : null}
               <div class="exp-card-footer">
                 <span class="mono muted-xs">HMAC-SHA256 Bucket</span>
-                {e.status === 'STOPPED' ? (
+                {e.status === 'STOPPED' || e.status === 'HALTED' ? (
                   <span class="exp-audit-stamp mono">Logged to admin_audit_log</span>
                 ) : canWork ? (
                   <button
@@ -1104,7 +1141,7 @@ export function ExperimentModal({
           {error}
         </div>
       ) : mutation.isError ? (
-        <ProblemNote error={mutation.error} />
+        <OpsProblem error={mutation.error} />
       ) : null}
     </AuditModal>
   );

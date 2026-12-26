@@ -2,22 +2,25 @@
 // Caddy edge serving the four origins, real Chromium). It does not build the server: like smoke:t1..t6 it runs after `pnpm build`.
 // One ordered pass, on a FRESH scratch database it owns (dropped at the end):
 //   0. `pnpm test:e2e-web` over the production builds (landing, SEO wiki, pay. shell; no server);
-//   1. the local-adapter web builds the edge serves (web-app, web-public, web-ops; tests/e2e-web/dist/*, git-ignored);
+//   1. the local-adapter web builds the edge serves (web-app, web-public, web-ops; tests/e2e-web/dist/*, git-ignored), each root prepared
+//      as the edge image prepares its own (ADR-S-T8-04): `/runtime-config.js` written, the placeholder origins substituted;
 //   2. db reset + dev roles on PG_DATABASE (then the SEO wiki specs once more, SSR-rendered from this core: WIKI_E2E_API_ORIGIN, with
 //      the one programme they expect QUARANTINED quarantined for that step only) (must be a prometheus_*_it scratch name), the core and the ops-api on loopback ports,
 //      `pnpm e2e:seed` (catalogue), the edge (`pnpm edge:up`);
 //   3. the journey projects of playwright.journey.config.ts in a fixed order: app first (its fresh-database Founding Beta case runs
-//      before any journey sells the 50 seats), then every student project (incl. pay.), then every ops. project. Each journey runs
-//      under the auto-guard (0 uncaught page / console errors, 0 pre-consent storage, nothing off-origin, axe WCAG 2.1 AA);
+//      before any journey sells the 50 seats), the student journeys that buy at its price, every ops. project, then campaigns-journey,
+//      which needs a seat still free and ends the Founding Beta; the last student projects buy at whatever price is in force. Each
+//      journey runs under the auto-guard (0 uncaught page / console errors, 0 pre-consent storage, nothing off-origin, axe WCAG 2.1 AA);
 //   4. everything it started is stopped and the scratch database dropped, pass, fail or interrupt (SIGINT / SIGTERM); the exit code is the
 //      pass/fail. The core's and the ops-api's output go to tests/e2e-web/smoke-t7-logs/test-results/ (git-ignored).
-// Usage (from src/): node scripts/init-local-secrets.mjs && PG_DATABASE=prometheus_<name>_it PROMETHEUS_VAULT_DIR=<vault>
+// Usage (from src/): node --conditions=@prometheus/source --import tsx scripts/init-local-secrets.mjs && PG_DATABASE=prometheus_<name>_it PROMETHEUS_VAULT_DIR=<vault>
 //   node scripts/with-local-env.mjs node --import tsx tests/e2e-web/smoke-t7.ts
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { mkdirSync, openSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { assertLocalScratch } from './support/local-scratch.ts';
+import { localEdge, prepareRoot } from './support/runtime-config.ts';
 import { opsApiEnv } from './support/ops-stack.ts';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
@@ -34,15 +37,8 @@ process.env['JOURNEY_PG_DATABASE'] = DB;
 if (process.env['PROMETHEUS_VAULT_DIR'] === undefined)
   throw new Error('smoke:t7 needs PROMETHEUS_VAULT_DIR (catalogue + mockups)');
 
-const STUDENT = [
-  'applications-journey',
-  'checkout-journey',
-  'intake-journey',
-  'matches-journey',
-  'mb5-journey',
-  'pay-journey',
-  'stage6-counselor-journey',
-];
+const STUDENT = ['checkout-journey', 'intake-journey', 'matches-journey', 'pay-journey'];
+const AFTER_BETA = ['applications-journey', 'mb5-journey', 'stage6-counselor-journey', 'p14-journey'];
 const OPS = ['ops-journey', 'ops-mc4-journey', 'ops-mc5-journey'];
 
 const children: ChildProcess[] = [];
@@ -182,23 +178,30 @@ try {
     'web-app build (local adapters)',
     'pnpm',
     ['exec', 'vite', 'build', '--outDir', '../../tests/e2e-web/dist/web-app-local-edge', '--emptyOutDir'],
-    { VITE_VENDOR_ADAPTERS: 'local', VITE_PUBLIC_SITE_ORIGIN: EDGE },
+    { VITE_VENDOR_ADAPTERS: 'local' },
     join(ROOT, 'apps/web-app'),
   );
   must(
     'web-public build (local payment UI)',
     'pnpm',
     ['exec', 'astro', 'build', '--outDir', 'dist/local-edge'],
-    { PUBLIC_PAYMENT_UI: 'local', PUBLIC_SITE_ORIGIN: EDGE },
+    { PUBLIC_PAYMENT_UI: 'local' },
     join(ROOT, 'apps/web-public'),
   );
   must(
-    'web-ops build (local document origin)',
+    'web-ops build (its own root: the runtime config names the local document store)',
     'pnpm',
     ['exec', 'vite', 'build', '--outDir', '../../tests/e2e-web/dist/web-ops-local-edge', '--emptyOutDir'],
-    { VITE_DOC_ORIGIN: 'http://localhost:9000' },
+    {},
     join(ROOT, 'apps/web-ops'),
   );
+  // ADR-S-T8-04: what the edge image does at start, on these test roots only (never on a dist/ that ships)
+  for (const root of [
+    'tests/e2e-web/dist/web-app-local-edge',
+    'apps/web-public/dist/local-edge/client',
+    'tests/e2e-web/dist/web-ops-local-edge',
+  ])
+    prepareRoot(join(ROOT, root), localEdge());
   // 2. a fresh scratch database, the servers, the catalogue, the edge
   must('db reset', process.execPath, ['scripts/db.mjs', 'reset'], { PG_DATABASE: DB });
   must('db dev roles', process.execPath, ['scripts/db.mjs', 'dev-roles'], { PG_DATABASE: DB });
@@ -251,6 +254,8 @@ try {
     ['app', ['app-journey']],
     ['student', STUDENT],
     ['ops', OPS],
+    ['campaigns', ['campaigns-journey']],
+    ['student, after the Beta', AFTER_BETA],
   ] as const)
     if (journeys(projects) !== 0) failed.push(label);
 } catch (error) {

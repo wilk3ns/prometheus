@@ -17,11 +17,13 @@ export class KyselyPromoMint {
       readonly kind: 'IELTS_PARTNER' | 'AMBASSADOR';
       readonly beneficiaryRef: string;
       readonly partnerBountyCents: number | undefined;
+      /** The signed reason: the definer recomputes the step-up payload hash from its arguments (0041). */
+      readonly reason: string;
     },
   ): Promise<{ readonly kind: 'MINTED' } | { readonly kind: 'CODE_TAKEN' }> {
     const bounty = input.partnerBountyCents === undefined ? null : input.partnerBountyCents.toString();
     const { rows } = await sql<{ outcome: string }>`
-      SELECT commerce.api_mint_promo(${input.adminId}::uuid, ${input.challengeSha256}::bpchar, ${input.code}, ${input.kind}, ${input.beneficiaryRef}, ${bounty}::bigint) AS outcome`.execute(
+      SELECT commerce.api_mint_promo(${input.adminId}::uuid, ${input.challengeSha256}::bpchar, ${input.code}, ${input.kind}, ${input.beneficiaryRef}, ${bounty}::bigint, ${input.reason}) AS outcome`.execute(
       toKysely(tx),
     );
     return rows[0]?.outcome === 'MINTED' ? { kind: 'MINTED' } : { kind: 'CODE_TAKEN' };

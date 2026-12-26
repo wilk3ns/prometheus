@@ -1,0 +1,56 @@
+{
+  "format": 1,
+  "comment": "What a production image may carry of the workspace packages that have local, dev or test code (R1 early read M-11). ONE list, read by prune-package-tree.mjs (the Dockerfile removes everything else), by scripts/prod-image-rules.mjs (prod-image-check proves the image holds nothing else) and by the unit tests. A new file or directory in a listed package's dist is NOT in an image until it is named here.",
+  "neverExported": ["./dev", "./local", "./testing"],
+  "packages": {
+    "@prometheus/infra-adapters": {
+      "dist": [
+        "apple-oidc",
+        "azure",
+        "caddy",
+        "cloudflare",
+        "elevenlabs",
+        "file-secrets",
+        "fs-erasures",
+        "google-oidc",
+        "mail",
+        "oidc",
+        "s3-vault",
+        "sandbox",
+        "smtp",
+        "stripe",
+        "telegram",
+        "unavailable",
+        "valkey",
+        "webauthn"
+      ]
+    },
+    "@prometheus/config": {
+      "dist": [
+        "ai",
+        "cache",
+        "core",
+        "curator",
+        "deployment-facts",
+        "edge",
+        "elevenlabs",
+        "env-types",
+        "env",
+        "errors",
+        "explicit-settings",
+        "index",
+        "ops-api",
+        "ops",
+        "pg",
+        "profile",
+        "public-base-domain",
+        "public-origins",
+        "rehearsal",
+        "removed-keys",
+        "secrets-location",
+        "storage",
+        "vendors"
+      ]
+    }
+  }
+}

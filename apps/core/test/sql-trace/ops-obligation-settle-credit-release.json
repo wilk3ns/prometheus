@@ -1,0 +1,33 @@
+{
+  "scenario": "ops-obligation-settle-credit-release",
+  "txs": [],
+  "otherMoneyTxs": [
+    {
+      "cls": "DEFAULT",
+      "statements": [
+        "<PRELUDE DEFAULT>",
+        "2 | SELECT challenge_sha256, admin_user_id, purpose, action_type, payload_sha256 FROM ops.admin_webauthn_challenge WHERE challenge_sha256 = $1 AND purpose = $2 AND consumed_at IS NULL AND expires_at > now()",
+        "1 | SELECT c.admin_user_id, u.role, u.status, c.credential_id, c.public_key_cose, c.transports, c.revoked_at, k.sign_count FROM ops.admin_credential c JOIN ops.admin_user u ON u.id = c.admin_user_id JOIN ops.admin_credential_counter k ON k.credential_id = c.credential_id WHERE c.credential_id = $1",
+        "0 | SAVEPOINT consume_challenge",
+        "8 | SELECT ops.consume_webauthn_challenge($1::bpchar, $2, $3::uuid, $4, $5::bigint, $6, $7, $8) AS role",
+        "0 | RELEASE SAVEPOINT consume_challenge",
+        "1 | SELECT s.id, s.kind, s.status, s.order_id, s.payment_intent_id, s.ops_resolution, s.attempts, s.consecutive_failures, s.updated_at::text AS updated_at_text, o.applicant_id FROM commerce.settlement_obligation s LEFT JOIN commerce.\"order\" o ON o.id = s.order_id WHERE s.id = $1::uuid",
+        "0 | SELECT pg_catalog.pg_advisory_xact_lock(7401, 1)",
+        "1 | select \"applicant_id\" from \"commerce\".\"order\" where \"id\" = $1",
+        "1 | SELECT commerce.api_lock_applicant($1::uuid) AS locked",
+        "1 | SELECT commerce.api_lock_order($1::uuid) AS status",
+        "1 | select \"status\", \"provider_payment_intent_id\", \"applicant_id\" from \"commerce\".\"order\" where \"id\" = $1",
+        "0 | SAVEPOINT resolve_obligation",
+        "11 | SELECT commerce.api_resolve_obligation( $1::uuid, $2::bpchar, $3::uuid, $4, $5::timestamptz, $6::integer, $7, $8, $9, $10, $11)",
+        "0 | RELEASE SAVEPOINT resolve_obligation",
+        "1 | UPDATE apps.due_timer SET fired_at = now() WHERE dedupe_key = $1 AND fired_at IS NULL",
+        "1 | SELECT commerce.api_release_credits_after_settle($1::uuid)",
+        "2 | select \"id\", \"root_id\", \"expires_at\" from \"commerce\".\"credit_head\" where \"order_id\" = $1 and \"status\" = $2",
+        "8 | insert into \"commerce\".\"settlement_obligation\" (\"id\", \"dedupe_key\", \"kind\", \"order_id\", \"order_item_id\", \"payment_intent_id\", \"amount_eur_cents\", \"reason_code\") values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict (\"dedupe_key\") do nothing returning \"id\"",
+        "6 | insert into \"apps\".\"due_timer\" (\"id\", \"kind\", \"dedupe_key\", \"target_id\", \"payload_json\", \"run_at\") values ($1, $2, $3, $4, $5, now() + $6 * interval '1 millisecond') on conflict (\"dedupe_key\") do nothing",
+        "6 | insert into \"apps\".\"due_timer\" (\"id\", \"kind\", \"dedupe_key\", \"target_id\", \"payload_json\", \"run_at\") values ($1, $2, $3, $4, $5, now() + $6 * interval '1 millisecond') on conflict (\"dedupe_key\") do nothing",
+        "11 | INSERT INTO ops.admin_audit_log (event_uuid, admin_user_id, admin_role, action, target_type, target_id, before_json, after_json, reason, step_up_challenge_sha256, ip_hmac) VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9, $10, $11)"
+      ]
+    }
+  ]
+}

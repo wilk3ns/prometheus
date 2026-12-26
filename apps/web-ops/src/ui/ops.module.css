@@ -105,6 +105,36 @@
   gap: 10px;
 }
 
+/* the running campaign's figures */
+.kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+}
+
+/* a hint with its action at the end of the line */
+.between {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+
+/* the server's check, between a proposal's fields and its button */
+.serverCheck {
+  margin: 14px 0;
+}
+
+/* advice under a form: it informs, it does not block */
+.warnings {
+  margin: 0 0 8px;
+  padding-left: 18px;
+  font-size: 12px;
+  color: var(--color-ink-secondary);
+}
+
 /* text for assistive technology only (a table caption, an icon column's header) */
 .srOnly {
   position: absolute;
@@ -246,5 +276,31 @@
 
 /* a heading made of server codes (VOICE_MISHEARD_AZ_RU · …): an unbreakable code breaks inside its column instead of widening the page */
 .codeTitle {
+  overflow-wrap: anywhere;
+}
+
+/* a halted experiment: why, and the figures of the rule */
+.halt {
+  display: grid;
+  gap: 6px;
+  color: var(--color-ink-primary);
+  font-size: 0.8125rem;
+}
+
+.halt p,
+.halt dl {
+  margin: 0;
+}
+
+.halt dl > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--color-ink-secondary);
+  font-size: 0.75rem;
+}
+
+.halt dd {
+  margin: 0;
   overflow-wrap: anywhere;
 }

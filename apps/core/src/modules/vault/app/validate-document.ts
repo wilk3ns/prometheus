@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import type { DocClass, SandboxJobResponse } from '@prometheus/contracts';
+import { type DocClass, type SandboxJobResponse, SandboxPutHeaders } from '@prometheus/contracts';
 import {
   SandboxJobFailedError,
   type SandboxClientPort,
@@ -211,11 +211,16 @@ export class DocumentValidator {
       return this.finish(io, work, { status: 'REJECTED', reasons: ['INPUT_SHA256_MISMATCH'] }, baseFacts);
     const cdr = await io.step('cdr', () =>
       this.d.store.recordCdr({
+        documentId: work.documentId,
         inputSha256: r.inputSha256,
         outSha256: r.outSha256,
         previewSha256: r.previewSha256,
       }),
     );
+    // the row is no longer VALIDATING (an Art. 9 withdrawal): the settle loses its compare-and-set, reports `missing`, and the
+    // cleanup step erases the objects; no model is called
+    if (cdr === 'GONE')
+      return this.finish(io, work, { status: 'REJECTED', reasons: ['PROCESSING_FAILED'] }, baseFacts);
     if (cdr === 'COLLISION') {
       this.d.log({ event: 'SANDBOX_OUTPUT_COLLISION', severity: 'P1', documentId: work.documentId });
       return this.finish(
@@ -400,30 +405,41 @@ export class DocumentValidator {
     return { kind: 'OK', facts, textPresent: text !== null && text.trim() !== '' };
   }
 
-  /** Builds the job (presigned URLs for the sandbox endpoint) and sends it. */
+  /** Builds the job (presigned URLs for the sandbox endpoint, each upload with the headers its store requires) and sends it. */
   private async sendJob(work: DocumentWork, handling: RegistryHandling): Promise<SandboxJobResponse> {
-    const sign = (
-      op: 'GET' | 'PUT',
-      bucket: 'quarantine' | 'clean-vault',
-      key: string,
-      extra: { contentType?: string } = {},
-    ) =>
-      this.d.blobs.presign({ op, bucket, key, ttlSeconds: URL_TTL_SECONDS, audience: 'SANDBOX', ...extra });
-    const wantsPreview = readsPreview(handling);
+    const forSandbox = { ttlSeconds: URL_TTL_SECONDS, audience: 'SANDBOX' } as const;
+    const input = await this.d.blobs.presignGet({
+      ...forSandbox,
+      bucket: 'quarantine',
+      key: work.quarantineKey,
+    });
+    const clean = await this.d.blobs.presignPut({
+      ...forSandbox,
+      bucket: 'clean-vault',
+      key: cleanKeyOf(work),
+    });
+    const preview = readsPreview(handling)
+      ? await this.d.blobs.presignPut({
+          ...forSandbox,
+          bucket: 'clean-vault',
+          key: previewKeyOf(work),
+          contentType: 'image/jpeg',
+        })
+      : undefined;
     return this.d.sandbox.runJob({
       job_id: randomUUID(),
-      input_url: await sign('GET', 'quarantine', work.quarantineKey),
+      input_url: input,
       declared_sha256: work.declaredSha256,
       declared_mime: work.mime,
       declared_type: sandboxDeclaredType(work.documentType, handling),
-      clean_put_url: await sign('PUT', 'clean-vault', cleanKeyOf(work)),
-      ...(wantsPreview
-        ? {
-            preview_put_url: await sign('PUT', 'clean-vault', previewKeyOf(work), {
-              contentType: 'image/jpeg',
-            }),
-          }
-        : {}),
+      clean_put_url: clean.url,
+      clean_put_headers: SandboxPutHeaders.parse(clean.headers),
+      ...(preview === undefined
+        ? {}
+        : {
+            preview_put_url: preview.url,
+            preview_put_headers: SandboxPutHeaders.parse(preview.headers),
+          }),
       want_text: handling.kind === 'TEXT',
       max_pages: 50,
     });
@@ -479,8 +495,7 @@ export class DocumentValidator {
   }
 
   private async fetchPreview(key: string, expectedSha256: string): Promise<PageImage> {
-    const url = await this.d.blobs.presign({
-      op: 'GET',
+    const url = await this.d.blobs.presignGet({
       bucket: 'clean-vault',
       key,
       ttlSeconds: URL_TTL_SECONDS,

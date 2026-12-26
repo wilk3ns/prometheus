@@ -1,4 +1,3 @@
-import { isEu27 } from '@prometheus/kernel';
 import { PAID_LIKE_STATUSES } from './obligations.js';
 
 /**
@@ -35,8 +34,6 @@ export interface DecideInput {
   /** The order carrying this PaymentIntent, else the order its metadata names (rule 3 attribution), else undefined. */
   readonly order: DecideOrder | undefined;
   readonly fullRefundExists: boolean;
-  /** IP country of the order's ACCEPTED checkout evidence (`null` = unknown). */
-  readonly checkoutIpCountry: string | null;
   /** Rule 12 / 11: whether the CANCELLED order's credit reservation can be re-made. */
   readonly lateFundingPossible: boolean;
   /** Rule 12 (R1b M-27): whether the CANCELLED order's programme holds can be re-made (no other open or paid order of the applicant holds them now). */
@@ -46,29 +43,43 @@ export interface DecideInput {
    * paid INSIDE its window already holds its seat and is never asked.
    */
   readonly lateSeatPossible: boolean;
+  /**
+   * Rule 9b (ENG-T8 M-10): the order was opened without a guardian and its buyer is a minor now, by the date of birth: an ops correction said so since. Whether the student has answered the minor notice
+   * meanwhile does not matter, the order still has no guardian. Always false for an order that asked for one.
+   */
+  readonly minorWithoutGuardian: boolean;
 }
 
 export type FailReason =
   | 'MISMATCH'
   | 'EXTERNALLY_REFUNDED'
-  | 'EU_RESIDENCY'
+  /** Rule 8: the charge was not made by card (Checkout offers cards only, so this is a vendor-side surprise). */
+  | 'PAYMENT_METHOD_NOT_ALLOWED'
   | 'APPLICANT_ERASED'
   /** Rule 12: the campaign's seat of a CANCELLED order was taken while it was closed; the late payment is refunded (the stored reason keeps its pre-campaign name). */
   | 'BETA_CAP_EXCEEDED'
   | 'LATE_UNFUNDED'
   /** Rule 12: the programmes of a CANCELLED order were bought or taken by another order while it was closed; the late payment is refunded. */
   | 'HELD_ELSEWHERE'
-  /** Rule 10: the application a SWAP_DELTA upgrades was locked / swapped / disputed while the order was open. */
-  | 'SWAP_STALE';
+  /** Rule 10: the application a SWAP_DELTA upgrades was locked / swapped / disputed while the order was open, or the programme it upgrades to left the priced catalog. */
+  | 'SWAP_STALE'
+  /** Rule 9b: no contract with a minor without the notice and the guardian (ENG-T8 M-10). */
+  | 'MINOR_REATTEST';
 
-export type VatEvidenceVerdict = 'ACCEPTED' | 'REJECTED';
+/** Why an order nobody was charged for is cancelled instead of granted. */
+export type StaleZeroReason = Extract<FailReason, 'SWAP_STALE' | 'MINOR_REATTEST'>;
+
+/** The card facts a settled charge adds to the order's location evidence. It is a record, never a condition of payment. */
+export interface PaymentEvidence {
+  readonly cardCountry: string | null;
+}
 
 export type Decision =
   | { readonly kind: 'DONE'; readonly reason: string; readonly severity?: 'P0' | 'P1' }
   | { readonly kind: 'TRANSIENT'; readonly reason: string }
   | { readonly kind: 'UNKNOWN_ORDER' }
-  /** Rule 10, zero-gross order (credit-only delta): nothing to refund, the reserved credits go back and the order closes. */
-  | { readonly kind: 'CANCEL_STALE_ZERO' }
+  /** Rules 9b and 10, zero-gross order (paid by credits alone): nothing to refund, the reserved credits go back and the order closes. */
+  | { readonly kind: 'CANCEL_STALE_ZERO'; readonly reason: StaleZeroReason }
   | {
       readonly kind: 'REFUND_ONLY';
       readonly refundReason: 'FOREIGN_INTENT' | 'FAILED_ORDER';
@@ -77,29 +88,13 @@ export type Decision =
   | {
       readonly kind: 'FAIL';
       readonly reason: FailReason;
-      readonly evidence:
-        { readonly cardCountry: string | null; readonly verdict: VatEvidenceVerdict } | undefined;
+      readonly evidence: PaymentEvidence | undefined;
     }
   | {
       readonly kind: 'PAY';
       readonly late: boolean;
-      readonly evidence:
-        { readonly cardCountry: string | null; readonly verdict: VatEvidenceVerdict } | undefined;
+      readonly evidence: PaymentEvidence | undefined;
     };
-
-/** `ip` / card country set that fails closed: an EU country, unknown, or the Tor sentinel `T1` (M-h). */
-const euOrUnknown = (country: string | null | undefined): boolean =>
-  country === null || country === undefined || country === 'T1' || isEu27(country);
-
-/** Rule 8 (NEW-3): non-card, or an EU/unknown/Tor checkout IP together with an EU/unknown/Tor card. */
-export function euResidencyViolation(
-  paymentMethodType: string | undefined,
-  ipCountry: string | null,
-  cardCountry: string | undefined,
-): boolean {
-  if (paymentMethodType !== 'card') return true;
-  return euOrUnknown(ipCountry) && euOrUnknown(cardCountry ?? null);
-}
 
 export function decidePayment(i: DecideInput): Decision {
   const { facts, order } = i;
@@ -124,7 +119,7 @@ export function decidePayment(i: DecideInput): Decision {
   // 5
   if (order.status === 'FAILED')
     return { kind: 'REFUND_ONLY', refundReason: 'FAILED_ORDER', orderId: order.id };
-  let evidence: { cardCountry: string | null; verdict: VatEvidenceVerdict } | undefined;
+  let evidence: PaymentEvidence | undefined;
   if (facts !== undefined) {
     // 6
     if (
@@ -138,12 +133,14 @@ export function decidePayment(i: DecideInput): Decision {
     if (facts.amountRefundedCents > 0n)
       return { kind: 'FAIL', reason: 'EXTERNALLY_REFUNDED', evidence: undefined };
     // 8
-    const violation = euResidencyViolation(facts.paymentMethodType, i.checkoutIpCountry, facts.cardCountry);
-    evidence = { cardCountry: facts.cardCountry ?? null, verdict: violation ? 'REJECTED' : 'ACCEPTED' };
-    if (violation) return { kind: 'FAIL', reason: 'EU_RESIDENCY', evidence };
+    evidence = { cardCountry: facts.cardCountry ?? null };
+    if (facts.paymentMethodType !== 'card')
+      return { kind: 'FAIL', reason: 'PAYMENT_METHOD_NOT_ALLOWED', evidence };
   }
   // 9
   if (order.applicantId === null) return { kind: 'FAIL', reason: 'APPLICANT_ERASED', evidence };
+  // 9b: before any rule that could grant the order, late or not
+  if (i.minorWithoutGuardian) return refuseGrant(order, 'MINOR_REATTEST', evidence);
   // 11 / 12: the window closed before the payment landed
   if (order.status === 'CANCELLED') {
     if (!i.lateFundingPossible) return { kind: 'FAIL', reason: 'LATE_UNFUNDED', evidence };
@@ -155,8 +152,17 @@ export function decidePayment(i: DecideInput): Decision {
   return { kind: 'PAY', late: false, evidence };
 }
 
+/** An order that may not be granted any more: a charged one fails and its card is refunded in full, one paid by credits alone is cancelled and its credits go back. */
+function refuseGrant(
+  order: { readonly grossCents: bigint },
+  reason: StaleZeroReason,
+  evidence: PaymentEvidence | undefined,
+): Decision {
+  return order.grossCents === 0n ? { kind: 'CANCEL_STALE_ZERO', reason } : { kind: 'FAIL', reason, evidence };
+}
+
 /**
- * Rule 10 (ENG-T5 section 3.2): a `PAY` decision for a SWAP_DELTA order whose old application is no longer swappable.
+ * Rule 10 (ENG-T5 section 3.2): a `PAY` decision for a SWAP_DELTA order whose old application is no longer swappable or whose target left the catalog.
  * `decideZero` (no charge): release the credits and cancel; `decidePayment` (a charge exists): fail the order and refund
  * the card in full. Every other decision passes through untouched.
  */
@@ -166,7 +172,5 @@ export function applySwapStaleness(
   stale: boolean,
 ): Decision {
   if (!stale || d.kind !== 'PAY') return d;
-  return order.grossCents === 0n
-    ? { kind: 'CANCEL_STALE_ZERO' }
-    : { kind: 'FAIL', reason: 'SWAP_STALE', evidence: d.evidence };
+  return refuseGrant(order, 'SWAP_STALE', d.evidence);
 }

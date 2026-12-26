@@ -4,7 +4,7 @@
 // has compiled every application's checklist (COLLECTING_DOCS). Talks to the core on 127.0.0.1:${CORE_HTTP_PORT:-8787} directly.
 import { copySha256 } from '@prometheus/copy';
 import { randomUUID } from 'node:crypto';
-import { SEASON, api, expectStatus, voiceIntake } from '../../e2e/support/smoke-kit.ts';
+import { SEASON, TURNSTILE, api, expectStatus, voiceIntake } from '../../e2e/support/smoke-kit.ts';
 import { settlePaid, signIn } from './pay-seed.ts';
 
 export type AppsLocale = 'az' | 'ru' | 'en';
@@ -66,6 +66,7 @@ export async function seedPaidStudent(opts: {
       idem: true,
       body: {
         quote_id: quote['quote_id'],
+        turnstile_token: TURNSTILE,
         locale: opts.locale,
         attestations: (['checkout.waiver.service_scope', 'checkout.waiver.immediate_delivery'] as const).map(
           (key) => ({ copy_key: key, copy_sha256: copySha256(opts.locale, key) }),

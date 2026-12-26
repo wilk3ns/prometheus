@@ -107,7 +107,8 @@ export type IntakeEvent =
   | { readonly type: 'COMPLETE_FAILED'; readonly problem: FailureLike }
   | { readonly type: 'DISMISS' };
 
-export function initialState(channel: Channel): IntakeState {
+/** `voiceOff`: the deployment has no voice (ADR-S-T8-04 runtime config), so the screen is chat from the start and never offers the call. */
+export function initialState(channel: Channel, voiceOff = false): IntakeState {
   return {
     channel,
     phase: 'idle',
@@ -118,7 +119,7 @@ export function initialState(channel: Channel): IntakeState {
     messages: [],
     caption: null,
     problem: null,
-    voiceBlocked: false,
+    voiceBlocked: voiceOff,
     pending: null,
     endedBy: null,
   };

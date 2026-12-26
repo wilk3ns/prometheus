@@ -12,6 +12,8 @@ import {
   StepUpModal,
   useDialogSubject,
   visibleText,
+  type PayloadRenderers,
+  type StepUpPayloadOf,
 } from '../../ui/actions';
 import { eur, int, parseUsdToMicros, shortId, usdMicros, utc } from '../../ui/format';
 import styles from '../../ui/ops.module.css';
@@ -29,6 +31,7 @@ import {
   SETTLEMENT_NOTE_CODES,
   SETTLEMENT_RESOLUTIONS,
   TICKET_REF_SHAPE,
+  canRetryNow,
   UTM_SHAPE,
   obligationsQuery,
   payoutsQuery,
@@ -259,7 +262,7 @@ function MintModal({ open, onClose }: { readonly open: boolean; readonly onClose
 }
 
 // ---- settlement obligations ----------------------------------------------------------------------------------------------------------
-type ObligationMove = { readonly row: ObligationRow; readonly kind: 'mail' | 'resolve' };
+type ObligationMove = { readonly row: ObligationRow; readonly kind: 'mail' | 'resolve' | 'retry' };
 
 /**
  * The settlement obligations that need a human (ENG-T4 section 4.4): resend the customer mail (OPS_MAIL_RESEND) and claim / abort / settle a
@@ -354,6 +357,15 @@ export function Settlement() {
                           Resend mail…<span class={styles.srOnly}> {shortId(o.id)}</span>
                         </button>
                       ) : null}
+                      {canResolve && canRetryNow(o) ? (
+                        <button
+                          type="button"
+                          class="btn-neutral btn-xs"
+                          onClick={() => move.show({ row: o, kind: 'retry' })}
+                        >
+                          Retry now…<span class={styles.srOnly}> {shortId(o.id)}</span>
+                        </button>
+                      ) : null}
                       {canResolve ? (
                         <button
                           type="button"
@@ -373,6 +385,8 @@ export function Settlement() {
       )}
       {move.subject === null ? null : move.subject.kind === 'mail' ? (
         <MailModal key={move.key} open={move.open} row={move.subject.row} onClose={move.hide} />
+      ) : move.subject.kind === 'retry' ? (
+        <RetryModal key={move.key} open={move.open} row={move.subject.row} onClose={move.hide} />
       ) : (
         <ResolveModal key={move.key} open={move.open} row={move.subject.row} onClose={move.hide} />
       )}
@@ -433,6 +447,101 @@ function MailModal({
         showToast(
           'MAIL RESEND (admin_audit_log)',
           r.enqueued ? 'The mail is queued.' : 'The same mail was already queued; nothing new.',
+        );
+      }}
+    />
+  );
+}
+
+const SETTLEMENT_RENDERERS: PayloadRenderers<StepUpPayloadOf<'SETTLEMENT_RESOLVE'>> = {
+  obligation_id: (v) => <span class="mono">{visibleText(v)}</span>,
+  action: (v) => <span class="mono">{visibleText(v)}</span>,
+  resolution: (v) => <span class="mono">{v ?? 'null'}</span>,
+  external_ref: (v) => <span class="mono">{v ?? 'null'}</span>,
+  note_code: (v) => <span class="mono">{visibleText(v)}</span>,
+  ticket_ref: (v) => <span class="mono">{v ?? 'null'}</span>,
+  payee_verified_same_as_payer: (v) => (v ? 'true' : 'false'),
+};
+
+/** ENG-T8 P13: an obligation waiting after failures is tried again at once. It has its own route and needs the ticket that says what was fixed. */
+function RetryModal({
+  open,
+  row,
+  onClose,
+}: {
+  readonly open: boolean;
+  readonly row: ObligationRow;
+  readonly onClose: () => void;
+}) {
+  const queryClient = useQueryClient();
+  const [ticketRef, setTicketRef] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <StepUpModal
+      open={open}
+      onClose={onClose}
+      action="SETTLEMENT_RESOLVE"
+      title={`Retry obligation ${shortId(row.id)} now`}
+      verb="retry now →"
+      form={
+        <>
+          <p class="slab-hint">
+            Use this once the cause of the failure is fixed; the ticket says what was fixed.
+            {row.last_error === null ? null : (
+              <>
+                {' '}
+                Last error: <span class="mono">{row.last_error}</span>
+              </>
+            )}
+          </p>
+          <div class={styles.form}>
+            <Field id="retryTicket" label="TICKET REFERENCE (OPS-n)" error={error}>
+              <input
+                id="retryTicket"
+                class={`filter-select ${styles.input}`}
+                autoComplete="off"
+                maxLength={12}
+                value={ticketRef}
+                onInput={(e) => setTicketRef(e.currentTarget.value.toUpperCase())}
+                {...describedBy('retryTicket', error)}
+              />
+            </Field>
+          </div>
+        </>
+      }
+      build={() => {
+        const ticket = ticketRef.trim();
+        const bad = TICKET_REF_SHAPE.test(ticket) ? null : 'A ticket reference reads OPS-<number>.';
+        setError(bad);
+        return bad !== null
+          ? null
+          : {
+              obligation_id: row.id,
+              action: 'RETRY_NOW',
+              resolution: null,
+              external_ref: null,
+              note_code: 'RETRY_AFTER_CAUSE_FIXED',
+              ticket_ref: ticket,
+              payee_verified_same_as_payer: false,
+            };
+      }}
+      effect={(p) =>
+        `The system tries obligation ${shortId(p.obligation_id)} again within seconds instead of waiting. If it fails again it waits as long as it would have. Written to admin_audit_log.`
+      }
+      renderers={SETTLEMENT_RENDERERS}
+      send={(envelope, key) =>
+        api.post<{ obligation_id: string; action: 'RETRY_NOW' }>(
+          apiPath`/api/v1/admin/settlement-obligations/${row.id}/retry-now`,
+          envelope,
+          { idempotencyKey: key },
+        )
+      }
+      onDone={async () => {
+        await queryClient.invalidateQueries({ queryKey: ['m6', 'settlement'] });
+        onClose();
+        showToast(
+          'SETTLEMENT RETRY_NOW (admin_audit_log)',
+          'The next attempt is due now. Reload in a few seconds.',
         );
       }}
     />
@@ -569,15 +678,7 @@ function ResolveModal({
             ? `Claims obligation ${shortId(p.obligation_id)} for you to execute (no money moves yet). Written to admin_audit_log.`
             : `Releases your claim on obligation ${shortId(p.obligation_id)}. Written to admin_audit_log.`
       }
-      renderers={{
-        obligation_id: (v) => <span class="mono">{visibleText(v)}</span>,
-        action: (v) => <span class="mono">{visibleText(v)}</span>,
-        resolution: (v) => <span class="mono">{v ?? 'null'}</span>,
-        external_ref: (v) => <span class="mono">{v ?? 'null'}</span>,
-        note_code: (v) => <span class="mono">{visibleText(v)}</span>,
-        ticket_ref: (v) => <span class="mono">{v ?? 'null'}</span>,
-        payee_verified_same_as_payer: (v) => (v ? 'true' : 'false'),
-      }}
+      renderers={SETTLEMENT_RENDERERS}
       send={(envelope, key) =>
         api.post<{ obligation_id: string; action: string; credits_released: boolean }>(
           apiPath`/api/v1/admin/settlement-obligations/${row.id}/resolve`,

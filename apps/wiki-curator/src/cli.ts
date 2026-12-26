@@ -9,12 +9,11 @@ import {
   openCurator,
   openDurableCurator,
   openModelRouter,
-  openCrawlRunGate,
-  openRequestServices,
-  openRuntime,
+  openRequestServer,
   openWikiServices,
   type CuratorRuntime,
 } from './bootstrap.js';
+import { openRuntime } from './composition/dev.js';
 import { DomainAllowlist } from './crawler/allowlist.js';
 import { evaluateLiveAgainstGolden, type LiveEvalTarget } from './curator/eval-live.js';
 import { importGolden, readGoldenPlan } from './curator/golden-importer.js';
@@ -41,10 +40,11 @@ const USAGE = `usage:
                               (default: both vault golden fixtures + the vault seed allowlist)
   wiki-curator unquarantine   --layer <LAYER> --node <KEY> [--season <SEASON>] --depth <DEEP_VERIFIED|BASELINE>
                               [--activate] --actor <admin_handle> --reason "<>= 20 chars>"
-  wiki-curator serve-verify-requests [--once]
-                              (long-running: starts WF-03 for the BASELINE nodes the core's Blueprint compiler waits on)
   wiki-curator serve-requests [--once]
-                              (long-running: re-verifies and applies the backoffice requests, then drives the queued crawl runs)
+                              (long-running: re-verifies and applies the backoffice requests, drives the queued crawl runs, and starts
+                              WF-03 for the BASELINE nodes the core's Blueprint compiler waits on; --once: one pass of the first two)
+  wiki-curator serve-verify-requests --once
+                              (a manual drain: one pass over the verification requests, waiting for every run it starts)
   wiki-curator revalidate-quarantined --actor <admin_handle> --reason "<>= 10 chars>" [--layer <LAYER>]
                               [--node-id <KEY>] [--season <YYYY-FALL>] [--dry-run]
   wiki-curator eval-wiki-live [--target <program target_key>]   (AI_MODE=live only; dry run, writes nothing)`;
@@ -248,31 +248,24 @@ async function main(argv: readonly string[]): Promise<void> {
   }
 
   if (command === 'serve-verify-requests') {
+    if (!values.once)
+      throw new UsageError('serve-verify-requests is a manual drain and needs --once; serve-requests serves');
     await withWiki(async (runtime, services) => {
       const router = await openModelRouter(runtime, loadAiConfig(process.env));
       const durable = await openDurableCurator(runtime, services, router);
-      const once = values.once;
       const server = new VerifyRequestServer({
         source: new KyselyVerifyRequestSource(runtime.db),
         layers: services.layers,
         targets: runtime.repo,
-        // `--once` waits for each run (an IT / a manual drain); the server never waits: DBOS dedupe is the single-flight
+        // waits for each run, unlike the `verify` loop: the process ends with this pass
         start: async (target, version) => {
-          if (!once) return durable.workflows.startVerify(target, version);
           await durable.workflows.verify(target, version);
           return { outcome: 'STARTED' };
         },
         log: logEvent,
       });
       try {
-        if (once) {
-          console.log(JSON.stringify({ command: 'serve-verify-requests', ...(await server.tick()) }));
-          return;
-        }
-        const stop = new AbortController();
-        process.once('SIGINT', () => stop.abort());
-        process.once('SIGTERM', () => stop.abort());
-        await server.serve(stop.signal);
+        console.log(JSON.stringify({ command: 'serve-verify-requests', ...(await server.tick()) }));
       } finally {
         await durable.close();
       }
@@ -283,11 +276,9 @@ async function main(argv: readonly string[]): Promise<void> {
   if (command === 'serve-requests') {
     await withWiki(async (runtime, services) => {
       const router = await openModelRouter(runtime, loadAiConfig(process.env));
-      const durable = await openDurableCurator(runtime, services, router, {
-        baselineGate: openCrawlRunGate(runtime),
-      });
+      const server = await openRequestServer(runtime, services, router);
       try {
-        const { processor, executor } = openRequestServices(runtime, services, durable);
+        const { processor, executor } = server;
         if (values.once) {
           const inbox = await processor.tick();
           const runs = await executor.tick();
@@ -298,14 +289,13 @@ async function main(argv: readonly string[]): Promise<void> {
         process.once('SIGINT', () => stop.abort());
         process.once('SIGTERM', () => stop.abort());
         await serveRequestLoops({
-          inbox: processor,
-          runs: executor,
+          loops: server.loops,
+          settled: () => executor.settled(),
           signal: stop.signal,
-          intervalMs: 2_000,
           log: logEvent,
         });
       } finally {
-        await durable.close();
+        await server.close();
       }
     });
     return;

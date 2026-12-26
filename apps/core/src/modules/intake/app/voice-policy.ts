@@ -1,4 +1,4 @@
-import { VoiceVendorError, type VoiceAgentPort } from '@prometheus/infra-ports';
+import { CapabilityUnavailableError, VoiceVendorError, type VoiceAgentPort } from '@prometheus/infra-ports';
 import { AGENT_VARIANT_SECONDS, VOICE_LLM_ALLOWLIST, VOICE_LLM_MAX_TOKENS } from '../domain/voice-rules.js';
 import type { StructuredLog } from './voice-meter.js';
 import type { VoiceAvailability } from './ports.js';
@@ -11,6 +11,9 @@ import type { VoiceAvailability } from './ports.js';
  * fails closed on VOICE ONLY: the core still boots, voice start returns 503 VOICE_UNAVAILABLE, chat and auth stay
  * up, a P1 `VOICE_POLICY_UNVERIFIED` is raised. Every sweep re-verifies, so a vendor-side policy change disables voice
  * within one sweep and a restored policy re-enables it.
+ *
+ * Voice that is SWITCHED OFF (`VOICE=disabled`: the adapter answers every call with `CapabilityUnavailableError`) is not a failure of the vendor and raises no alert: there is nothing to verify, voice stays
+ * unavailable, and nobody is paged at every boot and sweep (T8 P5c; the P1 is for an enabled vendor whose policy cannot be confirmed).
  */
 export class VoicePolicyGate implements VoiceAvailability {
   private verified = false;
@@ -35,6 +38,7 @@ export class VoicePolicyGate implements VoiceAvailability {
       this.verified = true;
     } catch (error) {
       this.verified = false;
+      if (error instanceof CapabilityUnavailableError) return false;
       this.log({
         event: 'VOICE_POLICY_UNVERIFIED',
         severity: 'P1',

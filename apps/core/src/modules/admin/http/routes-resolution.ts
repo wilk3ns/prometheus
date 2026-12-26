@@ -1,5 +1,4 @@
 import {
-  ApiError,
   ApplicantMessageInput,
   ChecklistWaiveInput,
   MarkSubmittedInput,
@@ -19,9 +18,8 @@ import type {
   DocumentOverrideService,
   ProfileCorrectionService,
 } from '../app/manual-resolution-services.js';
-import type { StepUpProof } from '../app/ports.js';
 import type { ActionCtx, AdminRouteHandler } from './admin-route-table.js';
-import { stepUpHandler, type AdminHandlerPart } from './handler-kit.js';
+import { param, proofOf, stepUpHandler, type AdminHandlerPart } from './handler-kit.js';
 
 export interface ResolutionHandlerDeps {
   readonly applicant360: Applicant360Service;
@@ -46,13 +44,6 @@ type ResolutionId =
   | 'APPLICATION_RE_RESOLVE'
   | 'APPLICATION_MARK_SUBMITTED'
   | 'CHECKLIST_ITEM_WAIVE';
-
-const proofOf = (ctx: ActionCtx): StepUpProof => {
-  if (ctx.stepUp === undefined) throw new ApiError('STEP_UP_REQUIRED');
-  return ctx.stepUp;
-};
-const param = (ctx: { readonly pathParams: Readonly<Record<string, string>> }, name: string): string =>
-  ctx.pathParams[name] ?? '';
 
 /**
  * M3 (ENG-T6 section 6 M3): the student 360 view (masked unless a live grant), the two break-glass openings, the manual document override, the profile correction, a staff
@@ -98,7 +89,7 @@ export function resolutionHandlers(d: ResolutionHandlerDeps): AdminHandlerPart<R
       d.applicationOps.reResolve(tx, param(ctx, 'applicationId'), body.note_code),
     ),
     APPLICATION_UNLOCK_DISPUTE_SWAP: mutation(UnlockDisputeSwapInput, (tx, body, ctx) =>
-      d.applicationOps.unlockDisputeSwap(tx, param(ctx, 'applicationId'), body.note_code),
+      d.applicationOps.unlockDisputeSwap(tx, ctx.principal, param(ctx, 'applicationId'), body.note_code),
     ),
     APPLICATION_MARK_SUBMITTED: mutation(MarkSubmittedInput, (tx, body, ctx) =>
       d.applicationOps.markSubmitted(tx, param(ctx, 'applicationId'), {

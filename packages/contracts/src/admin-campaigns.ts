@@ -25,6 +25,10 @@ export const CAMPAIGN_WINDOW_GUIDE_DAYS = 60;
 export const CAMPAIGN_LABEL_KEYS = ['campaign.founding_beta', 'campaign.sale'] as const;
 export const CampaignLabelKey = z.enum(CAMPAIGN_LABEL_KEYS);
 export type CampaignLabelKey = z.infer<typeof CampaignLabelKey>;
+/** The labels a proposal may carry. `campaign.founding_beta` belongs to the seeded campaign alone: a proposal with it is refused `BETA_TERMS_FIXED`, whatever its terms. */
+export const CAMPAIGN_PROPOSABLE_LABEL_KEYS = [
+  'campaign.sale',
+] as const satisfies readonly CampaignLabelKey[];
 
 export const CAMPAIGN_STATUSES = [
   'PROPOSED',
@@ -84,7 +88,8 @@ export const CampaignApprovePayload = z.strictObject({
   seat_cap: z.number().int().min(1).max(100_000).nullable(),
 });
 export type CampaignApprovePayload = z.infer<typeof CampaignApprovePayload>;
-/** Cancel (a scheduled campaign never starts) and End (an active one stops now; open orders keep their price) sign the id alone. */
+/** Reject (a proposal is refused, ENG-T8 ADR-S-T8-10), Cancel (a scheduled campaign never starts) and End (an active one stops now; open orders keep their price) sign the id alone. */
+export const CampaignRejectPayload = z.strictObject({ id: Uuid });
 export const CampaignCancelPayload = z.strictObject({ id: Uuid });
 export const CampaignEndPayload = z.strictObject({ id: Uuid });
 
@@ -154,6 +159,9 @@ export const AdminCampaign = z.strictObject({
   proposed_at: z.iso.datetime(),
   decided_by_admin_id: Uuid.nullable(),
   decided_at: z.iso.datetime().nullable(),
+  /** When and by whom a scheduled campaign was closed by hand (ended or cancelled); null for one that never was. A close is not a decision: `decided_at` stays as it was. */
+  closed_at: z.iso.datetime().nullable(),
+  closed_by_admin_id: Uuid.nullable(),
   /** The warnings of the stored terms (so an approver sees them again). */
   warnings: z.array(z.enum(CAMPAIGN_WARNINGS)),
 });

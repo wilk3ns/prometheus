@@ -1,8 +1,9 @@
 ---
-// The permanent imprint page every page footer links to (legal/01 §3.5, InfoTS § 4), on the ported landing chrome (T7 M-A3R).
+// The permanent imprint page every page footer links to (legal/03 §4, InfoTS § 4), verbatim in the page's locale, on the ported landing
+// chrome (T7 M-A3R). Styled in the derived page grammar (mockup/pages.css: hairline rows, Source Serif 4 values).
 import type { UiLocale } from '@prometheus/ui-tokens/primitives';
-import LegalNotice from '../../../components/LegalNotice.astro';
-import { IMPRINT_PENDING } from '../../../content/legal';
+import { Inline } from '../../../content/inline';
+import { IMPRINT_PENDING, imprintLines } from '../../../content/legal';
 import { UI } from '../../../content/ui';
 import Base from '../../../layouts/Base.astro';
 import { localeStaticPaths } from '../../../routing';
@@ -11,11 +12,28 @@ export const getStaticPaths = localeStaticPaths;
 
 const locale = Astro.params.locale as UiLocale;
 const title = UI[locale].pages.imprint;
+const pending = IMPRINT_PENDING.length > 0;
 ---
 
-<!-- noindex and flagged while legal/01 §3.5 still leaves mandatory fields as placeholders (content/legal.ts IMPRINT_PENDING) -->
-<Base locale={locale} page="imprint" title={`${title} · Prometheus`} noindex={IMPRINT_PENDING.length > 0}>
-  <article class="page-article" data-legal-pending={IMPRINT_PENDING.length > 0 ? 'imprint' : undefined}>
-    <LegalNotice headingId="imprint-title" heading={title} level={1} />
+<!-- noindex and flagged while the registration values cannot reach the page (content/legal.ts IMPRINT_PENDING) -->
+<Base locale={locale} page="imprint" title={`${title} · Prometheus`} noindex={pending}>
+  <article
+    class="page-article"
+    data-legal-pending={pending ? 'imprint' : undefined}
+    data-imprint-mode={pending ? 'local-pending' : undefined}
+  >
+    <h1 class="section-h2 page-title">{title}</h1>
+    <dl class="page-facts">
+      {
+        imprintLines(locale).map((line) => (
+          <div class="page-fact" data-imprint-field={line.field}>
+            <dt>{line.term}</dt>
+            <dd>
+              <Inline text={line.field === 'contact_email' ? `\`${line.value}\`` : line.value} />
+            </dd>
+          </div>
+        ))
+      }
+    </dl>
   </article>
 </Base>

@@ -2,7 +2,7 @@ import { useQuery, useQueryClient } from '@tanstack/preact-query';
 import { Link, Outlet, useRouterState } from '@tanstack/react-router';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { ageOn } from '../age';
-import { SITE_ORIGIN } from '../config';
+import { siteOrigin } from '../config';
 import { meQuery, profileQuery } from '../data';
 import { m, t } from '../i18n';
 import { regulated } from '../regulated';
@@ -24,6 +24,7 @@ import { ToastRegion } from './ToastRegion';
 import { CounselorPanel } from '../counselor/CounselorPanel';
 import { clearThread, openRequest, sending } from '../counselor/thread';
 import { cancelDeletion, changeLanguage } from './account';
+import { MinorReack } from './MinorReack';
 import { NO_ACTIVE, PORTAL_LOCALES } from './link';
 
 type NavKey = 'matches' | 'checkout' | 'applications' | 'refer' | 'profile' | 'settings';
@@ -170,6 +171,8 @@ export function PortalShell() {
   const age = profile.data?.dob === null || profile.data?.dob === undefined ? null : ageOn(profile.data.dob);
   const residence = profile.data?.residence_country ?? null;
   const deletion = me.data?.deletion.pending === true;
+  // ENG-T8 M-10 (an older server does not send the field: not owed)
+  const owesReack = me.data?.minor_reack_required === true && pathname !== '/settings';
   const railHidden = mobile && !drawerNav;
   const counselorHidden = tablet && !drawerCounselor;
   // R4a M-5: an open drawer is modal: everything outside it is inert (not focusable, not in the accessibility tree)
@@ -207,7 +210,7 @@ export function PortalShell() {
             <MenuIcon />
           </button>
           <a
-            href={`${SITE_ORIGIN}/${locale.value}/`}
+            href={`${siteOrigin()}/${locale.value}/`}
             class="brand-wordmark brand-wordmark-mobile"
             aria-label={copy.shell.aria.home}
           >
@@ -244,7 +247,7 @@ export function PortalShell() {
         >
           <div class="rail-top">
             <a
-              href={`${SITE_ORIGIN}/${locale.value}/`}
+              href={`${siteOrigin()}/${locale.value}/`}
               class="brand-wordmark rail-wordmark"
               aria-label={copy.shell.aria.home}
             >
@@ -360,7 +363,7 @@ export function PortalShell() {
               </div>
             )}
 
-            <Outlet />
+            {owesReack ? <MinorReack /> : <Outlet />}
           </main>
 
           <aside

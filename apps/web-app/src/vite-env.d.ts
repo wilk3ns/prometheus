@@ -1,11 +1,6 @@
 /// <reference types="vite/client" />
 
 interface ImportMetaEnv {
-  readonly VITE_PUBLIC_SITE_ORIGIN?: string;
+  /** ADR-S-T7-12 / A1 H-1: the only build-time switch (vite.config.ts `define`); everything else is the runtime config. */
   readonly VITE_VENDOR_ADAPTERS?: string;
-  readonly VITE_VAULT_UPLOAD_ORIGIN?: string;
-  readonly VITE_GOOGLE_CLIENT_ID?: string;
-  readonly VITE_APPLE_CLIENT_ID?: string;
-  readonly VITE_TURNSTILE_SITE_KEY?: string;
-  readonly VITE_STRIPE_PUBLISHABLE_KEY?: string;
 }

@@ -95,6 +95,19 @@ describe('[T4-G5][P-RVE] RECORD_VAT_EVIDENCE outside L0', () => {
     expect(checkout.rows[0]?.n).toBe('1');
   });
 
+  it('[R4-N2] the row records the verdict its obligation was queued with: a REJECTED one queued before P11 is never written as ACCEPTED', async () => {
+    const verdictOf = async (tag: string, reason: 'ACCEPTED' | 'REJECTED') => {
+      const o = await rveOrder(tag);
+      adminSql(`UPDATE commerce.settlement_obligation SET reason_code = '${reason}' WHERE id = '${o.id}'`);
+      expect(await store.recordVatEvidence(await o.claim())).toBe('DONE');
+      return adminSql(
+        `SELECT outcome FROM compliance.non_eu_vat_evidence WHERE order_id = '${o.orderId}' AND evidence_phase = 'POST_PAYMENT'`,
+      );
+    };
+    expect(await verdictOf('rve-rejected', 'REJECTED')).toBe('REJECTED');
+    expect(await verdictOf('rve-accepted', 'ACCEPTED')).toBe('ACCEPTED');
+  });
+
   it('control: without the fence the unique index still stops the duplicate; without both, concurrent appends duplicate', async () => {
     const o = await rveOrder('rve-control');
     // the same append the handler performs, WITHOUT the obligation fence

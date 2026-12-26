@@ -51,7 +51,7 @@ describe('[T6-M-C3][M-9] chain-verify reads the head and the rows from one snaps
   beforeAll(async () => {
     db = await connectAs('app_core', { ...itConnection('app_core'), maxConnections: 4 });
     writer = await connectAs('app_core', { ...itConnection('app_core'), maxConnections: 4 });
-    store = new KyselyComplianceStore(db, digester);
+    store = new KyselyComplianceStore(db);
     // a bare order the evidence rows can point at (app_core may write orders; the evidence table is the walled one)
     orderId = randomUUID();
     await writer
@@ -113,7 +113,7 @@ describe('[T6-M-C3][M-9] chain-verify reads the head and the rows from one snaps
   });
 
   it('the same pause inside loadChain changes nothing: the record that commits in the window is not seen, head and rows agree', async () => {
-    const racing = new KyselyComplianceStore(db.withPlugin(pauseAfterHead(append)), digester);
+    const racing = new KyselyComplianceStore(db.withPlugin(pauseAfterHead(append)));
     const report = verifyChain(
       'non_eu_vat_evidence',
       ...(await racing.loadChain('non_eu_vat_evidence').then(({ rows, head }) => [rows, head] as const)),

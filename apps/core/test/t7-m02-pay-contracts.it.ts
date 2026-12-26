@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
+  PASS,
   call,
   completedAccount,
   openHarness,
@@ -31,7 +32,8 @@ describe('[T7-M-0.2] pay. contracts: named lines, 410 PAID vs EXPIRED, /pay/stat
     const r = await call(h, 'POST', '/api/v1/orders/parent-link', {
       token: s.accessToken,
       idem: true,
-      body: { quote_id: q['quote_id'] },
+      // while FOUNDING_BETA has seats the quote is campaign-priced and needs a passed Turnstile check; harmless on any other
+      body: { quote_id: q['quote_id'], turnstile_token: PASS },
     });
     expect(r.status, JSON.stringify(r.body)).toBe(201);
     return {

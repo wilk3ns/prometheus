@@ -23,7 +23,7 @@ import {
 
 /**
  * [T6-M-C2b][review C2 N-2][guardrails: CB-04 refund-signal quarantine, ADR-020] a request that keeps failing to apply is never dropped silently, over REAL rows:
- * an ordinary request is closed with exactly one `REJECTED_INVALID / APPLY_ERROR` outcome (the ops-api's watch pages a P1 from it, see `t6-mc2b-rejection-watch.it.ts`);
+ * an ordinary request is closed with exactly one `REJECTED_INVALID / APPLY_ERROR` outcome (the core's watch pages a P1 from it, see `t6-mc2b-rejection-watch.it.ts`);
  * an urgent quarantine is NEVER closed, whoever filed it: it stays pending, a P0 is logged each time, and the watch pages a P0 for it.
  * The fault is injected at the last step of the apply transaction (the revision lookup), so the real apply runs and the real transaction rolls back.
  */

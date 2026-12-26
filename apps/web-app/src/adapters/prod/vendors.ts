@@ -1,12 +1,13 @@
 import type { UiLocale } from '@prometheus/ui-tokens/primitives';
-import { APPLE_CLIENT_ID, GOOGLE_CLIENT_ID, TURNSTILE_SITE_KEY } from '../../config';
-import { VendorStepError, type OidcProviderName, type VendorAdapters } from '../types';
+import { runtimeConfig } from '../../config';
+import { VendorStepError, type BotCheckAction, type OidcProviderName, type VendorAdapters } from '../types';
 
 /**
  * PRODUCTION vendor adapters (ADR-S-T7-12): each SDK is loaded on first use, as an external script from exactly the origin the app. prod
  * CSP lists (deploy/edge/matrix.mjs `VENDOR.app`), never inlined, never before the person asks to sign in. The ID token and the Turnstile
- * token only pass through to the API body; nothing is stored. [ASSUMPTION, not runnable in T7: needs the real client ids / site key
- * and a TLS origin the vendors accept; the local build uses adapters/local instead.]
+ * token only pass through to the API body; nothing is stored. The client ids and the site key are the runtime config's (ADR-S-T8-04); a
+ * provider whose id is `null` is off and never loads. [ASSUMPTION, not runnable in T7: needs the real client ids / site key and a TLS
+ * origin the vendors accept; the local build uses adapters/local instead.]
  *
  * R4a M-3: Google runs the user-gesture button flow (`renderButton` into the card's vendor host), never One Tap `prompt()` (its
  * exponential cool-down after one dismissal made the button silently do nothing). Every vendor step is bounded by VENDOR_STEP_MS and
@@ -116,6 +117,7 @@ interface Turnstile {
     host: HTMLElement,
     options: {
       sitekey: string;
+      action: BotCheckAction;
       language: string;
       appearance: 'interaction-only';
       callback: (token: string) => void;
@@ -139,14 +141,15 @@ async function googleIdToken(
   locale: UiLocale,
   signal: AbortSignal,
 ): Promise<string> {
-  if (GOOGLE_CLIENT_ID === '') throw new VendorStepError('unavailable');
+  const clientId = runtimeConfig().googleClientId;
+  if (clientId === null) throw new VendorStepError('unavailable');
   await loadScript(SDK.google);
   if (signal.aborted) throw new VendorStepError('cancelled');
   const own = ownNode(host);
   const google = vendorGlobal<GoogleIdentity>('google');
   const answer = new Promise<string>((resolve, reject) => {
     google.accounts.id.initialize({
-      client_id: GOOGLE_CLIENT_ID,
+      client_id: clientId,
       nonce,
       use_fedcm_for_button: true,
       callback: (response) =>
@@ -167,12 +170,13 @@ async function googleIdToken(
 }
 
 async function appleIdToken(nonce: string, signal: AbortSignal): Promise<string> {
-  if (APPLE_CLIENT_ID === '') throw new VendorStepError('unavailable');
+  const clientId = runtimeConfig().appleClientId;
+  if (clientId === null) throw new VendorStepError('unavailable');
   await loadScript(SDK.apple);
   if (signal.aborted) throw new VendorStepError('cancelled');
   const apple = vendorGlobal<AppleIdentity>('AppleID');
   apple.auth.init({
-    clientId: APPLE_CLIENT_ID,
+    clientId,
     scope: 'email',
     redirectURI: `${location.origin}/sign-in`,
     usePopup: true,
@@ -200,8 +204,9 @@ export function prodVendors(): VendorAdapters {
       ) => (provider === 'GOOGLE' ? googleIdToken(nonce, host, locale, signal) : appleIdToken(nonce, signal)),
     },
     captcha: {
-      async token(host: HTMLElement, locale: UiLocale, signal?: AbortSignal) {
-        if (TURNSTILE_SITE_KEY === '') throw new VendorStepError('unavailable');
+      async token(host: HTMLElement, locale: UiLocale, action: BotCheckAction, signal?: AbortSignal) {
+        const sitekey = runtimeConfig().turnstileSiteKey;
+        if (sitekey === null) throw new VendorStepError('unavailable');
         await loadScript(SDK.turnstile);
         if (signal?.aborted === true) throw new VendorStepError('cancelled');
         const turnstile = vendorGlobal<Turnstile>('turnstile');
@@ -210,7 +215,8 @@ export function prodVendors(): VendorAdapters {
         const answer = new Promise<string>((resolve, reject) => {
           const fail = (): void => reject(new VendorStepError('unavailable'));
           widget = turnstile.render(own, {
-            sitekey: TURNSTILE_SITE_KEY,
+            sitekey,
+            action,
             language: locale,
             appearance: 'interaction-only',
             callback: resolve,

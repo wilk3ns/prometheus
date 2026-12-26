@@ -18,6 +18,8 @@ import type {
   DocumentOpsPort,
   HumanMessagePort,
   ProfileCorrectionPort,
+  MinorChecklistPort,
+  MinorOrdersPort,
 } from './resolution-ports.js';
 
 type ProfilePayload = z.output<(typeof STEP_UP_ACTIONS)['PROFILE_CORRECTION']['payload']>;
@@ -43,8 +45,11 @@ export class DocumentOverrideService {
         decision: p.decision,
         adminId: principal.adminId,
         challengeSha256: proof.challengeSha256,
+        reason: p.reason,
       });
       if (out.kind === 'NOT_FOUND') throw new ApiError('NOT_FOUND');
+      // the three Article 9 walls of the database answer 403 with their own code (nothing is consumed: the transaction rolls back)
+      if (out.kind === 'REFUSED' && out.code.startsWith('ART9_')) throw new ApiError('FORBIDDEN', out.code);
       if (out.kind === 'REFUSED') throw new ApiError('STATE_CONFLICT', `DOCUMENT_OVERRIDE_${out.code}`);
       return {
         result: {
@@ -67,7 +72,11 @@ export class DocumentOverrideService {
 
 /** `POST /admin/applicants/:applicantId/profile-correction`: the 0020 definer behind its route; a constraint of the profile is a 422 and nothing is changed. */
 export class ProfileCorrectionService {
-  constructor(private readonly profiles: ProfileCorrectionPort) {}
+  constructor(
+    private readonly profiles: ProfileCorrectionPort,
+    private readonly orders: MinorOrdersPort,
+    private readonly checklists: MinorChecklistPort,
+  ) {}
 
   correct(
     tx: AdminTx,
@@ -76,26 +85,45 @@ export class ProfileCorrectionService {
     p: ProfilePayload,
   ): Promise<ActionOutcome<{ applicant_id: string; profile_version: number }>> {
     return withStepUpRefusal(async () => {
-      const out = await this.profiles.correct(tx.scope, {
+      const correction = {
         adminId: principal.adminId,
         challengeSha256: proof.challengeSha256,
         applicantId: p.applicant_id,
+      };
+      // the commerce mutex and the student's row first: no checkout or payment decides on a profile that is changing
+      if (!(await this.orders.lockStudent(tx.scope, p.applicant_id))) throw new ApiError('NOT_FOUND');
+      const out = await this.profiles.correct(tx.scope, {
+        ...correction,
         dob: p.dob,
         citizenshipCountry: p.citizenship_country,
         residenceCountry: p.residence_country,
         minorNoticeAckAt: p.minor_notice_ack_at,
         minorNoticeCopySha256: p.minor_notice_copy_sha256,
+        reason: p.reason,
       });
       if (out.kind === 'NOT_FOUND') throw new ApiError('NOT_FOUND');
       if (out.kind === 'REFUSED')
         throw new ApiError('VALIDATION_FAILED', `PROFILE_CONSTRAINT_${out.constraint}`);
+      const orders = out.becameMinor ? await this.orders.applyToOrders(tx.scope, correction) : undefined;
+      const applications = out.becameMinor
+        ? await this.checklists.extendForMinor(tx.scope, correction)
+        : undefined;
       return {
         result: { applicant_id: p.applicant_id, profile_version: out.profileVersion },
         audit: {
           action: 'PROFILE_CORRECTION',
           targetType: 'APPLICANT',
           targetId: p.applicant_id,
-          after: auditState({ profile_version: out.profileVersion }),
+          after: auditState({
+            profile_version: out.profileVersion,
+            ...(orders === undefined || applications === undefined
+              ? {}
+              : {
+                  closing_order_count: orders.closingOrderIds.length,
+                  paid_order_count: orders.paidOrderIds.length,
+                  minor_application_count: applications.length,
+                }),
+          }),
           reason: p.reason,
         },
       };
@@ -201,10 +229,11 @@ export class ApplicationOpsService {
 
   async unlockDisputeSwap(
     tx: AdminTx,
+    principal: AdminPrincipal,
     applicationId: string,
     note: ApplicationNoteCode,
   ): Promise<ActionOutcome<{ application_id: string; cleared: number }>> {
-    const out = await this.disputes.unlock(tx.scope, { applicationId });
+    const out = await this.disputes.unlock(tx.scope, { applicationId, adminId: principal.adminId });
     if (out.kind === 'NOT_FOUND') throw new ApiError('NOT_FOUND');
     if (out.kind === 'REFUSED') throw new ApiError('STATE_CONFLICT', out.code);
     return {

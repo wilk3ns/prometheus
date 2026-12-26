@@ -2,6 +2,7 @@ import { runTx, type Database } from '@prometheus/db';
 import { sql } from 'kysely';
 import { requestClose } from '../../settlement/close-requests.js';
 import type { AgedObligation, AuditStore, RepairHooks, RepairOutcome } from '../../settlement/ports.js';
+import { openHoldCountIn, purgeHoldSignalsIn } from '../campaign-holds.js';
 import type { ObligationWriter } from '../obligation-store.js';
 
 /** `AuditStore`: the repair transaction and the two alert scans of the 60 s `settlementAudit` sweep. */
@@ -14,7 +15,7 @@ export class KyselyAuditStore implements AuditStore {
   async repair(now: Date, ageFloorSeconds: number, hooks: RepairHooks): Promise<RepairOutcome> {
     const { writer } = this;
     const kicks: string[] = [];
-    const out = await runTx(this.db, 'DEFAULT', async (trx) => {
+    const main = await runTx(this.db, 'DEFAULT', async (trx) => {
       const orphans = await sql<{ id: string }>`
         SELECT o.id FROM commerce.settlement_obligation o
          WHERE o.status IN ('PENDING','VENDOR_PENDING')
@@ -40,22 +41,6 @@ export class KyselyAuditStore implements AuditStore {
           kicks.push(r.id);
         }
       }
-      const stale = await trx
-        .selectFrom('commerce.order')
-        .select('id')
-        .where('status', 'in', ['PENDING_PAYMENT', 'PENDING_PARENT'])
-        .where('payment_window_expires_at', '<', new Date(now.getTime() - 5 * 60_000))
-        .limit(200)
-        .execute();
-      let closes = 0;
-      for (const o of stale) {
-        const id = await requestClose(trx, writer, o.id, 'WINDOW_EXPIRED');
-        if (id !== undefined) {
-          closes += 1;
-          kicks.push(id);
-          hooks.windowOverdue(o.id);
-        }
-      }
       const aged = await sql<AgedObligation>`
         SELECT o.id, o.kind, extract(epoch FROM (now() - o.created_at))::int AS age_s
           FROM commerce.settlement_obligation o
@@ -74,14 +59,42 @@ export class KyselyAuditStore implements AuditStore {
         DELETE FROM commerce.quote q
          WHERE q.expires_at < now() - interval '1 hour'
            AND NOT EXISTS (SELECT 1 FROM commerce."order" o WHERE o.quote_id = q.id)`.execute(trx);
+      await purgeHoldSignalsIn(trx, now);
       return {
         orphansRepaired: orphans.rows.length,
         rechecksReopened: reopened,
-        closesEnqueued: closes,
         quotesPurged: Number(purged.numAffectedRows ?? 0n),
       };
     });
-    return { ...out, kicks };
+    const closesEnqueued = await this.closeOverdue(now, hooks, kicks);
+    return { ...main, closesEnqueued, kicks };
+  }
+
+  /** Each overdue order in a transaction of its own: `requestClose` locks it (L2), and no transaction may collect many order locks behind obligation rows. */
+  private async closeOverdue(now: Date, hooks: RepairHooks, kicks: string[]): Promise<number> {
+    const stale = await this.db
+      .selectFrom('commerce.order')
+      .select('id')
+      .where('status', 'in', ['PENDING_PAYMENT', 'PENDING_PARENT'])
+      .where('payment_window_expires_at', '<', new Date(now.getTime() - 5 * 60_000))
+      .orderBy('id')
+      .limit(200)
+      .execute();
+    let closes = 0;
+    for (const o of stale) {
+      const id = await runTx(this.db, 'DEFAULT', (trx) =>
+        requestClose(trx, this.writer, o.id, 'WINDOW_EXPIRED'),
+      );
+      if (id === undefined) continue;
+      closes += 1;
+      kicks.push(id);
+      hooks.windowOverdue(o.id);
+    }
+    return closes;
+  }
+
+  openCampaignHolds() {
+    return openHoldCountIn(this.db);
   }
 
   async manualPayoutBacklog(): Promise<number> {

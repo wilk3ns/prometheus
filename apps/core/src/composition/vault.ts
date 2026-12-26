@@ -13,6 +13,7 @@ import {
   SweepStaleGuard,
   incidentKey,
   type IncidentSinkPort,
+  type JobClaimPort,
 } from '../modules/ops/index.js';
 import type { RouteSpec } from '../http/context.js';
 import {
@@ -29,6 +30,9 @@ import {
   planRedrive,
   registerDocumentWorkflow,
   vaultRoutes,
+  art9WithdrawalRoutes,
+  Art9WithdrawalService,
+  KyselyArt9WithdrawalStore,
   type DocumentWorkflowOptions,
   type DocumentWorkflowPort,
   type MrzReferralPort,
@@ -94,6 +98,7 @@ export function wireVault(deps: {
   readonly adapters: CoreAdapters;
   readonly router: ModelRouter;
   readonly rateLimit: RateLimitPort;
+  readonly claims: JobClaimPort;
   readonly notices: NoticePort;
   readonly referrals: MrzReferralPort;
   readonly mrzPepper: string;
@@ -108,7 +113,7 @@ export function wireVault(deps: {
   const season = config.commerce.seasonCode;
   const watermarks = new KyselySweepWatermark(db);
   const documentStore = new KyselyDocumentStore(db, ids, watermarks);
-  const staleGuard = new SweepStaleGuard(watermarks, adapters.rateLimit, log);
+  const staleGuard = new SweepStaleGuard(watermarks, deps.claims, log);
   const watchSweeps = async (): Promise<{ readonly stale: boolean }> => ({
     stale: await staleGuard.check(SWEEP_KEYS.VAULT_RETENTION_RECOMPUTE, config.sweepIntervalMs),
   });
@@ -150,6 +155,10 @@ export function wireVault(deps: {
     };
   };
   const { incidents } = deps;
+  // the withdrawal needs the database only: it is served even where the object store is not composed
+  const withdrawalRoutes = art9WithdrawalRoutes(
+    new Art9WithdrawalService({ store: new KyselyArt9WithdrawalStore(db, incidents), ids, log }),
+  );
   const timerHandlers = {
     ...vaultPurgeHandlers({ store: documentStore, notices: deps.notices, log }),
     ...handoverExpiryHandlers({ store: handoverStore, log }),
@@ -167,7 +176,7 @@ export function wireVault(deps: {
     log({ event: 'VAULT_PIPELINE_NOT_COMPOSED', severity: 'P2' });
     return {
       validation: undefined,
-      routes: () => unavailableRoutes(),
+      routes: () => [...unavailableRoutes(), ...withdrawalRoutes],
       prepare: () => Promise.resolve(),
       restartSweep: () => Promise.resolve({ restarted: 0, redriven: 0, abandoned: 0 }),
       retentionSweep: retention,
@@ -217,7 +226,7 @@ export function wireVault(deps: {
   return {
     validation,
     prepare: () => validation.prepare(),
-    routes: () => vaultRoutes(documents, essays, handover),
+    routes: () => [...vaultRoutes(documents, essays, handover), ...withdrawalRoutes],
     async restartSweep() {
       const due = await documentStore.unstarted(new Date(now().getTime() - RESTART_AFTER_MS), RESTART_BATCH);
       let restarted = 0;

@@ -44,12 +44,9 @@ describe('[T6-M-C2a][IT 13][N1] the 0021 down: guarded, and exact', () => {
     execFileSync(
       'docker',
       [
-        'compose',
-        '-f',
-        COMPOSE,
-        'exec',
-        '-T',
-        'postgres',
+        ...(process.env['PG_CONTAINER']
+          ? ['exec', '-i', process.env['PG_CONTAINER']]
+          : ['compose', '-f', COMPOSE, 'exec', '-T', 'postgres']),
         'psql',
         '-U',
         env('PG_ADMIN_USER', 'postgres'),

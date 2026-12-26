@@ -35,6 +35,6 @@ export async function enqueueStaffMessageIn(
     VALUES (${d.ids.next()}::uuid, ${staffMessageIdempotencyKey(input.conversationMessageId)}, ${input.applicantId}::uuid, 'APPLICANT', 'TELEGRAM',
             'TRANSACTIONAL', ${d.hasher.hash(telegramRecipientRef(chat.chat))}, ${STAFF_MESSAGE_TEMPLATE}, ${locale},
             ${JSON.stringify({ [STAFF_MESSAGE_PAYLOAD_KEY]: input.conversationMessageId })}::jsonb, ${FRESH_ROW_DUE})
-    ON CONFLICT (idempotency_key) DO NOTHING`.execute(trx);
+    ON CONFLICT DO NOTHING`.execute(trx);
   return 'TELEGRAM_QUEUED';
 }

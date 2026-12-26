@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { connectAs, pgErrorCode, type Database } from '@prometheus/db';
 import { adminSql, itConnection } from '@prometheus/db/testing';
+import { SoftAuthenticator } from '@prometheus/infra-adapters/testing';
 import { FieldDigester, appendVatEvidenceIn } from '../src/modules/compliance/index.js';
 import { asMigrator } from './support/migrator-sql.js';
 import { auditCountOf, auditText, openRouteHarness, type RouteHarness } from './support/admin-route-it.js';
@@ -312,13 +313,14 @@ describe('[T6-M-C3][M2/M6] POST /orders/:id/refund, /promos, /orders/:id/pii-red
     });
 
     it('[T7 U-7][R1 HIGH] two concurrent self-approvals of one order cannot both pass the total: exactly one of 2 x EUR 100 (ceiling EUR 150) is APPROVED', async () => {
-      const o = h.admin('OPS_MANAGER');
-      q(`UPDATE ops.admin_user SET refund_cap_eur_cents = 1000000 WHERE id = '${o.id}'`);
+      // the total is per creator, so it is one admin twice: a passkey that always reports 0, because two rising counters are refused when the later one is consumed first
+      const o = await h.another('OPS_MANAGER', new SoftAuthenticator({ counterMode: 'fixed', signCount: 0 }));
+      q(`UPDATE ops.admin_user SET refund_cap_eur_cents = 1000000 WHERE id = '${o.admin.id}'`);
       const order = fx.order({ grossCents: 100_000 });
       const fire = (): Promise<string> => {
         const p = refundPayload(order, { amount_eur_cents: 10_000 });
         return h
-          .signed('OPS_MANAGER', 'POST', `${base}/orders/${order}/refund`, 'MANUAL_REFUND_REQUEST', p)
+          .signed(o, 'POST', `${base}/orders/${order}/refund`, 'MANUAL_REFUND_REQUEST', p)
           .then((res) => String(res.body['status']));
       };
       const results = await Promise.all([fire(), fire()]);
@@ -554,8 +556,50 @@ describe('[T6-M-C3][M2/M6] POST /orders/:id/refund, /promos, /orders/:id/pii-red
       for (const priv of ['UPDATE', 'DELETE'])
         expect(
           q(`SELECT has_table_privilege('ops_api_server', 'commerce.promo_code', '${priv}')`),
-          `${priv} is inherited from app_core: the guard trigger is the fence`,
-        ).toBe('t');
+          `${priv}: T8 0034 (was 't', inherited from app_core, the guard trigger the only fence): the grant is gone, the trigger is the second fence`,
+        ).toBe('f');
+      expect(q(`SELECT has_table_privilege('ops_api_server', 'commerce.promo_code', 'INSERT')`)).toBe('f');
+    });
+
+    it('[reviewer P2 M-3] LIVE PROOF of the promo guards: with INSERT / UPDATE / DELETE granted to ops_api for this test, the triggers alone still refuse the login (PROMO_MINT_NEEDS_STEP_UP, PROMO_CODE_IMMUTABLE_FOR_OPS_API), and with each trigger disabled the statement goes through', async () => {
+      const code = `IT3G-${randomUUID().slice(0, 8).toUpperCase()}`;
+      const run = (statement: ReturnType<typeof sql>) =>
+        statement.execute(h.it$.db).then(
+          () => undefined,
+          (e: unknown) => e,
+        );
+      q('GRANT INSERT, UPDATE, DELETE ON commerce.promo_code TO ops_api');
+      try {
+        const insert = sql`INSERT INTO commerce.promo_code (code, kind, beneficiary_ref) VALUES (${code}, 'AMBASSADOR', 'x-partner')`;
+        const refusedInsert = await run(insert);
+        expect(pgErrorCode(refusedInsert)).toBe('42501');
+        expect((refusedInsert as Error).message).toContain('PROMO_MINT_NEEDS_STEP_UP');
+        q('ALTER TABLE commerce.promo_code DISABLE TRIGGER trg_promo_code_insert_guard');
+        try {
+          expect(await run(insert)).toBeUndefined(); // the control: without the trigger the grant alone lets the login mint
+          expect(row(code)).not.toBe('none');
+        } finally {
+          q('ALTER TABLE commerce.promo_code ENABLE TRIGGER trg_promo_code_insert_guard');
+        }
+        const refusedUpdate = await run(
+          sql`UPDATE commerce.promo_code SET active = false WHERE code = ${code}`,
+        );
+        expect(pgErrorCode(refusedUpdate)).toBe('42501');
+        expect((refusedUpdate as Error).message).toContain('PROMO_CODE_IMMUTABLE_FOR_OPS_API');
+        const refusedDelete = await run(sql`DELETE FROM commerce.promo_code WHERE code = ${code}`);
+        expect((refusedDelete as Error).message).toContain('PROMO_CODE_IMMUTABLE_FOR_OPS_API');
+        q('ALTER TABLE commerce.promo_code DISABLE TRIGGER trg_promo_code_rewrite_guard');
+        try {
+          expect(await run(sql`DELETE FROM commerce.promo_code WHERE code = ${code}`)).toBeUndefined();
+          expect(row(code)).toBe('none');
+        } finally {
+          q('ALTER TABLE commerce.promo_code ENABLE TRIGGER trg_promo_code_rewrite_guard');
+        }
+      } finally {
+        q('REVOKE INSERT, UPDATE, DELETE ON commerce.promo_code FROM ops_api');
+        q(`DELETE FROM commerce.promo_code WHERE code = '${code}'`);
+      }
+      expect(q(`SELECT has_table_privilege('ops_api_server', 'commerce.promo_code', 'INSERT')`)).toBe('f');
     });
 
     it('a code that exists is never overwritten (409), a peer-referral prefix, a lower-case code, a bounty over EUR 35 and a name as beneficiary are refused before a challenge exists', async () => {
@@ -698,6 +742,67 @@ describe('[T6-M-C3][M2/M6] POST /orders/:id/refund, /promos, /orders/:id/pii-red
       expect(auditText('OPS_MAIL_RESEND', obligationId)).toContain('"template_code": "TEMPLATE_MANUAL"');
       q(`DELETE FROM apps.due_timer WHERE target_id = '${mailId}'`);
       q(`DELETE FROM commerce.settlement_obligation WHERE id = '${mailId}'`);
+    });
+
+    it('[reviewer P2 M-5] the failed-refund template succeeds as the real login too: ONE SEND_RECEIPT / FAILED_REFUND obligation with its drive timer, the same row on replay, and the manual template stays a different row', async () => {
+      const { obligationId } = fx.refundedFailedOrder();
+      const p = { source_obligation_id: obligationId, template: 'failed-refund' };
+      const path = `${base}/settlement-obligations/${obligationId}/mail-resend`;
+      const res = await h.signed('SUPER_ADMIN', 'POST', path, 'OPS_MAIL_RESEND', p);
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      expect(res.body['enqueued']).toBe(true);
+      const mailId = String(res.body['obligation_id']);
+      expect(
+        q(
+          `SELECT kind || '|' || status || '|' || reason_code || '|' || dedupe_key FROM commerce.settlement_obligation WHERE id = '${mailId}'`,
+        ),
+      ).toBe(`SEND_RECEIPT|PENDING|FAILED_REFUND|mail:failed-refund:${obligationId}`);
+      expect(
+        Number(q(`SELECT count(*) FROM apps.due_timer WHERE target_id = '${mailId}' AND fired_at IS NULL`)),
+      ).toBe(1);
+      const again = await h.signed('OPS_MANAGER', 'POST', path, 'OPS_MAIL_RESEND', p);
+      expect(again.body).toEqual({ obligation_id: mailId, enqueued: false });
+      expect(auditText('OPS_MAIL_RESEND', obligationId)).toContain(
+        '"template_code": "TEMPLATE_FAILED_REFUND"',
+      );
+      q(`DELETE FROM apps.due_timer WHERE target_id = '${mailId}'`);
+      q(`DELETE FROM commerce.settlement_obligation WHERE id = '${mailId}'`);
+    });
+
+    it('[R5 C2-H1] a signed mail that would not be true of its source is 409 MAIL_SOURCE_NOT_ELIGIBLE: no mail, no audit row, and the step-up is not spent', async () => {
+      const manual = fx.manualPayout().obligationId;
+      const repaid = fx.refundedFailedOrder().obligationId;
+      const payment = randomUUID();
+      q(
+        `INSERT INTO commerce.settlement_obligation (id, dedupe_key, kind, order_id, payment_intent_id, reason_code, status)
+           VALUES ('${payment}', 'it:${payment}', 'ORDER_PAID', '${fx.order({ status: 'FAILED', pi: 'pi_it_untrue' })}', 'pi_it_untrue', 'IT', 'SUCCEEDED')`,
+      );
+      for (const [source, template] of [
+        [manual, 'failed-refund'],
+        [repaid, 'manual'],
+        [payment, 'failed-refund'],
+        [payment, 'manual'],
+      ] as const) {
+        const who = h.admin('SUPER_ADMIN').id;
+        const unspent = unconsumedStepUps(who, 'OPS_MAIL_RESEND');
+        const res = await h.signed(
+          'SUPER_ADMIN',
+          'POST',
+          `${base}/settlement-obligations/${source}/mail-resend`,
+          'OPS_MAIL_RESEND',
+          { source_obligation_id: source, template },
+        );
+        expect([res.status, res.body['code']], template).toEqual([409, 'STATE_CONFLICT']);
+        expect(JSON.stringify(res.body)).toContain('MAIL_SOURCE_NOT_ELIGIBLE');
+        expect(
+          q(
+            `SELECT count(*) FROM commerce.settlement_obligation WHERE dedupe_key = 'mail:${template}:${source}'`,
+          ),
+        ).toBe('0');
+        expect(auditCountOf('OPS_MAIL_RESEND', source)).toBe(0);
+        expect(unconsumedStepUps(who, 'OPS_MAIL_RESEND')).toBe(unspent + 1);
+      }
+      q(`DELETE FROM commerce.settlement_obligation WHERE id = '${payment}'`);
     });
 
     it('TAMPERED PAYLOAD: signed for the manual template, sent as failed-refund is 403 and enqueues nothing; a ghost source is 404; the allowed set is S and O only', async () => {

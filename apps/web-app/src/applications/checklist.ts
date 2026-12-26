@@ -3,7 +3,7 @@ import type { UiLocale } from '@prometheus/ui-tokens/locale';
 import type { Application, Art9Consent, ChecklistLine, DocumentMime, DocumentPhase } from './api';
 import { issueKeyOf } from './rules';
 
-export { issueKeyOf } from './rules';
+export { issueKeyOf, refusalKeyOf } from './rules';
 
 /**
  * Pure rules of the workspace (no I/O): which phase a checklist line belongs to, which lines are health data (the Art. 9 gate), how a
@@ -36,15 +36,18 @@ export function uploadGateOf(line: Pick<ChecklistLine, 'handling'>): UploadGate 
   return 'ART9_CONSENT';
 }
 
-/** The distinct COPY-U1 issue texts of a verdict, in the server's order. */
-export function issueKeys(reasons: readonly string[]): {
+/** The distinct COPY-U1 texts of a verdict's reasons (`keyOf`: a refusal's or a parked document's), in the server's order. */
+export function issueKeys(
+  reasons: readonly string[],
+  keyOf: (reason: string) => CopyKey | null = issueKeyOf,
+): {
   readonly keys: readonly CopyKey[];
   readonly unnamed: boolean;
 } {
   const keys: CopyKey[] = [];
   let unnamed = false;
   for (const reason of reasons) {
-    const key = issueKeyOf(reason);
+    const key = keyOf(reason);
     if (key === null) unnamed = true;
     else if (!keys.includes(key)) keys.push(key);
   }
@@ -62,6 +65,17 @@ export function checkFile(file: Pick<File, 'type' | 'size'>): FileCheck {
   if (file.size > MAX_UPLOAD_BYTES) return { ok: false, why: 'SIZE' };
   return { ok: true, mime: file.type as DocumentMime };
 }
+
+/** Whether a line holds a health upload whose Art. 9 consent can be withdrawn (GDPR Art. 7(3)). */
+export function holdsHealthFile(line: ChecklistLine): boolean {
+  if (line.handling !== 'HEALTH') return false;
+  if (line.document !== null) return true;
+  return line.latest_document !== null && !consentWithdrawn(line.latest_document.reason_codes);
+}
+
+/** The student withdrew the consent of this upload: the file is erased and the line simply open again. */
+export const consentWithdrawn = (reasons: readonly string[]): boolean =>
+  reasons.includes('CONSENT_WITHDRAWN');
 
 /** The lines of an application grouped by phase, each group in the server's order. */
 export function byPhase(

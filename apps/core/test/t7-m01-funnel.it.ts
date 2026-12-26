@@ -21,6 +21,7 @@ import { commerceIt } from './support/commerce-it.js';
 import { seedBlueprintCatalog, seedBuyerProfile, waitFor } from './support/blueprint-it.js';
 import { fileClock, retireStateSince } from './support/it-isolation.js';
 import { submitConfirmation } from './support/submit-confirmation.js';
+import { freeClaims } from './support/job-claims.js';
 
 /**
  * [T7 M-0.1][COMM-ARCH-T7-RULINGS section 2][guardrails: docs/12 Zone 2 nine-step waterfall, G7 server authority, U-1 zero-PII events] the six server-authoritative funnel steps are stated by the SERVER, after the
@@ -46,14 +47,6 @@ describe('[T7-M-0.1] server-authoritative funnel events', () => {
       ).trim(),
       maxConnections: 2,
     });
-  const openLimiter = {
-    hit: () => Promise.resolve({ allowed: true, retryAfterSeconds: 0 }),
-    peek: () => Promise.resolve({ allowed: true, retryAfterSeconds: 0 }),
-    startCooldown: () => Promise.resolve(true),
-    cooldownActive: () => Promise.resolve(false),
-    endCooldown: () => Promise.resolve(),
-    close: () => Promise.resolve(),
-  };
 
   beforeAll(async () => {
     since = fileClock();
@@ -80,7 +73,7 @@ describe('[T7-M-0.1] server-authoritative funnel events', () => {
     drain = new TelemetryDrain({
       stream: stream(),
       sink: new KyselyTelemetrySink(connectTel),
-      rateLimit: openLimiter,
+      claims: freeClaims,
       now: () => new Date(),
       log: () => undefined,
     });

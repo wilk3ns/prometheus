@@ -10,19 +10,26 @@ import type {
   ReplayView,
   RouteSpec,
 } from './context.js';
+import type { ClientAddressGate } from './client-address.js';
 
 /**
  * The ONLY way apps/core registers API routes (ENG-T3 §3.3 fitness rule). The middleware chain is derived from
  * the declared audience, so a route can never opt out of authentication or the 15s Profile Gate by accident:
- *   body limit -> [app] authenticate -> [app, unless exempt] requireCompletedProfile -> [idempotent] -> handler
+ *   client address -> body limit -> [app] authenticate -> [app, unless exempt] requireCompletedProfile -> [idempotent] -> handler
  * `pay` routes additionally get `Cache-Control: no-store` + `Referrer-Policy: no-referrer` on every response.
  * The table keeps every registration so the route-table fitness test can enumerate them.
  */
 export interface RouteGuards {
+  /** The refusal of a request without a client address (production profiles); mounted by `add` for every route, so none can opt out. */
+  readonly clientAddress: ClientAddressGate;
   readonly authenticate: AppMiddleware;
   readonly requireCompletedProfile: AppMiddleware;
-  /** Builds the idempotency middleware of one route from its (non-sensitive) replay view. */
-  readonly idempotency: (replayView: ReplayView | undefined, hydrate?: ReplayHydrate) => AppMiddleware;
+  /** Builds the idempotency middleware of one route from its (non-sensitive) replay view and the body members its request hash leaves out. */
+  readonly idempotency: (
+    replayView: ReplayView | undefined,
+    hydrate?: ReplayHydrate,
+    credentialFields?: readonly string[],
+  ) => AppMiddleware;
   /** `profile-gate-exemptions.ts` (identity module). */
   readonly isProfileGateExempt: (method: HttpMethod, path: string) => boolean;
 }
@@ -63,6 +70,7 @@ export class RouteTable {
         c.set('routeKey', routeKey);
         await next();
       },
+      this.guards.clientAddress.guard(spec.audience),
       bodyLimit({
         maxSize: spec.bodyLimitBytes ?? DEFAULT_BODY_LIMIT,
         // rendered as problem+json (with the trace id) by the app error handler
@@ -77,7 +85,9 @@ export class RouteTable {
     if (spec.idempotent === true) {
       if (spec.audience !== 'app')
         throw new Error(`${routeKey}: idempotency needs an authenticated principal`);
-      chain.push(this.guards.idempotency(spec.replayView, spec.replayHydrate));
+      chain.push(
+        this.guards.idempotency(spec.replayView, spec.replayHydrate, spec.idempotencyCredentialFields),
+      );
     }
     const handler: AppMiddleware = (c) => spec.handler(c);
     this.app.on([spec.method], [spec.path], ...chain, handler);

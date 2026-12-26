@@ -1,0 +1,9 @@
+{
+  "type": "about:blank",
+  "title": "Price changed",
+  "status": 409,
+  "code": "PRICE_CHANGED",
+  "trace_id": "fixture-trace",
+  "new_totals": { "gross_eur_cents": 12500 },
+  "new_priced_sha256": "0000000000000000000000000000000000000000000000000000000000000002"
+}

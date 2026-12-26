@@ -1,5 +1,6 @@
 import { apiPath, failureView } from '@prometheus/api-client';
 import { useEffect, useState } from 'preact/hooks';
+import { runtimeConfig } from '../config';
 import { telegramDeepLink } from '../links';
 import { locale } from '../locale';
 import { failureText } from '../regulated';
@@ -16,15 +17,18 @@ export interface TelegramLinkState {
 /**
  * `POST /account/telegram-link` (ENG-T3): a fresh 10-minute `@PrometheusEduBot` deep link (`https://t.me/<bot>?start=<token>`). The token is
  * a bearer secret: shown and opened by the student only, never stored; a fresh Idempotency-Key per request (each click is a new link). An
- * answer that is not exactly a t.me deep link is refused (`telegramDeepLink`).
+ * answer that is not exactly a t.me deep link to the deployment's bot is refused (`telegramDeepLink`). Never called while Telegram is off
+ * (`telegramBot: null`): no entry to the sheet is shown then.
  */
 export async function mintTelegramLink(): Promise<TelegramLinkState> {
+  const bot = runtimeConfig().telegramBot;
+  if (bot === null) throw new Error('Telegram is off in this deployment');
   const answer = await session.api.post<{ readonly deep_link?: unknown; readonly expires_at?: unknown }>(
     apiPath`/api/v1/account/telegram-link`,
     undefined,
     { idempotencyKey: crypto.randomUUID() },
   );
-  const href = telegramDeepLink(answer.deep_link);
+  const href = telegramDeepLink(answer.deep_link, bot);
   const expiresAt = typeof answer.expires_at === 'string' ? Date.parse(answer.expires_at) : Number.NaN;
   if (href === null || Number.isNaN(expiresAt))
     throw new Error('the Telegram link answer carries no usable link');
@@ -87,7 +91,7 @@ export function TelegramLinkModal(props: {
     >
       <div class="modal-head">
         <div>
-          <span class="mono-tag-stone">@PrometheusEduBot</span>
+          <span class="mono-tag-stone">@{runtimeConfig().telegramBot}</span>
           <h2 class="modal-title" id="telegramLinkTitle" data-copy-pending="mb5-state">
             {copy.telegram.modalTitle}
           </h2>
@@ -174,11 +178,15 @@ export function TelegramLinkModal(props: {
   );
 }
 
-/** The Settings row (STUDIO, the mockup's `.settings-row` language): title, description, "Connect Telegram". */
+/**
+ * The Settings row (STUDIO, the mockup's `.settings-row` language): title, description, "Connect Telegram". Not shown while Telegram is
+ * off in this deployment (ADR-S-T8-04 `telegramBot: null`; ENG-T8 §1.2 item 3: email and the web counselor remain).
+ */
 export function TelegramSettingsRow() {
   const copy = STUDIO_COPY[locale.value];
   const [open, setOpen] = useState(false);
   const [opener, setOpener] = useState<HTMLElement | null>(null);
+  if (runtimeConfig().telegramBot === null) return null;
   return (
     <div class="settings-row" id="settingsTelegramRow">
       <div>

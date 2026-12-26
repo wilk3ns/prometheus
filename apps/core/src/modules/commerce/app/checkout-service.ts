@@ -9,10 +9,12 @@ import {
 } from '@prometheus/contracts';
 import {
   PaymentProviderError,
+  type BotProtectionPort,
   type EdgeContext,
   type PaymentPort,
   type RateLimitPort,
 } from '@prometheus/infra-ports';
+import type { HoldOrigin } from '../domain/campaign-hold.js';
 import type { ClockPort, IdGen } from '@prometheus/kernel';
 import {
   FAILED_CONFIRM_CAP,
@@ -23,13 +25,12 @@ import {
   PARENT_LINK_TTL_MS,
   REWARD_VEST_MS,
   SETTLED_ORDERS_IN_LIST,
-  nonEuGate,
 } from '../domain/rules.js';
 import { holdConflicts, purchaseRefusalCode, type HoldConflict } from '../domain/purchase-holds.js';
 import type { PricedOrder } from '../domain/pricing.js';
 import { publicCampaignView } from './campaign-view.js';
 import { assertAttestations, renderParentInvite } from './copy-bound.js';
-import { assertNotDeleting } from './checkout-guards.js';
+import { assertNotDeleting, refusalBeforeClose } from './checkout-guards.js';
 import type { IntentMinter, MintOutcome } from './intent-minter.js';
 import { attemptsView, orderRead, programIdsOfOrder } from './order-read.js';
 import type {
@@ -39,6 +40,7 @@ import type {
   CommerceConfig,
   FailedConfirm,
   OrderReadPort,
+  NewOrderOutcome,
   OrderStore,
   OpenOrderScope,
   OrderView,
@@ -51,28 +53,9 @@ import type {
 /**
  * Student commerce (ENG-T4 §4.1, `aud=app`, behind the 15s Profile Gate): quote -> order (self checkout) or parent
  * pay link, link regeneration, order and credit views. Money invariants live in the SERIALIZABLE store transactions;
- * this layer runs the gates that need request context (Non-EU, attestations, minor guardian) and the vendor calls
- * that must never run inside a database transaction (Stripe, mail).
+ * this layer runs the gates that need request context (attestations, minor guardian) and the vendor calls that must
+ * never run inside a database transaction (Stripe, mail). The payer's location is recorded, never judged.
  */
-export type RejectedWrite = 'WRITTEN' | 'THROTTLED' | 'APPLICANT_GONE' | 'LOCK_BUSY';
-
-export interface RejectedEvidencePort {
-  /**
-   * Writes the REJECTED Non-EU evidence in its own commit (before the 403 is returned), outside L0. Rate limited per
-   * applicant and per IP (M-10): a throttled attempt is still refused, but appends nothing.
-   */
-  appendRejected(e: {
-    readonly applicantId: string;
-    readonly orderId: string | null;
-    readonly ipCountry: string | null;
-    readonly cardBinCountry: string | null;
-    readonly declaredResidency: string;
-    readonly vpnDetected: boolean;
-    readonly asn: number | null;
-    readonly clientIp: string | null;
-  }): Promise<RejectedWrite>;
-}
-
 export interface CheckoutServiceDeps {
   readonly orders: OrderStore;
   /** The student's read side: holds, the order list, parent link state and the failed confirmations. */
@@ -84,7 +67,9 @@ export interface CheckoutServiceDeps {
   readonly rateLimit: RateLimitPort;
   /** The one place an order gets its PaymentIntent (and what an unknown vendor outcome does). */
   readonly intents: IntentMinter;
-  readonly evidence: RejectedEvidencePort;
+  readonly bot: BotProtectionPort;
+  /** The client address of a request, reduced to what the campaign's address cap counts. */
+  readonly originOf: (clientIp: string | undefined) => HoldOrigin;
   readonly mail: InviteMailPort;
   readonly ids: IdGen;
   readonly clock: ClockPort;
@@ -92,6 +77,12 @@ export interface CheckoutServiceDeps {
   readonly isMinor: (dob: string, nowUtc: Date) => boolean;
   readonly log: (event: Record<string, unknown>) => void;
 }
+
+/** `Retry-After` of `ORDER_CLOSING_IN_PROGRESS` (ENG-T8 A1 H-6). */
+const ORDER_CLOSING_RETRY_AFTER_SECONDS = 2;
+
+/** The Turnstile action a checkout token is minted for. */
+export const TURNSTILE_CHECKOUT_ACTION = 'checkout';
 
 export interface RequestFacts {
   readonly edge: EdgeContext;
@@ -163,6 +154,12 @@ export function purchaseRefusal(conflicts: readonly HoldConflict[]): ApiError {
   });
 }
 
+const profileCompletionRequired = (): ApiError =>
+  new ApiError('PROFILE_COMPLETION_REQUIRED', '/profile/completion');
+
+const paymentInProgress = (): ApiError =>
+  new ApiError('PAYMENT_IN_PROGRESS', 'a previous payment is still being processed');
+
 export type IntentState = 'READY' | 'CONFIRMING' | 'NOT_REQUIRED';
 
 function intentView(out: MintOutcome): { clientSecret: string | null; intentState: IntentState } {
@@ -179,42 +176,50 @@ export class CheckoutService {
 
   private async buyer(applicantId: string): Promise<Buyer> {
     const b = await this.deps.orders.readBuyer(applicantId);
-    if (b === undefined || !b.profileCompleted || b.residenceCountry === null) {
-      throw new ApiError('PROFILE_COMPLETION_REQUIRED', '/profile/completion');
-    }
+    if (b === undefined || !b.profileCompleted || b.residenceCountry === null || b.minorNoticePending)
+      throw profileCompletionRequired();
     return b;
   }
 
   /**
    * Cart edits supersede earlier unpaid orders: they are closed (CART_EDIT) before the new order reserves credits. A CART
    * closes open CARTs only; a SWAP_DELTA closes only the open SWAP_DELTA of the SAME application (ENG-T5 section 3.1).
+   * Here go the ones the vendor has to be asked about. A CART order without an intent is closed by the new order's own
+   * transaction, which also refuses (409) while any earlier CART order is still open (ENG-T8 A1 H-6).
    */
   private async closeOpenOrders(applicantId: string, scope: OpenOrderScope): Promise<string[]> {
+    const open = await this.deps.orders.openOrders(applicantId, scope);
+    const targets = scope.kind === 'CART' ? open.filter((o) => o.hasIntent) : open;
     const requested: string[] = [];
-    const replaced = await this.deps.orders.openOrderIds(applicantId, scope);
-    for (const id of replaced) {
+    for (const { id } of targets) {
       const obligationId = await this.deps.orders.requestClose(id, 'CART_EDIT');
       if (obligationId !== undefined) requested.push(obligationId);
     }
-    if (requested.length === 0) return replaced;
-    await this.deps.settle(requested);
-    // a close that could not finish yet (a payment is processing) keeps its order open: the cart cannot change now
-    if ((await this.deps.orders.openOrderIds(applicantId, scope)).length > 0) {
-      throw new ApiError('PAYMENT_IN_PROGRESS', 'a previous payment is still being processed');
+    if (requested.length > 0) await this.deps.settle(requested);
+    else return targets.map((t) => t.id);
+    const targeted = new Set(targets.map((t) => t.id));
+    const left = (await this.deps.orders.openOrders(applicantId, scope)).filter((o) => targeted.has(o.id));
+    // a close that could not finish yet keeps its order open: the cart cannot change now
+    if (left.some((o) => o.paying) || (scope.kind !== 'CART' && left.length > 0)) {
+      throw paymentInProgress();
     }
-    return replaced;
+    const stillOpen = new Set(left.map((o) => o.id));
+    return targets.map((t) => t.id).filter((id) => !stillOpen.has(id));
   }
 
   /**
    * ENG-T7 M-Q (R4c H-1): a programme + season the applicant already bought, or has in another open order this request does not replace, is not bought twice. 409 with a stable code and the
    * offending programme ids; the store re-checks it inside the order's transaction (the unique hold index is the backstop for two concurrent orders).
+   * The holds are read BEFORE the orders that would be replaced: an order created between the two reads is then in neither, never held but not replaceable.
    */
   private async assertNotHeld(
     applicantId: string,
     items: readonly CartItem[],
-    replaced: readonly string[],
+    scope: OpenOrderScope,
   ): Promise<void> {
-    const conflicts = holdConflicts(await this.deps.reads.holds(applicantId), items, new Set(replaced));
+    const holds = await this.deps.reads.holds(applicantId);
+    const replaced = await this.deps.orders.openOrderIds(applicantId, scope);
+    const conflicts = holdConflicts(holds, items, new Set(replaced));
     if (conflicts.length > 0) throw purchaseRefusal(conflicts);
   }
 
@@ -238,7 +243,7 @@ export class CheckoutService {
     throw new ApiError('PAYMENT_ATTEMPTS_EXHAUSTED', undefined, { retryAfterSeconds });
   }
 
-  async quote(applicantId: string, request: QuoteRequest) {
+  async quote(applicantId: string, request: QuoteRequest, facts: RequestFacts) {
     const buyer = await this.buyer(applicantId);
     const inputs: QuoteInputs =
       request.kind === 'SWAP_DELTA'
@@ -257,10 +262,27 @@ export class CheckoutService {
           };
     // credits reserved by the applicant's own unpaid orders of the same kind count: a new order closes those first
     const reserved = await this.deps.orders.openOrderIds(applicantId, this.scopeOf(inputs));
-    await this.assertNotHeld(applicantId, inputs.items, reserved);
-    const outcome = await this.deps.orders.price(buyer, inputs, reserved);
+    await this.assertNotHeld(applicantId, inputs.items, this.scopeOf(inputs));
+    const outcome = await this.deps.orders.price(buyer, inputs, reserved, this.originOf(facts));
     if (!outcome.ok) throw pricingError(outcome.failure);
     return this.persistQuote(applicantId, inputs, outcome.cart);
+  }
+
+  private originOf(facts: RequestFacts): HoldOrigin {
+    return this.deps.originOf(facts.edge.clientIp);
+  }
+
+  /**
+   * ADR-S-T8-11 item 1: whether this request passed the Turnstile check. A vendor round trip, so it runs before every transaction;
+   * the store refuses a campaign seat without it.
+   */
+  private async humanVerified(token: string | undefined, facts: RequestFacts): Promise<boolean> {
+    if (token === undefined) return false;
+    return this.deps.bot.verify({
+      token,
+      remoteIp: facts.edge.clientIp,
+      action: TURNSTILE_CHECKOUT_ACTION,
+    });
   }
 
   private scopeOf(inputs: QuoteInputs): OpenOrderScope {
@@ -273,7 +295,13 @@ export class CheckoutService {
     const id = this.deps.ids.next();
     const expiresAt = new Date(this.deps.clock.now().getTime() + QUOTE_TTL_MS);
     await this.deps.orders.insertQuote(
-      { id, applicantId, inputs, pricedSha256: cart.pricedSha256, expiresAt },
+      {
+        id,
+        applicantId,
+        inputs,
+        pricedSha256: cart.pricedSha256,
+        expiresAt,
+      },
       cart,
     );
     const fees = cart.lines.filter((l) => l.officialPortalFeeEurCents !== null);
@@ -298,34 +326,6 @@ export class CheckoutService {
       priced_sha256: cart.pricedSha256,
       expires_at: expiresAt.toISOString(),
     };
-  }
-
-  /** GR-LEG-001 / GR-TAX-023: a refused checkout is logged as REJECTED evidence (own commit), then 403. */
-  async assertNonEu(
-    buyer: Buyer,
-    facts: RequestFacts,
-    orderId: string | null,
-    cardBinCountry: string | undefined,
-  ) {
-    const residence = buyer.residenceCountry ?? '';
-    if (
-      nonEuGate({ residenceCountry: residence, ipCountry: facts.edge.ipCountry, cardBinCountry }) ===
-      'ACCEPTED'
-    )
-      return;
-    const written = await this.deps.evidence.appendRejected({
-      applicantId: buyer.applicantId,
-      orderId,
-      ipCountry: facts.edge.ipCountry ?? null,
-      cardBinCountry: cardBinCountry ?? null,
-      declaredResidency: residence,
-      vpnDetected: facts.edge.vpnDetected,
-      asn: facts.edge.asn ?? null,
-      clientIp: facts.edge.clientIp ?? null,
-    });
-    // no evidence could be written for an applicant that is gone / mid-deletion or whose row is busy: 409, no 403
-    if (written === 'APPLICANT_GONE' || written === 'LOCK_BUSY') throw new ApiError('STATE_CONFLICT');
-    throw new ApiError('EU_RESIDENCY_NOT_SUPPORTED');
   }
 
   logsOf(
@@ -367,27 +367,25 @@ export class CheckoutService {
     if (quote === undefined) throw new ApiError('NOT_FOUND');
     if (quote.expiresAt.getTime() <= this.deps.clock.now().getTime()) throw new ApiError('QUOTE_EXPIRED');
     assertNotDeleting(buyer);
-    await this.assertNonEu(buyer, facts, null, undefined);
     const locale = body.locale ?? buyer.preferredLanguage;
     const minor = buyer.dob !== null && this.deps.isMinor(buyer.dob, this.deps.clock.now());
     assertAttestations(locale, body.attestations, minor, body.guardian);
-    await this.assertAttemptsLeft(applicantId);
-    await this.assertNotHeld(
-      applicantId,
-      quote.inputs.items,
-      await this.deps.orders.openOrderIds(applicantId, this.scopeOf(quote.inputs)),
+    const humanVerified = await this.humanVerified(body.turnstile_token, facts);
+    const origin = this.originOf(facts);
+    const replaced = await this.clearTheWay(buyer, quote, origin, humanVerified);
+    const { order, obligationId, closedOrderIds } = this.created(
+      await this.deps.orders.createOrder({
+        buyer,
+        quote,
+        mode: 'STUDENT',
+        logs: this.logsOf(buyer, facts, body, locale, undefined),
+        requiresGuardian: minor,
+        linkTokenSha256: null,
+        origin,
+        humanVerified,
+      }),
     );
-    const replaced = await this.closeOpenOrders(applicantId, this.scopeOf(quote.inputs));
-    const created = await this.deps.orders.createOrder({
-      buyer,
-      quote,
-      mode: 'STUDENT',
-      logs: this.logsOf(buyer, facts, body, locale, undefined),
-      requiresGuardian: minor,
-      linkTokenSha256: null,
-    });
-    const order = this.created(created);
-    const settled = await this.settleOrder(order, created.kind === 'CREATED' ? created.obligationId : null);
+    const settled = await this.settleOrder(order, obligationId);
     return {
       order_id: order.id,
       order_ref: order.orderRef,
@@ -396,7 +394,7 @@ export class CheckoutService {
       gross_eur_cents: Number(order.gross),
       payment_intent_client_secret: settled.clientSecret,
       intent_state: settled.intentState,
-      replaced_order_ids: replaced,
+      replaced_order_ids: [...replaced, ...closedOrderIds],
     };
   }
 
@@ -417,10 +415,47 @@ export class CheckoutService {
     return { status: order.status, ...intentView(await this.deps.intents.mint(order)) };
   }
 
-  private created(outcome: Awaited<ReturnType<OrderStore['createOrder']>>): OrderView {
+  /**
+   * What runs between the request's own checks and the order transaction, on both create paths: every refusal that can be known now comes
+   * first, then the orders the new one replaces are closed. Returns the ids of those closed.
+   */
+  private async clearTheWay(
+    buyer: Buyer,
+    quote: QuoteRow,
+    origin: HoldOrigin,
+    humanVerified: boolean,
+  ): Promise<string[]> {
+    const scope = this.scopeOf(quote.inputs);
+    await this.assertAttemptsLeft(buyer.applicantId);
+    await this.assertNotHeld(buyer.applicantId, quote.inputs.items, scope);
+    const refused = await refusalBeforeClose(this.deps.orders, {
+      buyer,
+      quote,
+      scope,
+      origin,
+      humanVerified,
+    });
+    if (refused !== undefined) this.refuse(refused);
+    return this.closeOpenOrders(buyer.applicantId, scope);
+  }
+
+  private created(outcome: NewOrderOutcome): Extract<NewOrderOutcome, { kind: 'CREATED' }> {
+    return outcome.kind === 'CREATED' ? outcome : this.refuse(outcome);
+  }
+
+  /** The one mapping of a refused create to its error. */
+  private refuse(outcome: Exclude<NewOrderOutcome, { kind: 'CREATED' }>): never {
     switch (outcome.kind) {
+      case 'ORDER_CLOSING':
+        throw new ApiError('ORDER_CLOSING_IN_PROGRESS', 'a previous order is still being closed', {
+          retryAfterSeconds: ORDER_CLOSING_RETRY_AFTER_SECONDS,
+        });
+      case 'PAYMENT_PENDING':
+        throw paymentInProgress();
       case 'QUOTE_EXPIRED':
         throw new ApiError('QUOTE_EXPIRED');
+      case 'HUMAN_CHECK_REQUIRED':
+        throw new ApiError('TURNSTILE_FAILED');
       case 'PROGRAM_HELD':
         throw purchaseRefusal(outcome.conflicts);
       case 'PRICE_CHANGED':
@@ -429,8 +464,8 @@ export class CheckoutService {
         throw pricingError(outcome.failure);
       case 'APPLICANT_GONE':
         throw new ApiError('STATE_CONFLICT', 'the account is being deleted');
-      case 'CREATED':
-        return outcome.order;
+      case 'MINOR_NOTICE_PENDING':
+        throw profileCompletionRequired();
     }
   }
 
@@ -454,7 +489,7 @@ export class CheckoutService {
     });
   }
 
-  async createParentLink(applicantId: string, body: ParentLinkRequest) {
+  async createParentLink(applicantId: string, body: ParentLinkRequest, facts: RequestFacts) {
     const buyer = await this.buyer(applicantId);
     const quote = await this.deps.orders.findQuote(body.quote_id, applicantId);
     if (quote === undefined) throw new ApiError('NOT_FOUND');
@@ -473,15 +508,11 @@ export class CheckoutService {
         };
       }
     }
-    await this.assertAttemptsLeft(applicantId);
-    await this.assertNotHeld(
-      applicantId,
-      quote.inputs.items,
-      await this.deps.orders.openOrderIds(applicantId, this.scopeOf(quote.inputs)),
-    );
-    const replaced = await this.closeOpenOrders(applicantId, this.scopeOf(quote.inputs));
+    const humanVerified = await this.humanVerified(body.turnstile_token, facts);
+    const origin = this.originOf(facts);
+    const replaced = await this.clearTheWay(buyer, quote, origin, humanVerified);
     const token = randomBytes(32).toString('base64url');
-    const order = this.created(
+    const { order, closedOrderIds } = this.created(
       await this.deps.orders.createOrder({
         buyer,
         quote,
@@ -489,6 +520,8 @@ export class CheckoutService {
         logs: null,
         requiresGuardian: buyer.dob !== null && this.deps.isMinor(buyer.dob, this.deps.clock.now()),
         linkTokenSha256: tokenSha256(token),
+        origin,
+        humanVerified,
       }),
     );
     const shareUrl = `${this.deps.config.payPublicOrigin}/p/#${token}`;
@@ -500,7 +533,7 @@ export class CheckoutService {
       expires_at: order.paymentWindowExpiresAt.toISOString(),
       link_state: 'CREATED' as const,
       share_url: shareUrl,
-      replaced_order_ids: replaced,
+      replaced_order_ids: [...replaced, ...closedOrderIds],
     };
   }
 

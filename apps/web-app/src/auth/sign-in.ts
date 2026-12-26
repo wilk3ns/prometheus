@@ -40,7 +40,7 @@ export async function signInWithProvider(
   const vendors = await vendorAdapters();
   const idToken = await vendors.oidc.idToken(provider, nonce, host, locale, signal);
   live(signal);
-  const turnstile = await vendors.captcha.token(host, locale, signal);
+  const turnstile = await vendors.captcha.token(host, locale, 'signin', signal);
   live(signal);
   const path = provider === 'GOOGLE' ? apiPath`/api/v1/auth/oauth/google` : apiPath`/api/v1/auth/oauth/apple`;
   let tokens: SessionTokens;
@@ -68,7 +68,7 @@ export async function signInWithProvider(
 /** `POST /auth/email/start`: the server mails a 6-digit code (and a magic link) in `locale`. */
 export async function startEmail(email: string, host: HTMLElement, locale: Locale): Promise<void> {
   const vendors = await vendorAdapters();
-  const turnstile = await vendors.captcha.token(host, locale);
+  const turnstile = await vendors.captcha.token(host, locale, 'signin');
   await session.auth.post(apiPath`/api/v1/auth/email/start`, {
     email,
     turnstile_token: turnstile,

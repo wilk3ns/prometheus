@@ -84,7 +84,7 @@ export function build(
     sandboxRun?: (job: SandboxJobRequest) => Promise<SandboxJobResponse>;
     vlm?: VlmOutcome;
     prior?: Awaited<ReturnType<ValidationStore['findPrior']>>;
-    cdr?: 'RECORDED' | 'COLLISION';
+    cdr?: 'RECORDED' | 'COLLISION' | 'GONE';
     meter?: Awaited<ReturnType<ValidationStore['meterDocument']>>;
     applicant?: ApplicantFacts;
     constraints?: DocumentWork['constraints'];
@@ -173,7 +173,16 @@ export function build(
       },
     },
     blobs: {
-      presign: (r) => Promise.resolve(`https://store.test/${r.audience}/${r.op}/${r.bucket}/${r.key}`),
+      presignGet: (r) => Promise.resolve(`https://store.test/${r.audience}/GET/${r.bucket}/${r.key}`),
+      // a store that needs a header of its own, as Azure does
+      presignPut: (r) =>
+        Promise.resolve({
+          url: `https://store.test/${r.audience}/PUT/${r.bucket}/${r.key}`,
+          headers: {
+            ...(r.contentType === undefined ? {} : { 'content-type': r.contentType }),
+            'x-ms-blob-type': 'BlockBlob',
+          },
+        }),
       head: () => Promise.resolve({ sizeBytes: 1 }),
     },
     erasers: {

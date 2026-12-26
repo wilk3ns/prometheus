@@ -41,6 +41,7 @@ describe('[T7-M-0.2b] student and public gap routes', () => {
         profile_completed: false,
         analytics_opt_out: false,
         deletion: { pending: false, requested_at: null },
+        minor_reack_required: false,
       });
       const s = await completedAccount(h, 'me2');
       expect((await call(h, 'GET', '/api/v1/me', { token: s.accessToken })).body['profile_completed']).toBe(

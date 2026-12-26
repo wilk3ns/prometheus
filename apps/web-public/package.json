@@ -8,7 +8,9 @@
     "build": "astro build",
     "preview": "astro preview",
     "typecheck": "astro check",
-    "lint": "eslint src test csp astro.config.mjs pay-budget.mjs"
+    "lint": "eslint src test csp astro.config.mjs pay-budget.mjs",
+    "legal:import": "node scripts/import-legal.mjs",
+    "legal:check": "node scripts/import-legal.mjs --check"
   },
   "dependencies": {
     "@astrojs/node": "11.2.0",
@@ -18,6 +20,7 @@
     "@prometheus/contracts": "workspace:*",
     "@prometheus/copy": "workspace:*",
     "@prometheus/feedback-whisper": "workspace:*",
+    "@prometheus/runtime-config": "workspace:*",
     "@prometheus/telemetry-core": "workspace:*",
     "@prometheus/ui-tokens": "workspace:*",
     "@stripe/stripe-js": "10.5.0",

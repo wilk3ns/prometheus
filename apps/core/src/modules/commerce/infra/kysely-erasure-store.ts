@@ -7,7 +7,7 @@ import {
   type ErasureFacts,
   type ErasureOutcome,
 } from '../domain/erasure.js';
-import type { CommerceRunner } from './commerce-runner.js';
+import type { CommerceRunner, Trx } from './commerce-runner.js';
 import { forfeitApplicantCreditsIn } from './credit-ledger.js';
 import { lockAllOrdersOf, lockApplicantForErasure } from './locks.js';
 
@@ -89,17 +89,68 @@ export class KyselyErasureStore {
           orphanReservedHeadId: credits.reservedHeadId,
         };
       }
-      await deleteQuotesIn(trx, applicantId);
-      await sql`SELECT compliance.redact_for_account_delete(${applicantId}::uuid)`.execute(trx);
-      // NEW-2 / R-12: the 7-year accounting rows stay, with no applicant and no plaintext PII (minor or adult payer)
-      await trx
-        .updateTable('commerce.order')
-        .set({ applicant_id: null, guardian_name: null, guardian_email: null, payer_email: null })
-        .where('applicant_id', '=', applicantId)
-        .execute();
+      await redactCommerceRecordsIn(trx, applicantId);
       return (await erase(asTxScope(trx))) ? { kind: 'ERASED' } : { kind: 'APPLICANT_GONE' };
     });
   }
+}
+
+/** The statements of D3b that remove the person from commerce and compliance records. */
+async function redactCommerceRecordsIn(trx: Queryable, applicantId: string): Promise<void> {
+  await deleteQuotesIn(trx, applicantId);
+  await sql`SELECT compliance.redact_for_account_delete(${applicantId}::uuid)`.execute(trx);
+  // NEW-2 / R-12: the 7-year accounting rows stay, with no applicant and no plaintext PII (minor or adult payer)
+  await trx
+    .updateTable('commerce.order')
+    .set({ applicant_id: null, guardian_name: null, guardian_email: null, payer_email: null })
+    .where('applicant_id', '=', applicantId)
+    .execute();
+}
+
+export type ReplayedErasure =
+  | { readonly kind: 'APPLICANT_GONE' }
+  /** `warnings`: payment facts of the restored data that would have PAUSED a new request. This one already happened, so it is applied and they are reported. */
+  | { readonly kind: 'ERASED'; readonly warnings: readonly string[] };
+
+/**
+ * A restore replays an erasure that HAD happened before the data was rolled back (`selfhost:restore`). The same locks and the same erasing statements as D3b, inside the caller's commerce
+ * transaction, without its two gates: the request flag (the backup predates the request) and the payment predicate (it passed when the erasure was executed; a stale open order in the backup
+ * must not bring the person back). `identityErase` runs last, as in D3b.
+ */
+export async function replayErasureIn(
+  trx: Trx,
+  ids: IdGen,
+  applicantId: string,
+  identityErase: (tx: TxScope) => Promise<boolean>,
+): Promise<ReplayedErasure> {
+  if (!(await lockApplicantForErasure(trx, applicantId))) return { kind: 'APPLICANT_GONE' };
+  await lockAllOrdersOf(trx, applicantId);
+  // the database erases only an account whose erasure was asked for; the restored row predates the request
+  await sql`UPDATE identity.applicant SET deletion_requested_at = coalesce(deletion_requested_at, now())
+             WHERE id = ${applicantId}::uuid`.execute(trx);
+  const reason = decideErasure(await factsIn(trx, applicantId));
+  const warnings: string[] = reason === undefined ? [] : [reason];
+  const credits = await forfeitApplicantCreditsIn(trx, ids, applicantId);
+  if ('reservedHeadId' in credits) warnings.push('RESERVED_CREDIT');
+  await redactCommerceRecordsIn(trx, applicantId);
+  return (await identityErase(asTxScope(trx))) ? { kind: 'ERASED', warnings } : { kind: 'APPLICANT_GONE' };
+}
+
+/**
+ * A restore puts back a request that was made after the backup and was still waiting: both flags with the instant it really had, so its GDPR Art. 12(3) clock is not restarted, and the sweep of paused
+ * requests executes it like any other. An earlier instant of the restored row stays. `false` when the account is not in the restored data.
+ */
+export async function requeueErasureRequest(
+  db: Database,
+  applicantId: string,
+  requestedAt: string,
+): Promise<boolean> {
+  const r = await sql`
+    UPDATE identity.applicant
+       SET deletion_requested_at = least(deletion_requested_at, ${requestedAt}::timestamptz),
+           first_deletion_requested_at = least(first_deletion_requested_at, ${requestedAt}::timestamptz)
+     WHERE id = ${applicantId}::uuid`.execute(db);
+  return Number(r.numAffectedRows ?? 0n) > 0;
 }
 
 async function deleteQuotesIn(q: Queryable, applicantId: string): Promise<number> {

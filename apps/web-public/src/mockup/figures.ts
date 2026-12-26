@@ -22,6 +22,9 @@ export const ALLOWED_FIGURES: readonly AllowedFigure[] = [
   { figure: '€7,072', why: 'published grant' },
 ];
 
+/** The two amounts the refund policy states (legal/03 §3 Scenario B, verbatim: a same-tier swap and the waived difference), on that page only. */
+export const REFUND_POLICY_FIGURES: ReadonlySet<string> = new Set(['€0', '€0.50']);
+
 /**
  * A currency figure: €12 / € 1,200.50 / €0–€150 / 3,000–4,000 AZN / 500 EUR / EUR 45 / 49 € / 49 евро / 300 ₼ / 300 manat (R4a c3 M-10:
  * suffix euro and the word forms the ru/az number formats and copy use; entity-encoded euros are decoded before the scan).
@@ -64,6 +67,8 @@ export interface ScanOptions {
   readonly recorded: ReadonlySet<string>;
   /** structured-data prices are allowed only where the page is about a third party's price (the wiki's tuition) */
   readonly allowJsonLdPrices?: boolean;
+  /** figures this one page may state besides the allow-list (REFUND_POLICY_FIGURES) */
+  readonly alsoAllowed?: ReadonlySet<string>;
 }
 
 /**
@@ -72,7 +77,7 @@ export interface ScanOptions {
  */
 export function unclassifiedFigures(html: string, options: ScanOptions): string[] {
   const recorded = options.recorded;
-  const allowed = new Set(ALLOWED_FIGURES.map((a) => a.figure));
+  const allowed = new Set([...ALLOWED_FIGURES.map((a) => a.figure), ...(options.alsoAllowed ?? [])]);
   // a slot figure is a recorded-quote figure, a range of two of them (`€31.50–€45.50`), or an allow-listed non-price figure
   const fromQuote = (figure: string): boolean =>
     allowed.has(figure) ||

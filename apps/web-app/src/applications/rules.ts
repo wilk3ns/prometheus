@@ -28,3 +28,24 @@ const ISSUE: Readonly<Record<string, CopyKey>> = {
 };
 
 export const issueKeyOf = (reason: string): CopyKey | null => ISSUE[reason] ?? null;
+
+/**
+ * The COPY-U1 v1.7 `doc.refusal.*` text of a REFUSED document (never of one parked for a human: these texts state a finding). `null`: the
+ * server's code is outside the six approved refusals. `missing_translation_or_apostille` has no code of its own yet.
+ */
+const REFUSAL: Readonly<Record<string, CopyKey>> = {
+  CLASS_MISMATCH: 'doc.refusal.wrong_document_type',
+  WRONG_DOCUMENT_TYPE: 'doc.refusal.wrong_document_type',
+  PASSPORT_VALIDITY_TOO_SHORT: 'doc.refusal.expired_document',
+  MRZ_DOB_MISMATCH: 'doc.refusal.name_or_identity_mismatch',
+  NAME_MISMATCH: 'doc.refusal.name_or_identity_mismatch',
+  MRZ_UNREADABLE: 'doc.refusal.illegible_or_cropped',
+  TAMPER_FLAGGED: 'doc.refusal.untrusted_or_altered_file',
+};
+
+/**
+ * What a refused document's row says for a reason: the approved refusal, else the notice text of the same reason. Not
+ * `preview_withheld_sensitive`: that text says the file is queued and needs no new upload, which is false once it is refused.
+ */
+export const refusalKeyOf = (reason: string): CopyKey | null =>
+  REFUSAL[reason] ?? (reason === 'PREVIEW_WITHHELD_SENSITIVE' ? null : issueKeyOf(reason));

@@ -1,6 +1,17 @@
 export { type BlobStorePort, type PutOutcome, blobRef } from './blob-store.js';
-export { type SecretsPort, SecretNotFoundError } from './secrets.js';
+export { type SecretsPort, SecretNotFoundError, SecretFormatError, parseSecretJson } from './secrets.js';
+export { CapabilityUnavailableError, type UnavailableCapability } from './capability-unavailable.js';
+export { type DeploymentMarkerPort } from './deployment-marker.js';
 export { type CachePort } from './cache.js';
+export {
+  type ErasuresExport,
+  type ErasuresExportRefusal,
+  type ErasuresExportStorePort,
+  ErasuresExportRefusedError,
+  assertErasuresExportName,
+  erasuresExportInstant,
+  erasuresExportsOf,
+} from './erasures-export-store.js';
 export { type CounterPort } from './counter.js';
 export { type ServerEventPort } from './server-events.js';
 export {
@@ -60,12 +71,17 @@ export {
   SandboxJobFailedError,
   SandboxUnavailableError,
 } from './sandbox-client.js';
+export type { ScannerStatusPort } from './scanner-status.js';
 export {
-  type PresignRequest,
+  type PresignGetRequest,
+  type PresignPutRequest,
+  type PutLink,
+  type PutLinkHeaders,
   type VaultBlobStorePort,
   type VaultBucket,
   type VaultObjectStreamPort,
   MAX_PRESIGN_TTL_SECONDS,
+  PUT_LINK_HEADER_NAMES,
 } from './vault-blob-store.js';
 export { type StreamPort, type StreamEntry } from './stream.js';
 export type {
@@ -79,3 +95,12 @@ export type {
   RegistrationVerdict,
   VerifiedRegistration,
 } from './webauthn.js';
+export {
+  type ReadLinkRequest,
+  type VaultBlobReaderPort,
+  BlobMimeForbiddenError,
+  assertReadableMime,
+  assertReadLink,
+  MAX_READ_LINK_TTL_SECONDS,
+  MIN_READ_LINK_TTL_SECONDS,
+} from './vault-blob-reader.js';

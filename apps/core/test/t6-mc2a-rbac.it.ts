@@ -11,6 +11,7 @@ import {
   catalogueDrift,
   permissionChangeViolations,
 } from '../src/modules/admin/index.js';
+import { Fixtures } from './support/money-fixtures.js';
 import { openOpsApiIt, type OpsApiIt, type TestAdmin } from './support/ops-api-it.js';
 import { seedRefundObligations } from './support/refund-approval.js';
 import { asMigratorRolledBack } from './support/migrator-sql.js';
@@ -18,6 +19,7 @@ import {
   asMigrator,
   attemptRolePermission,
   inStepUpTx,
+  passByCore,
   restoreRolePermissions,
   setRolePermission,
   storeStepUp,
@@ -79,9 +81,9 @@ describe('[T6-M-C2a][RBAC] the permission table, its locks and what rides on it'
 
   // ---- seed equality (IT 2) --------------------------------------------------------------------------------------------------
 
-  it('[IT 2] the database seed IS the code catalogue (51 rows: kind, default roles, ceiling) and on a fresh table roles = default_roles; version 1 means "never edited"', async () => {
+  it('[IT 2] the database seed IS the code catalogue (58 rows: kind, default roles, ceiling) and on a fresh table roles = default_roles; version 1 means "never edited"', async () => {
     expect(catalogueDrift(await it$.store.readCapabilityRows())).toEqual([]);
-    expect(adminSql('SELECT count(*) FROM ops.role_permission')).toBe('51');
+    expect(adminSql('SELECT count(*) FROM ops.role_permission')).toBe('58');
     expect(adminSql('SELECT count(*) FROM ops.role_permission WHERE roles <> default_roles')).toBe('0');
     // FAILING CONTROL: a catalogue that drifted names the capability (and the service would not start)
     const rows = (await it$.store.readCapabilityRows()).map((r) =>
@@ -95,14 +97,30 @@ describe('[T6-M-C2a][RBAC] the permission table, its locks and what rides on it'
 
   // ---- lock matrix (IT 3) -----------------------------------------------------------------------------------------------------
 
+  /** `version:roles` of one capability, the value the lock matrix compares before and after its refused attempts. */
+  const capabilityRow = (capability: string): string =>
+    adminSql(
+      `SELECT version || ':' || array_to_string(roles, ',') FROM ops.role_permission WHERE capability = '${capability}'`,
+    );
+  /** What a failing comparison must show: the whole table row(s) as JSON and the history rows of the capability (every capability when none is named). */
+  const comparedRows = (capability?: string): string => {
+    const where = capability === undefined ? '' : ` WHERE capability = '${capability}'`;
+    return [
+      adminSql(
+        `SELECT 'role_permission ' || row_to_json(p)::text FROM ops.role_permission p${where} ORDER BY capability`,
+      ),
+      adminSql(
+        `SELECT 'role_permission_change ' || row_to_json(c)::text FROM ops.role_permission_change c${where} ORDER BY id`,
+      ),
+    ].join('\n');
+  };
+
   describe('[IT 3] the lock matrix is a database fact', () => {
     it('GENERATED: for every capability, every role outside its ceiling, and the removal of SUPER_ADMIN, is refused by api_set_role_permission with a valid consumed step-up: 42501 ROLE_PERMISSION_LOCKED; nothing changes; the same preflight says the same', async () => {
       const refused: string[] = [];
       let attempts = 0;
       for (const c of CAPABILITY_CATALOGUE) {
-        const before = adminSql(
-          `SELECT version || ':' || array_to_string(roles, ',') FROM ops.role_permission WHERE capability = '${c.key}'`,
-        );
+        const before = capabilityRow(c.key);
         for (const outside of ADMIN_ROLES.filter((r) => !c.ceiling.includes(r))) {
           const roles = canonRoles([...c.defaultRoles, outside]);
           const out = await attemptRolePermission(it$, founder, c.key, roles);
@@ -118,18 +136,24 @@ describe('[T6-M-C2a][RBAC] the permission table, its locks and what rides on it'
           if (out.ok || out.message !== 'ROLE_PERMISSION_LOCKED')
             refused.push(`${c.key} - SUPER_ADMIN: ${JSON.stringify(out)}`);
         }
+        // on a failure the message carries every row this check compared (the one-off of two earlier full runs left only "expected X to be Y")
         expect(
-          adminSql(
-            `SELECT version || ':' || array_to_string(roles, ',') FROM ops.role_permission WHERE capability = '${c.key}'`,
-          ),
-          c.key,
+          capabilityRow(c.key),
+          `${c.key}: compared before=${before} with the row now; ${comparedRows(c.key)}`,
         ).toBe(before);
       }
-      expect(refused).toEqual([]);
+      expect(
+        refused,
+        `refused attempts that were not the lock; the rows compared:\n${comparedRows()}`,
+      ).toEqual([]);
       expect(attempts).toBeGreaterThan(60);
     }, 600_000);
 
     it('CONTROL (i): a legal edit succeeds, bumps the version, writes ONE history row with the signed reason, and reaches the next request; an edit that changes nothing is refused (NO_CHANGE) and so is a stale version (STALE)', async () => {
+      // the version only ever rises and the history is append-only: an earlier file may have edited this capability, so both are measured from what this test finds
+      const versionBefore = Number(
+        adminSql("SELECT version FROM ops.role_permission WHERE capability = 'OBS_FINANCE_READ'"),
+      );
       const edit = await setRolePermission(
         it$,
         founder,
@@ -140,13 +164,13 @@ describe('[T6-M-C2a][RBAC] the permission table, its locks and what rides on it'
       expect(edit).toMatchObject({
         before: 'FINANCE_ANALYST,OPS_MANAGER,SUPER_ADMIN',
         after: 'FINANCE_ANALYST,OPS_MANAGER,SUPER_ADMIN,WIKI_EDITOR',
-        version: 2,
+        version: versionBefore + 1,
       });
       expect(
         adminSql(
-          "SELECT change_kind || ':' || version_after || ':' || reason || ':' || (step_up_challenge_sha256 ~ '^[0-9a-f]{64}$')::text FROM ops.role_permission_change WHERE capability = 'OBS_FINANCE_READ'",
+          `SELECT change_kind || ':' || version_after || ':' || reason || ':' || (step_up_challenge_sha256 ~ '^[0-9a-f]{64}$')::text FROM ops.role_permission_change WHERE capability = 'OBS_FINANCE_READ' AND version_after > ${versionBefore}`,
         ),
-      ).toBe('SET:2:give the wiki editor the finance view:true');
+      ).toBe(`SET:${versionBefore + 1}:give the wiki editor the finance view:true`);
       const wiki = await it$.admin('WIKI_EDITOR');
       const token = await it$.login(wiki);
       const me = await it$.request('GET', '/api/v1/admin/me', { token });
@@ -161,7 +185,7 @@ describe('[T6-M-C2a][RBAC] the permission table, its locks and what rides on it'
       ).toMatchObject({ ok: false, message: 'ROLE_PERMISSION_NO_CHANGE' });
       expect(
         await attemptRolePermission(it$, founder, 'OBS_FINANCE_READ', ['FINANCE_ANALYST', 'SUPER_ADMIN'], {
-          version: 1,
+          version: versionBefore,
         }),
       ).toMatchObject({ ok: false, message: 'ROLE_PERMISSION_STALE' });
       // the editor's capabilities are loaded per request: restoring the seed closes it on the very next call, with the same token
@@ -181,6 +205,7 @@ describe('[T6-M-C2a][RBAC] the permission table, its locks and what rides on it'
       });
       const { assertionOf } = await import('./support/step-up-it.js');
       const made = assertionOf(ops, stored.challenge);
+      passByCore(stored.sha, ops.auth.credentialIdB64u, made.assertion);
       const r = made.assertion.response;
       // one statement, one transaction: widen the table (as the migrator, past its CHECKs), consume as OPS_MANAGER, call the definer; the error rolls it all back
       expect(() =>
@@ -246,7 +271,7 @@ describe('[T6-M-C2a][RBAC] the permission table, its locks and what rides on it'
           "INSERT INTO ops.role_permission (capability, kind, roles, default_roles, ceiling) VALUES ('EXPORT_RAW', 'ROUTE', '{SUPER_ADMIN}', '{SUPER_ADMIN}', '{SUPER_ADMIN}')",
         ),
       ).toThrow(/chk_rp_capability/);
-      expect(adminSql('SELECT count(*) FROM ops.role_permission')).toBe('51');
+      expect(adminSql('SELECT count(*) FROM ops.role_permission')).toBe('58');
     });
 
     it('the ops-api login can read the table and the history and cannot write either; a reset by a non-SUPER_ADMIN role is refused; a reset that changes nothing writes no history', async () => {
@@ -259,7 +284,7 @@ describe('[T6-M-C2a][RBAC] the permission table, its locks and what rides on it'
           (await sql<{ n: string }>`SELECT count(*) AS n FROM ops.role_permission`.execute(it$.db)).rows[0]
             ?.n,
         ),
-      ).toBe(51);
+      ).toBe(58);
       const before = adminSql('SELECT count(*) FROM ops.role_permission_change');
       // a reset on defaults (the epoch is the sum of the versions): nothing to restore, so no row
       const epoch = Number(adminSql('SELECT sum(version) FROM ops.role_permission'));
@@ -426,12 +451,23 @@ describe('[T6-M-C2a][RBAC] the permission table, its locks and what rides on it'
 
     it('CONTROL: SUPER_ADMIN with a FLAG_SET challenge consumed in the transaction toggles it; a WF-15 style write by a migrator definer needs no challenge', async () => {
       const was = state();
-      await inStepUpTx(it$, founder, 'FLAG_SET', (tx) => write(founder).execute(toKysely(tx.scope)));
+      await inStepUpTx(it$, founder, 'FLAG_SET', (tx) => write(founder).execute(toKysely(tx.scope)), {
+        enabled: was !== 'true',
+        flag_key: FLAG,
+        reason: 'it flag write',
+      });
       expect(state()).toBe(was === 'true' ? 'false' : 'true');
-      asMigrator(
-        `UPDATE ops.system_feature_flag SET enabled = ${was}, source = 'BREAKER' WHERE flag_key = '${FLAG}'`,
-      );
-      expect(state()).toBe(was);
+      try {
+        asMigrator(
+          `UPDATE ops.system_feature_flag SET enabled = ${was}, source = 'BREAKER' WHERE flag_key = '${FLAG}'`,
+        );
+        expect(state()).toBe(was);
+      } finally {
+        // back to the seed row, not only to the old value: `source = 'BREAKER'` and the admin attribution would otherwise stay for every later file (R1 HIGH-3, caught by the global-state guard)
+        asMigrator(
+          `UPDATE ops.system_feature_flag SET enabled = ${was}, source = 'SEED', updated_by_admin_id = NULL, reason = NULL WHERE flag_key = '${FLAG}'`,
+        );
+      }
     });
 
     it('crawler.paused maps to CRAWLER_PAUSE_SET (SUPER_ADMIN and OPS_MANAGER), never to FLAG_SET: a FLAG_SET challenge cannot toggle it, a CRAWLER_PAUSE_SET one by OPS_MANAGER can; a role that lost CRAWLER_PAUSE_SET cannot consume it', async () => {
@@ -441,14 +477,21 @@ describe('[T6-M-C2a][RBAC] the permission table, its locks and what rides on it'
       asMigrator(RESET);
       try {
         const ops = await it$.admin('OPS_MANAGER');
+        const signed = { enabled: true, flag_key: 'crawler.paused', reason: 'it pause' };
         const toggle = (by: TestAdmin) =>
           sql`UPDATE ops.system_feature_flag SET enabled = true, source = 'ADMIN', updated_by_admin_id = ${by.id}::uuid, reason = 'it pause', updated_at = now() WHERE flag_key = 'crawler.paused'`;
         expect(
           await refusal(
-            inStepUpTx(it$, founder, 'FLAG_SET', (tx) => toggle(founder).execute(toKysely(tx.scope))),
+            inStepUpTx(it$, founder, 'FLAG_SET', (tx) => toggle(founder).execute(toKysely(tx.scope)), signed),
           ),
         ).toEqual({ code: '42501', message: 'FLAG_STEP_UP_MISSING' });
-        await inStepUpTx(it$, ops, 'CRAWLER_PAUSE_SET', (tx) => toggle(ops).execute(toKysely(tx.scope)));
+        await inStepUpTx(
+          it$,
+          ops,
+          'CRAWLER_PAUSE_SET',
+          (tx) => toggle(ops).execute(toKysely(tx.scope)),
+          signed,
+        );
         expect(
           adminSql(
             "SELECT enabled::text || ':' || updated_by_admin_id FROM ops.system_feature_flag WHERE flag_key = 'crawler.paused'",
@@ -477,6 +520,9 @@ describe('[T6-M-C2a][RBAC] the permission table, its locks and what rides on it'
   // ---- F-B: grant / override rows are bound to an in-transaction step-up --------------------------------------------------------
 
   describe('[F-B] break-glass grants and sibling overrides', () => {
+    const GRANT_REASON = 'documents unreadable, phone call with the student';
+    /** What an admin signs for that grant (0041). */
+    const signedFor = (applicantId: string) => ({ applicant_id: applicantId, reason: GRANT_REASON });
     const grant = (
       who: TestAdmin,
       applicantId: string,
@@ -484,19 +530,25 @@ describe('[T6-M-C2a][RBAC] the permission table, its locks and what rides on it'
       over: { granted?: string; ttl?: string } = {},
     ) =>
       sql`INSERT INTO ops.break_glass_grant (id, admin_user_id, target_kind, applicant_id, reason, step_up_challenge_sha256, granted_at, expires_at)
-          VALUES (${randomUUID()}::uuid, ${who.id}::uuid, 'APPLICANT_PII', ${applicantId}::uuid, 'documents unreadable, phone call with the student', ${sha}::bpchar,
+          VALUES (${randomUUID()}::uuid, ${who.id}::uuid, 'APPLICANT_PII', ${applicantId}::uuid, ${GRANT_REASON}, ${sha}::bpchar,
                   ${over.granted === undefined ? sql`now()` : sql.raw(over.granted)}, now() + ${sql.raw(`interval '${over.ttl ?? '120 seconds'}'`)})`;
 
     it('CONTROL: an insert with the step-up consumed IN the transaction succeeds; a supplied granted_at is overwritten with now(); the grant can be revoked ONCE and never revived', async () => {
       const ops = await it$.admin('OPS_MANAGER');
       const target = applicant();
       let sha = '';
-      await inStepUpTx(it$, ops, 'BREAK_GLASS_APPLICANT_PII', (tx, s) => {
-        sha = s.sha;
-        return grant(ops, target, s.sha, { granted: "now() - interval '1 hour'" }).execute(
-          toKysely(tx.scope),
-        );
-      });
+      await inStepUpTx(
+        it$,
+        ops,
+        'BREAK_GLASS_APPLICANT_PII',
+        (tx, s) => {
+          sha = s.sha;
+          return grant(ops, target, s.sha, { granted: "now() - interval '1 hour'" }).execute(
+            toKysely(tx.scope),
+          );
+        },
+        signedFor(target),
+      );
       expect(
         Number(
           adminSql(
@@ -558,8 +610,12 @@ describe('[T6-M-C2a][RBAC] the permission table, its locks and what rides on it'
     it('the TTL is bound to the database clock: a grant for 4 s is live, and gone 4.5 s later (never backdated); more than 300 s is refused by the table CHECK', async () => {
       const ops = await it$.admin('OPS_MANAGER');
       const target = applicant();
-      await inStepUpTx(it$, ops, 'BREAK_GLASS_APPLICANT_PII', (tx, s) =>
-        grant(ops, target, s.sha, { ttl: '4 seconds' }).execute(toKysely(tx.scope)),
+      await inStepUpTx(
+        it$,
+        ops,
+        'BREAK_GLASS_APPLICANT_PII',
+        (tx, s) => grant(ops, target, s.sha, { ttl: '4 seconds' }).execute(toKysely(tx.scope)),
+        signedFor(target),
       );
       const live = (): string =>
         adminSql(
@@ -571,8 +627,12 @@ describe('[T6-M-C2a][RBAC] the permission table, its locks and what rides on it'
       expect(
         (
           await refusal(
-            inStepUpTx(it$, ops, 'BREAK_GLASS_APPLICANT_PII', (tx, s) =>
-              grant(ops, target, s.sha, { ttl: '400 seconds' }).execute(toKysely(tx.scope)),
+            inStepUpTx(
+              it$,
+              ops,
+              'BREAK_GLASS_APPLICANT_PII',
+              (tx, s) => grant(ops, target, s.sha, { ttl: '400 seconds' }).execute(toKysely(tx.scope)),
+              signedFor(target),
             ),
           )
         ).code,
@@ -582,9 +642,10 @@ describe('[T6-M-C2a][RBAC] the permission table, its locks and what rides on it'
     it('L3 is hard-coded in the trigger too: even if the table (the CHECK dropped, inside a rolled-back statement) granted BREAK_GLASS_APPLICANT_PII to STUDENT_SUPPORT, the grant is BREAK_GLASS_ROLE', async () => {
       const support = await it$.admin('STUDENT_SUPPORT');
       const target = applicant();
-      const stored = await storeStepUp(it$, support, 'BREAK_GLASS_APPLICANT_PII');
+      const stored = await storeStepUp(it$, support, 'BREAK_GLASS_APPLICANT_PII', signedFor(target));
       const { assertionOf } = await import('./support/step-up-it.js');
       const made = assertionOf(support, stored.challenge);
+      passByCore(stored.sha, support.auth.credentialIdB64u, made.assertion);
       const r = made.assertion.response;
       const hex = (b64: string): string =>
         `decode('${Buffer.from(b64, 'base64url').toString('hex')}', 'hex')`;
@@ -604,12 +665,22 @@ describe('[T6-M-C2a][RBAC] the permission table, its locks and what rides on it'
     it('[IT 8] narrowing break-glass revokes the LIVE grant of a role that lost it (revoke_break_glass_outside); a grant of a role that kept it stays', async () => {
       const ops = await it$.admin('OPS_MANAGER');
       const target = applicant();
-      await inStepUpTx(it$, ops, 'BREAK_GLASS_APPLICANT_PII', (tx, s) =>
-        grant(ops, target, s.sha).execute(toKysely(tx.scope)),
+      await inStepUpTx(
+        it$,
+        ops,
+        'BREAK_GLASS_APPLICANT_PII',
+        (tx, s) => grant(ops, target, s.sha).execute(toKysely(tx.scope)),
+        signedFor(target),
       );
-      await inStepUpTx(it$, founder, 'BREAK_GLASS_APPLICANT_PII', async (tx, s) => {
-        await grant(founder, target, s.sha).execute(toKysely(tx.scope));
-      });
+      await inStepUpTx(
+        it$,
+        founder,
+        'BREAK_GLASS_APPLICANT_PII',
+        async (tx, s) => {
+          await grant(founder, target, s.sha).execute(toKysely(tx.scope));
+        },
+        signedFor(target),
+      );
       const live = (id: string): string =>
         adminSql(
           `SELECT count(*) FROM ops.break_glass_grant WHERE applicant_id = '${target}' AND admin_user_id = '${id}' AND revoked_at IS NULL`,
@@ -631,7 +702,11 @@ describe('[T6-M-C2a][RBAC] the permission table, its locks and what rides on it'
 
     it('sibling_card_override: an insert needs the SIBLING_CARD_OVERRIDE step-up consumed in the transaction (42501 without), and created_at is the database clock', async () => {
       const ops = await it$.admin('OPS_MANAGER');
-      const o = order();
+      // the card, the season and the passport are the buyer's own (0041)
+      const fx = new Fixtures();
+      const buyer = fx.applicant();
+      fx.signal(buyer, 'a'.repeat(64), 'b'.repeat(64));
+      const o = fx.order({ applicantId: buyer, season: 'S2026' });
       const insert = (
         sha: string,
       ) => sql`INSERT INTO ops.sibling_card_override (id, stripe_card_fingerprint_hmac, admission_season, distinct_passport_hmac, order_id, admin_user_id, reason, step_up_challenge_sha256, created_at)
@@ -646,8 +721,12 @@ describe('[T6-M-C2a][RBAC] the permission table, its locks and what rides on it'
           inStepUpTx(it$, ops, 'HUMAN_TAKEOVER', (tx, s) => insert(s.sha).execute(toKysely(tx.scope))),
         ),
       ).toEqual({ code: '42501', message: 'STEP_UP_NOT_CONSUMED_IN_TX' });
-      await inStepUpTx(it$, ops, 'SIBLING_CARD_OVERRIDE', (tx, s) =>
-        insert(s.sha).execute(toKysely(tx.scope)),
+      await inStepUpTx(
+        it$,
+        ops,
+        'SIBLING_CARD_OVERRIDE',
+        (tx, s) => insert(s.sha).execute(toKysely(tx.scope)),
+        { order_id: o, reason: 'two siblings pay with the same family card' },
       );
       expect(
         Number(
@@ -727,11 +806,8 @@ describe('[T6-M-C2a][RBAC] the permission table, its locks and what rides on it'
       'econ.breaker_event',
       'commerce.cac_payout',
       'commerce.promo_code',
-      'commerce."order"',
       'commerce.settlement_obligation',
       'commerce.refund_approval_request',
-      'identity.applicant',
-      'vault.document',
       'apps.application',
       'apps.checklist_item',
       'apps.wiki_curator_request',
@@ -756,18 +832,15 @@ describe('[T6-M-C2a][RBAC] the permission table, its locks and what rides on it'
       'ops.role_permission',
       'ops.role_permission_change',
     ];
-    const updates = [
-      'vault.document',
-      'apps.application',
-      'apps.checklist_item',
-      'commerce."order"',
-      'commerce.promo_code',
-    ];
+    // T8 0034: the login no longer inherits app_core, so these tables are read by COLUMN (the secret columns are not granted) and UPDATE is column-level on the two apps tables
+    const columnSelects = ['commerce."order"', 'identity.applicant', 'vault.document'];
+    const columnUpdates = ['apps.application', 'apps.checklist_item'];
     // ONE statement: every line it returns is a probe that came back the wrong way (expected: none)
     const wrong = adminSql(
       `SELECT coalesce(string_agg(p, ',' ORDER BY p), '') FROM (
          SELECT 'MISSING SELECT ' || t AS p FROM unnest(${list(selects)}) t WHERE NOT has_table_privilege('ops_api_server', t, 'SELECT')
-         UNION ALL SELECT 'MISSING UPDATE ' || t FROM unnest(${list(updates)}) t WHERE NOT has_table_privilege('ops_api_server', t, 'UPDATE')
+         UNION ALL SELECT 'MISSING COLUMN SELECT ' || t FROM unnest(${list(columnSelects)}) t WHERE NOT has_any_column_privilege('ops_api_server', t, 'SELECT')
+         UNION ALL SELECT 'MISSING COLUMN UPDATE ' || t FROM unnest(${list(columnUpdates)}) t WHERE NOT has_any_column_privilege('ops_api_server', t, 'UPDATE')
          UNION ALL SELECT 'MISSING ' || l FROM (VALUES
            ('INSERT commerce.refund_approval_request(id)', has_column_privilege('ops_api_server', 'commerce.refund_approval_request', 'id', 'INSERT')),
            ('INSERT apps.wiki_curator_request', has_table_privilege('ops_api_server', 'apps.wiki_curator_request', 'INSERT')),
@@ -780,7 +853,12 @@ describe('[T6-M-C2a][RBAC] the permission table, its locks and what rides on it'
            ('INSERT wiki.node_revision', has_table_privilege('ops_api_server', 'wiki.node_revision', 'INSERT')),
            ('INSERT ops.admin_webauthn_assertion', has_table_privilege('ops_api_server', 'ops.admin_webauthn_assertion', 'INSERT')),
            ('INSERT ops.sweep_watermark (app_core)', has_table_privilege('app_core', 'ops.sweep_watermark', 'INSERT')),
-           ('UPDATE ops.role_permission', has_table_privilege('ops_api_server', 'ops.role_permission', 'UPDATE'))
+           ('UPDATE ops.role_permission', has_table_privilege('ops_api_server', 'ops.role_permission', 'UPDATE')),
+           ('UPDATE commerce.order (was inherited from app_core)', has_any_column_privilege('ops_api_server', 'commerce."order"', 'UPDATE')),
+           ('UPDATE commerce.promo_code (was inherited)', has_any_column_privilege('ops_api_server', 'commerce.promo_code', 'UPDATE')),
+           ('UPDATE vault.document (was inherited)', has_any_column_privilege('ops_api_server', 'vault.document', 'UPDATE')),
+           ('SELECT identity.applicant.email_canonical_hmac', has_column_privilege('ops_api_server', 'identity.applicant', 'email_canonical_hmac', 'SELECT')),
+           ('MEMBER app_core', pg_has_role('ops_api_server', 'app_core', 'MEMBER'))
          ) v(l, held) WHERE held) x`,
     );
     expect(wrong).toBe('');
@@ -924,11 +1002,13 @@ describe('[T6-M-C2a][H-2] api_self_approve_manual_refund', () => {
                   VALUES (${requestId}::uuid, ${group}, ${category}, ${orderId}::uuid, ${category === 'PAYMENT_INTEGRITY' ? null : cents}, ${category === 'PAYMENT_INTEGRITY' ? null : who.id}::uuid)`.execute(
           trx,
         );
-        await sql`INSERT INTO commerce.settlement_obligation (id, dedupe_key, kind, order_id, payment_intent_id, amount_eur_cents, reason_code, status, refund_approval_request_id)
-                  VALUES (${randomUUID()}::uuid, ${`refund:h2:${requestId}`}, ${category === 'PAYMENT_INTEGRITY' ? 'FULL_REFUND' : 'PARTIAL_REFUND'}, ${orderId}::uuid, ${pi},
+        // T8 0034 (trg_so_ops_insert_guard): the ops-api login may insert only the kinds its flows write, so a FULL_REFUND leg (PAYMENT_INTEGRITY) is no longer insertable here: it was never the login's to write
+        if (category !== 'PAYMENT_INTEGRITY')
+          await sql`INSERT INTO commerce.settlement_obligation (id, dedupe_key, kind, order_id, payment_intent_id, amount_eur_cents, reason_code, status, refund_approval_request_id)
+                  VALUES (${randomUUID()}::uuid, ${`refund:ops:${requestId}`}, ${category === 'PAYMENT_INTEGRITY' ? 'FULL_REFUND' : 'PARTIAL_REFUND'}, ${orderId}::uuid, ${pi},
                           ${category === 'PAYMENT_INTEGRITY' ? null : cents}, ${category === 'PAYMENT_INTEGRITY' ? 'TEST' : 'GOODWILL_DELAY'}, 'AWAITING_APPROVAL', ${requestId}::uuid)`.execute(
-          trx,
-        );
+            trx,
+          );
         await sql`SELECT * FROM commerce.api_self_approve_manual_refund(${requestId}::uuid, ${who.id}::uuid, ${stored.sha}::bpchar, ${over.reason ?? 'GOODWILL_DELAY'})`.execute(
           trx,
         );

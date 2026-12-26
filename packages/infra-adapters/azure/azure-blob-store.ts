@@ -3,7 +3,7 @@ import type { BlobEraserPort, BlobStorePort, EraseOutcome, PutOutcome } from '@p
 
 /**
  * Azure Blob (Germany West Central) BlobStorePort. The authenticated ContainerClient is injected by the
- * composition root (managed identity wiring lands with the T8 Azure profile).
+ * composition root (`openBlobService`: the process's managed identity).
  */
 export class AzureBlobStoreAdapter implements BlobStorePort {
   readonly bucket: string;
@@ -41,6 +41,9 @@ export class AzureBlobStoreAdapter implements BlobStorePort {
     for await (const blob of this.container.listBlobsFlat({ prefix })) keys.push(blob.name);
     return keys.sort();
   }
+
+  /** For symmetry with the S3 store: the SDK client holds no handle of its own. */
+  destroy(): void {}
 }
 
 /** Azure Blob {@link BlobEraserPort} of the vault's containers; the authenticated client is injected like the store's. */

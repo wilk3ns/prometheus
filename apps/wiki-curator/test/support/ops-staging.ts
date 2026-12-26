@@ -1,13 +1,13 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { WIKI_ACTION_KIND, type AdminRole, type WikiRequestKind } from '@prometheus/contracts';
-import { adminSql } from '@prometheus/db/testing';
+import { adminSql, corePassedStepUpSql } from '@prometheus/db/testing';
 import { SoftAuthenticator } from '@prometheus/infra-adapters/testing';
 import { SimpleWebAuthnVerifier } from '@prometheus/infra-adapters/webauthn';
 import { payloadSha256, sha256Hex } from '@prometheus/kernel';
 
 /**
  * REAL step-up rows for the curator ITs. Nothing here fakes what the curator READS: the admin, the enrolled credential (the key a software authenticator
- * really signs with), the challenge consumed through the production definer `ops.consume_webauthn_challenge` (which writes the retained assertion row and
+ * really signs with), the core's verification of the assertion (0041), the challenge consumed through the production definer `ops.consume_webauthn_challenge` (which writes the retained assertion row and
  * advances the counter) and the queued `apps.wiki_curator_request`, all in ONE transaction as the migrator, exactly as the ops-api's runner leaves them. (The
  * ops-api's own INSERT and HTTP path are proved over HTTP by the core ITs and by `smoke:t6` s8.)
  */
@@ -102,11 +102,20 @@ export function stageRequest(
     },
     ORIGIN,
   );
-  const hex = (b64u: string): string => `decode('${Buffer.from(b64u, 'base64url').toString('hex')}', 'hex')`;
+  const bytes = (b64u: string): Buffer => Buffer.from(b64u, 'base64url');
+  const hex = (b64u: string): string => `decode('${bytes(b64u).toString('hex')}', 'hex')`;
+  const passed = corePassedStepUpSql({
+    challengeSha256: sha,
+    credentialId: bytes(assertion.rawId),
+    clientDataJson: bytes(assertion.response.clientDataJSON),
+    authenticatorData: bytes(assertion.response.authenticatorData),
+    signature: bytes(assertion.response.signature),
+  });
   const hash = payloadSha256(payload);
   asMigrator(
     `INSERT INTO ops.admin_webauthn_challenge (challenge_sha256, admin_user_id, purpose, action_type, payload_sha256, expires_at)
        VALUES (${lit(sha)}, ${lit(signer.id)}::uuid, 'STEP_UP', ${lit(action)}, ${lit(hash)}, now() + interval '60 seconds');
+     ${passed};
      SELECT ops.consume_webauthn_challenge(${lit(sha)}::bpchar, 'STEP_UP', ${lit(signer.id)}::uuid, ${hex(assertion.rawId)},
        ${signer.auth.signCount}::bigint, ${hex(assertion.response.clientDataJSON)}, ${hex(assertion.response.authenticatorData)},
        ${hex(assertion.response.signature)});

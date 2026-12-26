@@ -314,14 +314,23 @@ describe('[T5-M-C][gate 6] vault persistence', () => {
     const out = randomUUID().replace(/-/g, '').repeat(2);
     const a = 'a'.repeat(64);
     const b = 'b'.repeat(64);
-    expect(await store().recordCdr({ inputSha256: a, outSha256: out, previewSha256: null })).toBe('RECORDED');
-    expect(await store().recordCdr({ inputSha256: a, outSha256: out, previewSha256: null })).toBe('RECORDED');
-    expect(await store().recordCdr({ inputSha256: b, outSha256: out, previewSha256: null })).toBe(
+    const { s: owner, slot: ownerSlot } = await applicant('cdr0');
+    const documentId = (
+      await upload(owner.applicantId, ownerSlot('TRANSCRIPT_OF_RECORDS'), 'TRANSCRIPT_OF_RECORDS')
+    ).documentId;
+    expect(await store().recordCdr({ documentId, inputSha256: a, outSha256: out, previewSha256: null })).toBe(
+      'RECORDED',
+    );
+    expect(await store().recordCdr({ documentId, inputSha256: a, outSha256: out, previewSha256: null })).toBe(
+      'RECORDED',
+    );
+    expect(await store().recordCdr({ documentId, inputSha256: b, outSha256: out, previewSha256: null })).toBe(
       'COLLISION',
     );
     const prev = randomUUID().replace(/-/g, '').repeat(2);
     expect(
       await store().recordCdr({
+        documentId,
         inputSha256: a,
         outSha256: randomUUID().replace(/-/g, '').repeat(2),
         previewSha256: prev,
@@ -329,6 +338,7 @@ describe('[T5-M-C][gate 6] vault persistence', () => {
     ).toBe('RECORDED');
     expect(
       await store().recordCdr({
+        documentId,
         inputSha256: b,
         outSha256: randomUUID().replace(/-/g, '').repeat(2),
         previewSha256: prev,
@@ -338,7 +348,12 @@ describe('[T5-M-C][gate 6] vault persistence', () => {
     const { s, slot } = await applicant('cdr');
     const w = await upload(s.applicantId, slot('TRANSCRIPT_OF_RECORDS'), 'TRANSCRIPT_OF_RECORDS');
     const o2 = randomUUID().replace(/-/g, '').repeat(2);
-    await store().recordCdr({ inputSha256: w.declaredSha256, outSha256: o2, previewSha256: null });
+    await store().recordCdr({
+      documentId: w.documentId,
+      inputSha256: w.declaredSha256,
+      outSha256: o2,
+      previewSha256: null,
+    });
     await store().finish({
       work: w,
       verdict: { status: 'VALIDATED', expiry: 'NONE' },

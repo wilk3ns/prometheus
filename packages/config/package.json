@@ -3,11 +3,19 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "files": [
+    "dist"
+  ],
   "exports": {
     ".": {
       "@prometheus/source": "./src/index.ts",
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./dev": {
+      "@prometheus/source": "./src/dev-core.ts",
+      "types": "./dist/dev-core.d.ts",
+      "default": "./dist/dev-core.js"
     }
   },
   "scripts": {
@@ -16,6 +24,7 @@
     "lint": "eslint src test"
   },
   "dependencies": {
+    "@prometheus/contracts": "workspace:*",
     "@prometheus/kernel": "workspace:*",
     "zod": "^4.6.7"
   }

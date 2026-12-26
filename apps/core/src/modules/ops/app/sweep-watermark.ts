@@ -1,4 +1,4 @@
-import type { RateLimitPort } from '@prometheus/infra-ports';
+import type { JobClaimPort } from './job-claim.js';
 
 /**
  * The persisted state of a watermark-gated sweep (architect M-C1 C1 section 4, carry C-1; M-C2 C2 section 4, reviewer M-4): `ops.sweep_watermark` replaces a
@@ -79,19 +79,19 @@ export const SWEEP_STALE_REPEAT_MS = 60 * 60_000;
 
 /**
  * The stale-success alarm: `P2 SWEEP_STALE:{key}` when the last successful run is older than TWO periods of the sweep or the last completed pass older than
- * {@link DEFAULT_MAX_PASS_PERIODS} periods, deduped by a cooldown (one alarm per key per hour, across replicas). The alarm is a log event the ops alert
+ * {@link DEFAULT_MAX_PASS_PERIODS} periods, deduped by a job claim (one alarm per key per hour, across replicas). The alarm is a log event the ops alert
  * dispatcher already pages on; it opens no ticket (a ticket category is a schema change).
  */
 export class SweepStaleGuard {
   constructor(
     private readonly watermarks: SweepWatermarkPort,
-    private readonly rateLimit: RateLimitPort,
+    private readonly claims: JobClaimPort,
     private readonly log: (event: Record<string, unknown>) => void,
   ) {}
 
   async check(key: SweepKey, periodMs: number): Promise<boolean> {
     if (!(await this.watermarks.isStale(key, { periodMs }))) return false;
-    if (await this.rateLimit.startCooldown(`sweep-stale:${key}`, SWEEP_STALE_REPEAT_MS))
+    if (await this.claims.claim(`sweep-stale:${key}`, SWEEP_STALE_REPEAT_MS))
       this.log({ event: `SWEEP_STALE:${key}`, severity: 'P2', key, periodMs });
     return true;
   }

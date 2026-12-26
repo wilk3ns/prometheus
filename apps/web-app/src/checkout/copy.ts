@@ -34,7 +34,6 @@ export interface CheckoutCopy {
   readonly refCopy: string;
   readonly referShareTelegram: string;
   // STUDIO
-  readonly betaCampaign: string;
   readonly promoDiscount: string;
   readonly swapCredit: string;
   readonly promoCredit: string;
@@ -116,7 +115,6 @@ export const CHECKOUT_COPY: Readonly<Record<UiLocale, CheckoutCopy>> = {
     refCopy:
       'Share your personal invite code on Telegram. Your credit unlocks automatically after your friend completes their first paid application.',
     referShareTelegram: 'Share on Telegram',
-    betaCampaign: 'Founding Beta discount',
     promoDiscount: 'Promo discount',
     swapCredit: 'Swap credit',
     promoCredit: 'Promo credit',
@@ -203,7 +201,6 @@ export const CHECKOUT_COPY: Readonly<Record<UiLocale, CheckoutCopy>> = {
     refCopy:
       'Şəxsi dəvət kodunu Telegram-da paylaş. Dostun ilk ödənişli müraciətini tamamlayan kimi kreditin avtomatik açılır.',
     referShareTelegram: 'Telegram-da paylaş',
-    betaCampaign: 'Founding Beta endirimi',
     promoDiscount: 'Promo endirim',
     swapCredit: 'Dəyişdirmə krediti',
     promoCredit: 'Promo kredit',
@@ -290,7 +287,6 @@ export const CHECKOUT_COPY: Readonly<Record<UiLocale, CheckoutCopy>> = {
     refCopy:
       'Поделись личным кодом приглашения в Telegram. Бонус откроется автоматически после первой оплаченной заявки друга.',
     referShareTelegram: 'Отправить в Telegram',
-    betaCampaign: 'Скидка Founding Beta',
     promoDiscount: 'Промо-скидка',
     swapCredit: 'Кредит за замену',
     promoCredit: 'Промо-кредит',

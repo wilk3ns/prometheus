@@ -30,6 +30,8 @@ export default defineConfig({
     { name: 'mockup-compare', testMatch: /mockup-compare\/.*\.spec\.ts$/ },
     // T7 M-A2: the server-rendered SEO wiki (az/ru/en x 390/768/1440) through the apex edge headers, SSR CSP check, SEO, 404 behaviour
     { name: 'wiki', testMatch: /wiki\/.*\.spec\.ts$/ },
+    // T8 P3 (ADR-S-T8-04): every origin under its runtime config (live, rehearsal banner, missing and invalid file) on the same builds
+    { name: 'runtime-config', testMatch: /runtime-config\/.*\.spec\.ts$/ },
   ],
   webServer: [
     {
@@ -82,6 +84,8 @@ export default defineConfig({
       env: {
         HOST: '127.0.0.1',
         PORT: String(PORT.wikiSsr),
+        // T8 P3 (ADR-S-T8-04): the SSR substitutes the placeholder origins with the apex the specs assert (support/runtime-config.ts LIVE)
+        PUBLIC_SITE_ORIGIN: 'https://prometheusedu.eu',
         WIKI_API_ORIGIN: wikiApiOrigin ?? `http://127.0.0.1:${String(PORT.wikiApi)}`,
       },
       port: PORT.wikiSsr,
@@ -96,6 +100,8 @@ export default defineConfig({
       ? [
           {
             command: `node --import tsx support/build-mockup-compare.ts && ${serve('../../apps/web-public/dist/mockup-compare/client', PORT.mockupPayBuild, 'astro-hashed')}`,
+            // T8 P3: payments on in this server's /runtime-config.js, so the stand-in card form mounts (it never reads the key's value)
+            env: { E2E_STRIPE_PUBLISHABLE_KEY: 'pk_test_mockupcompare' },
             port: PORT.mockupPayBuild,
             reuseExistingServer: false,
             timeout: 240_000,

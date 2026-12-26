@@ -1,8 +1,8 @@
 import { apiPath, failureView } from '@prometheus/api-client';
-import type { MeView } from '@prometheus/contracts';
+import type { Art9WithdrawResponse, MeView } from '@prometheus/contracts';
 import type { QueryClient } from '@tanstack/preact-query';
 import { failureText } from '../regulated';
-import { meQuery, profileQuery, sessionsQuery } from '../data';
+import { applicationsKey, meQuery, profileQuery, sessionsQuery } from '../data';
 import { t } from '../i18n';
 import { setLocale, type Locale } from '../locale';
 import { sessionEpoch, stillCurrent } from '../forget';
@@ -50,6 +50,26 @@ export async function setAnalytics(queryClient: QueryClient, on: boolean): Promi
     showToast(t.value.settings.saved);
   } catch (failure) {
     report(failure);
+  }
+}
+
+/**
+ * `POST /me/consents/art9-health/withdraw` with `{}`: every health document of the student, erased at once. Idempotent. The number of
+ * documents addressed (0: there was none), or null when the request failed.
+ */
+export async function withdrawArt9(queryClient: QueryClient): Promise<number | null> {
+  const epoch = sessionEpoch();
+  try {
+    const answer = await session.api.post<Art9WithdrawResponse>(
+      apiPath`/api/v1/me/consents/art9-health/withdraw`,
+      {},
+    );
+    if (!stillCurrent(epoch)) return null;
+    await queryClient.invalidateQueries({ queryKey: applicationsKey() });
+    return answer.withdrawn_count;
+  } catch (failure) {
+    if (stillCurrent(epoch)) report(failure);
+    return null;
   }
 }
 

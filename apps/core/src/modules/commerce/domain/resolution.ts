@@ -127,7 +127,9 @@ export type RefusalCode =
   | 'VENDOR_FACTS_MISMATCH'
   | 'EXTERNAL_REF_INVALID'
   | 'OPERATOR_INVALID'
-  | 'TICKET_REF_INVALID';
+  | 'TICKET_REF_INVALID'
+  | 'NOT_OPEN'
+  | 'NOT_IN_BACKOFF';
 
 /** The committed state an operator command was decided on (also the CAS value inside the transaction). */
 export interface ObligationSnapshot {
@@ -138,6 +140,8 @@ export interface ObligationSnapshot {
   readonly paymentIntentId: string | null;
   readonly opsResolution: string | null;
   readonly attempts: number;
+  /** Failed attempts in a row: above zero the obligation waits out a backoff. */
+  readonly consecutiveFailures: number;
   /** `updated_at::text` (microsecond precision survives; a JS Date would not). */
   readonly updatedAtText: string;
 }
@@ -168,6 +172,18 @@ export function evaluateClaim(snap: ObligationSnapshot, facts: VendorFacts): Ref
 export function evaluateAbort(snap: ObligationSnapshot): RefusalCode | undefined {
   if (snap.opsResolution === 'CLAIM_IN_PROGRESS') return undefined;
   return snap.opsResolution === null ? 'NOT_CLAIMED' : 'ALREADY_RESOLVED';
+}
+
+/**
+ * "The cause is fixed, try again now": only for an open obligation that is waiting out a backoff. It decides nothing about the obligation, so it needs no vendor fact and no compare-and-swap; the same three
+ * refusals stand in `commerce.api_retry_obligation_now`, under the row lock.
+ */
+export function evaluateRetryNow(
+  snap: Pick<ObligationSnapshot, 'status' | 'opsResolution' | 'consecutiveFailures'>,
+): RefusalCode | undefined {
+  if (snap.status !== 'PENDING' && snap.status !== 'VENDOR_PENDING') return 'NOT_OPEN';
+  if (snap.opsResolution !== null) return 'ALREADY_CLAIMED';
+  return snap.consecutiveFailures === 0 ? 'NOT_IN_BACKOFF' : undefined;
 }
 
 export interface SettleArgs {

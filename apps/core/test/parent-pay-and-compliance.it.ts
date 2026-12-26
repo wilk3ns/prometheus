@@ -10,6 +10,7 @@ import {
   verifyComplianceChains,
 } from '../src/modules/compliance/index.js';
 import {
+  PASS,
   call,
   completedAccount,
   minorAck,
@@ -24,7 +25,7 @@ import { adminSql, attestations, commerceIt, seedCatalog, type Catalog } from '.
  * [T4-G6] Parent payment APIs, live price re-validation and the WORM compliance chain (ENG-T4 §4.2, §2.5):
  *  - /pay/resolve: localized summary + `no-store` / `no-referrer` on an active link; `410 LINK_GONE` with zero personal
  *    data after consumption, revocation or the 24 h WF-18 expiry;
- *  - /pay/checkout: <18 guardian fields (422), EU IP + EU card -> 403 with a persisted REJECTED evidence row, and
+ *  - /pay/checkout: <18 guardian fields (422), EU IP + EU card still pays, with its evidence row, and
  *    `409 PRICE_CHANGED` (reservations + PaymentIntent amount updated) when a reserved credit expired after the link
  *    was created, then success with the new `priced_sha256`;
  *  - app_core can never UPDATE / DELETE `compliance.*` (42501); `chain-verify` passes before AND after redaction;
@@ -46,14 +47,14 @@ describe('[T4-G6] parent pay, price re-validation and the compliance WORM chain'
   });
   const c = commerceIt(() => h);
 
-  const chains = () => verifyComplianceChains(new KyselyComplianceStore(h.runtime.db, digester), digester);
+  const chains = () => verifyComplianceChains(new KyselyComplianceStore(h.runtime.db), digester);
 
   const parentLink = async (s: Session, items = [cat.t1, cat.t3]) => {
     const q = await c.quoteOk(s, items);
     const r = await call(h, 'POST', '/api/v1/orders/parent-link', {
       token: s.accessToken,
       idem: true,
-      body: { quote_id: q['quote_id'] },
+      body: { quote_id: q['quote_id'], turnstile_token: PASS },
     });
     expect(r.status, JSON.stringify(r.body)).toBe(201);
     const url = String(r.body['share_url']);
@@ -139,7 +140,7 @@ describe('[T4-G6] parent pay, price re-validation and the compliance WORM chain'
     expect((await resolve('B'.repeat(43), ip)).status).toBe(429);
   });
 
-  it('/pay/checkout: <18 needs guardian checkbox + name + email (422); EU IP + EU card -> 403 + REJECTED evidence', async () => {
+  it('/pay/checkout: <18 needs guardian checkbox + name + email (422); EU IP + EU card still pays, with evidence', async () => {
     const minor = await completedAccount(h, 'pay-minor', {
       dob: '2010-02-15',
       minor_notice_ack: minorAck(),
@@ -163,7 +164,7 @@ describe('[T4-G6] parent pay, price re-validation and the compliance WORM chain'
     expect(order.requires_guardian).toBe(true);
     expect(order.guardian_email).toBe('leyla.guardian@example.test');
 
-    // the payer tries an EU card (declined), then retries from an EU IP: refused + REJECTED evidence persisted
+    // [founder directive 2026-12-17] the payer tries an EU card (declined), then retries from an EU IP: accepted
     c.fake().confirm(order.provider_payment_intent_id ?? '', { outcome: 'declined', cardCountry: 'DE' });
     const eu = await checkout(
       link.token,
@@ -174,16 +175,15 @@ describe('[T4-G6] parent pay, price re-validation and the compliance WORM chain'
       },
       { 'x-test-ip-country': 'DE' },
     );
-    expect(eu.status).toBe(403);
-    expect(eu.body['code']).toBe('EU_RESIDENCY_NOT_SUPPORTED');
-    const rejected = await h.runtime.db
+    expect(eu.status, JSON.stringify(eu.body)).toBe(200);
+    const evidence = await h.runtime.db
       .selectFrom('compliance.non_eu_vat_evidence')
       .select(['outcome', 'ip_country', 'card_bin_country', 'declared_residency'])
       .where('order_id', '=', link.orderId)
-      .where('outcome', '=', 'REJECTED')
+      .where('ip_country', '=', 'DE')
       .execute();
-    expect(rejected).toEqual([
-      { outcome: 'REJECTED', ip_country: 'DE', card_bin_country: 'DE', declared_residency: 'AZ' },
+    expect(evidence).toEqual([
+      { outcome: 'ACCEPTED', ip_country: 'DE', card_bin_country: 'DE', declared_residency: 'AZ' },
     ]);
   });
 

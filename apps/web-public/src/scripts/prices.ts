@@ -1,5 +1,6 @@
 import type { PublicCampaign } from '@prometheus/contracts';
 import { apiPath, createApiClient, type ApiClient } from '@prometheus/api-client';
+import { applyCampaignCard, isPublicCampaign } from '../campaign/campaign.ts';
 
 /**
  * ENG-T7 M-A item 1 / founder directive 2026-12-14 ("prices shown must come from the server"): the landing's price figures, in the
@@ -13,12 +14,13 @@ import { apiPath, createApiClient, type ApiClient } from '@prometheus/api-client
  *   bundle:line:T3   "1× Top EU Public" row        <- tiers=T2,T2,T3 lines[T3].unit_price_eur_cents
  *   pair:list        "2× Direct Public" row        <- tiers=T2,T2 list_subtotal_eur_cents
  *   bundle:discount  the discount row              <- tiers=T2,T2,T3 tier1_discount_eur_cents (shown as −€…)
- * Offer labels (`data-offer` with `data-offer-beta` / `data-offer-bundle` templates from mockup/offer-copy.ts; founder decision
- * 2026-12-16): the centre card's title, AZN line and discount row, the section sub-line and the two side feet describe the offer the
- * SERVER applied (ADR-S-T7-23b: a campaign is applied iff `campaign !== null`): the Founding Beta campaign at finance/02's 30% -> the
- * Founding Beta wording; no campaign and BUNDLE_10 -> the mockup's Smart Bundle wording. Any other campaign (`campaign.sale`: no landing copy in marketing/04 yet, UPSTREAM) or percent keeps the prerendered page.
- *   {azn} <- tiers=T2,T2,T3 approx_azn; {t1} {t2} {t3} <- tiers=T1,T2,T3 lines[*].effective_cash_eur_cents; {u1} {u2} {u3} <- tiers=T1,T2,T3
- *   lines[*].unit_price_eur_cents (the footnote's list prices).
+ * Offer labels (`data-offer` with `data-offer-beta` / `data-offer-sale` / `data-offer-bundle` templates from mockup/offer-copy.ts): the
+ * centre card's title, AZN line and discount row, the section sub-line and the two side feet describe the offer the SERVER applied
+ * (ADR-S-T7-23b: a campaign is applied iff `campaign !== null`): the Founding Beta at finance/02's 30%, a sale campaign at the server's
+ * percent, or no campaign and BUNDLE_10 (the mockup's Smart Bundle wording). The campaign card under the deck (campaign/campaign.ts)
+ * follows the same answer.
+ *   {azn} <- tiers=T2,T2,T3 approx_azn; {pct} <- campaign.percent; {t1} {t2} {t3} <- tiers=T1,T2,T3 lines[*].effective_cash_eur_cents;
+ *   {u1} {u2} {u3} <- tiers=T1,T2,T3 lines[*].unit_price_eur_cents (the footnote's list prices).
  * All or nothing: the page is rewritten only when the three carts agree on one offer; any failure (offline, 422, 429, an unexpected
  * shape or kind) keeps the whole prerendered state, which is itself rendered from SEED_BETA_QUOTES (the Founding Beta catalogue the site
  * launches on), so the page never mixes two catalogues. Every price slot carries `data-copy-pending="pricing"` until marketing and
@@ -50,7 +52,7 @@ export interface LandingQuotes {
   readonly pair: PublicPriceQuote | null;
 }
 
-export type OfferKind = 'FOUNDING_BETA' | 'BUNDLE_10';
+export type OfferKind = 'FOUNDING_BETA' | 'SALE' | 'BUNDLE_10';
 
 /** The Founding Beta rate the landing's Beta wording states (finance/02 §3.2). */
 export const BETA_PERCENT = 30;
@@ -88,15 +90,18 @@ function effective(quote: PublicPriceQuote, tier: 'T1' | 'T2' | 'T3'): number | 
 export function offerOf(quotes: LandingQuotes): OfferKind | null {
   const { units, bundle, pair } = quotes;
   if (units === null || bundle === null || pair === null) return null;
-  // the Founding Beta wording states finance/02's 30%: a beta campaign at another percent is an offer this page cannot word
-  const beta = (q: PublicPriceQuote): boolean =>
-    q.campaign !== null &&
-    q.campaign.label_key === 'campaign.founding_beta' &&
-    q.campaign.percent === BETA_PERCENT;
-  if (beta(units) && beta(bundle) && beta(pair)) return 'FOUNDING_BETA';
-  if (bundle.tier1_kind === 'BUNDLE_10' && [units, bundle, pair].every((q) => q.campaign === null))
-    return 'BUNDLE_10';
-  return null;
+  const { campaign } = bundle;
+  if (campaign === null)
+    return bundle.tier1_kind === 'BUNDLE_10' && units.campaign === null && pair.campaign === null
+      ? 'BUNDLE_10'
+      : null;
+  // one campaign over all three carts, or no offer this page can state
+  if (
+    [units, pair].some((q) => q.campaign?.code !== campaign.code || q.campaign.percent !== campaign.percent)
+  )
+    return null;
+  if (campaign.label_key === 'campaign.sale') return 'SALE';
+  return campaign.percent === BETA_PERCENT ? 'FOUNDING_BETA' : null;
 }
 
 export interface LandingTexts {
@@ -152,6 +157,7 @@ export function priceTexts(quotes: LandingQuotes): LandingTexts {
       'bundle:discount': `−${formatEur(bundle.tier1_discount_eur_cents)}`,
     },
     values: {
+      pct: bundle.campaign === null ? undefined : String(bundle.campaign.percent),
       azn: new Intl.NumberFormat('en-US').format(azn),
       t1: formatEur(e1),
       t2: formatEur(e2),
@@ -163,7 +169,7 @@ export function priceTexts(quotes: LandingQuotes): LandingTexts {
   };
 }
 
-const PLACEHOLDER = /\{(azn|t1|t2|t3|u1|u2|u3)\}/g;
+const PLACEHOLDER = /\{(azn|pct|t1|t2|t3|u1|u2|u3)\}/g;
 
 /** The mockup's Option C list prices as they appear in running text, and the server value each one is (R4a c2 H-2). */
 export const LIST_PRICE_TOKENS: readonly (readonly [string, 'u1' | 'u2' | 'u3'])[] = [
@@ -193,6 +199,9 @@ export function fillOffer(
   return missing ? null : out;
 }
 
+/** The `data-offer-*` attribute that words each offer. */
+const OFFER_TEMPLATE = { FOUNDING_BETA: 'offerBeta', SALE: 'offerSale', BUNDLE_10: 'offerBundle' } as const;
+
 /**
  * Writes the server figures and the offer labels into the page; returns how many elements it rewrote (0: the prerendered page stays, as
  * a whole). An offer label without a template for the server's offer, or with a value missing, aborts the whole rewrite.
@@ -220,7 +229,7 @@ export function applyPrices(root: ParentNode, quotes: LandingQuotes): number {
     if (exploring === null || ready === null) return 0;
     dual.push([element, exploring, ready]);
   }
-  const key = texts.offer === 'FOUNDING_BETA' ? 'offerBeta' : 'offerBundle';
+  const key = OFFER_TEMPLATE[texts.offer];
   for (const label of root.querySelectorAll<HTMLElement>('[data-offer]')) {
     const template = label.dataset[key];
     const text = template === undefined ? null : fillOffer(template, texts.values);
@@ -238,6 +247,7 @@ export function applyPrices(root: ParentNode, quotes: LandingQuotes): number {
     element.textContent = showingReady ? ready : exploring;
     element.dataset['priceSource'] = 'server';
   }
+  applyCampaignCard(root, quotes.bundle?.campaign ?? null);
   return writes.length + dual.length;
 }
 
@@ -253,7 +263,7 @@ export const SEED_MAX_AGE_DAYS = 30;
 /**
  * R4a c2 M-8: the prerendered fallback may not outlive the offer it shows. The build fails when the recorded quotes are older than
  * SEED_MAX_AGE_DAYS, or when `PUBLIC_OFFER_FALLBACK=ended` says the campaign is over (T8 runbook: set it at campaign end, re-record the
- * quotes, rebuild). ADR-S-T7-23a's generic campaign card replaces this.
+ * quotes, rebuild).
  */
 export function assertSeedFresh(now: Date, fallback: string | undefined): void {
   if (fallback === 'ended')
@@ -268,7 +278,7 @@ export function assertSeedFresh(now: Date, fallback: string | undefined): void {
 }
 
 /** The Founding Beta campaign as the public quote names it (migration 0032 seed: code FOUNDING_BETA, 30%, open-ended, seat-limited). */
-const SEED_CAMPAIGN: PublicCampaign = {
+export const SEED_CAMPAIGN: PublicCampaign = {
   code: 'FOUNDING_BETA',
   label_key: 'campaign.founding_beta',
   percent: 30,
@@ -317,12 +327,39 @@ export const SEED_BETA_QUOTES: LandingQuotes = {
   },
 };
 
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;
+const isNumber = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+
+/**
+ * The shape the landing reads, checked before anything reads it (the header promises that an unexpected shape keeps the prerendered page): a 200 answer that is not a quote (a partial or
+ * older answer, a proxy's reply) must never reach `offerOf` / `applyPrices`, where a missing `campaign` was a TypeError.
+ */
+export function isPublicPriceQuote(value: unknown): value is PublicPriceQuote {
+  if (!isObject(value)) return false;
+  const { campaign, lines } = value;
+  return (
+    typeof value['tier1_kind'] === 'string' &&
+    (campaign === null || isPublicCampaign(campaign)) &&
+    Array.isArray(lines) &&
+    lines.every(
+      (l) =>
+        isObject(l) &&
+        (l['pricing_tier'] === 'T1' || l['pricing_tier'] === 'T2' || l['pricing_tier'] === 'T3') &&
+        isNumber(l['unit_price_eur_cents']),
+    ) &&
+    isNumber(value['list_subtotal_eur_cents']) &&
+    isNumber(value['tier1_discount_eur_cents']) &&
+    isNumber(value['gross_eur_cents'])
+  );
+}
+
 async function quote(
   client: ApiClient,
   tiers: 'T1,T2,T3' | 'T2,T2,T3' | 'T2,T2',
 ): Promise<PublicPriceQuote | null> {
   try {
-    return await client.get<PublicPriceQuote>(apiPath`/api/v1/public/price-quote?tiers=${tiers}`);
+    const answer: unknown = await client.get<unknown>(apiPath`/api/v1/public/price-quote?tiers=${tiers}`);
+    return isPublicPriceQuote(answer) ? answer : null;
   } catch {
     // 422 / 429 / offline: the prerendered state stays (progressive enhancement)
     return null;

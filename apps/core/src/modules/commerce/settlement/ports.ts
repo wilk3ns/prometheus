@@ -21,9 +21,14 @@ export interface DeletionAuditStore {
 // ---- orphan credit-reservation heal -------------------------------------------------------------------------------
 /** `AWAITING_APPROVAL`: the order's FULL_REFUND waits for staff approval (FO-T6-1): nothing to heal, nothing to page (the request has its own P0). */
 export type HealOutcome = 'GONE' | 'HEALED' | 'UNEXPLAINED' | 'AWAITING_APPROVAL';
+/** An order of the scan and its place in it (`createdAt` as the database writes it, to the microsecond). */
+export interface OrphanedOrder {
+  readonly orderId: string;
+  readonly createdAt: string;
+}
 export interface ReservationHealStore {
-  /** Orders that left a credit head RESERVED while being CANCELLED or FAILED (at most 100). */
-  orphanedOrders(): Promise<readonly string[]>;
+  /** Orders that left a credit head RESERVED while being CANCELLED or FAILED: one page, the oldest first, starting after `after`. An empty page is the end of the scan. */
+  orphanedOrders(after?: OrphanedOrder): Promise<readonly OrphanedOrder[]>;
   /** One commerce transaction under the H6 lock set: re-checks the order and heals it when one of the two safe cases holds. */
   healOrder(orderId: string, onOwnerMissing: (owners: number) => void): Promise<HealOutcome>;
 }
@@ -81,6 +86,10 @@ export interface AuditStore {
   /** The one repair transaction of the sweep (orphaned drive timers, due refund re-checks, overdue windows, age scan, purges). */
   repair(now: Date, ageFloorSeconds: number, hooks: RepairHooks): Promise<RepairOutcome>;
   manualPayoutBacklog(): Promise<number>;
+  /** The open (unpaid) orders of the seat-capped campaign in force and its cap; `undefined` without one. */
+  openCampaignHolds(): Promise<
+    { readonly campaignId: string; readonly open: number; readonly seatCap: number } | undefined
+  >;
   staleClaims(
     claimedBefore: Date,
   ): Promise<ReadonlyArray<{ readonly id: string; readonly claimed_at: Date }>>;

@@ -23,7 +23,21 @@ export type AdminDocumentOverride =
       readonly checklistValidated: number;
     }
   | { readonly kind: 'NOT_FOUND' }
-  | { readonly kind: 'REFUSED'; readonly code: 'STATE' | 'NO_CLEAN_OBJECT' };
+  | { readonly kind: 'REFUSED'; readonly code: AdminOverrideRefusal };
+
+/** The refusals of the definer that are about the DOCUMENT: its state, and the three Article 9 walls the database re-proves (role, break-glass grant, active consent). */
+export type AdminOverrideRefusal =
+  | 'STATE'
+  | 'NO_CLEAN_OBJECT'
+  | 'ART9_ROLE_FORBIDDEN'
+  | 'ART9_BREAK_GLASS_REQUIRED'
+  | 'ART9_CONSENT_NOT_ACTIVE';
+
+const ART9_REFUSALS: readonly AdminOverrideRefusal[] = [
+  'ART9_ROLE_FORBIDDEN',
+  'ART9_BREAK_GLASS_REQUIRED',
+  'ART9_CONSENT_NOT_ACTIVE',
+];
 
 /**
  * The vault's side of the admin plane (ENG-T6 section 6 M3), called INSIDE the admin transaction. `facts` classifies a document as Art. 9 health data by the REQUIREMENT
@@ -70,8 +84,8 @@ export class KyselyDocumentAdmin {
       sizeBytes: Number(row.size_bytes),
       padesPresent: row.pades_present,
       cleanKey: row.clean_blob,
-      // fail closed: an UNCLASSIFIED code is locked like health data. The lock is TS-side by the architect's ruling (PR_ARCH_REVIEW F5: the disclosure is DB-gated by the break-glass
-      // grant, so the DB-side Art. 9 lock on the override is a T8 carry, not an M-C3 gap).
+      // fail closed: an UNCLASSIFIED code is locked like health data. This is the early answer of the route (and the disclosure's); the same lock is re-proven in the database by
+      // `vault.api_override_document` (T8 P8a: role, break-glass grant, active consent), whose classifier a parity test keeps equal to the registry.
       art9: isAdminArt9Locked(handlingOf(row.requirement_code)),
     };
   }
@@ -83,6 +97,8 @@ export class KyselyDocumentAdmin {
       readonly decision: 'APPROVE' | 'REJECT';
       readonly adminId: string;
       readonly challengeSha256: string;
+      /** The reason the admin SIGNED: the definer recomputes the step-up payload hash from it (F-7). */
+      readonly reason: string;
     },
   ): Promise<AdminDocumentOverride> {
     const trx = toKysely(tx);
@@ -101,11 +117,15 @@ export class KyselyDocumentAdmin {
       .forUpdate()
       .execute();
     try {
-      await sql`SELECT vault.api_override_document(${input.adminId}::uuid, ${input.challengeSha256}::bpchar, ${input.documentId}::uuid, ${input.decision})`.execute(
+      await sql`SELECT vault.api_override_document(${input.adminId}::uuid, ${input.challengeSha256}::bpchar, ${input.documentId}::uuid, ${input.decision}, ${input.reason})`.execute(
         trx,
       );
     } catch (error) {
       const message = error instanceof Error ? error.message : '';
+      if (pgErrorCode(error) === '42501') {
+        const art9 = ART9_REFUSALS.find((code) => message.includes(code));
+        if (art9 !== undefined) return { kind: 'REFUSED', code: art9 };
+      }
       if (pgErrorCode(error) === '55000')
         return {
           kind: 'REFUSED',

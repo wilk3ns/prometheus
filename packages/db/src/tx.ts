@@ -15,10 +15,9 @@ import { classifyPgFailure, DbBusyError, DbSessionLostError, type PgFailureClass
  * already-running timer cannot be shortened by `SET LOCAL`; PG17 `assign_transaction_timeout`).
  *
  *  - COMMERCE      : READ COMMITTED + L0 as statement #1, then lock_timeout 200 ms (F-2). Every L0 path.
- *  - REJECTED_GATE : the autonomous Non-EU REJECTED evidence commit (lock 2 s, 5 s total).
  *  - DEFAULT       : everything else (T-EVENT, T-CLAIM, T-REARM, quote, RVE, intake, identity, WF-21).
  */
-export type TxClass = 'COMMERCE' | 'REJECTED_GATE' | 'DEFAULT';
+export type TxClass = 'COMMERCE' | 'DEFAULT';
 
 export type TxIsolation = 'read committed' | 'repeatable read' | 'serializable';
 
@@ -54,7 +53,6 @@ interface Prelude {
 
 const PRELUDES: Readonly<Record<TxClass, Prelude>> = {
   COMMERCE: { lockTimeoutMs: 3000, statementMs: 5000, idleMs: 5000, transactionMs: 10_000 },
-  REJECTED_GATE: { lockTimeoutMs: 2000, statementMs: 5000, idleMs: 5000, transactionMs: 5000 },
   DEFAULT: { lockTimeoutMs: undefined, statementMs: 10_000, idleMs: 5000, transactionMs: 15_000 },
 };
 
@@ -75,12 +73,50 @@ export function preludeSql(cls: TxClass, options: TxOptions = {}): string {
 
 export const PRELUDE_VALUES = PRELUDES;
 
-/** Why L0 is held: the vendor-call fitness hook (consult item 9.5) reads this from any adapter. */
-const l0Scope = new AsyncLocalStorage<{ held: boolean }>();
+/**
+ * The scope of one transaction attempt, carried by the async context for as long as the attempt runs. `held` is true from the
+ * end of a COMMERCE prelude (L0 taken) until the unit of work returns: the vendor-call fitness hook reads it from any adapter.
+ * `recording` brackets exactly the statements the unit of work sends (prelude included, `BEGIN` / `COMMIT` and connection setup
+ * excluded), so a test probe can attribute statements to this transaction by construction. `vendorCalls` is written only by
+ * {@link assertNoL0}; nothing in production reads it.
+ */
+interface TxScopeInfo {
+  readonly cls: TxClass;
+  readonly label: string | undefined;
+  held: boolean;
+  recording: boolean;
+  readonly vendorCalls: string[];
+  /** The scope this attempt was opened inside (a nested transaction keeps seeing the outer L0). */
+  readonly outer: TxScopeInfo | undefined;
+}
+
+/**
+ * What a test probe may read of a scope: a read-only view, so no production caller of {@link currentTxScope} can clear `held`
+ * or `recording`. The state itself is private to this module.
+ */
+export interface TxScopeView {
+  readonly cls: TxClass;
+  readonly label: string | undefined;
+  readonly held: boolean;
+  readonly recording: boolean;
+  readonly vendorCalls: readonly string[];
+}
+
+const txScope = new AsyncLocalStorage<TxScopeInfo>();
+
+/** The scope of the transaction attempt the calling async context belongs to, or `undefined` outside any. */
+export function currentTxScope(): TxScopeView | undefined {
+  return txScope.getStore();
+}
 
 /** True while the calling async context is inside a COMMERCE transaction (L0 held). */
 export function isL0Held(): boolean {
-  return l0Scope.getStore()?.held === true;
+  return holdsL0(txScope.getStore());
+}
+
+function holdsL0(scope: TxScopeInfo | undefined): scope is TxScopeInfo {
+  for (let s = scope; s !== undefined; s = s.outer) if (s.held) return true;
+  return false;
 }
 
 /** Thrown by `assertNoL0` when a vendor port is called while L0 is held. */
@@ -90,7 +126,10 @@ export class VendorCallUnderL0Error extends Error {
 
 /** Called by vendor ports (payment) at entry: a vendor round trip while holding L0 would stall all commerce. */
 export function assertNoL0(what: string): void {
-  if (isL0Held()) throw new VendorCallUnderL0Error(`${what} called while L0 is held`);
+  const scope = txScope.getStore();
+  if (!holdsL0(scope)) return;
+  scope.vendorCalls.push(what);
+  throw new VendorCallUnderL0Error(`${what} called while L0 is held`);
 }
 
 /** Base of the default jittered backoff of serializable units of work. */
@@ -116,17 +155,33 @@ async function once<T>(
     cls === 'DEFAULT' ? (options.isolation ?? 'read committed') : 'read committed';
   const prelude = preludeSql(cls, options);
   let inL0Prelude = true;
+  const scope: TxScopeInfo = {
+    cls,
+    label: options.label,
+    held: false,
+    recording: false,
+    vendorCalls: [],
+    outer: txScope.getStore(),
+  };
   try {
-    return await db
-      .transaction()
-      .setIsolationLevel(isolation)
-      .execute(async (trx) => {
-        // ONE simple-protocol round trip: node-postgres uses the simple protocol for parameterless queries.
-        await sql.raw(prelude).execute(trx);
-        inL0Prelude = false;
-        if (cls !== 'COMMERCE') return work(trx);
-        return l0Scope.run({ held: true }, () => work(trx));
-      });
+    return await txScope.run(scope, () =>
+      db
+        .transaction()
+        .setIsolationLevel(isolation)
+        .execute(async (trx) => {
+          scope.recording = true;
+          try {
+            // ONE simple-protocol round trip: node-postgres uses the simple protocol for parameterless queries.
+            await sql.raw(prelude).execute(trx);
+            inL0Prelude = false;
+            scope.held = cls === 'COMMERCE';
+            return await work(trx);
+          } finally {
+            scope.held = false;
+            scope.recording = false;
+          }
+        }),
+    );
   } catch (error) {
     throw classifyPgFailure(error, { cls, inL0Prelude });
   }

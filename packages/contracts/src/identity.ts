@@ -148,6 +148,15 @@ export const PrivacyPatchRequest = z.strictObject({ analytics_opt_out: z.boolean
 export type PrivacyPatchRequest = z.infer<typeof PrivacyPatchRequest>;
 
 /**
+ * `POST /api/v1/me/minor-notice/ack` (ENG-T8 M-10): the student acknowledges the minor notice a correction of their profile made necessary. `copy_sha256` binds the exact text shown
+ * (`minor_notice_copy_sha256` of `GET /profile/completion?locale=`). Safe to repeat: with nothing pending it answers the same.
+ */
+export const MinorNoticeAckRequest = z.strictObject({ locale: Locale, copy_sha256: Sha256Hex });
+export type MinorNoticeAckRequest = z.infer<typeof MinorNoticeAckRequest>;
+export const MinorNoticeAckResponse = z.strictObject({ minor_reack_required: z.literal(false) });
+export type MinorNoticeAckResponse = z.infer<typeof MinorNoticeAckResponse>;
+
+/**
  * `GET /api/v1/me`: the account state the student shell shows on every screen (no profile gate: the deletion banner and the analytics switch belong to
  * the person). `deletion.pending` is the paused-or-requested erasure `POST /account/delete-cancel` withdraws; `requested_at` starts the GDPR Art. 12(3) clock.
  */
@@ -157,6 +166,8 @@ export const MeView = z.strictObject({
   /** The stored flag (negative polarity); the Settings toggle shows its negation (`ON` = `analytics_opt_out: false`). */
   analytics_opt_out: z.boolean(),
   deletion: z.strictObject({ pending: z.boolean(), requested_at: z.iso.datetime().nullable() }),
+  /** ENG-T8 M-10: an ops correction made the student a minor. Until `POST /me/minor-notice/ack`, every quote and order answers `PROFILE_COMPLETION_REQUIRED`. */
+  minor_reack_required: z.boolean(),
 });
 export type MeView = z.infer<typeof MeView>;
 

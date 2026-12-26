@@ -2,7 +2,7 @@ import { ChatTurnResponse } from '@prometheus/contracts';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { copySha256 } from '@prometheus/copy';
 import { PASS, call, completedAccount, openHarness, type Harness } from './support/core-it.js';
-import { scoreEval, type EvalOutcome } from '../src/cli/intake-eval-scoring.js';
+import { scoreEval, type EvalOutcome } from '@prometheus/evals';
 import { loadEvalCorpus } from './support/intake-eval.js';
 
 /**

@@ -8,7 +8,7 @@ import type { RequirementCode } from '../../../durable/durable-types.js';
  */
 export type IncidentKey = string & { readonly __brand: 'IncidentKey' };
 
-/** The only constructor of a dedupe key: `<KIND>:<subject>`, one OPEN ticket per key (`uq_ops_ticket_open_dedupe`). */
+/** The only constructor of a dedupe key: `<KIND>:<subject>`, one OPEN ticket per key and origin, the core's or the ops-api's (`uq_ops_ticket_open_dedupe`). */
 export function incidentKey(kind: 'REQ_UNCLASSIFIED', requirementCode: RequirementCode): IncidentKey;
 export function incidentKey(kind: 'DOC_REDRIVE', documentId: string): IncidentKey;
 export function incidentKey(kind: 'NOTICE_EXHAUSTED', dedupeKey: string): IncidentKey;
@@ -48,11 +48,27 @@ export function incidentKey(
   requestId: string,
 ): IncidentKey;
 export function incidentKey(kind: 'role-permission-changed', changeId: string): IncidentKey;
+export function incidentKey(kind: 'doc-erased', documentId: string): IncidentKey;
 export function incidentKey(kind: 'breaker', breakerId: string, state: string): IncidentKey;
+export function incidentKey(kind: 'ai-overspend' | 'voice-call-breach', callKey: string): IncidentKey;
+export function incidentKey(
+  kind: 'ai-overspend-flood' | 'voice-call-breach-flood',
+  utcDay: string,
+  step: string,
+): IncidentKey;
 export function incidentKey(kind: 'wiki-discrepancy-lock', cb04DedupeKey: string): IncidentKey;
 export function incidentKey(kind: 'cb04-paid-flag', specNodeKey: string): IncidentKey;
 export function incidentKey(kind: 'stepup-assertion-fail', challengeSha256Prefix: string): IncidentKey;
+/** One open ticket for all refused submissions: whoever can submit one can submit thousands. */
+export function incidentKey(kind: 'stepup-submission-fail', source: 'ops-api'): IncidentKey;
+export function incidentKey(kind: 'ops-lock-terminated', session: string): IncidentKey;
+export function incidentKey(kind: 'ops-lock-hogged', login: 'ops_api_server'): IncidentKey;
 export function incidentKey(kind: 'admin-refusal-spike', securityEventKind: string): IncidentKey;
+export function incidentKey(kind: 'scanner-signatures', level: 'P1' | 'P2'): IncidentKey;
+export function incidentKey(kind: 'curator-down', level: 'P0' | 'P1'): IncidentKey;
+export function incidentKey(kind: 'erasures-export', state: 'stale'): IncidentKey;
+export function incidentKey(kind: 'experiment-halted', experimentKey: string): IncidentKey;
+export function incidentKey(kind: 'minor-paid-order', orderId: string): IncidentKey;
 export function incidentKey(kind: string, subject: string, extra?: string): IncidentKey {
   const key = extra === undefined ? `${kind}:${subject}` : `${kind}:${subject}:${extra}`;
   if (key.length > 200) throw new RangeError('incident key too long');
@@ -70,6 +86,9 @@ export const AUTO_RESOLVABLE_CATEGORIES: ReadonlySet<Incident['category']> = new
   'REFUND_BLOCKS_ERASURE',
   'REFUND_BLOCKS_ERASURE_D20',
   'TELEGRAM_UNDELIVERABLE_SPIKE',
+  'SCANNER_SIGNATURES_STALE',
+  'CURATOR_DOWN',
+  'ERASURES_EXPORT_STALE',
 ]);
 
 export interface VestStalledSummary {
@@ -362,6 +381,27 @@ export type Incident =
       readonly summary: BreakerTrippedSummary;
     }
   | {
+      /** An Art. 9 withdrawal erased a document that an application already SUBMITTED (or locked as a pack) had used: the item is open again and a human must tell the student. Ids only. */
+      readonly priority: 'P2';
+      readonly category: 'SUBMITTED_DOCUMENT_ERASED';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: { readonly documentId: string; readonly applicationIds: readonly string[] };
+    }
+  | {
+      /** WF-15 (T8 P8a): a call was booked above the cap of its budget row. One page per call key, or one summary above ten calls (M-7). Ids and amounts only. */
+      readonly priority: 'P1';
+      readonly category: 'AI_BUDGET_OVERSPEND';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: AiSpendSummary | AiSpendFloodSummary;
+    }
+  | {
+      /** WF-15 (T8 P8a): a voice call was booked above the per-call ceiling of GR-CB-008. One page per call key, or one summary above ten calls (M-7). */
+      readonly priority: 'P1';
+      readonly category: 'VOICE_CALL_BUDGET_BREACH';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: AiSpendSummary | AiSpendFloodSummary;
+    }
+  | {
       /** CB-04 RED filed an urgent quarantine request for a Wiki spec node: public node ids only. */
       readonly priority: 'P0';
       readonly category: 'WIKI_DISCREPANCY_LOCK';
@@ -386,7 +426,10 @@ export type Incident =
       };
     }
   | {
-      /** The auditor re-verified a stored admin assertion and its signature does not hold (R-STEPUP-1): a compromised ops-api login or a database writer. */
+      /**
+       * A login that is not the ops-api's checked an admin assertion and its signature does not hold (R-STEPUP-1): a stored one (the auditor) or one submitted for a step-up (the verifier, which
+       * refused it: nothing happened). A compromised ops-api login or a database writer.
+       */
       readonly priority: 'P0';
       readonly category: 'STEP_UP_ASSERTION_INVALID';
       readonly dedupeKey: IncidentKey;
@@ -396,6 +439,77 @@ export type Incident =
         readonly actionType: string | null;
         readonly reason: string;
       };
+    }
+  | {
+      /** The core ended a session of the ops-api: one transaction holding any lock for 20 s, or an advisory lock found at every look for 20 s (the ops lock watchdog). Whoever needed the lock waited meanwhile. */
+      readonly priority: 'P1';
+      readonly category: 'OPS_LOCK_HOLDER_TERMINATED';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: {
+        readonly pid: number;
+        readonly rule: 'TRANSACTION' | 'ADVISORY';
+        readonly samples: number;
+        readonly transactions: number;
+      };
+    }
+  | {
+      /**
+       * The ops-api login held a lock in at least half the samples of five minutes: ending sessions is not enough, someone keeps opening them or takes one short lock after the other. Runbook:
+       * `ALTER ROLE ops_api_server NOLOGIN`, then end its sessions.
+       */
+      readonly priority: 'P0';
+      readonly category: 'OPS_LOCK_HOGGED';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: { readonly heldSamples: number; readonly windowSamples: number };
+    }
+  | {
+      /** The malware scanner's signature database is older than 3 days (P2) or 7 days (P1): the updater cannot reach its mirror, or stopped (T8 P6-4). Documents are still scanned, with the old database. */
+      readonly priority: 'P1' | 'P2';
+      readonly category: 'SCANNER_SIGNATURES_STALE';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: { readonly databaseVersion: number; readonly ageDays: number };
+    }
+  | {
+      /**
+       * Wiki work is not progressing: the oldest answerable verification request waits for 15 minutes (buyers wait for their checklist), or the oldest back-office request for 5. The wiki-curator is stopped,
+       * cut off or stuck, or its verification runs fail. `late` names the queue. P0 when any urgent quarantine has waited for 5 minutes.
+       */
+      readonly priority: 'P0' | 'P1';
+      readonly category: 'CURATOR_DOWN';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: {
+        readonly late: readonly ('verification' | 'inbox')[];
+        readonly verificationPending: number;
+        readonly verificationOldestAgeS: number;
+        readonly inboxPending: number;
+        readonly inboxOldestAgeS: number;
+      };
+    }
+  | {
+      /** The daily export of the erasure ledger is older than 36 hours, or none can be found (T8 P17.3): a restore made now could not tell who was erased since. `newest` is an instant, no identifier. */
+      readonly priority: 'P1';
+      readonly category: 'ERASURES_EXPORT_STALE';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: { readonly newest: string | null; readonly ageHours: number | null };
+    }
+  | {
+      /** WF-15 stopped a RUNNING experiment without a human (T8 P13): a broken split, abandonment above the control, or a RED economics breaker. Counts and thresholds only. */
+      readonly priority: 'P1';
+      readonly category: 'EXPERIMENT_HALTED';
+      readonly dedupeKey: IncidentKey;
+      readonly summary: {
+        readonly experimentKey: string;
+        readonly reason: 'SRM' | 'ABANDONMENT' | 'BREAKER';
+        readonly stats: Readonly<Record<string, number | string | readonly string[]>>;
+      };
+    }
+  | {
+      /** An ops correction made the buyer of a PAID order a minor, and the order was bought without a guardian (ENG-T8 M-10): the order is kept, a human decides. */
+      readonly priority: 'P1';
+      readonly category: 'MINOR_CORRECTION_PAID_ORDER';
+      readonly dedupeKey: IncidentKey;
+      readonly applicantId: string;
+      readonly summary: { readonly orderId: string };
     }
   | {
       /** More than the threshold of one kind of admin-plane refusal inside ten minutes (a login guesser, a raw-export probe, a break-glass probe). */
@@ -412,6 +526,20 @@ export type Incident =
 /**
  * The open-ticket facts of a tripped breaker. PII-free by type: the breaker id, its state, public issuer BIN prefixes (CB-02) and market codes (CB-05).
  */
+/** PII-free by type: the call key (an id), what the ledger booked and the limit it broke, in USD. */
+export interface AiSpendSummary {
+  readonly callKey: string;
+  readonly bookedUsd: number;
+  readonly limitUsd: number;
+}
+
+/** More than ten calls of one signal in the window (M-7): the count, the total above the limits and the ten worst call keys. */
+export interface AiSpendFloodSummary {
+  readonly calls: number;
+  readonly excessUsd: number;
+  readonly worstCallKeys: readonly string[];
+}
+
 export interface BreakerTrippedSummary {
   readonly breakerId: string;
   readonly state: 'YELLOW' | 'RED';
@@ -437,4 +565,12 @@ export interface IncidentSinkPort {
   resolveIn(tx: TxScope, dedupeKey: IncidentKey, reason: string): Promise<number>;
   /** The same close in its own statement (sweeps and workers only). */
   resolve(dedupeKey: IncidentKey, reason: string): Promise<number>;
+}
+
+/**
+ * Own transaction, ONCE EVER per `dedupeKey` (`ops.raise_ticket_once`): a key that already has a ticket of any status, resolved or not, raises nothing. For a page about a fact that cannot go away
+ * inside its window (a call's booked cost only grows), where re-paging a resolved ticket every five minutes would be a flood. A separate port: only WF-15's spend signals need it.
+ */
+export interface IncidentOncePort {
+  raiseOnce(incident: Incident): Promise<void>;
 }

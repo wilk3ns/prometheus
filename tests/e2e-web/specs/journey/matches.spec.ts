@@ -10,6 +10,7 @@
 import type { Page, Response } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { copyString } from '@prometheus/copy/strings';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { HOST, originUrl } from '../../support/edge.ts';
@@ -206,17 +207,17 @@ for (const locale of LOCALES) {
           gross_eur_cents: number;
           approx_azn: number;
           tier1_kind: string;
-          campaign: { label_key: string; percent: number } | null;
+          campaign: { label_key: 'campaign.founding_beta' | 'campaign.sale'; percent: number } | null;
         };
         expect(quote.lines).toHaveLength(2);
         const euros = (quote.gross_eur_cents / 100).toFixed(2);
         await expect(page.locator('.cart-bar-eur')).toHaveText(`€${euros}`);
         await expect(page.locator('.cart-bar-azn')).toHaveText(`≈ ${String(quote.approx_azn)} AZN`);
         // ADR-S-T7-23b: the pill says the server's offer (a campaign is applied iff campaign !== null)
-        const beta = quote.campaign?.label_key === 'campaign.founding_beta';
-        if (beta) await expect(page.locator('.cart-bar-bundle')).toHaveText('FOUNDING BETA');
-        else if (quote.campaign?.label_key === 'campaign.sale')
-          await expect(page.locator('.cart-bar-bundle')).toHaveText(`−${String(quote.campaign.percent)}%`);
+        if (quote.campaign !== null)
+          await expect(page.locator('.cart-bar-bundle')).toHaveText(
+            `${copyString(locale, quote.campaign.label_key)} −${String(quote.campaign.percent)}%`,
+          );
         await expect(page.getByRole('button', { name: new RegExp(CONTINUE[locale]) })).toBeEnabled();
         await expectLayout(page);
         await axe(page);

@@ -118,12 +118,13 @@ function neverWritten(actions: readonly string[]): string[] {
 }
 
 describe('[T6-M-C3][N-1] the Finance audit scope lists only actions the code writes', () => {
-  it('every name in FINANCE_AUDIT_ACTIONS is written by the admin module; the three settlement steps are exactly what the resolve route writes', () => {
+  it('every name in FINANCE_AUDIT_ACTIONS is written by the admin module; the four settlement steps are exactly what the resolve and retry-now routes write', () => {
     expect(neverWritten(FINANCE_AUDIT_ACTIONS)).toEqual([]);
     expect(SETTLEMENT_RESOLVE_STEPS.map(settlementAuditAction)).toEqual([
       'SETTLEMENT_CLAIM',
       'SETTLEMENT_SETTLE',
       'SETTLEMENT_ABORT_CLAIM',
+      'SETTLEMENT_RETRY_NOW',
     ]);
     for (const name of SETTLEMENT_RESOLVE_STEPS.map(settlementAuditAction))
       expect(FINANCE_AUDIT_ACTIONS).toContain(name);

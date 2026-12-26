@@ -1,5 +1,5 @@
 import { assertNoL0 } from '@prometheus/db';
-import type { PaymentPort, PaymentReadPort } from '@prometheus/infra-ports';
+import type { BotProtectionPort, PaymentPort, PaymentReadPort } from '@prometheus/infra-ports';
 import type { InviteMailPort } from '../app/ports.js';
 
 /**
@@ -69,6 +69,16 @@ export function guardInviteMailAgainstL0(inner: InviteMailPort): InviteMailPort 
     send: (mail) => {
       assertNoL0('mail.send');
       return inner.send(mail);
+    },
+  };
+}
+
+/** The same hook for the Turnstile check of a checkout (ENG-T8 ADR-S-T8-11 item 1): a siteverify round trip, never under L0. */
+export function guardBotProtectionAgainstL0(inner: BotProtectionPort): BotProtectionPort {
+  return {
+    verify: (check) => {
+      assertNoL0('bot.verify');
+      return inner.verify(check);
     },
   };
 }

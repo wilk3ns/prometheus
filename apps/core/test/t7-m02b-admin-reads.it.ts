@@ -264,9 +264,9 @@ describe('[T7-M-0.2b] back-office directory reads', () => {
       const waiting = randomUUID();
       const done = randomUUID();
       q(
-        `INSERT INTO commerce.settlement_obligation (id, dedupe_key, kind, reason_code, status, created_at)
-           VALUES ('${waiting}', '${tag}-w', 'SEND_RECEIPT', 'IT7B', 'MANUAL_PAYOUT_REQUIRED', now() - interval '3 days'),
-                  ('${done}', '${tag}-d', 'SEND_RECEIPT', 'IT7B', 'SUCCEEDED', now())`,
+        `INSERT INTO commerce.settlement_obligation (id, dedupe_key, kind, reason_code, status, consecutive_failures, created_at)
+           VALUES ('${waiting}', '${tag}-w', 'SEND_RECEIPT', 'IT7B', 'MANUAL_PAYOUT_REQUIRED', 6, now() - interval '3 days'),
+                  ('${done}', '${tag}-d', 'SEND_RECEIPT', 'IT7B', 'SUCCEEDED', 0, now())`,
       );
       const open = await h.get('FINANCE_ANALYST', `${base}/settlement-obligations?limit=200`);
       expect(open.status, JSON.stringify(open.body)).toBe(200);
@@ -282,6 +282,7 @@ describe('[T7-M-0.2b] back-office directory reads', () => {
       expect(Object.keys(row ?? {}).sort()).toEqual([
         'amount_eur_cents',
         'attempts',
+        'consecutive_failures',
         'created_at',
         'dispute_status',
         'id',
@@ -293,6 +294,7 @@ describe('[T7-M-0.2b] back-office directory reads', () => {
         'status',
         'updated_at',
       ]);
+      expect([row?.['attempts'], row?.['consecutive_failures']]).toEqual([0, 6]);
       expect((await h.get('STUDENT_SUPPORT', `${base}/settlement-obligations`)).status).toBe(403);
       expect((await h.get('OPS_MANAGER', `${base}/settlement-obligations?scope=NONE`)).status).toBe(400);
     });

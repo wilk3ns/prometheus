@@ -19,6 +19,7 @@ import {
   telemetryRoutes,
   type ParentOrderLookup,
 } from '../modules/tel/index.js';
+import type { JobClaimPort } from '../modules/ops/index.js';
 import type { RouteSpec } from '../http/context.js';
 import type { CoreAdapters } from './adapters.js';
 
@@ -51,6 +52,7 @@ export function wireTelemetry(deps: {
   readonly parents: ParentOrderLookup;
   readonly tokens: AccessTokenPort;
   readonly identityStore: IdentityStore;
+  readonly claims: JobClaimPort;
   readonly log: (event: Record<string, unknown>) => void;
 }): TelemetryWiring {
   const { adapters, db, log } = deps;
@@ -78,7 +80,7 @@ export function wireTelemetry(deps: {
   const drain = new TelemetryDrain({
     stream: adapters.telemetryStream,
     sink,
-    rateLimit: adapters.rateLimit,
+    claims: deps.claims,
     now: () => deps.clock.now(),
     log,
   });
@@ -86,7 +88,7 @@ export function wireTelemetry(deps: {
   return {
     service,
     drain,
-    upkeep: new TelemetryUpkeep({ maintenance, rateLimit: adapters.rateLimit }),
+    upkeep: new TelemetryUpkeep({ maintenance, claims: deps.claims }),
     counselorEvents: {
       emit: (applicantId, name, props, signals) => {
         void service.emitServerEvent(applicantId, name, props, signals);

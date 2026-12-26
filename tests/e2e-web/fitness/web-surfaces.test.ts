@@ -80,6 +80,31 @@ describe('web-surfaces fitness', () => {
     ]);
   });
 
+  it('the privacy notice may name the storage APIs it says are never used: those pages, those spans, once (failing controls)', () => {
+    const root = mkdtempSync(join(tmpdir(), 'web-fitness-privacy-'));
+    const span = '<span data-mono>localStorage</span>';
+    try {
+      const at = (file: string, text: string) => {
+        const full = join(root, 'apps/web-public/dist/client', file);
+        mkdirSync(dirname(full), { recursive: true });
+        writeFileSync(full, text);
+      };
+      at('en/privacy/index.html', `<p>${span}, <span data-mono>sessionStorage</span> are never used</p>`);
+      expect(scan(root)).toEqual([]);
+      at('en/terms/index.html', `<p>${span}</p>`);
+      at('az/privacy/index.html', `<p>${span} ${span}</p>`);
+      at('ru/privacy/index.html', `<p>${span}</p><script>localStorage.setItem('a','b')</script>`);
+      expect(scan(root)).toEqual(
+        ['az/privacy', 'en/terms', 'ru/privacy'].map((page) => ({
+          file: `apps/web-public/dist/client/${page}/index.html`,
+          rule: 'client-storage',
+        })),
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('ADR-S-T7-21: the guard vendor profile is named only by the guard, its module and the Stripe specs', () => {
     const root = mkdtempSync(join(tmpdir(), 'web-fitness-vendor-'));
     try {

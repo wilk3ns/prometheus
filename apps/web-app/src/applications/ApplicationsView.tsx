@@ -3,13 +3,14 @@ import { Link, useNavigate } from '@tanstack/react-router';
 import type { UiLocale } from '@prometheus/ui-tokens/locale';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { ConsentRow } from '../checkout/ConsentRow';
+import { applicationsKey } from '../data';
 import { m } from '../i18n';
 import { locale } from '../locale';
 import { MATCHES_KEY, listMatches, type MatchRow } from '../matches/api';
 import { longDate } from '../matches/format';
+import { Art9Withdrawal } from '../portal/Art9Withdrawal';
 import { NO_ACTIVE } from '../portal/link';
 import { failureText, regulated } from '../regulated';
-import { session } from '../session/app-session';
 import {
   confirmUpload,
   listApplications,
@@ -24,8 +25,11 @@ import {
   art9ConsentFor,
   byPhase,
   checkFile,
+  consentWithdrawn,
+  holdsHealthFile,
   isEssay,
   issueKeys,
+  refusalKeyOf,
   sha256Hex,
   submissionProgress,
   timelineIndex,
@@ -55,9 +59,6 @@ import './applications.css';
  *  - the Scenario A preview button opens the mockup's policy modal (M-B5, ScenarioAModal).
  * No storage: the file, the upload URL and the hash live in memory for one upload.
  */
-
-const owner = (): string => session.account.value?.applicantId ?? 'anonymous';
-export const APPLICATIONS_KEY = (): readonly unknown[] => [owner(), 'applications'];
 
 const FROZEN: ReadonlySet<string> = new Set(['SUBMITTED', 'DECISION_RECEIVED', 'HANDED_OVER']);
 const RESOLVING: ReadonlySet<string> = new Set(['PAID_RESOLVING_REQ', 'OPS_REVIEW_REQ']);
@@ -102,7 +103,7 @@ export function ApplicationsView() {
   const shown = locale.value;
   const copy = APPS_COPY[shown];
   const apps = useQuery({
-    queryKey: APPLICATIONS_KEY(),
+    queryKey: applicationsKey(),
     queryFn: ({ signal }) => listApplications(signal),
     retry: false,
     // while a program's requirements are still being resolved, its card follows the server (WF-02 then opens the checklist)
@@ -412,7 +413,16 @@ function ChecklistItem(props: {
   const { app, line } = props;
   const name = requirementName(shown, line.requirement_code);
   const gate = uploadGateOf(line);
-  const [upload, setUpload] = useState<UploadState>({ kind: 'idle' });
+  const latest = line.latest_document;
+  const [held, setUpload] = useState<UploadState>({ kind: 'idle' });
+  // a withdrawal (from any line, or Settings) erased the document this tab still holds a verdict for: the line is simply open again
+  const upload: UploadState =
+    held.kind === 'verdict' &&
+    latest !== null &&
+    latest.id === held.document.id &&
+    consentWithdrawn(latest.reason_codes)
+      ? { kind: 'idle' }
+      : held;
   const [refusal, setRefusal] = useState<'TYPE' | 'SIZE' | 'EMPTY' | null>(null);
   // the language the Art. 9 consent was given in: the consent binds the text shown, so a language switch asks again (the row remounts
   // unticked by its key below, and a consent given in another language no longer counts)
@@ -492,7 +502,7 @@ function ChecklistItem(props: {
         return;
       }
       // a verdict changes the checklist (a VALIDATED document is linked to every line of its slot group): the server's list again
-      if (final.kind === 'verdict') void queryClient.invalidateQueries({ queryKey: APPLICATIONS_KEY() });
+      if (final.kind === 'verdict') void queryClient.invalidateQueries({ queryKey: applicationsKey() });
     });
   };
 
@@ -521,14 +531,19 @@ function ChecklistItem(props: {
   // the verdict of this tab's run, else (idle, line not yet done) the server's latest document of the line: a rejected or pending
   // document survives a reload (ENG-T7 M-Q B `latest_document`)
   const restored =
-    upload.kind === 'idle' && line.status !== 'VALIDATED' && line.status !== 'WAIVED'
-      ? line.latest_document
+    upload.kind === 'idle' &&
+    line.status !== 'VALIDATED' &&
+    line.status !== 'WAIVED' &&
+    latest !== null &&
+    !consentWithdrawn(latest.reason_codes)
+      ? latest
       : null;
   const verdict: {
     readonly validation_status: ValidationStatus;
     readonly reason_codes: readonly string[];
   } | null = upload.kind === 'verdict' ? upload.document : restored;
-  const issues = verdict?.validation_status === 'REJECTED' ? issueKeys(verdict.reason_codes) : null;
+  const issues =
+    verdict?.validation_status === 'REJECTED' ? issueKeys(verdict.reason_codes, refusalKeyOf) : null;
   const glanceKeys =
     verdict?.validation_status === 'NEEDS_HUMAN_GLANCE' ? issueKeys(verdict.reason_codes).keys : [];
   const failed = upload.kind === 'failed' ? failureText(upload.failure) : null;
@@ -687,6 +702,8 @@ function ChecklistItem(props: {
           </button>
         </p>
       )}
+
+      {gate === 'ART9_CONSENT' && <Art9Withdrawal available={holdsHealthFile(line) && !busy} />}
 
       {showPicker && (
         <div

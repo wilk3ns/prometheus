@@ -1,4 +1,4 @@
-import { SmtpMailTransport } from './smtp-mail.js';
+import { SmtpMailTransport } from '../smtp/index.js';
 
 /** LOCAL ONLY: plaintext SMTP to the compose Mailpit service (SMTP 1025, HTTP API 8025). */
 export function mailpitTransport(host: string, port: number): SmtpMailTransport {
@@ -8,5 +8,6 @@ export function mailpitTransport(host: string, port: number): SmtpMailTransport 
     from: 'Prometheus (local) <no-reply@prometheus.local>',
     auth: undefined,
     tls: 'NONE_LOCAL_ONLY',
+    providerIdPrefix: 'local',
   });
 }

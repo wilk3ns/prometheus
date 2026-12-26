@@ -1,7 +1,7 @@
 import { failureView } from '@prometheus/api-client';
 import { useQuery, useQueryClient } from '@tanstack/preact-query';
 import { useState } from 'preact/hooks';
-import { Ledger, SelfPay, useSelfPayOrder, VatBlock } from '../checkout/CheckoutView';
+import { Ledger, SelfPay, useSelfPayOrder, VatBlock, type Notice } from '../checkout/CheckoutView';
 import { CHECKOUT_COPY } from '../checkout/copy';
 import { ageOn } from '../age';
 import { profileQuery } from '../data';
@@ -14,6 +14,7 @@ import { STUDIO_COPY } from '../portal/studio-copy';
 import { failureText } from '../regulated';
 import { session } from '../session/app-session';
 import type { Application } from './api';
+import { applicationsKey, recheckAccount } from '../data';
 import { quoteSwapDelta, requestSwap, type SwapAnswer } from './stage-api';
 import '../portal/mb5.css';
 
@@ -67,7 +68,7 @@ export function SwapModal(props: {
   const titleId = `swap-${props.app.id}-title`;
 
   const refresh = (): void => {
-    void queryClient.invalidateQueries({ queryKey: [owner(), 'applications'] });
+    void queryClient.invalidateQueries({ queryKey: applicationsKey() });
     void queryClient.invalidateQueries({ queryKey: [owner(), 'credits'] });
     void queryClient.invalidateQueries({ queryKey: MATCHES_KEY });
   };
@@ -99,6 +100,7 @@ export function SwapModal(props: {
         setPhase({ kind: 'pay', delta: answer.delta_eur_cents, quote });
       })
       .catch((failure: unknown) => {
+        recheckAccount(queryClient, failure);
         const text = failureText(failureView(failure));
         setError(text === null ? copy.failed : `${text.title}. ${text.body}`);
         setPhase({ kind: 'pick' });
@@ -260,15 +262,11 @@ function SwapPay(props: {
   readonly quote: CartQuote;
   readonly delta: number;
   readonly onPaid: () => void;
-  readonly onRestart: (
-    why: 'changed' | 'expired' | 'failed' | 'refused' | 'unconfirmed' | 'confirming',
-  ) => void;
+  readonly onRestart: (why: Notice) => void;
 }) {
   const copy = STUDIO_COPY[locale.value];
   const profile = useQuery(profileQuery());
-  const [notice, setNotice] = useState<
-    'changed' | 'expired' | 'failed' | 'refused' | 'unconfirmed' | 'confirming' | null
-  >(null);
+  const [notice, setNotice] = useState<Notice | null>(null);
   const order = useSelfPayOrder(props.quote.quote_id, () => props.onPaid());
   const dob = profile.data?.dob ?? null;
   const age = dob === null ? null : ageOn(dob);

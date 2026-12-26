@@ -81,6 +81,20 @@ describe('[ADR-S-T7-23b][R4] the old founding-beta identifiers are gone', () => 
     ).toEqual([]);
   });
 
+  it('[ADR-S-T8-01] the removed key FOUNDING_BETA_ENABLED is named in exactly one config module (the refusal table), nowhere else in production code', () => {
+    const namesIt = files
+      .filter(
+        (f) =>
+          /^(apps\/[^/]+\/src|packages\/[^/]+\/src)\//.test(f.path) &&
+          f.text.includes('FOUNDING_BETA_ENABLED'),
+      )
+      .map((f) => f.path)
+      .filter(
+        (path) => path !== 'packages/config/src/removed-keys.ts' && path !== 'packages/config/src/core.ts',
+      );
+    expect(namesIt).toEqual([]);
+  });
+
   it('CONTROL: the rule sees the real thing (the tooling that proves the drop does name it)', () => {
     expect(FORBIDDEN.test(files.find((f) => f.path === 'scripts/db.mjs')?.text ?? '')).toBe(true);
   });

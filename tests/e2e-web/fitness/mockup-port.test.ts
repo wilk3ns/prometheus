@@ -166,7 +166,7 @@ describe('ported pay. stylesheet and text', () => {
   );
 
   it.skipIf(VAULT === undefined)(
-    'mockup/pay-copy.ts holds the vault mockup/pay.js text byte for byte (needs PROMETHEUS_VAULT_DIR)',
+    'pay/pay-copy.ts holds the vault mockup/pay.js text byte for byte (needs PROMETHEUS_VAULT_DIR)',
     async () => {
       const source = execFileSync('git', ['-C', VAULT ?? '', 'show', '48798e0:mockup/pay.js'], {
         encoding: 'utf8',
@@ -180,7 +180,7 @@ describe('ported pay. stylesheet and text', () => {
         Record<string, unknown>
       >;
       const copy = read();
-      const { MOCKUP_PAY, MOCKUP_PAY_KEYS } = await import('../../../apps/web-public/src/mockup/pay-copy.ts');
+      const { MOCKUP_PAY, MOCKUP_PAY_KEYS } = await import('../../../apps/web-public/src/pay/pay-copy.ts');
       for (const locale of ['az', 'ru', 'en'] as const) {
         for (const key of MOCKUP_PAY_KEYS)
           expect(MOCKUP_PAY[locale][key], `${locale}.${key}`).toBe(copy[locale]?.[key]);

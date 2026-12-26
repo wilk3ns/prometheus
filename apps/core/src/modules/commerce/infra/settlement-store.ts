@@ -3,18 +3,20 @@ import { runTx, type Database } from '@prometheus/db';
 import type { RefundFacts } from '@prometheus/infra-ports';
 import type { ClockPort, IdGen } from '@prometheus/kernel';
 import { sql } from 'kysely';
-import { cancelTimersIn, scheduleTimerIn } from '../../apps/index.js';
+import { scheduleTimerIn } from '../../apps/index.js';
 import { appendVatEvidenceIn, type FieldDigester } from '../../compliance/index.js';
 import type { IncidentSinkPort } from '../../ops/index.js';
 import { DISPUTE_REVIEW_MS, OPEN_ORDER_STATUSES } from '../domain/rules.js';
 import { REFUND_FIRST_SEND_CUTOFF_MS, REFUND_RECHECK_DAYS } from '../domain/obligations.js';
 import { refundMailKey } from '../domain/receipt-source.js';
 import type { Trx } from './commerce-runner.js';
-import { creditTransitionIn, releaseForOrderIn, transitionPayoutsIn } from './credit-ledger.js';
+import { creditTransitionIn, transitionPayoutsIn } from './credit-ledger.js';
 import { clawbackSwapCreditsIn, restoreClawedSwapCreditIn } from './dispute-credits.js';
 import { lockApplicantAndOrder } from './locks.js';
 import { finalizeItemIn } from './finalize-item.js';
 import { lockScope } from './lock-scope.js';
+import { cancelOpenOrderIn } from './order-cancel.js';
+import { paidPendingIn } from './paid-pending.js';
 import { lineageRefsOf } from './lineage.js';
 import type { Claimed, ObligationWriter } from './obligation-store.js';
 
@@ -48,6 +50,14 @@ const MANUAL_MAIL_REASONS = (reason: string): boolean =>
  */
 export async function releaseCreditsAfterRefundIn(trx: Trx, ids: IdGen, orderId: string): Promise<void> {
   await sql`SELECT commerce.credit_release_after_refund(${orderId}::uuid)`.execute(trx);
+  await scheduleExpiryOfAvailableHeadsIn(trx, ids, orderId);
+}
+
+/**
+ * The `CREDIT_EXPIRY` timer of every head of the order that is AVAILABLE (the credits a refund just gave back). Split out of {@link releaseCreditsAfterRefundIn} so the ops-api, which releases the credits
+ * through `commerce.api_release_credits_after_settle` instead of the app_core function, schedules the same timers the same way.
+ */
+export async function scheduleExpiryOfAvailableHeadsIn(trx: Trx, ids: IdGen, orderId: string): Promise<void> {
   const heads = await trx
     .selectFrom('commerce.credit_head')
     .select(['id', 'root_id', 'expires_at'])
@@ -118,7 +128,7 @@ export class SettlementStore {
   }
 
   /**
-   * T-CLOSE: the ONLY path to CANCELLED / credit release. CAS on the order still being open AND still carrying the
+   * T-CLOSE: the close of an order through its CLOSE_ORDER obligation (the write itself is `cancelOpenOrderIn`, shared with the other cancels). CAS on the order still being open AND still carrying the
    * PaymentIntent the vendor calls were made for (`expectPi`); a different one means a re-attach raced the close.
    */
   async closeIn(
@@ -126,7 +136,7 @@ export class SettlementStore {
     claimed: Claimed,
     expectPi: string | null,
     reason: CloseReason,
-  ): Promise<CommitResult> {
+  ): Promise<CommitResult | 'PAYMENT_PENDING'> {
     const { writer } = this.d;
     const orderId = claimed.ob.orderId;
     if (orderId === null || !(await lockApplicantAndOrder(trx, orderId))) {
@@ -142,21 +152,9 @@ export class SettlementStore {
       return (await writer.settleIn(trx, claimed, 'SUCCEEDED', 'NOT_OPEN')) ? 'DONE' : 'FENCE_LOST';
     }
     if (o.provider_payment_intent_id !== expectPi) return 'PI_CHANGED';
-    await releaseForOrderIn(trx, orderId);
-    await trx
-      .updateTable('commerce.order')
-      .set({ status: 'CANCELLED', close_reason: reason, closed_at: sql`now()` })
-      .where('id', '=', orderId)
-      .execute();
-    const links = await trx
-      .updateTable('commerce.parent_pay_link')
-      .set({ status: reason === 'LINK_EXPIRED' || reason === 'WINDOW_EXPIRED' ? 'EXPIRED' : 'REVOKED' })
-      .where('order_id', '=', orderId)
-      .where('status', '=', 'ACTIVE')
-      .returning('id')
-      .execute();
-    await cancelTimersIn(trx, orderId, ['ORDER_PAYMENT_WINDOW']);
-    for (const l of links) await cancelTimersIn(trx, l.id, ['PARENT_LINK_EXPIRY']);
+    // the paid commit decides this order; the close stays open and finds it settled
+    if (await paidPendingIn(trx, orderId)) return 'PAYMENT_PENDING';
+    await cancelOpenOrderIn(trx, orderId, reason);
     return (await writer.settleIn(trx, claimed, 'SUCCEEDED', 'CLOSED')) ? 'DONE' : 'FENCE_LOST';
   }
 
@@ -547,6 +545,7 @@ export class SettlementStore {
           asn: checkout.asn,
           fxRateSource: checkout.fx_rate_source === 'CBAR' ? 'CBAR' : 'ECB',
           fxRate: String(checkout.fx_rate),
+          // the verdict the payment was queued with: one queued before P11 can still say REJECTED, and this row is never corrected later
           outcome: ob.reasonCode === 'REJECTED' ? 'REJECTED' : 'ACCEPTED',
           clientIp: null,
           createdAt: clock.now(),

@@ -64,6 +64,41 @@ export const AdminOrder = z.strictObject({
 export const AdminOrdersResponse = z.strictObject({ orders: z.array(AdminOrder) });
 export type AdminOrdersResponse = z.infer<typeof AdminOrdersResponse>;
 
+// ---- ENG-T8 H-11 GET /api/v1/admin/applicants/:applicantId/orders -------------------------------------------------------------------------------------------
+/**
+ * One student's orders as STUDENT_SUPPORT may read them: what was bought, paid and refunded. No card, VAT, promo, margin, campaign, payer or guardian field, ever (a key-set test pins it). `refundable_cents` is
+ * the ceiling the staff refund itself applies.
+ */
+export const AdminApplicantOrder = z.strictObject({
+  id: z.uuid(),
+  ref: z.string(),
+  status: z.string(),
+  created_at: z.iso.datetime(),
+  paid_at: z.iso.datetime().nullable(),
+  gross_cents: z.number().int(),
+  paid_cents: z.number().int(),
+  refundable_cents: z.number().int().min(0),
+  items: z.array(
+    z.strictObject({
+      id: z.uuid(),
+      programme_name: z.string(),
+      university_name: z.string(),
+      status: z.string(),
+    }),
+  ),
+  refunds: z.array(
+    z.strictObject({
+      kind: z.string(),
+      status: z.string(),
+      amount_cents: z.number().int(),
+      created_at: z.iso.datetime(),
+      settled_at: z.iso.datetime().nullable(),
+    }),
+  ),
+});
+export const AdminApplicantOrdersResponse = z.strictObject({ orders: z.array(AdminApplicantOrder) });
+export type AdminApplicantOrdersResponse = z.infer<typeof AdminApplicantOrdersResponse>;
+
 // ---- R7 H-2 the student directory: the search term is a BODY, never a URL ---------------------------------------------------------------------------------
 const STATUS = z.string().regex(/^[A-Z][A-Z_]{2,39}$/);
 /** `GET /api/v1/admin/applicants`: the page of the masked directory. NO search term: a name or an e-mail in a URL reaches access logs and proxies. */

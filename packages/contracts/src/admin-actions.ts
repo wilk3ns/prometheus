@@ -11,6 +11,12 @@ import {
 } from './admin-ops-actions.js';
 import { DocOverridePayload } from './admin-resolution-actions.js';
 import { PriceSetApprovePayload, PriceSetCancelPayload } from './admin-pricing-actions.js';
+import {
+  CampaignApprovePayload,
+  CampaignCancelPayload,
+  CampaignEndPayload,
+  CampaignRejectPayload,
+} from './admin-campaigns.js';
 import { ManualRefundPayload, PromoMintPayload, SiblingOverridePayload } from './admin-money-actions.js';
 import {
   WikiAllowlistUpsertPayload,
@@ -98,6 +104,30 @@ export const STEP_UP_ACTIONS = {
     ceiling: ['SUPER_ADMIN'],
     payload: PriceSetCancelPayload,
   }),
+  /**
+   * ENG-T8 ADR-S-T8-10 campaigns: rejecting and approving a proposal, cancelling a scheduled campaign and ending a running one. SUPER_ADMIN only, and the ceiling says the same: what a student
+   * pays is not the founder's to delegate. Approve signs the terms; the others sign the id. The SQL recomputes every payload from the stored row.
+   */
+  CAMPAIGN_REJECT: defineAction({
+    defaultRoles: ['SUPER_ADMIN'],
+    ceiling: ['SUPER_ADMIN'],
+    payload: CampaignRejectPayload,
+  }),
+  CAMPAIGN_APPROVE: defineAction({
+    defaultRoles: ['SUPER_ADMIN'],
+    ceiling: ['SUPER_ADMIN'],
+    payload: CampaignApprovePayload,
+  }),
+  CAMPAIGN_CANCEL: defineAction({
+    defaultRoles: ['SUPER_ADMIN'],
+    ceiling: ['SUPER_ADMIN'],
+    payload: CampaignCancelPayload,
+  }),
+  CAMPAIGN_END: defineAction({
+    defaultRoles: ['SUPER_ADMIN'],
+    ceiling: ['SUPER_ADMIN'],
+    payload: CampaignEndPayload,
+  }),
   /** The third distinct passport on one card in a season is refused by the database (`SIBLING_OVERRIDE_CAP_REACHED`). */
   SIBLING_CARD_OVERRIDE: defineAction({
     defaultRoles: SUPERVISOR_ROLES,
@@ -143,7 +173,8 @@ export const STEP_UP_ACTIONS = {
     ceiling: EVERY_ROLE,
     payload: z.strictObject({
       obligation_id: Uuid,
-      action: z.enum(['CLAIM', 'ABORT_CLAIM', 'SETTLE']),
+      /** `RETRY_NOW` (ENG-T8 P13) belongs to `POST .../retry-now`, the others to `POST .../resolve`; one capability and one signed shape for both. */
+      action: z.enum(['CLAIM', 'ABORT_CLAIM', 'SETTLE', 'RETRY_NOW']),
       resolution: z
         .enum([
           'PAID_MANUALLY',
@@ -161,6 +192,7 @@ export const STEP_UP_ACTIONS = {
         'STRIPE_REFUND_CONFIRMED_ON_DASHBOARD',
         'CHARGEBACK_LOSS_ACCEPTED',
         'DUPLICATE_OR_TEST_UNKNOWN_ORDER',
+        'RETRY_AFTER_CAUSE_FIXED',
       ]),
       ticket_ref: z
         .string()

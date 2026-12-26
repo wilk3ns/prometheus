@@ -4,12 +4,17 @@ import {
   SANDBOX_JOB_DEADLINE_MS,
   SandboxJobRequest,
   SandboxJobResponse,
+  parseClamdVersion,
+  type SignatureDatabase,
 } from '@prometheus/contracts';
 import {
   SandboxBusyError,
   SandboxJobFailedError,
   SandboxUnavailableError,
+  SecretFormatError,
+  parseSecretJson,
   type SandboxClientPort,
+  type ScannerStatusPort,
 } from '@prometheus/infra-ports';
 
 /**
@@ -39,7 +44,7 @@ export function signJob(key: KeyObject, issuedAt: number, rawBody: Uint8Array): 
   return `v1=${signature.toString('base64url')}`;
 }
 
-export class HttpSandboxClient implements SandboxClientPort {
+export class HttpSandboxClient implements SandboxClientPort, ScannerStatusPort {
   private readonly key: KeyObject;
   private readonly now: () => number;
   private readonly timeoutMs: number;
@@ -47,7 +52,12 @@ export class HttpSandboxClient implements SandboxClientPort {
   private readonly healthUrl: string;
 
   constructor(options: HttpSandboxClientOptions) {
-    this.key = createPrivateKey({ key: JSON.parse(options.privateJwk) as object, format: 'jwk' });
+    const jwk = parseSecretJson('sandbox_job_signing_private_jwk', options.privateJwk);
+    try {
+      this.key = createPrivateKey({ key: jwk as object, format: 'jwk' });
+    } catch {
+      throw new SecretFormatError('sandbox_job_signing_private_jwk', 'is not a usable private JWK');
+    }
     this.now = options.now ?? Date.now;
     this.timeoutMs = Math.max(options.timeoutMs ?? DEFAULT_CLIENT_TIMEOUT_MS, DEFAULT_CLIENT_TIMEOUT_MS);
     const base = options.baseUrl.replace(/\/$/, '');
@@ -67,6 +77,19 @@ export class HttpSandboxClient implements SandboxClientPort {
       return res.ok;
     } catch {
       return false;
+    }
+  }
+
+  /** The engine string the sandbox reports on `/healthz` (untrusted input: anything that is not clamd's VERSION shape reads as unknown). */
+  async signatureDatabase(): Promise<SignatureDatabase | undefined> {
+    try {
+      const res = await fetch(this.healthUrl, { signal: AbortSignal.timeout(3_000) });
+      const body: unknown = await res.json();
+      const scanner =
+        typeof body === 'object' && body !== null ? (body as { scanner?: unknown }).scanner : undefined;
+      return res.ok && typeof scanner === 'string' ? parseClamdVersion(scanner) : undefined;
+    } catch {
+      return undefined;
     }
   }
 

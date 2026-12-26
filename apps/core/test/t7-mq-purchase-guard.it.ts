@@ -279,7 +279,8 @@ describe('[T7-M-Q][H-1] no double purchase', () => {
       `SELECT id FROM commerce.price_set WHERE catalog = 'OPTION_C_VAT_INCLUSIVE' AND source = 'SEED'`,
     );
     const orders = [randomUUID(), randomUUID(), randomUUID()];
-    const insertOrder = (id: string, applicantId: string) =>
+    // one open cart order per applicant: the second order of the first applicant is a paid one (a hold outlives the payment)
+    const insertOrder = (id: string, applicantId: string, status = 'PENDING_PAYMENT') =>
       `INSERT INTO commerce."order" (id, order_ref, applicant_id, season_code, catalog_used, price_set_id, priced_inputs_json, priced_sha256, status, tax_jurisdiction, az_vat_regime, list_subtotal_eur_cents, gross_eur_cents, net_eur_cents, payment_window_expires_at)
        VALUES ('${id}', 'PRM-2027-${id
          .replace(/-/g, '')
@@ -288,13 +289,13 @@ describe('[T7-M-Q][H-1] no double purchase', () => {
          .replace(
            /[01IO]/g,
            'X',
-         )}', '${applicantId}', 's', 'OPTION_C_VAT_INCLUSIVE', '${seed}', '{}', '${'a'.repeat(64)}', 'PENDING_PAYMENT', 'AZ', 'POST_STS_INCLUSIVE', 100, 100, 100, now() + interval '1 hour')`;
+         )}', '${applicantId}', 's', 'OPTION_C_VAT_INCLUSIVE', '${seed}', '{}', '${'a'.repeat(64)}', '${status}', 'AZ', 'POST_STS_INCLUSIVE', 100, 100, 100, now() + interval '1 hour')`;
     const hold = (orderId: string, applicantId: string, program: string) =>
       `INSERT INTO commerce.order_hold (order_id, applicant_id, program_id, admission_season) VALUES ('${orderId}', '${applicantId}', '${program}', '2027-FALL')`;
     adminSql(
       [
         insertOrder(orders[0] ?? '', s.applicantId),
-        insertOrder(orders[1] ?? '', s.applicantId),
+        insertOrder(orders[1] ?? '', s.applicantId, 'PAID'),
         insertOrder(orders[2] ?? '', s2.applicantId),
       ].join('; '),
     );

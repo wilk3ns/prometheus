@@ -5,7 +5,7 @@ import { CampaignLabelKey } from '@prometheus/contracts';
 import type { OrderCampaignRef, OrderItemView, OrderView, QuoteInputs } from '../app/ports.js';
 import { REFUND_KINDS } from '../domain/obligations.js';
 import { refundStateOf, type RefundLegFacts } from '../domain/refund-state.js';
-import type { Executor } from './commerce-reads.js';
+import type { Executor } from './executor.js';
 
 /** Row <-> view mapping of `commerce."order"` / `order_item` and the frozen quote inputs (shared by the stores). */
 type OrderDb = Selectable<DB['commerce.order']>;

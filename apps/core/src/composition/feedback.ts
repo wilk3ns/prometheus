@@ -12,6 +12,7 @@ import {
   type SessionPromptGate,
 } from '../modules/fb/index.js';
 import type { CounselorFeedbackPort } from '../modules/counselor/index.js';
+import type { JobClaimPort } from '../modules/ops/index.js';
 import type { RouteSpec } from '../http/context.js';
 import type { CoreAdapters } from './adapters.js';
 import { MIN_KEY_BYTES, assertStrongKey } from './msg-secrets.js';
@@ -43,6 +44,7 @@ export async function wireFeedback(deps: {
   readonly adapters: CoreAdapters;
   readonly parents: ParentOrderPort;
   readonly seasonCode: string;
+  readonly claims: JobClaimPort;
 }): Promise<FeedbackWiring> {
   const { adapters } = deps;
   const sessionGate: SessionPromptGate = {
@@ -64,7 +66,7 @@ export async function wireFeedback(deps: {
   });
   return {
     service,
-    upkeep: new FeedbackUpkeep({ store, rateLimit: adapters.rateLimit }),
+    upkeep: new FeedbackUpkeep({ store, claims: deps.claims }),
     counselorPrompts: {
       promptFor: (args) => service.counselorReplyPrompt(args),
     },

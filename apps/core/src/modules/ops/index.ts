@@ -3,13 +3,17 @@
  * `ops.discrepancy_ticket`. The admin plane (sessions, step-up, endpoints) arrives with M-C.
  */
 export { incidentKey } from './app/incident.js';
+export { SignatureWatch, SIGNATURE_WATCH_COOLDOWN_MS } from './app/signature-watch.js';
 export type {
   Incident,
   IncidentCategory,
   IncidentKey,
+  IncidentOncePort,
   IncidentSinkPort,
   RefundRequestSummary,
 } from './app/incident.js';
+export type { JobClaimPort } from './app/job-claim.js';
+export { KyselyJobClaims } from './infra/kysely-job-claims.js';
 export { TicketIncidentSink } from './infra/ticket-incident-sink.js';
 export {
   ALERT_CLAIM_MS,
@@ -32,6 +36,7 @@ export {
 export { renderTicketAlert, type TicketAlertFacts } from './domain/alert-text.js';
 export { readInstanceEpoch } from './infra/kysely-instance-epoch.js';
 export { KyselyTicketAlertStore } from './infra/kysely-ticket-alert-store.js';
+export { type TicketCounts } from './app/ticket-counts.js';
 export {
   DEFAULT_MAX_PASS_PERIODS,
   SWEEP_KEYS,
@@ -51,8 +56,33 @@ export {
   AssertionAuditor,
   type AssertionAuditorDeps,
   type AssertionAuditStore,
-  type AuditReason,
   type AuditReport,
   type StoredAssertion,
 } from './app/assertion-auditor.js';
+export type { AuditReason } from './app/assertion-proof.js';
+export {
+  STEP_UP_VERIFY_INTERVAL_MS,
+  StepUpVerifier,
+  type StepUpSubmissionStore,
+  type SubmittedStepUp,
+} from './app/step-up-verifier.js';
+export { KyselyStepUpSubmissionStore } from './infra/kysely-step-up-submission-store.js';
+export {
+  OPS_LOCK_HELD_MS,
+  OPS_LOCK_HELD_SAMPLES,
+  OPS_LOCK_WATCHDOG_INTERVAL_MS,
+  OPS_LOCK_WINDOW_SAMPLES,
+  OpsLockWatchdog,
+  type OpsLockHolder,
+  type OpsLockHolders,
+} from './app/ops-lock-watchdog.js';
+export { KyselyOpsLockHolders } from './infra/kysely-ops-lock-holders.js';
+export {
+  CURATOR_DOWN_AFTER_MS,
+  CuratorDownWatch,
+  type CuratorBacklog,
+  type CuratorBacklogSource,
+} from './app/curator-down-watch.js';
 export { KyselyAssertionAuditStore } from './infra/kysely-assertion-audit-store.js';
+export { CuratorRejectionWatch, type RejectedRequestSource } from './app/curator-rejection-watch.js';
+export { KyselyRejectedRequestSource } from './infra/kysely-rejected-request-source.js';

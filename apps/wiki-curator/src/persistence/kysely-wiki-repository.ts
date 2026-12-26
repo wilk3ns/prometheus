@@ -7,7 +7,7 @@ import {
 } from '@prometheus/contracts';
 import { withSerializable, type Database, type WikiCrawlTarget } from '@prometheus/db';
 import { isUuid, type Uuid } from '@prometheus/kernel';
-import type { Selectable } from 'kysely';
+import { sql, type Selectable } from 'kysely';
 import { z } from 'zod';
 import type { CrawlTargetRow, WikiRepository } from './wiki-repository.js';
 
@@ -35,6 +35,15 @@ function toTarget(row: Selectable<WikiCrawlTarget>): CrawlTargetRow {
 }
 
 /** WikiRepository over a Kysely instance that MUST be connected as `wiki_writer` (see `connectAs`). */
+/** How many allow-listed domains and crawl targets there are (the seeding command reports it before and after). */
+export async function countSeedRows(db: Database): Promise<{ domains: number; targets: number }> {
+  const r = await sql<{ domains: string; targets: string }>`
+    SELECT (SELECT count(*) FROM wiki.official_domain_allowlist) AS domains, (SELECT count(*) FROM wiki.crawl_target) AS targets`.execute(
+    db,
+  );
+  return { domains: Number(r.rows[0]?.domains), targets: Number(r.rows[0]?.targets) };
+}
+
 export class KyselyWikiRepository implements WikiRepository {
   constructor(private readonly db: Database) {}
 

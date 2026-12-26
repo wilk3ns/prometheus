@@ -65,3 +65,32 @@ export async function ping(host: string, port: number, timeoutMs = 3_000): Promi
     socket.on('connect', () => socket.write('zPING\0'));
   });
 }
+
+/** clamd `zVERSION`: the engine and the signature database it has loaded, as clamd words it (`ClamAV 1.5.5/28196/...`); `undefined` when it does not answer. The core judges the age. */
+export async function engineVersion(
+  host: string,
+  port: number,
+  timeoutMs = 3_000,
+): Promise<string | undefined> {
+  return new Promise<string | undefined>((resolve) => {
+    const socket = createConnection({ host, port });
+    const chunks: Buffer[] = [];
+    let size = 0;
+    const done = (value: string | undefined): void => {
+      socket.destroy();
+      resolve(value);
+    };
+    socket.setTimeout(timeoutMs, () => done(undefined));
+    socket.on('error', () => done(undefined));
+    socket.on('data', (d: Buffer) => {
+      size += d.length;
+      if (size > 256) done(undefined);
+      else chunks.push(d);
+    });
+    socket.on('end', () => {
+      const reply = Buffer.concat(chunks).toString('utf8').replace(/\0/g, '').trim();
+      done(reply.startsWith('ClamAV ') ? reply : undefined);
+    });
+    socket.on('connect', () => socket.write('zVERSION\0'));
+  });
+}

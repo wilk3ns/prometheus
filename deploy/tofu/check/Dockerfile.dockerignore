@@ -1,0 +1,4 @@
+*
+!envs/prod/versions.tf
+!envs/prod/.terraform.lock.hcl
+!check/tofu.rc

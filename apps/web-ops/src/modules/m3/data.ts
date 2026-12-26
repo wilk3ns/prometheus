@@ -1,4 +1,5 @@
 import { apiPath, type ApiPath } from '@prometheus/api-client';
+import type { AdminApplicantOrdersResponse } from '@prometheus/contracts';
 import { infiniteQueryOptions, queryOptions } from '@tanstack/preact-query';
 import { api } from '../../api';
 
@@ -239,6 +240,20 @@ export const applicant360Query = (applicantId: string) =>
     queryKey: [M3_KEY, '360', applicantId] as const,
     queryFn: ({ signal }) =>
       api.get<Applicant360>(apiPath`/api/v1/admin/applicants/${applicantId}/360`, { signal }),
+    gcTime: 0,
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  });
+
+/** ENG-T8 H-11: the student's orders as support may read them (bought, paid, refunded). Audited on every read, so read on demand only. */
+export const applicantOrdersQuery = (applicantId: string) =>
+  queryOptions({
+    queryKey: [M3_KEY, 'orders', applicantId] as const,
+    queryFn: ({ signal }) =>
+      api.get<AdminApplicantOrdersResponse>(apiPath`/api/v1/admin/applicants/${applicantId}/orders`, {
+        signal,
+      }),
     gcTime: 0,
     staleTime: Infinity,
     refetchOnWindowFocus: false,

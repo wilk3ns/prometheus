@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { adminSql } from '@prometheus/db/testing';
 import type { CrawlResult } from '../src/crawler/crawl-runner.js';
 import { CrawlRunExecutor, type CrawlRunWork } from '../src/ops/crawl-run-executor.js';
-import { serveRequestLoops } from '../src/ops/serve-loops.js';
+import { serveLoops, serveRequestLoops } from '../src/ops/serve-loops.js';
 import { KyselyCrawlRunStore } from '../src/persistence/kysely-crawl-run-store.js';
 import {
   ensureOfficialHost,
@@ -109,10 +109,13 @@ describe('[T6-M-C2b][H-1] the inbox is not held up by a running crawl run', () =
     const { executor, id, release } = blockedRun();
     const stop = new AbortController();
     const loops = serveRequestLoops({
-      inbox: it$.processor,
-      runs: executor,
+      loops: serveLoops({
+        processor: it$.processor,
+        executor,
+        verify: { tick: () => Promise.resolve() }, // proved in `serve-verification.it.ts`
+      }),
+      settled: () => executor.settled(),
       signal: stop.signal,
-      intervalMs: 50,
       log: () => undefined,
     });
     try {

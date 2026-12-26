@@ -1,5 +1,5 @@
 import { assertCopyIntegrity } from '@prometheus/copy';
-import type { AiConfig, CoreConfig } from '@prometheus/config';
+import { pgUrlSslQuery, type AiConfig, type CoreConfig } from '@prometheus/config';
 import {
   assertHedgedRoutesServable,
   buildAdapters,
@@ -17,6 +17,11 @@ import { wireCommerce, type CommerceWiring } from './composition/commerce.js';
 import { wireMsg, type MsgWiring } from './composition/msg.js';
 import { wireOps } from './composition/ops.js';
 import { wireScheduledJobs, type ScheduledJobs } from './composition/scheduled-jobs.js';
+import {
+  SECURITY_WATCH_CONNECTIONS,
+  wireSecurityWatch,
+  type SecurityWatch,
+} from './composition/security-watch.js';
 import type { TicketAlertDispatcher } from './modules/ops/index.js';
 import { wireVault, type VaultWiring } from './composition/vault.js';
 import { launchCoreDurable, shutdownCoreDurable } from './durable/dbos.js';
@@ -74,11 +79,19 @@ import {
   type Stage6Service,
   type CorrectionService,
 } from './modules/apps/index.js';
+import { ClientAddressGate, clientAddressPolicyOf } from './http/client-address.js';
+import type { SweepJobTable } from './serve/sweep-jobs.js';
 import type { RouteSpec } from './http/context.js';
 import { BlobErasureDrainer, type DocumentWorkflowOptions } from './modules/vault/index.js';
-import { TicketIncidentSink, readInstanceEpoch, type IncidentSinkPort } from './modules/ops/index.js';
+import {
+  KyselyJobClaims,
+  TicketIncidentSink,
+  readInstanceEpoch,
+  type IncidentSinkPort,
+} from './modules/ops/index.js';
 import { CachedCatalogueReader, KyselyPublicWikiReader, PublicWikiService } from './modules/wikipub/index.js';
 import { publicReadThrottle, type PublicReadThrottle } from './http/public-read-throttle.js';
+import type { BootChecks } from '@prometheus/boot';
 
 /**
  * Wiring of apps/core (the only place services are assembled; adapters come from composition/dev.ts or
@@ -96,7 +109,8 @@ export interface CoreRuntime {
   readonly publicReadThrottle: PublicReadThrottle;
   readonly clock: ClockPort;
   readonly devEndpoints: boolean;
-  readonly clientIpHeader: string | undefined;
+  /** Where the visitor's address comes from; a production profile refuses a request without one (ENG-T8 client address ruling). */
+  readonly clientAddress: ClientAddressGate;
   /** The exact origins a refresh / logout carrying the session cookie may come from (the student app; ADR-S-T7-07). */
   readonly sessionOrigins: readonly string[];
   readonly auth: AuthService;
@@ -118,9 +132,11 @@ export interface CoreRuntime {
   /** T6 M-A1: the durable e-mail outbox, its dispatcher and the Resend delivery webhooks. */
   readonly msg: MsgWiring;
   /** T6 M-A2: pages the ops chat about new P0 / P1 tickets through the separate ops alert bot (the 60 s sweep runs it). */
-  readonly opsAlerts: TicketAlertDispatcher;
+  readonly opsAlerts: Pick<TicketAlertDispatcher, 'run'>;
   /** T6 M-C3 part 2: WF-15 (CB-01 .. CB-06) and the step-up assertion auditor (both run by the 60 s sweep). */
   readonly scheduled: ScheduledJobs;
+  /** The step-up verifier and the ops lock watchdog, on their own connections (T8 P13b). */
+  readonly securityWatch: SecurityWatch;
   /** Stage 6 (`/applications`) and the vault routes, handed to `buildApp`. */
   readonly stage6: Stage6Service;
   readonly corrections: CorrectionService;
@@ -139,8 +155,15 @@ export interface CoreRuntime {
    * WF-21 due-timer sweep (ENG-T4 §5).
    */
   sweep(): Promise<Record<string, unknown>>;
+  /**
+   * The jobs `sweep()` runs, by name. Read-only data of the process: nothing in production filters it (the 60 s clock calls `sweep()` with no argument), and the integration harness runs
+   * a subset of it through `runSweepJobs` instead of passing an option into the composition.
+   */
+  readonly sweepJobs: SweepJobTable;
   close(): Promise<void>;
 }
+
+export { SWEEP_JOB_NAMES, type SweepJobName, type SweepJobTable } from './serve/sweep-jobs.js';
 
 /**
  * Runs each sweep job on its own: a failing job is reported (`<job>Error`, P2 `SWEEP_JOB_FAILED`) and the rest
@@ -193,10 +216,15 @@ export interface CoreRuntimeOptions {
   ) => Readonly<Record<ModelFamily, ModelAdapterPort>>;
 }
 
+/**
+ * `bootChecks` is REQUIRED (R1 H-1 residual): checks that need the database and so cannot be made by the config loader (production entries: the rehearsal marker, `REHEARSAL_DATA_PRESENT`). They run
+ * right after the connection is verified and BEFORE anything else is composed; a throw ends the boot, and the pool is closed first. The dev entries pass `noBootChecks`.
+ */
 export async function openCoreRuntime(
   config: CoreConfig,
   ai: AiConfig,
   composed: CoreAdapters,
+  bootChecks: BootChecks,
   options: CoreRuntimeOptions = {},
 ): Promise<CoreRuntime> {
   // the verbatim legal copy is verified once, whole, before anything is built from it (a drifted catalog must not serve a single request)
@@ -212,6 +240,12 @@ export async function openCoreRuntime(
   });
   // production only: a local database holds the dev logins (ops_local) as ops_admin members by design
   if (!config.devEndpoints) await assertOpsAdminSealedIn(db);
+  try {
+    await bootChecks(db);
+  } catch (error) {
+    await db.destroy();
+    throw error;
+  }
   const clock = systemClock;
   const ids = createUuidV7Generator(clock);
   const economics = new KyselyEconomics(db, ids);
@@ -250,8 +284,10 @@ export async function openCoreRuntime(
   );
   // T6 M-B2: the two engines the counselor reports to; the parent's pay link is bound once commerce exists. Telemetry is wired BEFORE the modules that tell it the funnel steps (T7 M-0.1).
   const parentOrders = new CommerceParentOrders(() => clock.now());
+  const claims = new KyselyJobClaims(db);
   const telemetry = wireTelemetry({
     db,
+    claims,
     config,
     ids,
     clock,
@@ -293,6 +329,7 @@ export async function openCoreRuntime(
   );
   const feedback = await wireFeedback({
     db,
+    claims,
     ids,
     clock,
     adapters,
@@ -324,7 +361,20 @@ export async function openCoreRuntime(
     log,
   });
   const { opsAlerts } = await wireOps({ db, adapters, log });
-  const scheduled = wireScheduledJobs({ db, ids, config, adapters, incidents, log });
+  const scheduled = wireScheduledJobs({ db, ids, config, adapters, claims, incidents, log });
+  const watchDb = await connectAs('app_core', {
+    ...config.postgres,
+    password,
+    applicationName: 'core-security-watch',
+    maxConnections: SECURITY_WATCH_CONNECTIONS,
+  });
+  const securityWatch = wireSecurityWatch({
+    db: watchDb,
+    ids,
+    opsWebAuthn: config.opsWebAuthn,
+    now: () => clock.now(),
+    log,
+  });
   const noticeOutbox: NoticeOutbox = new KyselyNoticeOutbox(db, (tx, req) => msg.enqueuer.enqueueIn(tx, req));
 
   // TC-MA3B-C1: read ONCE; a restore or clone of the database never keeps another instance's cache keys
@@ -340,6 +390,7 @@ export async function openCoreRuntime(
     outbox: msg.receiptOutbox,
     incidents,
     ipRef: (ip) => crypto.opaqueRef('pay-ip', ip),
+    campaignIpRef: (ip) => crypto.opaqueRef('campaign-hold-ip', ip),
     log,
     events: telemetry.serverEvents,
     wireApps: (ineligibility, digester, commerceFacing) =>
@@ -369,6 +420,7 @@ export async function openCoreRuntime(
   // ENG-T5 M-C: WF-04 is registered before DBOS launches too
   const vault = wireVault({
     db,
+    claims,
     ids,
     clock,
     config,
@@ -388,7 +440,7 @@ export async function openCoreRuntime(
   commerce.dueTimers.register({ ...intakeTimerHandlers(intakeStore, log), ...vault.timerHandlers });
   // D1: chat caps are keyed on an opaque reference of the identity anchor (aligned with the 180-day tombstone)
   const chatAnchorRef = (anchorHmac: string) => crypto.opaqueRef('chat-anchor', anchorHmac);
-  const blobDrainer = new BlobErasureDrainer(db, adapters.vaultBlobs, log);
+  const blobDrainer = new BlobErasureDrainer(db, adapters.vaultBlobs, log, vault.validation);
   const profile = new ProfileService({
     store: identityStore,
     crypto,
@@ -462,12 +514,60 @@ export async function openCoreRuntime(
   // its connection budget never touch DBOS, and DBOS never touches the application schemas (consult item 4)
   const dbosPassword = await secrets.getSecret('dbos_sys_db_password');
   await launchCoreDurable(
-    `postgres://dbos_sys:${encodeURIComponent(dbosPassword)}@${pg.host}:${pg.directPort}/${pg.database}?sslmode=${pg.sslmode}`,
+    `postgres://dbos_sys:${encodeURIComponent(dbosPassword)}@${pg.host}:${pg.directPort}/${pg.database}?${pgUrlSslQuery(pg)}`,
   );
   // a DBOS queue is a row in the system database: it exists only once DBOS has launched
   await vault.prepare();
 
   const publicWiki = new PublicWikiService(new CachedCatalogueReader(new KyselyPublicWikiReader(db), clock));
+
+  // T4 carry-in A1: independent jobs, each isolated, so one vendor error never halts the purges
+  const sweepJobs = {
+    voicePolicy: async () => ({ voiceAvailable: await voicePolicy.verify() }),
+    voiceReconcile: () => reconciler.reconcile(),
+    noAudioRedrive: async () => ({ redriven: await reconciler.redriveDeletions() }),
+    credentialPurge: async () => ({ purged: await auth.purgeExpired() }),
+    tombstonePurge: async () => ({ tombstonesPurged: await intakeStore.purgeExpiredTombstones() }),
+    dueTimers: () => commerce.dueTimers.runDueTimersNow(clock.now()),
+    // ENG-T5 M-3: applications still PAID_RESOLVING_REQ after 2 min without a WF-02 run get one
+    blueprintRestart: () => commerce.apps.restartSweep(),
+    wikiVerifyPrune: () => commerce.apps.pruneVerifyRequests(),
+    // ENG-T5 M-C: confirmed uploads whose WF-04 never started; blob retention past `purge_after`
+    vaultRestart: () => vault.restartSweep(),
+    vaultRetention: () => vault.retentionSweep(),
+    // C-1: `P2 SWEEP_STALE:{key}` when a watermark-gated sweep has not succeeded for two periods (an independent job, so a failing sweep still alarms)
+    sweepWatch: () => vault.watchSweeps(),
+    settlementAudit: () => commerce.audit.run(clock.now()),
+    // TC-26 F-1: the VÕS § 55 receipt-age alarm (settle-on-enqueue removed it from the settlement audit)
+    receiptWatch: () => msg.receiptWatch.run(),
+    // T6 M-A2: the 7-day update_id dedupe purge and spent vault upload links; new P0 / P1 tickets page the ops chat
+    telegramPurge: () => msg.purgeTelegram(),
+    telegramSpike: () => msg.telegramSpike.run(),
+    // TC-20 3.3: OPEN correction requests past their 30 days become EXPIRED
+    correctionExpiry: () => commerce.apps.expireCorrections(),
+    opsAlerts: () => opsAlerts.run(),
+    // T6 M-C3 P2: WF-15 breakers (claimed cluster-wide for 5 minutes) and the independent re-verification of every stored admin assertion (R-STEPUP-1)
+    breakers: () => scheduled.breakers.run(),
+    assertionAudit: () => scheduled.assertionAudit.run(),
+    // T8 0045: the curator's refusals, which point at the ops-api, are paged from here and not by the ops-api
+    curatorRejections: async () => ({ raised: await scheduled.curatorRejections.tick() }),
+    // T8 P17.2, P17.2b: the age of the oldest work left for the wiki-curator (CURATOR_DOWN)
+    curatorDown: () => scheduled.curatorDown.run(),
+    // T8 gate R5 (migration 0042): what a step-up submitted, and the core's verdict on it, is kept 30 days
+    stepUpPurge: () => securityWatch.stepUps.purge(),
+    // T8 P6-4: the age of the malware signatures (P2 after 3 days, P1 after 7)
+    scannerSignatures: () => scheduled.signatures.run(),
+    // T8 P17.3: the daily export of the erasure ledger, and the page when it is late
+    erasuresExport: () => scheduled.erasuresExport.run(),
+    // T6 M-B2: monthly `tel` partitions ahead, the 90 d / 180 d purge, the Observatory views REFRESH CONCURRENTLY (each throttled cluster-wide)
+    telemetryUpkeep: () => telemetry.upkeep.run(),
+    // T6 M-B2: parent feedback tokens expired more than a day ago are deleted (hourly, once per cluster)
+    feedbackUpkeep: () => feedback.upkeep.run(),
+    // U-T4-1: paused erasure requests whose D3a blocks have cleared are executed by the system
+    accountAutoErase: () => profile.autoErasePending(),
+    // ENG-T5 H5: the vault's transactional blob-erasure outbox (also kicked after every erasure)
+    vaultBlobErasure: () => blobDrainer.drain(),
+  } satisfies SweepJobTable;
 
   return {
     db,
@@ -482,7 +582,7 @@ export async function openCoreRuntime(
     }),
     clock,
     devEndpoints: config.devEndpoints,
-    clientIpHeader: config.clientIpHeader,
+    clientAddress: new ClientAddressGate(clientAddressPolicyOf(config.profile, config.clientIpHeader), log),
     sessionOrigins: [config.appPublicOrigin],
     auth,
     profile,
@@ -512,51 +612,16 @@ export async function openCoreRuntime(
     msg,
     opsAlerts,
     scheduled,
+    securityWatch,
     edge: adapters.edge,
-    async sweep() {
-      // T4 carry-in A1: independent jobs, each isolated, so one vendor error never halts the purges
-      return runSweepJobs({
-        voicePolicy: async () => ({ voiceAvailable: await voicePolicy.verify() }),
-        voiceReconcile: () => reconciler.reconcile(),
-        noAudioRedrive: async () => ({ redriven: await reconciler.redriveDeletions() }),
-        credentialPurge: async () => ({ purged: await auth.purgeExpired() }),
-        tombstonePurge: async () => ({ tombstonesPurged: await intakeStore.purgeExpiredTombstones() }),
-        dueTimers: () => commerce.dueTimers.runDueTimersNow(clock.now()),
-        // ENG-T5 M-3: applications still PAID_RESOLVING_REQ after 2 min without a WF-02 run get one
-        blueprintRestart: () => commerce.apps.restartSweep(),
-        wikiVerifyPrune: () => commerce.apps.pruneVerifyRequests(),
-        // ENG-T5 M-C: confirmed uploads whose WF-04 never started; blob retention past `purge_after`
-        vaultRestart: () => vault.restartSweep(),
-        vaultRetention: () => vault.retentionSweep(),
-        // C-1: `P2 SWEEP_STALE:{key}` when a watermark-gated sweep has not succeeded for two periods (an independent job, so a failing sweep still alarms)
-        sweepWatch: () => vault.watchSweeps(),
-        settlementAudit: () => commerce.audit.run(clock.now()),
-        // TC-26 F-1: the VÕS § 55 receipt-age alarm (settle-on-enqueue removed it from the settlement audit)
-        receiptWatch: () => msg.receiptWatch.run(),
-        // T6 M-A2: the 7-day update_id dedupe purge and spent vault upload links; new P0 / P1 tickets page the ops chat
-        telegramPurge: () => msg.purgeTelegram(),
-        telegramSpike: () => msg.telegramSpike.run(),
-        // TC-20 3.3: OPEN correction requests past their 30 days become EXPIRED
-        correctionExpiry: () => commerce.apps.expireCorrections(),
-        opsAlerts: () => opsAlerts.run(),
-        // T6 M-C3 P2: WF-15 breakers (claimed cluster-wide for 5 minutes) and the independent re-verification of every stored admin assertion (R-STEPUP-1)
-        breakers: () => scheduled.breakers.run(),
-        assertionAudit: () => scheduled.assertionAudit.run(),
-        // T6 M-B2: monthly `tel` partitions ahead, the 90 d / 180 d purge, the Observatory views REFRESH CONCURRENTLY (each throttled cluster-wide)
-        telemetryUpkeep: () => telemetry.upkeep.run(),
-        // T6 M-B2: parent feedback tokens expired more than a day ago are deleted (hourly, once per cluster)
-        feedbackUpkeep: () => feedback.upkeep.run(),
-        // U-T4-1: paused erasure requests whose D3a blocks have cleared are executed by the system
-        accountAutoErase: () => profile.autoErasePending(),
-        // ENG-T5 H5: the vault's transactional blob-erasure outbox (also kicked after every erasure)
-        vaultBlobErasure: () => blobDrainer.drain(),
-      });
-    },
+    sweepJobs,
+    sweep: () => runSweepJobs(sweepJobs),
     async close() {
-      // SIGTERM drain: in-flight settlement attempts finish (<= 20 s) before the pools go away
-      await commerce.driver.stop();
+      // The settlement driver is NOT stopped here: the entry that starts it (`commerce.driver.start()`) stops it first, as `stopClaiming` of the managed server, so that in-flight attempts finish before this runs
+      // (`sigterm-core-drain.it.ts`). A second `stop()` here waited again for a driver that was already stopped, and once the first had been cut off it could add a whole drain to the deadline (R1 M-8).
       await shutdownCoreDurable();
       await adapters.close();
+      await watchDb.destroy();
       await db.destroy();
     },
   };

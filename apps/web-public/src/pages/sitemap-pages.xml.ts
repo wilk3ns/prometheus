@@ -6,14 +6,12 @@ import { urlset } from '../wiki/seo';
 
 /**
  * `/sitemap-pages.xml` (prerendered): the indexable prerendered pages in every locale. A page that is `noindex` is never listed: the
- * legal documents while their text is pending (content/legal.ts), the imprint while it has placeholders, and the token landing views
+ * legal documents while their text is pending (content/legal.ts), the imprint while its registration values are pending, and the token landing views
  * (unsubscribe, mute) always.
  */
 const indexable = (): PageId[] => [
   'home',
-  ...(['terms', 'privacy', 'refundPolicy'] as const).filter(
-    (d) => !(LEGAL_DOCUMENTS_PENDING as readonly string[]).includes(d),
-  ),
+  ...(['terms', 'privacy', 'refundPolicy'] as const).filter((d) => !LEGAL_DOCUMENTS_PENDING.includes(d)),
   ...((IMPRINT_PENDING as readonly string[]).length === 0 ? (['imprint'] as const) : []),
 ];
 

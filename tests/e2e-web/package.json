@@ -10,7 +10,7 @@
     "test:edge": "playwright test -c playwright.edge.config.ts",
     "test:journey": "playwright test -c playwright.journey.config.ts",
     "test:stripe": "playwright test -c playwright.stripe.config.ts",
-    "smoke:t7": "node ../../scripts/init-local-secrets.mjs && node ../../scripts/with-local-env.mjs node --import tsx smoke-t7.ts"
+    "smoke:t7": "node --conditions=@prometheus/source --import tsx ../../scripts/init-local-secrets.mjs && node ../../scripts/with-local-env.mjs node --import tsx smoke-t7.ts"
   },
   "dependencies": {
     "@prometheus/contracts": "workspace:*",

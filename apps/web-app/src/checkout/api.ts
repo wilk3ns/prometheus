@@ -50,12 +50,14 @@ export const createOrder = (
     readonly locale: UiLocale;
     readonly attestations: readonly Attestation[];
     readonly guardian?: Guardian;
+    /** A token of action `checkout`, single-use: required whenever the quote shows a campaign (create-attempt.ts). */
+    readonly turnstile_token?: string;
   },
   idempotencyKey: string,
 ): Promise<CreatedOrder> => session.api.post<CreatedOrder>(apiPath`/api/v1/orders`, body, { idempotencyKey });
 
 export const createParentLink = (
-  body: { readonly quote_id: string; readonly locale: UiLocale },
+  body: { readonly quote_id: string; readonly locale: UiLocale; readonly turnstile_token?: string },
   idempotencyKey: string,
 ): Promise<ParentLink> =>
   session.api.post<ParentLink>(apiPath`/api/v1/orders/parent-link`, body, { idempotencyKey });

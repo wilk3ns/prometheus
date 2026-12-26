@@ -7,11 +7,11 @@ import { loadCacheConfig, loadWikiCuratorConfig } from '@prometheus/config';
 import { copySha256, renderCopy } from '@prometheus/copy';
 import { signPostCall } from '@prometheus/infra-adapters/elevenlabs';
 import {
-  openRuntime,
   openWikiServices,
   type CuratorRuntime,
   type WikiServices,
 } from '../../../apps/wiki-curator/src/bootstrap.js';
+import { openRuntime } from '../../../apps/wiki-curator/src/composition/dev.js';
 import { importGolden, readGoldenPlan } from '../../../apps/wiki-curator/src/curator/golden-importer.js';
 import {
   call,

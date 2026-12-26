@@ -1,4 +1,11 @@
 export {
+  openSession,
+  loginAccepted,
+  isAuthFailure,
+  type SessionOptions,
+  type SqlSession,
+} from './admin-session.js';
+export {
   assertOpsAdminSealed,
   assertOpsAdminSealedIn,
   OPS_ADMIN_ALLOWED_MEMBER,
@@ -13,6 +20,7 @@ export {
   assertTelemetryLoginFacts,
   type TelemetryLoginFacts,
   assertOpsApiLoginFacts,
+  OPS_API_OVERPRIVILEGED,
   type OpsApiLoginFacts,
   assertPostgresVersion,
   assertServerVersionNum,
@@ -48,6 +56,8 @@ export {
   preludeSql,
   PRELUDE_VALUES,
   isL0Held,
+  currentTxScope,
+  type TxScopeView,
   assertNoL0,
   VendorCallUnderL0Error,
   TxRetriesExhaustedError,
@@ -59,6 +69,9 @@ export {
   type TxIsolation,
 } from './tx.js';
 export { L0_ADVISORY_KEY, L0_ACQUIRE_SQL } from './advisory-locks.js';
+export { pingDatabase } from './ping.js';
+export { KyselyDeploymentMarker } from './deployment-marker.js';
+export { readRestoreState, type RestoreState } from './restore-state.js';
 export {
   pgErrorCode,
   pgErrorConstraint,

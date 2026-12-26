@@ -41,6 +41,7 @@ describe('[T6-M-C2b][M1] the dispatcher asks the throttle before it pages', () =
     category: 'X_PROBE',
     rollCount: 1,
     applicantId: null,
+    raisedByOps: false,
   });
   function world(verdicts: Record<string, 'SEND' | 'SUPPRESS'>, failSend = false, failDecide = false) {
     const sent: string[] = [];
@@ -57,13 +58,13 @@ describe('[T6-M-C2b][M1] the dispatcher asks the throttle before it pages', () =
     const d = new TicketAlertDispatcher({
       store: {
         unalerted: () => Promise.resolve([p1(1), p1(2)]),
-        markAlerted: (ids) => (stamped.push(...ids), Promise.resolve()),
+        claim: () => Promise.resolve(true),
+        release: (id) => (released.push(id), Promise.resolve()),
+        markAlerted: (id) => (stamped.push(id), Promise.resolve()),
       },
       sink: {
         send: (text) => (failSend ? Promise.reject(new Error('down')) : (sent.push(text), Promise.resolve())),
       },
-      claim: () => Promise.resolve(true),
-      release: (id) => (released.push(id), Promise.resolve()),
       log: () => undefined,
       throttle,
     });
@@ -88,8 +89,8 @@ describe('[T6-M-C2b][M1] the dispatcher asks the throttle before it pages', () =
   it('[review C1 L-7] a throttle that throws after the claim gives the claim back (the page is delayed by one sweep, not by the claim window); CONTROL: a healthy throttle releases nothing', async () => {
     const w = world({}, false, true);
     await expect(w.d.run()).rejects.toThrow('db down');
-    expect(w.released).toEqual(['t-1']);
-    expect(w.sent).toEqual([]);
+    expect(w.released).toEqual(['t-1', 't-2']);
+    expect(w.sent).toEqual(['[DIGEST] 1 alerts held back | window x']);
     const healthy = world({});
     await healthy.d.run();
     expect(healthy.released).toEqual([]);

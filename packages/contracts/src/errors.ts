@@ -61,8 +61,12 @@ export const ErrorCode = z.enum([
   'STALE_SNAPSHOT',
   'REFUND_AWAITING_APPROVAL',
   'BREAK_GLASS_REQUIRED',
+  /** ENG-T8 P8b 422: a stored HTML or SVG object is never linked for download (the break-glass document view). */
+  'BLOB_MIME_FORBIDDEN',
   /** 409: a payment of this order is processing or already succeeded at the vendor; nothing can be re-signed (the pay. screen shows its processing state, never "the order changed"). */
   'PAYMENT_IN_PROGRESS',
+  /** ENG-T8 A1 H-6 409 + `Retry-After`: an earlier open order of the buyer is still being closed (or its intent is being created); retry the same request shortly. */
+  'ORDER_CLOSING_IN_PROGRESS',
   /** ENG-T7 M-Q 409: a programme + season of the request is already in a PAID order of the applicant (`program_ids` / `conflicts` name them). */
   'PROGRAM_ALREADY_PURCHASED',
   /** ENG-T7 M-Q 409: a programme + season of the request is held by ANOTHER open order of the applicant (not the one the request replaces). */
@@ -72,6 +76,8 @@ export const ErrorCode = z.enum([
   /** ENG-T7 M-Q 422: a health document (`handling` HEALTH) is uploaded without the explicit Art. 9 consent bound to its text (`art9_consent` of `POST /documents/upload-url`). */
   'ART9_CONSENT_REQUIRED',
   'SUBMISSION_CONFIRMATION_REQUIRED',
+  /** ENG-T8 P10 422: a price campaign would sell below the contribution-margin floor (ENG-T4 Gate 3); `field_errors` carries `MARGIN_FLOOR`. */
+  'MARGIN_FLOOR_BREACH',
 ]);
 export type ErrorCode = z.infer<typeof ErrorCode>;
 
@@ -164,12 +170,15 @@ export const ERROR_STATUS: Readonly<Record<ErrorCode, number>> = {
   STALE_SNAPSHOT: 409,
   REFUND_AWAITING_APPROVAL: 409,
   BREAK_GLASS_REQUIRED: 403,
+  BLOB_MIME_FORBIDDEN: 422,
   PAYMENT_IN_PROGRESS: 409,
+  ORDER_CLOSING_IN_PROGRESS: 409,
   PROGRAM_ALREADY_PURCHASED: 409,
   PROGRAM_IN_OPEN_ORDER: 409,
   PAYMENT_ATTEMPTS_EXHAUSTED: 429,
   ART9_CONSENT_REQUIRED: 422,
   SUBMISSION_CONFIRMATION_REQUIRED: 422,
+  MARGIN_FLOOR_BREACH: 422,
 };
 
 /** Typed domain/application error carried to the HTTP boundary and rendered as problem+json. */

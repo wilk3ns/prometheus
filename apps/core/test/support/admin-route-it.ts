@@ -1,6 +1,8 @@
 import { ADMIN_ROLES, type AdminRole } from '@prometheus/contracts';
 import { adminSql } from '@prometheus/db/testing';
-import type { RateLimitPort, VaultBlobStorePort } from '@prometheus/infra-ports';
+import type { SoftAuthenticator } from '@prometheus/infra-adapters/testing';
+import type { RateLimitPort, VaultBlobReaderPort } from '@prometheus/infra-ports';
+import type { MarginAssumptions } from '../../src/modules/commerce/domain/margin.js';
 import { ORIGIN, openOpsApiIt, type OpsApiIt, type TestAdmin, type VendorFactsFake } from './ops-api-it.js';
 
 /**
@@ -18,8 +20,11 @@ export interface RouteHarness {
   readonly it$: OpsApiIt;
   admin(role: AdminRole): TestAdmin;
   token(role: AdminRole): string;
-  /** Another logged-in admin of `role`: one passkey has ONE signature counter, so concurrent step-ups need one admin each. */
-  another(role: AdminRole): Promise<Caller>;
+  /**
+   * Another logged-in admin of `role`: one passkey has ONE signature counter, so concurrent step-ups need one admin each, or an `auth` that always reports 0 (as synced passkeys do) when the
+   * rule under test is about one admin.
+   */
+  another(role: AdminRole, auth?: SoftAuthenticator): Promise<Caller>;
   /** options + assertion + route. `stage: 'options'` means the preflight refused before any challenge existed. */
   signed(
     role: AdminRole | Caller,
@@ -42,8 +47,10 @@ export async function openRouteHarness(
   overrides: {
     payments?: VendorFactsFake;
     noVendorKey?: true;
-    blobs?: VaultBlobStorePort;
+    vaultReader?: VaultBlobReaderPort;
     rateLimit?: RateLimitPort;
+    margin?: MarginAssumptions;
+    hasCopy?: (key: string) => boolean;
   } = {},
 ): Promise<RouteHarness> {
   const it$ = await openOpsApiIt(overrides);
@@ -64,8 +71,8 @@ export async function openRouteHarness(
     it$,
     admin,
     token,
-    async another(role) {
-      const a = await it$.admin(role);
+    async another(role, auth) {
+      const a = await it$.admin(role, auth);
       return { admin: a, token: await it$.login(a) };
     },
     async signed(who, method, path, action, payload, tamper) {

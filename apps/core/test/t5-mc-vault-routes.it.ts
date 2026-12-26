@@ -151,14 +151,16 @@ describe('[T5-M-C][gate 6] vault routes', () => {
       download_url: null,
       document_type: 'TRANSCRIPT_OF_RECORDS',
     });
-    await sql`UPDATE vault.document SET validation_status = 'VALIDATED', clean_blob = ${`doc/${id}/c`}, out_sha256 = ${'e'.repeat(64)} WHERE id = ${id}::uuid`.execute(
+    // a hash of its own: a fixed one is shared with every other file that seeds the same value (t5-vault-erasure's sibling-hash case counts the rows holding it)
+    const outSha = (randomUUID() + randomUUID()).replaceAll('-', '').slice(0, 64);
+    await sql`UPDATE vault.document SET validation_status = 'VALIDATED', clean_blob = ${`doc/${id}/c`}, out_sha256 = ${outSha} WHERE id = ${id}::uuid`.execute(
       db(),
     );
     const done = await api(a.s, 'GET', `/documents/${id}`);
     const link = new URL(String(done.body['download_url']));
     expect(link.pathname).toBe(`/clean-vault/doc/${id}/c`);
     expect(Number(link.searchParams.get('X-Amz-Expires'))).toBeLessThanOrEqual(300);
-    expect(done.body['out_sha256']).toBe('e'.repeat(64));
+    expect(done.body['out_sha256']).toBe(outSha);
     await sql`UPDATE vault.document SET validation_status = 'REJECTED' WHERE id = ${id}::uuid`.execute(db());
     expect((await api(a.s, 'GET', `/documents/${id}`)).body['download_url']).toBeNull();
   }, 90_000);

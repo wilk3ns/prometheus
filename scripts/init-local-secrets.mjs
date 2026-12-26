@@ -12,8 +12,11 @@ if (process.env.INFRA_PROFILE && process.env.INFRA_PROFILE !== 'local') {
   process.exit(1);
 }
 
+// the product's own draw: a value the boot would refuse as a placeholder is drawn again. Imported after the profile check; needs `--conditions=@prometheus/source --import tsx` (the package scripts pass it)
+const { drawToken } = await import('../apps/core/src/composition/prod-secret-set.ts');
+
 const secretsDir = join(REPO_ROOT, '.secrets');
-const random = () => randomBytes(32).toString('base64url');
+const random = (name) => drawToken(name, 32);
 const botToken = () => `${randomInt(100_000_000, 999_999_999)}:${randomBytes(26).toString('base64url')}`;
 const es256Jwk = () => {
   const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
@@ -38,7 +41,7 @@ const devSecrets = {
   voice_webhook_hmac_secret: random,
   voice_tool_shared_secret: random,
   // ENG-T4 commerce: stripe-fake webhook signing secret, compliance keyed-digest key, fraud-signal pepper
-  stripe_webhook_secret: () => `whsec_local_${random()}`,
+  stripe_webhook_secret: (name) => `whsec_local_${random(name)}`,
   // the ops-api's READ-ONLY vendor key (Disputes + Refunds read): a local placeholder in the shape of a restricted key; prod's is created in Stripe (T8) and never the full secret key
   stripe_ops_read_key: () => `rk_test_local_${randomBytes(24).toString('hex')}`,
   compliance_digest_key: random,
@@ -74,12 +77,12 @@ for (const [name, value] of Object.entries(devSecrets)) {
   const file = join(secretsDir, name);
   const legacy = LEGACY_PUBLIC[name];
   if (legacy !== undefined && existsSync(file) && readFileSync(file, 'utf8').trim() === legacy) {
-    writeFileSync(file, value(), { mode: 0o600 });
+    writeFileSync(file, value(name), { mode: 0o600 });
     console.log(`rotated .secrets/${name} (it held the public legacy default)`);
     continue;
   }
   if (!existsSync(file)) {
-    writeFileSync(file, value(), { mode: 0o600 });
+    writeFileSync(file, value(name), { mode: 0o600 });
     console.log(`created .secrets/${name}`);
   }
 }
@@ -101,7 +104,7 @@ const envValue = (key) => new RegExp(`^${key}=(.+)$`, 'm').exec(current)?.[1];
 const appSecret = readFileSync(join(secretsDir, 's3_secret_access_key'), 'utf8').trim();
 const lines = [
   `MINIO_ROOT_USER=${envValue('MINIO_ROOT_USER') ?? `root-${randomBytes(6).toString('hex')}`}`,
-  `MINIO_ROOT_PASSWORD=${envValue('MINIO_ROOT_PASSWORD') ?? random()}`,
+  `MINIO_ROOT_PASSWORD=${envValue('MINIO_ROOT_PASSWORD') ?? random('minio_root_password')}`,
   'S3_APP_USER=minio-dev',
   `S3_APP_SECRET=${appSecret}`,
 ];

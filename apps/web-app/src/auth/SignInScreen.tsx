@@ -4,6 +4,7 @@ import { useQueryClient } from '@tanstack/preact-query';
 import { useNavigate } from '@tanstack/react-router';
 import { useRef, useState } from 'preact/hooks';
 import { VendorStepError, type OidcProviderName } from '../adapters/types';
+import { runtimeConfig } from '../config';
 import { holdsCaptured } from '../boot/scrub';
 import { entryIntake, intakeSearch } from '../intake/entry';
 import { ms, t } from '../i18n';
@@ -51,6 +52,8 @@ export function SignInScreen(props: { readonly variant: SignInVariant; readonly 
   const [busy, setBusy] = useState<Busy>(null);
   // R4a c2 M-9: a provider step only marks its own button busy; the e-mail form stays usable and Cancel settles the step
   const [vendor, setVendor] = useState<OidcProviderName | null>(null);
+  const config = runtimeConfig();
+  const providers = { google: config.googleClientId !== null, apple: config.appleClientId !== null };
   const cancelVendor = useRef<(() => void) | null>(null);
   const [stage, setStage] = useState<'email' | 'code'>('email');
   const [email, setEmail] = useState('');
@@ -171,41 +174,54 @@ export function SignInScreen(props: { readonly variant: SignInVariant; readonly 
             {notice}
           </p>
         )}
-        <div class="pm-oauth-stack">
-          <button
-            type="button"
-            class={`pm-oauth-btn pm-oauth-google${vendor === 'GOOGLE' ? ' is-loading' : ''}`}
-            disabled={vendor !== null || busy !== null}
-            onClick={provider('GOOGLE')}
-          >
-            <span class="pm-oauth-icon" aria-hidden="true">
-              <GoogleIcon />
-            </span>
-            <span class="pm-oauth-spinner" aria-hidden="true" />
-            <span class="pm-oauth-label">{vendor === 'GOOGLE' ? s.authConnectingGoogle : s.authGoogle}</span>
-          </button>
-          <button
-            type="button"
-            class={`pm-oauth-btn pm-oauth-apple${vendor === 'APPLE' ? ' is-loading' : ''}`}
-            disabled={vendor !== null || busy !== null}
-            onClick={provider('APPLE')}
-          >
-            <span class="pm-oauth-icon pm-oauth-icon-apple" aria-hidden="true">
-              <AppleIcon />
-            </span>
-            <span class="pm-oauth-spinner" aria-hidden="true" />
-            <span class="pm-oauth-label">{vendor === 'APPLE' ? s.authConnectingApple : s.authApple}</span>
-          </button>
-          {vendor !== null && (
-            <button type="button" class="pm-text-btn" onClick={() => cancelVendor.current?.()}>
-              {copy.cancelProvider}
-            </button>
-          )}
-        </div>
+        {/* ADR-S-T8-04: a provider without a client id in this deployment is off; with none, the e-mail form is the only way in */}
+        {(providers.google || providers.apple) && (
+          <>
+            <div class="pm-oauth-stack">
+              {providers.google && (
+                <button
+                  type="button"
+                  class={`pm-oauth-btn pm-oauth-google${vendor === 'GOOGLE' ? ' is-loading' : ''}`}
+                  disabled={vendor !== null || busy !== null}
+                  onClick={provider('GOOGLE')}
+                >
+                  <span class="pm-oauth-icon" aria-hidden="true">
+                    <GoogleIcon />
+                  </span>
+                  <span class="pm-oauth-spinner" aria-hidden="true" />
+                  <span class="pm-oauth-label">
+                    {vendor === 'GOOGLE' ? s.authConnectingGoogle : s.authGoogle}
+                  </span>
+                </button>
+              )}
+              {providers.apple && (
+                <button
+                  type="button"
+                  class={`pm-oauth-btn pm-oauth-apple${vendor === 'APPLE' ? ' is-loading' : ''}`}
+                  disabled={vendor !== null || busy !== null}
+                  onClick={provider('APPLE')}
+                >
+                  <span class="pm-oauth-icon pm-oauth-icon-apple" aria-hidden="true">
+                    <AppleIcon />
+                  </span>
+                  <span class="pm-oauth-spinner" aria-hidden="true" />
+                  <span class="pm-oauth-label">
+                    {vendor === 'APPLE' ? s.authConnectingApple : s.authApple}
+                  </span>
+                </button>
+              )}
+              {vendor !== null && (
+                <button type="button" class="pm-text-btn" onClick={() => cancelVendor.current?.()}>
+                  {copy.cancelProvider}
+                </button>
+              )}
+            </div>
 
-        <p class="pm-or">
-          <span>{copy.or}</span>
-        </p>
+            <p class="pm-or">
+              <span>{copy.or}</span>
+            </p>
+          </>
+        )}
 
         {stage === 'email' ? (
           <form class="pm-email-form" noValidate onSubmit={sendCode}>

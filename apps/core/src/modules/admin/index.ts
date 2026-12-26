@@ -42,7 +42,6 @@ export {
   type BreakGlassPort,
   type DisputeUnlockPort,
   type DocumentFacts,
-  type DocumentLinkPort,
   type DocumentOpsPort,
   type DocumentOverrideOutcome,
   type GrantTarget,
@@ -55,6 +54,8 @@ export {
 } from './app/resolution-ports.js';
 export { ChannelSpendService, ExperimentService } from './app/growth-services.js';
 export { PricingAdminService } from './app/pricing-services.js';
+export { CampaignAdminService } from './app/campaign-services.js';
+export type { CampaignAdminPort } from './app/campaign-ports.js';
 export type {
   PriceCandidate,
   PriceRefusal,
@@ -99,13 +100,10 @@ export type {
   EconomicsReadPort,
   CuratorInboxPort,
   FeatureFlagPort,
-  RejectedRequestSource,
   RolePermissionPort,
 } from './app/ops-ports.js';
 export { KyselyRolePermissionStore } from './infra/kysely-role-permission-store.js';
 export { KyselyFlagStore } from './infra/kysely-flag-store.js';
-export { CuratorRejectionWatch, REJECTION_WATCH_INTERVAL_MS } from './app/curator-rejection-watch.js';
-export { KyselyRejectedRequestSource } from './infra/kysely-rejected-request-source.js';
 export { KyselyCuratorInbox } from './infra/kysely-curator-inbox.js';
 export { KyselyCrawlerAdminReader } from './infra/kysely-crawler-admin-reader.js';
 export { KyselyEconomicsReader } from './infra/kysely-economics-reader.js';
@@ -139,6 +137,7 @@ export { ApplicantDirectoryService, type DirectorySearchKeys } from './app/direc
 export type {
   ApplicantListQuery,
   ApplicantListRow,
+  ApplicantOrdersReadPort,
   DirectoryReadPort,
   PromoListRow,
   SettlementListRow,

@@ -2,6 +2,7 @@ import { randomInt } from 'node:crypto';
 import { ApiError, type Locale } from '@prometheus/contracts';
 import {
   PG_FOREIGN_KEY_VIOLATION,
+  PG_UNIQUE_VIOLATION,
   pgErrorCode,
   pgErrorConstraint,
   type Database,
@@ -12,7 +13,7 @@ import { sql, type Transaction } from 'kysely';
 import { cancelTimersIn, scheduleTimerIn } from '../../apps/index.js';
 import { holdConflicts } from '../domain/purchase-holds.js';
 import { insertHoldsIn, readHoldsIn } from './order-holds.js';
-import { baselineColumnsIn } from './material-baseline.js';
+import { baselineReaderIn } from './material-baseline.js';
 import { appendAttestationIn, appendVatEvidenceIn, type FieldDigester } from '../../compliance/index.js';
 import {
   catalogKey,
@@ -26,6 +27,7 @@ import { pricedView } from '../domain/pricing.js';
 import {
   OPEN_ORDER_STATUSES,
   PARENT_LINK_TTL_MS,
+  PARENT_ORDER_CAP_MS,
   STUDENT_PAYMENT_WINDOW_MS,
   checkCartItem,
 } from '../domain/rules.js';
@@ -47,16 +49,23 @@ import type {
   QuoteRow,
   ReferralLedgerView,
   RegenOutcome,
+  OpenOrderState,
 } from '../app/ports.js';
 import type { CloseReason } from '@prometheus/contracts';
 import { requestClose } from '../settlement/close-requests.js';
+import { resolveOpenCartsIn } from './open-cart.js';
+import { recordHoldSignalIn } from './campaign-holds.js';
+import type { HoldOrigin } from '../domain/campaign-hold.js';
 import type { CommerceRunner } from './commerce-runner.js';
 import { lockCampaignIfApplicable } from './campaign-seats.js';
-import { loadCatalogEntries, loadPricingState, type Executor } from './commerce-reads.js';
+import { loadCatalogEntries, loadPricingState } from './commerce-reads.js';
+import type { Executor } from './executor.js';
 import { reserveAllocationsIn } from './credit-ledger.js';
 import { lockScope } from './lock-scope.js';
 import { applicantOfOrder, lockApplicant, lockOrder, lockPayLink } from './locks.js';
 import type { ObligationWriter } from './obligation-store.js';
+import { commitOnlyCreated, OrderRefused, type RefusedOrder } from './order-refusal.js';
+import { paidPendingOf } from './paid-pending.js';
 import { inputsFromJson, inputsToJson, loadOrder } from './order-views.js';
 import {
   isPricing,
@@ -84,6 +93,9 @@ function orderRef(seasonCode: string): string {
   for (let i = 0; i < 10; i += 1) tail += REF_ALPHABET[randomInt(0, REF_ALPHABET.length)];
   return `PRM-${seasonCode.slice(0, 4)}-${tail}`;
 }
+
+/** The refusals only the buyer's own row can give, read under L1. */
+type BuyerRefusal = Extract<RefusedOrder, { kind: 'APPLICANT_GONE' | 'MINOR_NOTICE_PENDING' }>;
 
 /** `commerce.quote.applicant_id -> identity.applicant(id)` (default name Postgres gives the inline FK). */
 const QUOTE_APPLICANT_FK = 'quote_applicant_id_fkey';
@@ -118,6 +130,7 @@ export class KyselyOrderStore implements OrderStore {
     buyer: Buyer,
     inputs: QuoteInputs,
     reservedFor: readonly string[],
+    origin: HoldOrigin,
   ): Promise<PricingOutcome> {
     if (inputs.kind === 'SWAP_DELTA') return this.priceSwapDeltaIn(ex, buyer, inputs, reservedFor);
     const state = await loadPricingState(ex, {
@@ -126,6 +139,7 @@ export class KyselyOrderStore implements OrderStore {
       promoCode: inputs.promoCode,
       applicantId: buyer.applicantId,
       reservedFor,
+      seat: { origin, excludeOrderIds: reservedFor },
     });
     return priceFromState(inputs.items, inputs.promoCode, state, this.context(buyer));
   }
@@ -170,6 +184,7 @@ export class KyselyOrderStore implements OrderStore {
       promoCode: null,
       applicantId: buyer.applicantId,
       reservedFor,
+      seat: null,
     });
     return priceSwapDelta({
       item: target,
@@ -184,8 +199,13 @@ export class KyselyOrderStore implements OrderStore {
     return this.readBuyerIn(this.db, applicantId);
   }
 
-  price(buyer: Buyer, inputs: QuoteInputs, reservedFor: readonly string[]): Promise<PricingOutcome> {
-    return this.priceIn(this.db, buyer, inputs, reservedFor);
+  price(
+    buyer: Buyer,
+    inputs: QuoteInputs,
+    reservedFor: readonly string[],
+    origin: HoldOrigin,
+  ): Promise<PricingOutcome> {
+    return this.priceIn(this.db, buyer, inputs, reservedFor, origin);
   }
 
   async insertQuote(quote: QuoteRow, cart: PricedCart): Promise<void> {
@@ -266,6 +286,7 @@ export class KyselyOrderStore implements OrderStore {
   }
 
   private async insertItemsIn(trx: Trx, orderId: string, buyerId: string, cart: PricedCart): Promise<void> {
+    const baselineColumnsOf = await baselineReaderIn(trx, buyerId);
     for (const [i, line] of cart.priced.lines.entries()) {
       const facts = cart.lines[i];
       if (facts === undefined) throw new Error('priced line without catalog facts');
@@ -284,7 +305,7 @@ export class KyselyOrderStore implements OrderStore {
           // L-2: the entitled value is what the item is worth to the customer, whatever backs it (cash or credit)
           entitled_value_eur_cents: line.effectiveCash.toString(),
           // ruling 1: what the buyer was shown, frozen with the item (all four columns or none)
-          ...(await baselineColumnsIn(trx, facts, buyerId)),
+          ...baselineColumnsOf(facts),
         })
         .execute();
     }
@@ -313,182 +334,217 @@ export class KyselyOrderStore implements OrderStore {
   }
 
   /** The buyer and the promo owner are locked (L1) in id order, so two checkouts can never deadlock on each other. */
-  private async lockBuyerIn(trx: Trx, buyerId: string, promoOwnerId: string | null): Promise<boolean> {
+  private async lockBuyerIn(
+    trx: Trx,
+    buyerId: string,
+    promoOwnerId: string | null,
+  ): Promise<BuyerRefusal | undefined> {
     const ids = [...new Set([buyerId, ...(promoOwnerId === null ? [] : [promoOwnerId])])].sort();
     for (const id of ids) {
-      if (!(await lockApplicant(trx, id)) && id === buyerId) return false;
+      if (!(await lockApplicant(trx, id)) && id === buyerId) return { kind: 'APPLICANT_GONE' };
     }
-    return this.buyerLiveIn(trx, buyerId);
+    return this.buyerRefusalIn(trx, buyerId);
   }
 
   createOrder(request: NewOrderRequest): Promise<NewOrderOutcome> {
-    return this.runner.http(request.buyer.applicantId, async (trx): Promise<NewOrderOutcome> => {
-      const quoteLive = await sql<{ live: boolean }>`
+    return this.runner
+      .http(request.buyer.applicantId, async (trx) =>
+        commitOnlyCreated(await this.createOrderIn(trx, request)),
+      )
+      .catch((error: unknown): NewOrderOutcome => {
+        if (error instanceof OrderRefused) return error.outcome;
+        throw error;
+      });
+  }
+
+  private async createOrderIn(trx: Trx, request: NewOrderRequest): Promise<NewOrderOutcome> {
+    const quoteLive = await sql<{ live: boolean }>`
         SELECT expires_at > now() AS live FROM commerce.quote WHERE id = ${request.quote.id}::uuid`.execute(
-        trx,
+      trx,
+    );
+    if (quoteLive.rows[0]?.live !== true) return { kind: 'QUOTE_EXPIRED' };
+    const inputs = request.quote.inputs;
+    const swapApplicationId = inputs.kind === 'SWAP_DELTA' ? inputs.swap?.applicationId : undefined;
+    let lockedCampaignId: string | null = null;
+    let closedOrderIds: readonly string[] = [];
+    if (inputs.kind === 'SWAP_DELTA') {
+      // ENG-T5 3.2: L0 -> L1 (buyer + referrers) -> L2 (every lineage order) -> L4 -> L5, then the price
+      const seed =
+        swapApplicationId === undefined
+          ? undefined
+          : await readSwapSeed(trx, request.buyer.applicantId, swapApplicationId);
+      if (seed === undefined || swapApplicationId === undefined)
+        return { kind: 'PRICING_FAILED', failure: { kind: 'SWAP_REFUSED', code: 'NOT_FOUND' } };
+      await lockScope(trx, seed.orderIds, [request.buyer.applicantId], (owners) =>
+        this.log({ event: 'CREDIT_OWNER_MISSING', severity: 'P1', owners: owners.length }),
       );
-      if (quoteLive.rows[0]?.live !== true) return { kind: 'QUOTE_EXPIRED' };
-      const inputs = request.quote.inputs;
-      const swapApplicationId = inputs.kind === 'SWAP_DELTA' ? inputs.swap?.applicationId : undefined;
-      if (inputs.kind === 'SWAP_DELTA') {
-        // ENG-T5 3.2: L0 -> L1 (buyer + referrers) -> L2 (every lineage order) -> L4 -> L5, then the price
-        const seed =
-          swapApplicationId === undefined
-            ? undefined
-            : await readSwapSeed(trx, request.buyer.applicantId, swapApplicationId);
-        if (seed === undefined || swapApplicationId === undefined)
-          return { kind: 'PRICING_FAILED', failure: { kind: 'SWAP_REFUSED', code: 'NOT_FOUND' } };
-        await lockScope(trx, seed.orderIds, [request.buyer.applicantId], (owners) =>
-          this.log({ event: 'CREDIT_OWNER_MISSING', severity: 'P1', owners: owners.length }),
-        );
-        if (!(await this.buyerLiveIn(trx, request.buyer.applicantId))) return { kind: 'APPLICANT_GONE' };
-        const subject = await loadSwapSubjectIn(trx, request.buyer.applicantId, swapApplicationId, true);
-        if (isRefusal(subject))
-          return {
-            kind: 'PRICING_FAILED',
-            failure: {
-              kind: 'SWAP_REFUSED',
-              code: subject.kind,
-              ...('detail' in subject ? { detail: subject.detail } : {}),
-            },
-          };
-        // M2: swap_locked_at is read only AFTER L4 (inside swapRefusalIn on the locked subject)
-        const refused = await swapRefusalIn(trx, subject);
-        if (refused !== undefined)
-          return {
-            kind: 'PRICING_FAILED',
-            failure: {
-              kind: 'SWAP_REFUSED',
-              code: refused.kind,
-              ...('detail' in refused ? { detail: refused.detail } : {}),
-            },
-          };
-      } else {
-        const promoCode = inputs.promoCode;
-        const promoOwner =
-          promoCode === null
-            ? null
-            : ((
-                await trx
-                  .selectFrom('commerce.promo_code')
-                  .select('owner_applicant_id')
-                  .where('code', '=', promoCode)
-                  .executeTakeFirst()
-              )?.owner_applicant_id ?? null);
-        if (!(await this.lockBuyerIn(trx, request.buyer.applicantId, promoOwner)))
-          return { kind: 'APPLICANT_GONE' };
-        // ADR-S-T7-23b: the campaign's seat count is exact only under its lock, taken AFTER the buyer's (a leaf: no L1 / L2 follows) whenever the campaign applies to this order, whatever an unlocked read of its seats says (review M-1);
-        // the pricing below reads the count again under it. A SWAP_DELTA order (the branch above) never takes it.
-        await lockCampaignIfApplicable(trx, {
-          catalog: this.config.catalog,
-          isAddOn: request.buyer.status === 'ACTIVE_APPLICANT',
-          orderKind: 'CART',
-          campaignsEnabled: this.config.campaignsEnabled,
-        });
-      }
-      // ENG-T7 M-Q: re-check the holds under the buyer's lock (the service's pre-check ran outside it); the replaced open orders were closed before this transaction, which released their holds
-      const held = holdConflicts(await readHoldsIn(trx, request.buyer.applicantId), inputs.items, new Set());
-      if (held.length > 0) return { kind: 'PROGRAM_HELD', conflicts: held };
-      await sql`UPDATE identity.applicant SET first_deletion_requested_at = NULL
+      const refusedBuyer = await this.buyerRefusalIn(trx, request.buyer.applicantId);
+      if (refusedBuyer !== undefined) return refusedBuyer;
+      const subject = await loadSwapSubjectIn(trx, request.buyer.applicantId, swapApplicationId, true);
+      if (isRefusal(subject))
+        return {
+          kind: 'PRICING_FAILED',
+          failure: {
+            kind: 'SWAP_REFUSED',
+            code: subject.kind,
+            ...('detail' in subject ? { detail: subject.detail } : {}),
+          },
+        };
+      // M2: swap_locked_at is read only AFTER L4 (inside swapRefusalIn on the locked subject)
+      const refused = await swapRefusalIn(trx, subject);
+      if (refused !== undefined)
+        return {
+          kind: 'PRICING_FAILED',
+          failure: {
+            kind: 'SWAP_REFUSED',
+            code: refused.kind,
+            ...('detail' in refused ? { detail: refused.detail } : {}),
+          },
+        };
+    } else {
+      const promoCode = inputs.promoCode;
+      const promoOwner =
+        promoCode === null
+          ? null
+          : ((
+              await trx
+                .selectFrom('commerce.promo_code')
+                .select('owner_applicant_id')
+                .where('code', '=', promoCode)
+                .executeTakeFirst()
+            )?.owner_applicant_id ?? null);
+      const refusedBuyer = await this.lockBuyerIn(trx, request.buyer.applicantId, promoOwner);
+      if (refusedBuyer !== undefined) return refusedBuyer;
+      const carts = await resolveOpenCartsIn(trx, this.writer, request.buyer.applicantId);
+      if (carts.kind === 'CLOSING') return { kind: 'ORDER_CLOSING' };
+      if (carts.kind === 'PAYING') return { kind: 'PAYMENT_PENDING' };
+      closedOrderIds = carts.closedOrderIds;
+      // ADR-S-T7-23b: the campaign's seat count is exact only under its lock, taken AFTER the buyer's (a leaf: no L1 / L2 follows) whenever the campaign applies to this order, whatever an unlocked read of its seats says (review M-1);
+      // the pricing below reads the count again under it. A SWAP_DELTA order (the branch above) never takes it.
+      lockedCampaignId = await lockCampaignIfApplicable(trx, {
+        catalog: this.config.catalog,
+        isAddOn: request.buyer.status === 'ACTIVE_APPLICANT',
+        orderKind: 'CART',
+        campaignsEnabled: this.config.campaignsEnabled,
+      });
+    }
+    // ENG-T7 M-Q: re-check the holds under the buyer's lock (the service's pre-check ran outside it); the replaced open cart was closed above, in this transaction, which released its holds
+    const held = holdConflicts(await readHoldsIn(trx, request.buyer.applicantId), inputs.items, new Set());
+    if (held.length > 0) return { kind: 'PROGRAM_HELD', conflicts: held };
+    await sql`UPDATE identity.applicant SET first_deletion_requested_at = NULL
                  WHERE id = ${request.buyer.applicantId}::uuid AND first_deletion_requested_at IS NOT NULL`.execute(
-        trx,
-      ); // M-k: a new order withdraws the erasure request (the sticky DSR clock stops)
-      const now = this.clock.now();
-      const priced = await this.priceIn(trx, request.buyer, inputs, []);
-      if (!priced.ok) return { kind: 'PRICING_FAILED', failure: priced.failure };
-      if (priced.cart.pricedSha256 !== request.quote.pricedSha256)
-        return { kind: 'PRICE_CHANGED', cart: priced.cart };
-      const orderId = this.ids.next();
-      const parent = request.mode === 'PARENT';
-      const window = new Date(now.getTime() + (parent ? PARENT_LINK_TTL_MS : STUDENT_PAYMENT_WINDOW_MS));
-      const swap = priced.cart.swap;
-      const frozenInputs: QuoteInputs =
-        swap === undefined
-          ? inputs
-          : {
-              ...inputs,
-              swap: {
-                applicationId: swap.applicationId,
-                oldItemId: swap.oldItemId,
-                oldEntitledCents: swap.oldEntitledCents.toString(),
-                newPriceCents: swap.newPriceCents.toString(),
-                deltaCents: swap.deltaCents.toString(),
-              },
-            };
+      trx,
+    ); // M-k: a new order withdraws the erasure request (the sticky DSR clock stops)
+    const now = this.clock.now();
+    const priced = await this.priceIn(trx, request.buyer, inputs, [], request.origin);
+    if (!priced.ok) return { kind: 'PRICING_FAILED', failure: priced.failure };
+    // ENG-T8 ADR-S-T8-10 "locked = priced": a campaign's seats are counted only under its lock, so a price that took a campaign other than the locked one (one started or ended between the lock
+    // and the price) is refused as a changed price. No campaign in the price needs no lock: sold out is not a change.
+    const campaign = priced.cart.priced.campaign;
+    if (
+      priced.cart.pricedSha256 !== request.quote.pricedSha256 ||
+      (campaign !== null && campaign.id !== lockedCampaignId)
+    )
+      return { kind: 'PRICE_CHANGED', cart: priced.cart };
+    // ADR-S-T8-11 item 1, decided where the seat would be taken: nothing of this order is written yet
+    if (campaign !== null && !request.humanVerified) return { kind: 'HUMAN_CHECK_REQUIRED' };
+    const orderId = this.ids.next();
+    const parent = request.mode === 'PARENT';
+    const window = new Date(now.getTime() + (parent ? PARENT_LINK_TTL_MS : STUDENT_PAYMENT_WINDOW_MS));
+    const swap = priced.cart.swap;
+    const frozenInputs: QuoteInputs =
+      swap === undefined
+        ? inputs
+        : {
+            ...inputs,
+            swap: {
+              applicationId: swap.applicationId,
+              oldItemId: swap.oldItemId,
+              oldEntitledCents: swap.oldEntitledCents.toString(),
+              newPriceCents: swap.newPriceCents.toString(),
+              deltaCents: swap.deltaCents.toString(),
+            },
+          };
+    const inserting = trx.insertInto('commerce.order').values({
+      id: orderId,
+      order_ref: orderRef(this.config.seasonCode),
+      applicant_id: request.buyer.applicantId,
+      quote_id: request.quote.id,
+      price_set_id: priced.cart.priceSetId,
+      season_code: this.config.seasonCode,
+      priced_inputs_json: inputsToJson(frozenInputs, priced.cart.matchedProfileVersion),
+      status: parent ? 'PENDING_PARENT' : 'PENDING_PAYMENT',
+      paid_by_role: parent ? 'PARENT' : 'STUDENT',
+      payer_email: parent ? null : request.buyer.personalEmail,
+      requires_guardian: request.requiresGuardian,
+      guardian_name: request.logs?.guardian?.name ?? null,
+      guardian_email: request.logs?.guardian?.email ?? null,
+      payment_window_expires_at: window,
+      ...(swap === undefined
+        ? {}
+        : {
+            order_kind: 'SWAP_DELTA' as const,
+            swap_from_order_item_id: swap.oldItemId,
+            swap_target_application_id: swap.applicationId,
+          }),
+      ...this.totalsColumns(priced.cart),
+    });
+    try {
+      await inserting.execute();
+    } catch (error) {
+      // the backstop of H-6: whoever opened a CART order without passing the locked check above answers like any other race
+      if (pgErrorCode(error) === PG_UNIQUE_VIOLATION && pgErrorConstraint(error) === 'uq_order_open_cart')
+        throw new OrderRefused({ kind: 'ORDER_CLOSING' });
+      throw error;
+    }
+    // a SWAP_DELTA order has no items: the new item and application are created when it is PAID (T-PAID rule 10)
+    if (swap === undefined) await this.insertItemsIn(trx, orderId, request.buyer.applicantId, priced.cart);
+    await insertHoldsIn(trx, orderId, request.buyer.applicantId, inputs.items);
+    await reserveAllocationsIn(trx, this.ids, orderId, priced.cart.priced.allocations);
+    if (campaign !== null) await recordHoldSignalIn(trx, orderId, campaign.id, request.origin);
+    if (parent) {
+      if (request.linkTokenSha256 === null) throw new Error('a parent order needs a link token hash');
+      const linkId = this.ids.next();
       await trx
-        .insertInto('commerce.order')
+        .insertInto('commerce.parent_pay_link')
         .values({
-          id: orderId,
-          order_ref: orderRef(this.config.seasonCode),
-          applicant_id: request.buyer.applicantId,
-          quote_id: request.quote.id,
-          price_set_id: priced.cart.priceSetId,
-          season_code: this.config.seasonCode,
-          priced_inputs_json: inputsToJson(frozenInputs, priced.cart.matchedProfileVersion),
-          status: parent ? 'PENDING_PARENT' : 'PENDING_PAYMENT',
-          paid_by_role: parent ? 'PARENT' : 'STUDENT',
-          payer_email: parent ? null : request.buyer.personalEmail,
-          requires_guardian: request.requiresGuardian,
-          guardian_name: request.logs?.guardian?.name ?? null,
-          guardian_email: request.logs?.guardian?.email ?? null,
-          payment_window_expires_at: window,
-          ...(swap === undefined
-            ? {}
-            : {
-                order_kind: 'SWAP_DELTA' as const,
-                swap_from_order_item_id: swap.oldItemId,
-                swap_target_application_id: swap.applicationId,
-              }),
-          ...this.totalsColumns(priced.cart),
+          id: linkId,
+          order_id: orderId,
+          token_sha256: request.linkTokenSha256,
+          expires_at: window,
         })
         .execute();
-      // a SWAP_DELTA order has no items: the new item and application are created when it is PAID (T-PAID rule 10)
-      if (swap === undefined) await this.insertItemsIn(trx, orderId, request.buyer.applicantId, priced.cart);
-      await insertHoldsIn(trx, orderId, request.buyer.applicantId, inputs.items);
-      await reserveAllocationsIn(trx, this.ids, orderId, priced.cart.priced.allocations);
-      if (parent) {
-        if (request.linkTokenSha256 === null) throw new Error('a parent order needs a link token hash');
-        const linkId = this.ids.next();
-        await trx
-          .insertInto('commerce.parent_pay_link')
-          .values({
-            id: linkId,
-            order_id: orderId,
-            token_sha256: request.linkTokenSha256,
-            expires_at: window,
-          })
-          .execute();
-        await scheduleTimerIn(trx, this.ids, {
-          kind: 'PARENT_LINK_EXPIRY',
-          dedupeKey: `link-expiry:${linkId}`,
-          targetId: linkId,
-          runAt: window,
-        });
-      } else {
-        await scheduleTimerIn(trx, this.ids, {
-          kind: 'ORDER_PAYMENT_WINDOW',
-          dedupeKey: `order-window:${orderId}:0`,
-          targetId: orderId,
-          runAt: window,
-        });
-        if (request.logs === null) throw new Error('a student order needs its checkout logs');
-        await this.writeLogsIn(trx, orderId, request.logs);
-      }
-      const obligationId = await this.enqueueZeroPaidIn(trx, orderId, priced.cart.priced.totals.gross);
-      const order = await loadOrder(trx, orderId);
-      if (order === undefined) throw new Error('order vanished inside its own transaction');
-      return { kind: 'CREATED', order, obligationId };
-    });
+      await scheduleTimerIn(trx, this.ids, {
+        kind: 'PARENT_LINK_EXPIRY',
+        dedupeKey: `link-expiry:${linkId}`,
+        targetId: linkId,
+        runAt: window,
+      });
+    } else {
+      await scheduleTimerIn(trx, this.ids, {
+        kind: 'ORDER_PAYMENT_WINDOW',
+        dedupeKey: `order-window:${orderId}:0`,
+        targetId: orderId,
+        runAt: window,
+      });
+      if (request.logs === null) throw new Error('a student order needs its checkout logs');
+      await this.writeLogsIn(trx, orderId, request.logs);
+    }
+    const obligationId = await this.enqueueZeroPaidIn(trx, orderId, priced.cart.priced.totals.gross);
+    const order = await loadOrder(trx, orderId);
+    if (order === undefined) throw new Error('order vanished inside its own transaction');
+    return { kind: 'CREATED', order, obligationId, closedOrderIds };
   }
 
   /** The buyer exists and is not mid-deletion (L1 is already held by the caller). */
-  private async buyerLiveIn(trx: Trx, buyerId: string): Promise<boolean> {
-    const del = await trx
+  private async buyerRefusalIn(trx: Trx, buyerId: string): Promise<BuyerRefusal | undefined> {
+    const buyer = await trx
       .selectFrom('identity.applicant')
-      .select('deletion_requested_at')
+      .select(['deletion_requested_at', 'minor_reack_required_at'])
       .where('id', '=', buyerId)
       .executeTakeFirst();
-    return del !== undefined && del.deletion_requested_at === null;
+    if (buyer === undefined || buyer.deletion_requested_at !== null) return { kind: 'APPLICANT_GONE' };
+    return buyer.minor_reack_required_at === null ? undefined : { kind: 'MINOR_NOTICE_PENDING' };
   }
 
   /** A 100%-credit order has no PaymentIntent: its `ORDER_PAID` obligation is written with the order itself. */
@@ -599,9 +655,29 @@ export class KyselyOrderStore implements OrderStore {
   }
 
   async openOrderIds(applicantId: string, scope?: OpenOrderScope): Promise<string[]> {
-    const rows = await this.db
+    const rows = await this.openOrdersQuery(applicantId, scope).select('id').execute();
+    return rows.map((r) => r.id);
+  }
+
+  async openOrders(applicantId: string, scope: OpenOrderScope): Promise<OpenOrderState[]> {
+    const rows = await this.openOrdersQuery(applicantId, scope)
+      .select([
+        'id',
+        'provider_payment_intent_id',
+        'processing_rearm_count',
+        paidPendingOf(sql.ref('commerce.order.id')).as('paid_pending'),
+      ])
+      .execute();
+    return rows.map((r) => ({
+      id: r.id,
+      hasIntent: r.provider_payment_intent_id !== null,
+      paying: r.processing_rearm_count > 0 || r.paid_pending,
+    }));
+  }
+
+  private openOrdersQuery(applicantId: string, scope: OpenOrderScope | undefined) {
+    return this.db
       .selectFrom('commerce.order')
-      .select('id')
       .where('applicant_id', '=', applicantId)
       .where('status', 'in', [...OPEN_ORDER_STATUSES])
       .$call((q) =>
@@ -612,9 +688,7 @@ export class KyselyOrderStore implements OrderStore {
             : q
                 .where('order_kind', '=', 'SWAP_DELTA')
                 .where('swap_target_application_id', '=', scope.applicationId),
-      )
-      .execute();
-    return rows.map((r) => r.id);
+      );
   }
 
   async findLink(tokenSha256: string): Promise<PayLinkView | undefined> {
@@ -684,8 +758,9 @@ export class KyselyOrderStore implements OrderStore {
         .executeTakeFirstOrThrow();
       if (Number(revoked.n) >= 3) return { kind: 'STATE_CONFLICT' };
       const cap = await sql<{ expires_at: Date; live: boolean }>`
-        SELECT LEAST(now() + interval '24 hours', created_at + interval '48 hours') AS expires_at,
-               created_at + interval '48 hours' > now() AS live
+        SELECT LEAST(now() + ${PARENT_LINK_TTL_MS} * interval '1 millisecond',
+                     created_at + ${PARENT_ORDER_CAP_MS} * interval '1 millisecond') AS expires_at,
+               created_at + ${PARENT_ORDER_CAP_MS} * interval '1 millisecond' > now() AS live
           FROM commerce."order" WHERE id = ${orderId}::uuid`.execute(trx);
       const row = cap.rows[0];
       if (row === undefined || !row.live) return { kind: 'STATE_CONFLICT' };
@@ -794,6 +869,7 @@ export class KyselyOrderStore implements OrderStore {
         'personal_email',
         'preferred_language',
         'deletion_requested_at',
+        'minor_reack_required_at',
       ])
       .where('id', '=', applicantId)
       .executeTakeFirst();
@@ -809,6 +885,7 @@ export class KyselyOrderStore implements OrderStore {
           personalEmail: r.personal_email,
           preferredLanguage: r.preferred_language as Locale,
           deletionRequested: r.deletion_requested_at !== null,
+          minorNoticePending: r.minor_reack_required_at !== null,
         };
   }
 

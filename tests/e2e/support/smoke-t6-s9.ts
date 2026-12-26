@@ -1,15 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import { ADMIN_ROLES } from '@prometheus/contracts';
-import { adminQuery, check, expectStatus, step } from './smoke-kit.js';
+import { type CoreProcess, adminQuery, check, expectStatus, step } from './smoke-kit.js';
 import { enrollAdmins, loginAdmins, stepUpAs, type SmokeAdmin } from './smoke-admins.js';
-import { OpsApiProcess, opsApi } from './smoke-ops.js';
+import { OpsApiProcess, opsApi, startStepUpCore } from './smoke-ops.js';
 import type { AdminRole } from '@prometheus/contracts';
 
 const BASE = '/api/v1/admin';
 
 /**
- * s9 (M-C3, G9 "withheld doc + WebAuthn Ops override" and "Looking Glass + Observatory RBAC/403"): the ops-api as a second process over the real database and five real
- * enrolled passkeys. (1) The student 360 is masked for Student Support and unmasked only for the holder of a 300 s break-glass grant. (2) A document the pipeline parked is
+ * s9 (M-C3, G9 "withheld doc + WebAuthn Ops override" and "Looking Glass + Observatory RBAC/403"): the ops-api and the core (it confirms every step-up) as two processes over the real
+ * database and five real enrolled passkeys. (1) The student 360 is masked for Student Support and unmasked only for the holder of a 300 s break-glass grant. (2) A document the pipeline parked is
  * approved by Student Support with a WebAuthn step-up, which moves its checklist item and application; a tampered signature does not. (3) The Looking Glass and the
  * Observatory answer each role at ITS disclosure over the same cells (k >= 5 below SUPER_ADMIN / OPS_MANAGER, the raw stream 403 for the other three), a FULL read is audited, and
  * the raw export is 403 for all five. (4) The six breakers of WF-15 are readable. The parked document and the feedback cells are SEEDED rows (the pipeline that parks a document is
@@ -24,6 +24,7 @@ export async function stageS9(): Promise<void> {
     return a;
   };
   const ops = await OpsApiProcess.start();
+  let core: CoreProcess | undefined;
   const tag = randomUUID().slice(0, 8);
   const sql = (statement: string): string => adminQuery(statement);
   const get = (role: AdminRole, path: string) => opsApi('GET', `${BASE}${path}`, { token: as(role).token });
@@ -31,8 +32,9 @@ export async function stageS9(): Promise<void> {
   const cleanup: string[] = [];
   try {
     await step(
-      's9.0 the ops-api starts with the recipient HMAC key of the staff push, and all five roles log in',
+      's9.0 the core starts, the ops-api starts with the recipient HMAC key of the staff push, and all five roles log in',
       async () => {
+        core = await startStepUpCore();
         await ops.waitHealthy(30_000);
         await loginAdmins(admins);
       },
@@ -281,6 +283,7 @@ export async function stageS9(): Promise<void> {
       console.log(`[smoke:t6] s9 cleanup: ${error instanceof Error ? error.message : String(error)}`);
     }
     ops.stop();
+    core?.stop();
     enrolled.cleanup();
   }
 }

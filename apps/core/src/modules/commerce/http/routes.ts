@@ -33,6 +33,9 @@ import type { PostPaymentService } from '../app/post-payment-service.js';
  */
 export const STRIPE_SIGNATURE_HEADER = 'stripe-signature';
 
+/** The Turnstile token of a checkout attempt: single use, so a retry of the same create carries another one. */
+const CHECKOUT_CREDENTIAL_FIELDS = ['turnstile_token'] as const;
+
 export interface CommerceRouteDeps {
   readonly checkout: CheckoutService;
   readonly pay: PayService;
@@ -46,8 +49,9 @@ export interface CommerceRouteDeps {
 }
 
 export function commerceRoutes(d: CommerceRouteDeps): RouteSpec[] {
+  // `c.get('clientIp')` is the ONLY source of the client address (ARCHITECT-CLIENT-ADDRESS-RULING)
   const facts = (c: AppContext): RequestFacts => ({
-    edge: d.edge.read((name) => c.req.header(name)),
+    edge: { ...d.edge.read((name) => c.req.header(name)), clientIp: c.get('clientIp') },
     userAgent: c.req.header('user-agent'),
   });
   return [
@@ -87,13 +91,17 @@ export function commerceRoutes(d: CommerceRouteDeps): RouteSpec[] {
       idempotent: true,
       replayView: replayPick('quote_id', 'priced_sha256', 'gross_eur_cents', 'expires_at'),
       handler: async (c) =>
-        c.json(await d.checkout.quote(principal(c).applicantId, await readBody(c, QuoteRequest)), 201),
+        c.json(
+          await d.checkout.quote(principal(c).applicantId, await readBody(c, QuoteRequest), facts(c)),
+          201,
+        ),
     },
     {
       method: 'POST',
       path: '/api/v1/orders',
       audience: 'app',
       idempotent: true,
+      idempotencyCredentialFields: CHECKOUT_CREDENTIAL_FIELDS,
       replayView: replayPick(
         'order_id',
         'order_ref',
@@ -126,6 +134,7 @@ export function commerceRoutes(d: CommerceRouteDeps): RouteSpec[] {
       path: '/api/v1/orders/parent-link',
       audience: 'app',
       idempotent: true,
+      idempotencyCredentialFields: CHECKOUT_CREDENTIAL_FIELDS,
       // the share URL carries the capability token: only the order id and expiry are replayable, and the replay says the link EXISTS (it is not shown again)
       replayView: (body) => ({
         ...replayPick('order_id', 'order_ref', 'expires_at', 'replaced_order_ids')(body),
@@ -134,7 +143,11 @@ export function commerceRoutes(d: CommerceRouteDeps): RouteSpec[] {
       }),
       handler: async (c) =>
         c.json(
-          await d.checkout.createParentLink(principal(c).applicantId, await readBody(c, ParentLinkRequest)),
+          await d.checkout.createParentLink(
+            principal(c).applicantId,
+            await readBody(c, ParentLinkRequest),
+            facts(c),
+          ),
           201,
         ),
     },
@@ -237,7 +250,7 @@ export function commerceRoutes(d: CommerceRouteDeps): RouteSpec[] {
       bodyLimitBytes: 4 * 1024,
       handler: async (c) => {
         const body = await readBody(c, PayResolveRequest);
-        return c.json(await d.pay.resolve(body.token, facts(c).edge.clientIp ?? c.get('clientIp')));
+        return c.json(await d.pay.resolve(body.token, c.get('clientIp')));
       },
     },
     {
@@ -247,7 +260,7 @@ export function commerceRoutes(d: CommerceRouteDeps): RouteSpec[] {
       bodyLimitBytes: 4 * 1024,
       handler: async (c) => {
         const body = await readBody(c, PayStatusRequest);
-        return c.json(await d.pay.status(body.token, facts(c).edge.clientIp ?? c.get('clientIp')));
+        return c.json(await d.pay.status(body.token, c.get('clientIp')));
       },
     },
     {
@@ -257,12 +270,7 @@ export function commerceRoutes(d: CommerceRouteDeps): RouteSpec[] {
       bodyLimitBytes: 16 * 1024,
       handler: async (c) => {
         const body = await readBody(c, PayCheckoutRequest);
-        const f = facts(c);
-        const withIp: RequestFacts = {
-          ...f,
-          edge: { ...f.edge, clientIp: f.edge.clientIp ?? c.get('clientIp') },
-        };
-        return c.json(await d.pay.checkout(body, withIp));
+        return c.json(await d.pay.checkout(body, facts(c)));
       },
     },
     {
@@ -272,7 +280,7 @@ export function commerceRoutes(d: CommerceRouteDeps): RouteSpec[] {
       bodyLimitBytes: 4 * 1024,
       handler: async (c) => {
         const body = await readBody(c, PayDeclineHelpRequest);
-        return c.json(await d.pay.declineHelp(body.locale, facts(c).edge.clientIp ?? c.get('clientIp')));
+        return c.json(await d.pay.declineHelp(body.locale, c.get('clientIp')));
       },
     },
     {

@@ -3,7 +3,8 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadWikiCuratorConfig } from '@prometheus/config';
 import type { CrawlReport, UrlCrawlOutcome } from '@prometheus/contracts';
-import { openCrawlSession, openRuntime, type CuratorRuntime } from '../bootstrap.js';
+import { openCrawlSession, type CuratorRuntime } from '../bootstrap.js';
+import { openRuntime } from '../composition/dev.js';
 import { applySeed, parseSeed, readSeedFile, seedPolicyFor } from '../seed/seed.js';
 
 /**

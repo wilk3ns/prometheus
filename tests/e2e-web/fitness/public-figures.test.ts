@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   FIGURE,
+  REFUND_POLICY_FIGURES,
   recordedFigures,
   unclassifiedFigures as scan,
   type ScanOptions,
@@ -41,6 +42,7 @@ describe('public site: no unclassified price figure (R4a c2 H-2)', () => {
         // only the wiki's pages may carry structured-data prices (the universities' tuition); none is prerendered today
         const found = unclassifiedFigures(readFileSync(file, 'utf8'), {
           allowJsonLdPrices: /[\\/]wiki[\\/]/.test(file),
+          ...(/[\\/]refund-policy[\\/]/.test(file) ? { alsoAllowed: REFUND_POLICY_FIGURES } : {}),
         });
         if (found.length > 0) offenders[file] = found;
       }
@@ -64,6 +66,9 @@ describe('public site: no unclassified price figure (R4a c2 H-2)', () => {
       [],
     );
     expect(unclassifiedFigures('<h3>No 4,000 AZN retainers</h3>')).toEqual([]);
+    // the refund policy's own two amounts are allowed on that page only
+    expect(unclassifiedFigures('<p>under €0.50</p>')).toEqual(['€0.50']);
+    expect(unclassifiedFigures('<p>under €0.50</p>', { alsoAllowed: REFUND_POLICY_FIGURES })).toEqual([]);
   });
 
   it('R4a c3 M-10 controls: a slot is not trusted blindly; other notations, entities and JSON-LD are caught', () => {

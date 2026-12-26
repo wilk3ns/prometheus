@@ -3,7 +3,7 @@ import { failureView } from '@prometheus/api-client';
 import type { FailureLike } from '@prometheus/ui-tokens/problem';
 import { useQuery, useQueryClient } from '@tanstack/preact-query';
 import { Link, useNavigate } from '@tanstack/react-router';
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 import { m } from '../i18n';
 import { INTAKE_COPY } from '../intake/copy';
 import { askAbout } from '../counselor/thread';
@@ -27,8 +27,9 @@ import { CHECKOUT_COPY } from '../checkout/copy';
 import { StoryModal } from '../checkout/StoryModal';
 import { MATCHES_COPY } from './copy';
 import { eur, initials, longDate, wholeEur } from './format';
+import { recheckAccount } from '../data';
 import { sessionEpoch, stillCurrent } from '../forget';
-import { campaignWords, quoteOffer } from '../checkout/offer';
+import { campaignLabel, quoteOffer } from '../checkout/offer';
 
 /**
  * Stage 2 (route `/`, T7 M-B3): PORT of vault mockup/dashboard.html `#viewMatches` + dashboard.js `renderProfileStrip`, `buildMatchCard`,
@@ -225,12 +226,11 @@ function CartBar(props: {
   const refused = props.refusal === null ? null : failureText(props.refusal);
   // ADR-S-T7-23b: the offer the server applied (its campaign, a bundle, or none), old and new servers alike
   const offer = q === undefined ? null : quoteOffer(q);
-  const campaign = offer?.kind === 'campaign' ? campaignWords(offer, copy.betaCampaign) : null;
   const pill =
     offer === null
       ? null
       : offer.kind === 'campaign'
-        ? (campaign?.text ?? null)
+        ? campaignLabel(offer)
         : offer.kind === 'bundle'
           ? offer.pct === 15
             ? mock['cart.bundle15']
@@ -242,14 +242,7 @@ function CartBar(props: {
         <div class="cart-bar-info">
           <div class="cart-bar-top">
             <span class="cart-bar-count">{copy.programs(q?.lines.length ?? props.count)}</span>
-            {pill !== null && (
-              <span
-                class="cart-bar-bundle"
-                {...(campaign === null ? {} : { 'data-copy-pending': campaign.pending })}
-              >
-                {pill}
-              </span>
-            )}
+            {pill !== null && <span class="cart-bar-bundle">{pill}</span>}
           </div>
           <div class="cart-bar-price" aria-live="polite">
             {q !== undefined ? (
@@ -308,6 +301,7 @@ export function MatchesView() {
     gcTime: 0,
     refetchOnWindowFocus: false,
   });
+  useEffect(() => recheckAccount(queryClient, quote.error), [queryClient, quote.error]);
   const refusal = quote.error === null ? null : failureView(quote.error);
 
   async function toggle(row: MatchRow, undoable = true): Promise<void> {

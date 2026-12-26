@@ -24,12 +24,21 @@ import {
   type SpecSignal,
 } from '../src/modules/econ/index.js';
 import type {
+  AiSpendInputsPort,
   BreakerInputsPort,
   BreakerStatePort,
   Cb04QuarantinePort,
   PaidFlagReauditPort,
 } from '../src/modules/econ/index.js';
 import type { Incident, IncidentSinkPort } from '../src/modules/ops/index.js';
+import {
+  QUIET_AI_SPEND,
+  QUIET_EXPERIMENTS,
+  QUIET_ONCE,
+  aiSpendInputs,
+  onceIncidents,
+} from './support/ai-spend-fakes.js';
+import { freeClaims } from './support/job-claims.js';
 
 /**
  * [T6-M-C3][P2 item 1][ENG-T6 section 6 M2/M6: CB-01..CB-06 thresholds, minimum samples, Yellow / Red, actions] the breaker table, one row per edge: the sample one below its
@@ -294,12 +303,16 @@ function harness(
     stored?: Partial<Record<BreakerId, BreakerState>>;
     claim?: boolean;
     recordFails?: BreakerId;
+    aiSpend?: AiSpendInputsPort;
+    now?: Date;
   } = {},
 ) {
   const raised: Incident[] = [];
+  const once = onceIncidents();
   const recorded: BreakerEvaluation[] = [];
   const filed: SpecSignal[] = [];
   const reaudited: PaidFlagSignal[] = [];
+  const logs: Record<string, unknown>[] = [];
   let released = 0;
   const wf = new Wf15({
     inputs: { ...GREEN_INPUTS, ...over.inputs },
@@ -320,14 +333,18 @@ function harness(
     } satisfies Cb04QuarantinePort,
     reaudit: { request: (f) => (reaudited.push(f), Promise.resolve()) } satisfies PaidFlagReauditPort,
     incidents: { raise: (i: Incident) => (raised.push(i), Promise.resolve()) } as unknown as IncidentSinkPort,
-    rateLimit: {
-      startCooldown: () => Promise.resolve(over.claim ?? true),
-      endCooldown: () => ((released += 1), Promise.resolve()),
-    } as never,
+    onceIncidents: once.port,
+    aiSpend: over.aiSpend ?? QUIET_AI_SPEND,
+    experiments: QUIET_EXPERIMENTS,
+    claims: {
+      claim: () => Promise.resolve(over.claim ?? true),
+      release: () => ((released += 1), Promise.resolve()),
+    },
     uahPerEur: 40,
-    log: () => undefined,
+    now: () => over.now ?? new Date('2027-01-10T23:59:00.000Z'),
+    log: (e) => logs.push(e),
   });
-  return { wf, raised, recorded, filed, reaudited, released: () => released };
+  return { wf, raised, once: once.raised, recorded, filed, reaudited, released: () => released, logs };
 }
 
 describe('[WF-15] one pass', () => {
@@ -379,16 +396,142 @@ describe('[WF-15] one pass', () => {
       quarantine: { file: () => Promise.reject(new Error('unused')) },
       reaudit: { request: () => Promise.reject(new Error('unused')) },
       incidents: { raise: () => (order.push('raise'), Promise.resolve()) } as unknown as IncidentSinkPort,
-      rateLimit: {
-        startCooldown: () => Promise.resolve(true),
-        endCooldown: () => Promise.resolve(),
-      } as never,
+      onceIncidents: QUIET_ONCE,
+      aiSpend: QUIET_AI_SPEND,
+      experiments: QUIET_EXPERIMENTS,
+      claims: freeClaims,
       uahPerEur: null,
+      now: () => new Date(),
       log: () => undefined,
     });
     await wf.run();
     expect(order.indexOf('raise')).toBeGreaterThanOrEqual(0);
     expect(order.indexOf('raise')).toBeLessThan(order.indexOf('record CB-06'));
+  });
+});
+
+describe('[ENG-T8 P8a][WF-15] AI_BUDGET_OVERSPEND and VOICE_CALL_BUDGET_BREACH', () => {
+  const spendPages = (raised: readonly Incident[]) =>
+    raised.filter((i) => i.category === 'AI_BUDGET_OVERSPEND' || i.category === 'VOICE_CALL_BUDGET_BREACH');
+  it('CONTROL: a quiet ledger raises nothing and reports zero', async () => {
+    const h = harness();
+    expect((await h.wf.run()).aiSpend).toEqual({ overspend: 0, voiceBreach: 0 });
+    expect(spendPages(h.once)).toEqual([]);
+  });
+  it('one P1 per overspent call and one per breached voice call, with the call key, what was booked and the limit, and a stable dedupe key per call', async () => {
+    const spend = aiSpendInputs({
+      budgeted: [
+        { callKey: 'baseline:b1', bookedUsd: 4.2, capUsd: 3 },
+        { callKey: 'baseline:ok', bookedUsd: 1, capUsd: 3 },
+      ],
+      voice: [
+        { callKey: 'voice:s1', bookedUsd: 0.9, capUsd: null },
+        { callKey: 'voice:s2', bookedUsd: 0.5, capUsd: null },
+      ],
+    });
+    const first = harness({ aiSpend: spend });
+    const report = await first.wf.run();
+    expect(report.aiSpend).toEqual({ overspend: 1, voiceBreach: 1 });
+    const pages = spendPages(first.once);
+    expect(pages.map((p) => [p.priority, p.category])).toEqual([
+      ['P1', 'AI_BUDGET_OVERSPEND'],
+      ['P1', 'VOICE_CALL_BUDGET_BREACH'],
+    ]);
+    expect(pages.map((p) => 'summary' in p && p.summary)).toEqual([
+      { callKey: 'baseline:b1', bookedUsd: 4.2, limitUsd: 3 },
+      { callKey: 'voice:s1', bookedUsd: 0.9, limitUsd: 0.79 },
+    ]);
+    // the same facts on the next pass give the same dedupe keys (an open ticket absorbs them), another call gives another key
+    const second = harness({ aiSpend: spend });
+    await second.wf.run();
+    expect(spendPages(second.once).map((p) => p.dedupeKey)).toEqual(pages.map((p) => p.dedupeKey));
+    expect(new Set(pages.map((p) => p.dedupeKey)).size).toBe(2);
+    expect(first.recorded.map((e) => e.state).every((st) => st === 'GREEN')).toBe(true);
+  });
+  it('a failing read is logged P1, gives the claim back, and never stops the breakers', async () => {
+    const h = harness({
+      aiSpend: {
+        budgetedCalls: () => Promise.reject(new Error('db down')),
+        voiceCalls: () => Promise.resolve([]),
+      },
+    });
+    const report = await h.wf.run();
+    expect(report.aiSpend).toBe('FAILED');
+    expect(report.failed).toEqual([]);
+    expect(h.recorded.map((e) => e.id)).toEqual([...BREAKER_IDS]);
+    expect(h.released()).toBe(1);
+    expect(h.logs).toContainEqual({ event: 'WF15_AI_SPEND_WATCH_FAILED', severity: 'P1', error: 'Error' });
+  });
+});
+
+describe('[ENG-T8 P8b][M-7] the AI-spend paging cap', () => {
+  const overspent = (n: number) =>
+    aiSpendInputs({
+      // call i is i USD above its cap of 1, so the worst are the highest numbers
+      budgeted: Array.from({ length: n }, (_, i) => ({
+        callKey: `baseline:c${String(i + 1).padStart(4, '0')}`,
+        bookedUsd: 2 + i,
+        capUsd: 1,
+      })),
+      voice: [],
+    });
+  const summaries = (raised: readonly Incident[]) =>
+    raised.filter((i) => i.category === 'AI_BUDGET_OVERSPEND' && 'calls' in (i.summary as object));
+
+  it('10 calls: one P1 per call, as before, and no summary', async () => {
+    const h = harness({ aiSpend: overspent(10) });
+    expect((await h.wf.run()).aiSpend).toEqual({ overspend: 10, voiceBreach: 0 });
+    expect(h.once).toHaveLength(10);
+    expect(summaries(h.once)).toEqual([]);
+  });
+
+  it('11 calls: exactly one P1 summary and no individual page, with n, the total excess and the ten worst keys, worst first', async () => {
+    const h = harness({ aiSpend: overspent(11) });
+    expect((await h.wf.run()).aiSpend).toEqual({ overspend: 11, voiceBreach: 0 });
+    expect(h.once).toEqual([
+      {
+        priority: 'P1',
+        category: 'AI_BUDGET_OVERSPEND',
+        dedupeKey: 'ai-overspend-flood:2027-01-10:over-10',
+        summary: {
+          calls: 11,
+          excessUsd: 66,
+          worstCallKeys: [11, 10, 9, 8, 7, 6, 5, 4, 3, 2].map(
+            (i) => `baseline:c${String(i).padStart(4, '0')}`,
+          ),
+        },
+      },
+    ]);
+  });
+
+  it('the summary key is category + UTC day + size step: 11, 101 and 1001 calls, another day, and the voice category each give their own', async () => {
+    const key = async (n: number, now?: Date) => {
+      const h = harness({ aiSpend: overspent(n), ...(now === undefined ? {} : { now }) });
+      await h.wf.run();
+      expect(h.once).toHaveLength(1);
+      return h.once[0]?.dedupeKey;
+    };
+    expect(await key(11)).toBe('ai-overspend-flood:2027-01-10:over-10');
+    expect(await key(100)).toBe('ai-overspend-flood:2027-01-10:over-10');
+    expect(await key(101)).toBe('ai-overspend-flood:2027-01-10:over-100');
+    expect(await key(1001)).toBe('ai-overspend-flood:2027-01-10:over-1000');
+    expect(await key(11, new Date('2027-01-11T00:00:00.000Z'))).toBe('ai-overspend-flood:2027-01-11:over-10');
+    const voice = harness({
+      aiSpend: aiSpendInputs({
+        budgeted: [],
+        voice: Array.from({ length: 11 }, (_, i) => ({ callKey: `voice:v${i}`, bookedUsd: 1, capUsd: null })),
+      }),
+    });
+    await voice.wf.run();
+    expect(voice.once.map((i) => i.dedupeKey)).toEqual(['voice-call-breach-flood:2027-01-10:over-10']);
+  });
+
+  it('n is logged every pass, also when nothing breached and when the pages are capped', async () => {
+    for (const n of [0, 101]) {
+      const h = harness({ aiSpend: overspent(n) });
+      await h.wf.run();
+      expect(h.logs).toContainEqual({ event: 'WF15_AI_SPEND_BREACHES', overspend: n, voiceBreach: 0 });
+    }
   });
 });
 

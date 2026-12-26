@@ -1,16 +1,20 @@
-import { KyselyPricingAdmin } from '../../src/modules/commerce/index.js';
+import { isCopyKey } from '@prometheus/copy';
+import { KyselyCampaignAdmin, KyselyPricingAdmin } from '../../src/modules/commerce/index.js';
+import type { MarginAssumptions } from '../../src/modules/commerce/domain/margin.js';
 import { execFileSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ADMIN_ROLES, type AdminRole } from '@prometheus/contracts';
-import { connectAsMigratorCli, connectAsOpsApi, type Database } from '@prometheus/db';
+import { recordRouteSuccess } from './route-success.js';
+import { connectAs, connectAsMigratorCli, connectAsOpsApi, type Database } from '@prometheus/db';
 import { itConnection } from '@prometheus/db/testing';
 import { SoftAuthenticator } from '@prometheus/infra-adapters/testing';
 import { SimpleWebAuthnVerifier } from '@prometheus/infra-adapters/webauthn';
 import type { RateLimitPort, WebAuthnRequestOptions } from '@prometheus/infra-ports';
 import { createUuidV7Generator, systemClock } from '@prometheus/kernel';
+import { startBackgroundJobs } from '@prometheus/serve';
 import {
   auditIpHmac,
   composeIntelligence,
@@ -20,6 +24,7 @@ import {
 } from '../../src/composition/ops-api.js';
 import { FieldDigester } from '../../src/modules/compliance/index.js';
 import { IdentityCrypto, canonicalEmail } from '../../src/modules/identity/index.js';
+import { ClientAddressGate } from '../../src/http/client-address.js';
 import { buildOpsApp, type BuiltOpsApp } from '../../src/http/ops-app.js';
 import {
   EnrollmentService,
@@ -37,11 +42,16 @@ import {
   KyselyRolePermissionStore,
   type SecurityEvent,
 } from '../../src/modules/admin/index.js';
-import { KyselyRefundApprover, ObligationWriter } from '../../src/modules/commerce/index.js';
-import type { PaymentPort, VaultBlobStorePort } from '@prometheus/infra-ports';
+import {
+  KyselyApplicantOrders,
+  KyselyRefundApprover,
+  ObligationWriter,
+} from '../../src/modules/commerce/index.js';
+import type { PaymentPort, VaultBlobReaderPort } from '@prometheus/infra-ports';
 import { HmacRecipientHasher, KyselyThreadTakeover } from '../../src/modules/msg/index.js';
 import { KyselyBreakerClear, KyselyChannelSpend } from '../../src/modules/econ/index.js';
 import { KyselyExperimentAdmin } from '../../src/modules/tel/index.js';
+import { wireSecurityWatch } from '../../src/composition/security-watch.js';
 import { TicketIncidentSink } from '../../src/modules/ops/index.js';
 
 const REPO = fileURLToPath(new URL('../../../../', import.meta.url));
@@ -127,6 +137,23 @@ const es256Jwk = (): string => {
 };
 
 /** The ops-api over the REAL database as `ops_api_server`, with provisioning through the real migrator CLI path and a software authenticator. */
+/** The real ops-api login's connection options (the IT database, the local secret): the one place an IT learns that login's password. */
+export function opsApiLoginOptions(
+  applicationName: string,
+  maxConnections: number,
+): Parameters<typeof connectAsOpsApi>[0] {
+  const conn = itConnection('app_core');
+  return {
+    host: conn.host,
+    port: conn.port,
+    database: conn.database,
+    user: 'ops_api_server',
+    password: secret('ops_api_server_db_password', 'dev_ops_api_server'),
+    applicationName,
+    maxConnections,
+  };
+}
+
 /** The vendor facts of the settlement rules: a test that resolves an obligation hands in the dispute and refund lists it wants the vendor to report (none by default). */
 export type VendorFactsFake = Pick<PaymentPort, 'listDisputes' | 'listRefunds'>;
 const noVendorFacts: VendorFactsFake = {
@@ -140,20 +167,20 @@ export async function openOpsApiIt(
     payments?: VendorFactsFake;
     /** The process has no read-only vendor key (H-2): the settlement CLAIM / SETTLE routes answer 503. */
     noVendorKey?: true;
-    blobs?: VaultBlobStorePort;
+    vaultReader?: VaultBlobReaderPort;
+    /** The cost model of the price and campaign margin proofs (default: the production assumption). */
+    margin?: MarginAssumptions;
+    /** The copy gate of a campaign proposal (default: the pack as it is, like production). */
+    hasCopy?: (key: string) => boolean;
+    /** The address policy of the app (default: the dev-test header rule, never required). */
+    clientAddress?: ClientAddressGate;
+    /** The core is down: nobody verifies a submitted step-up (T8 P13b). */
+    withoutCore?: true;
   } = {},
 ): Promise<OpsApiIt> {
   execFileSync(process.execPath, [`${REPO}scripts/db.mjs`, 'dev-roles'], { env: process.env, stdio: 'pipe' });
   const conn = itConnection('app_core');
-  const db = await connectAsOpsApi({
-    host: conn.host,
-    port: conn.port,
-    database: conn.database,
-    user: 'ops_api_server',
-    password: secret('ops_api_server_db_password', 'dev_ops_api_server'),
-    applicationName: 'it-ops-api',
-    maxConnections: 6,
-  });
+  const db = await connectAsOpsApi(opsApiLoginOptions('it-ops-api', 6));
   const provisioning = await connectAsMigratorCli({
     host: conn.host,
     port: conn.port,
@@ -186,9 +213,14 @@ export async function openOpsApiIt(
     curatorInbox: new KyselyCuratorInbox(),
     crawler: new KyselyCrawlerAdminReader(db),
     directory: new KyselyDirectoryReader(),
+    applicantOrders: new KyselyApplicantOrders(),
     economics: new KyselyEconomicsReader(),
     growth: { experiments: new KyselyExperimentAdmin(), channelSpend: new KyselyChannelSpend() },
-    pricing: new KyselyPricingAdmin(),
+    pricing: new KyselyPricingAdmin(undefined, overrides.margin),
+    campaigns: new KyselyCampaignAdmin({
+      hasCopy: overrides.hasCopy ?? isCopyKey,
+      ...(overrides.margin === undefined ? {} : { margin: overrides.margin }),
+    }),
     tickets: new KyselyTicketStore(),
     studio: new KyselyStudioReader(),
     intelligence: composeIntelligence(),
@@ -199,8 +231,9 @@ export async function openOpsApiIt(
       now: () => new Date(),
       digester: new FieldDigester(secret('compliance_digest_key', 'it-digest-key-'.repeat(4))),
       recipientHasher: IT_RECIPIENT_HASHER,
+      incidents,
       log: () => undefined,
-      ...(overrides.blobs === undefined ? {} : { blobs: overrides.blobs }),
+      ...(overrides.vaultReader === undefined ? {} : { vaultReader: overrides.vaultReader }),
     }),
     money: composeMoneyOps({
       db,
@@ -215,7 +248,12 @@ export async function openOpsApiIt(
     origin: ORIGIN,
     ipHmac: auditIpHmac('it-ip-key'),
     directorySearch: itSearchKeys,
-    clientIpHeader: 'cf-connecting-ip',
+    clientAddress:
+      overrides.clientAddress ??
+      new ClientAddressGate(
+        { source: 'header', header: 'cf-connecting-ip', required: false },
+        () => undefined,
+      ),
   });
   const enrollment = new EnrollmentService({
     store: new KyselyProvisioningStore(provisioning),
@@ -225,6 +263,29 @@ export async function openOpsApiIt(
     rpId: RP_ID,
     origin: ORIGIN,
   });
+
+  // the other half of every step-up (0041): the core's verifier, as its own login, looking a little more often than in production
+  const coreDb = await connectAs('app_core', conn);
+  const securityWatch = wireSecurityWatch({
+    db: coreDb,
+    ids,
+    opsWebAuthn: { rpId: RP_ID, origin: ORIGIN },
+    now: () => new Date(),
+    log: () => undefined,
+  });
+  const core = startBackgroundJobs(
+    overrides.withoutCore === true
+      ? []
+      : [
+          {
+            name: 'step-up-verify',
+            intervalMs: 20,
+            run: () => securityWatch.stepUps.run(),
+            onError: (error) => console.error('step-up-verify', error),
+          },
+        ],
+    () => undefined,
+  );
 
   const request: OpsApiIt['request'] = async (method, path, init = {}) => {
     const res = await built.fetch(
@@ -241,6 +302,7 @@ export async function openOpsApiIt(
       }),
     );
     const text = await res.text();
+    recordRouteSuccess(method, path, res.status);
     return {
       status: res.status,
       body: text === '' ? {} : (JSON.parse(text) as Record<string, unknown>),
@@ -290,6 +352,8 @@ export async function openOpsApiIt(
       };
     },
     async close() {
+      await core.stop();
+      await coreDb.destroy();
       await db.destroy();
       await provisioning.destroy();
     },

@@ -1,7 +1,7 @@
 import type { CartItem, OrderStatus } from '@prometheus/contracts';
 import { sql } from 'kysely';
 import type { ProgramHold } from '../domain/purchase-holds.js';
-import type { Executor } from './commerce-reads.js';
+import type { Executor } from './executor.js';
 
 /** `commerce.order_hold` (migration 0029): the programmes an applicant's open or paid orders keep. The unique index is the guard; the writers below are the only code that inserts a row, the triggers release. */
 export const ORDER_HOLD_UNIQUE = 'uq_order_hold_applicant_program';

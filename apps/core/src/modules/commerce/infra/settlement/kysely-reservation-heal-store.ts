@@ -1,13 +1,15 @@
 import type { Database } from '@prometheus/db';
 import type { IdGen } from '@prometheus/kernel';
 import { sql } from 'kysely';
-import type { HealOutcome, ReservationHealStore } from '../../settlement/ports.js';
+import type { HealOutcome, OrphanedOrder, ReservationHealStore } from '../../settlement/ports.js';
 import type { CommerceRunner } from '../commerce-runner.js';
 import { releaseForOrderIn } from '../credit-ledger.js';
 import { lockScope } from '../lock-scope.js';
 import { releaseCreditsAfterRefundIn } from '../settlement-store.js';
 
 const PRIORITY = 9;
+const PAGE = 100;
+const FIRST_ID = '00000000-0000-0000-0000-000000000000';
 
 /** `ReservationHealStore`: the candidate scan and the per-order heal transaction (own `commerceTx` under the H6 lock set). */
 export class KyselyReservationHealStore implements ReservationHealStore {
@@ -17,11 +19,14 @@ export class KyselyReservationHealStore implements ReservationHealStore {
     private readonly ids: IdGen,
   ) {}
 
-  async orphanedOrders(): Promise<readonly string[]> {
-    const candidates = await sql<{ order_id: string }>`
-      SELECT DISTINCT h.order_id FROM commerce.credit_head h JOIN commerce."order" o ON o.id = h.order_id
-       WHERE h.status = 'RESERVED' AND o.status IN ('CANCELLED', 'FAILED') LIMIT 100`.execute(this.db);
-    return candidates.rows.map((r) => r.order_id);
+  async orphanedOrders(after?: OrphanedOrder): Promise<readonly OrphanedOrder[]> {
+    const page = await sql<{ order_id: string; created_at: string }>`
+      SELECT o.id AS order_id, o.created_at::text AS created_at FROM commerce."order" o
+       WHERE o.status IN ('CANCELLED', 'FAILED')
+         AND EXISTS (SELECT 1 FROM commerce.credit_head h WHERE h.order_id = o.id AND h.status = 'RESERVED')
+         AND (o.created_at, o.id) > (${after?.createdAt ?? '-infinity'}::timestamptz, ${after?.orderId ?? FIRST_ID}::uuid)
+       ORDER BY o.created_at, o.id LIMIT ${PAGE}`.execute(this.db);
+    return page.rows.map((r) => ({ orderId: r.order_id, createdAt: r.created_at }));
   }
 
   healOrder(orderId: string, onOwnerMissing: (owners: number) => void): Promise<HealOutcome> {

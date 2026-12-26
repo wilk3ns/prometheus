@@ -15,15 +15,21 @@ import type {
 const likeEscape = (text: string): string => text.replace(/[\\%_]/g, (c) => `\\${c}`);
 
 /**
- * The back-office directory (applicants, ops-minted promo codes, settlement obligations) on the `ops_api_server` pool: SELECT inherited from `app_core`. Every value is a bound parameter. The applicant
+ * The back-office directory (applicants, ops-minted promo codes, settlement obligations) on the `ops_api_server` pool: column-level SELECT granted to `ops_api` (migration 0034). Every value is a bound parameter. The applicant
  * list returns the raw identity (`personal_email`, `full_name_latin`) because masking is the SERVICE's job (one place, `maskName` / `maskEmail`); this reader names no document, message or
  * payment column.
  */
 export class KyselyDirectoryReader implements DirectoryReadPort {
   async applicants(tx: TxScope, query: ApplicantListQuery): Promise<readonly ApplicantListRow[]> {
     const s = query.search;
-    const id = s?.kind === 'ID' ? s.id : null;
-    const emailHmac = s?.kind === 'EMAIL' ? s.emailHmac : null;
+    // an exact e-mail is the keyed HMAC of it: the login cannot read the column, so the SQL definer resolves it to an id and the rest is an id search (no match: no row)
+    let id = s?.kind === 'ID' ? s.id : null;
+    if (s?.kind === 'EMAIL') {
+      const found = await sql<{ id: string | null }>`
+        SELECT identity.api_find_applicant_by_email_hmac(${s.emailHmac}::text) AS id`.execute(toKysely(tx));
+      id = found.rows[0]?.id ?? null;
+      if (id === null) return [];
+    }
     const prefix = s?.kind === 'NAME_PREFIX' ? `${likeEscape(s.prefix)}%` : null;
     const rows = await sql<{
       id: string;
@@ -42,7 +48,6 @@ export class KyselyDirectoryReader implements DirectoryReadPort {
              (SELECT count(*)::int FROM apps.application x WHERE x.applicant_id = a.id) AS applications_count
         FROM identity.applicant a
        WHERE (${id}::uuid IS NULL OR a.id = ${id}::uuid)
-         AND (${emailHmac}::text IS NULL OR a.email_canonical_hmac = ${emailHmac})
          AND (${prefix}::text IS NULL OR lower(coalesce(a.full_name_latin, '')) LIKE ${prefix} ESCAPE '\\')
          AND (${query.status ?? null}::text IS NULL OR a.status = ${query.status ?? null})
          AND (${query.after?.createdAt ?? null}::timestamptz IS NULL
@@ -194,13 +199,14 @@ export class KyselyDirectoryReader implements DirectoryReadPort {
       amount_eur_cents: string | null;
       reason_code: string;
       attempts: number;
+      consecutive_failures: number;
       ops_resolution: string | null;
       dispute_status: string | null;
       last_error: string | null;
       created_at: Date;
       updated_at: Date;
     }>`
-      SELECT id, kind, status, order_id, amount_eur_cents, reason_code, attempts, ops_resolution, dispute_status, last_error, created_at, updated_at
+      SELECT id, kind, status, order_id, amount_eur_cents, reason_code, attempts, consecutive_failures, ops_resolution, dispute_status, last_error, created_at, updated_at
         FROM commerce.settlement_obligation
        WHERE (NOT ${needsHuman}
               OR status IN ('MANUAL_PAYOUT_REQUIRED', 'AWAITING_APPROVAL')
@@ -216,6 +222,7 @@ export class KyselyDirectoryReader implements DirectoryReadPort {
       amountEurCents: r.amount_eur_cents === null ? null : Number(r.amount_eur_cents),
       reasonCode: r.reason_code,
       attempts: r.attempts,
+      consecutiveFailures: r.consecutive_failures,
       opsResolution: r.ops_resolution,
       disputeStatus: r.dispute_status,
       lastError: r.last_error,

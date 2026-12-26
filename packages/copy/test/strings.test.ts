@@ -20,12 +20,14 @@ function importGraph(entry: string, seen = new Map<string, string[]>()): Map<str
   return seen;
 }
 
-describe('[T7-U1] @prometheus/copy/strings: browser-safe entry', () => {
-  it('its transitive import graph has no node: built-in and no bare package (kernel included)', () => {
-    const graph = importGraph(resolve(SRC, 'strings.ts'));
-    const specs = [...graph.values()].flat();
-    expect(graph.size).toBeGreaterThanOrEqual(2);
-    expect(specs.filter((s) => !s.startsWith('.'))).toEqual([]);
+describe('[T7-U1] @prometheus/copy/strings and /document-reasons: browser-safe entries', () => {
+  it('their transitive import graph has no node: built-in and no bare package (kernel included)', () => {
+    for (const entry of ['strings.ts', 'document-reasons.ts']) {
+      const graph = importGraph(resolve(SRC, entry));
+      const specs = [...graph.values()].flat();
+      expect(graph.size).toBeGreaterThanOrEqual(2);
+      expect(specs.filter((s) => !s.startsWith('.'))).toEqual([]);
+    }
   });
 
   it('failing control: the server entry is NOT browser-safe (the walker sees its kernel import)', () => {
@@ -33,9 +35,9 @@ describe('[T7-U1] @prometheus/copy/strings: browser-safe entry', () => {
     expect(specs).toContain('@prometheus/kernel');
   });
 
-  it('serves the same verbatim bytes as the hash-checked server entry for all 117 keys x 3 locales', () => {
+  it('serves the same verbatim bytes as the hash-checked server entry for all 138 keys x 3 locales', () => {
     const keys = Object.keys(COPY_U1.entries);
-    expect(keys).toHaveLength(117);
+    expect(keys).toHaveLength(138);
     for (const key of keys) {
       expect(isCopyKey(key)).toBe(true);
       for (const locale of LOCALES) {

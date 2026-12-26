@@ -13,7 +13,7 @@ import { FieldDigester } from '../../src/modules/compliance/index.js';
 import { TicketIncidentSink } from '../../src/modules/ops/index.js';
 import { ObligationWriter, SettlementStore, type Claimed } from '../../src/modules/commerce/index.js';
 import { approvePendingRefunds } from './refund-approval.js';
-import { call, completedAccount, type CallResult, type Harness, type Session } from './core-it.js';
+import { PASS, call, completedAccount, type CallResult, type Harness, type Session } from './core-it.js';
 
 /**
  * Shared harness of the T4 commerce ITs: a sellable catalog seeded through `wiki_writer` (one university per pricing
@@ -27,6 +27,8 @@ export interface Catalog {
   readonly t3b: CartItem;
   readonly archived: CartItem;
   readonly closingSoon: CartItem;
+  /** Four more sellable T3 items, so a cart can hold the contract maximum of 8 (the N+1 guard scales a cart from 2 to 8 items). */
+  readonly more: readonly CartItem[];
 }
 
 const SEASON = '2027-FALL';
@@ -114,6 +116,12 @@ export async function seedCatalog(tag: string): Promise<Catalog> {
       t3b: await spec('d', 'T3', 'ACTIVE', far),
       archived: await spec('e', 'T2', 'ARCHIVED', far),
       closingSoon: await spec('f', 'T2', 'ACTIVE', new Date(Date.now() + 24 * 3_600_000).toISOString()),
+      more: [
+        await spec('g', 'T3', 'ACTIVE', far),
+        await spec('h', 'T3', 'ACTIVE', far),
+        await spec('i', 'T3', 'ACTIVE', far),
+        await spec('j', 'T3', 'ACTIVE', far),
+      ],
     };
   } finally {
     await writer.destroy();
@@ -200,7 +208,8 @@ export function commerceIt(harness: () => Harness) {
     call(h(), 'POST', '/api/v1/orders', {
       token: s.accessToken,
       idem: true,
-      body: { quote_id: quoteId, attestations: attestations(), ...over },
+      // a campaign-priced quote needs a passed Turnstile check; harmless on any other
+      body: { quote_id: quoteId, attestations: attestations(), turnstile_token: PASS, ...over },
       headers: { 'x-test-ip-country': 'AZ', ...headers },
     });
 

@@ -63,7 +63,7 @@ describe('[T7-M-R][N-W] the idempotency-mismatch alarm on the cancel and refund 
     const s = await c.buyer('na-refund');
     await c.earn(s.applicantId, 'SWAP_CREDIT', 2300);
     const q = await c.quoteOk(s, [cat.t2, cat.t3]);
-    const o = await c.order(s, q['quote_id'], {}, { 'x-test-ip-country': 'DE' });
+    const o = await c.order(s, q['quote_id']);
     expect(o.status).toBe(201);
     const row = await c.orderRow(String(o.body['order_id']));
     const spy = vi
@@ -71,7 +71,7 @@ describe('[T7-M-R][N-W] the idempotency-mismatch alarm on the cancel and refund 
       .mockRejectedValue(new PaymentRejectedError('idempotency_error', 'REJECTED'));
     const events = captureEvents();
     try {
-      await c.pay(row.provider_payment_intent_id ?? '', { cardCountry: 'DE' });
+      await c.pay(row.provider_payment_intent_id ?? '', { paymentMethodType: 'sepa_debit' });
       await c.approveRefunds();
     } finally {
       events.restore();
@@ -87,14 +87,14 @@ describe('[T7-M-R][N-W] the idempotency-mismatch alarm on the cancel and refund 
     const t = await c.buyer('na-refund-other');
     await c.earn(t.applicantId, 'SWAP_CREDIT', 2300);
     const q2 = await c.quoteOk(t, [cat.t2, cat.t3]);
-    const o2 = await c.order(t, q2['quote_id'], {}, { 'x-test-ip-country': 'DE' });
+    const o2 = await c.order(t, q2['quote_id']);
     const row2 = await c.orderRow(String(o2.body['order_id']));
     const spy2 = vi
       .spyOn(c.fake(), 'createRefund')
       .mockRejectedValue(new PaymentRejectedError('amount_too_small', 'REJECTED'));
     const quiet = captureEvents();
     try {
-      await c.pay(row2.provider_payment_intent_id ?? '', { cardCountry: 'DE' });
+      await c.pay(row2.provider_payment_intent_id ?? '', { paymentMethodType: 'sepa_debit' });
       await c.approveRefunds();
     } finally {
       quiet.restore();

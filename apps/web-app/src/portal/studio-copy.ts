@@ -64,7 +64,6 @@ export interface StudioCopy {
     readonly confirmFirst: string;
     readonly submittedTitle: (date: string) => string;
     readonly remindersOn: string;
-    readonly remindersOff: string;
     readonly remindersOnAgain: string;
     readonly outcomeTitle: string;
     readonly outcomeNote: string;
@@ -224,7 +223,6 @@ const en: StudioCopy = {
     confirmFirst: 'Tick the confirmation first.',
     submittedTitle: (date) => `Submitted on ${date}`,
     remindersOn: 'We will check in with you about this university’s answer.',
-    remindersOff: 'Check-ins for this university are off.',
     remindersOnAgain: 'Turn check-ins back on',
     outcomeTitle: 'Got an answer from the university?',
     outcomeNote: 'The first answer you report is kept.',
@@ -391,7 +389,6 @@ const az: StudioCopy = {
     confirmFirst: 'Əvvəlcə təsdiqi işarələ.',
     submittedTitle: (date) => `${date} göndərilib`,
     remindersOn: 'Bu universitetin cavabı ilə bağlı səninlə əlaqə saxlayacağıq.',
-    remindersOff: 'Bu universitet üzrə xatırlatmalar söndürülüb.',
     remindersOnAgain: 'Xatırlatmaları yenidən aç',
     outcomeTitle: 'Universitetdən cavab gəldi?',
     outcomeNote: 'Bildirdiyin ilk cavab saxlanılır.',
@@ -555,7 +552,6 @@ const ru: StudioCopy = {
     confirmFirst: 'Сначала отметь подтверждение.',
     submittedTitle: (date) => `Подано ${date}`,
     remindersOn: 'Мы напомним тебе проверить ответ этого вуза.',
-    remindersOff: 'Напоминания по этому вузу выключены.',
     remindersOnAgain: 'Включить напоминания снова',
     outcomeTitle: 'Вуз ответил?',
     outcomeNote: 'Сохраняется первый ответ, который ты сообщишь.',

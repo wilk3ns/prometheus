@@ -4,6 +4,7 @@ import type { z } from 'zod';
 import { ApiError, STEP_UP_ACTIONS, StepUpEnvelope } from '@prometheus/contracts';
 import { readBody } from '../../../http/body.js';
 import { requireExactOrigin, SAFE_METHODS } from '../../../http/origin.js';
+import type { ClientAddressGate } from '../../../http/client-address.js';
 import type { AppContext, AppEnv, AppMiddleware } from '../../../http/context.js';
 import { problemResponse, validationError } from '../../../http/problem.js';
 import { readOpsSessionCookie } from './session-cookie.js';
@@ -94,6 +95,8 @@ type DenyAllId = Extract<(typeof ADMIN_ROUTES)[number], { access: 'DENY_ALL' }>[
 
 export interface AdminRouteTableDeps {
   readonly app: Hono<AppEnv>;
+  /** Every admin route (the login included) is refused without a client address on a production profile: an ops action is audited with its address reference. */
+  readonly clientAddress: ClientAddressGate;
   /** The principal behind the `__Host-ops_session` cookie's token (ADR-S-T7-08: no other transport). */
   readonly authenticate: (sessionToken: string | undefined) => Promise<AdminPrincipal | undefined>;
   /** The one origin a state-changing request may come from (exact match; the ops SPA). */
@@ -166,6 +169,7 @@ export function registerAdminRoutes(deps: AdminRouteTableDeps): readonly Registe
         c.set('routeKey', routeKeyOf(def));
         await next();
       },
+      deps.clientAddress.guard('admin'),
       // ADR-S-T7-08: every non-GET carries the exact ops origin, checked before any session is read or body parsed
       async (c, next) => {
         if (!SAFE_METHODS.has(c.req.method)) requireExactOrigin(c, [deps.origin]);
@@ -315,6 +319,15 @@ async function respond(
       assertTargetsBound(def.stepUp, parsed.data, pathParams);
       // counted BEFORE the pre-transaction vendor read: an admin past the budget costs the vendor nothing (architect PR review C2 finding 1)
       const admission = await runner.admit(principal);
+      // a route that reads a vendor first (the settlement `gather`) verifies the assertion BEFORE that read: a forged or spent proof costs the vendor nothing (nothing is consumed here, the action's own
+      // transaction consumes it); a route without a pre-transaction read has nothing to protect and verifies once, in its transaction
+      if (handler.gather !== undefined)
+        await runner.precheckStepUp(
+          principal,
+          def,
+          { pathParams },
+          { payload: parsed.data, assertion: envelope.assertion },
+        );
       const gathered = await handler.gather?.(parsed.data, { principal, pathParams });
       const result = await runner.run(
         admission,

@@ -94,11 +94,21 @@ export class KyselyValidationStore implements ValidationStore {
   }
 
   recordCdr(args: {
+    readonly documentId: string;
     readonly inputSha256: string;
     readonly outSha256: string;
     readonly previewSha256: string | null;
-  }): Promise<'RECORDED' | 'COLLISION'> {
+  }): Promise<'RECORDED' | 'COLLISION' | 'GONE'> {
     return runTx(this.db, 'DEFAULT', async (trx) => {
+      // first statement: the hashes go on the row the withdrawal also locks, so a row recorded here is found (and erased) by it
+      const owner = await trx
+        .updateTable('vault.document')
+        .set({ out_sha256: args.outSha256, preview_sha256: args.previewSha256 })
+        .where('id', '=', args.documentId)
+        .where('validation_status', '=', 'VALIDATING')
+        .returning('id')
+        .executeTakeFirst();
+      if (owner === undefined) return 'GONE';
       // the same OUTPUT hash seen on a DIFFERENT input means the sanitiser is not a function of its input: park it for a human
       const clash = await trx
         .selectFrom('vault.cdr_output')
@@ -296,12 +306,14 @@ export class KyselyValidationStore implements ValidationStore {
       const { work, verdict, facts } = input;
       const doc = await trx
         .selectFrom('vault.document')
-        .select(['validation_status', 'report_json'])
+        .select(['validation_status', 'report_json', 'clean_blob', 'preview_blob'])
         .where('id', '=', work.documentId)
         .forUpdate()
         .executeTakeFirst();
       if (doc === undefined) return { applied: false, missing: true };
-      if (doc.validation_status !== 'VALIDATING') return { applied: false, missing: false };
+      // a lost compare-and-set on a row that references no sanitised object: the Art. 9 withdrawal rejected it and dropped every reference (A1 H-4), so the objects this run wrote have no owner
+      if (doc.validation_status !== 'VALIDATING')
+        return { applied: false, missing: doc.clean_blob === null && doc.preview_blob === null };
       const keep = verdict.status !== 'REJECTED';
       await trx
         .updateTable('vault.document')
@@ -319,8 +331,9 @@ export class KyselyValidationStore implements ValidationStore {
             instruction_language: verdict.status === 'VALIDATED' ? parkedLanguage(doc.report_json) : null,
             reused_verdict: facts.reused,
           }),
-          out_sha256: facts.outSha256,
-          preview_sha256: facts.previewSha256,
+          // a hash `recordCdr` already wrote stays: a failure verdict carries none and must not orphan the CDR rows
+          ...(facts.outSha256 === null ? {} : { out_sha256: facts.outSha256 }),
+          ...(facts.previewSha256 === null ? {} : { preview_sha256: facts.previewSha256 }),
           pades_present: facts.padesPresent,
           // the text was persisted by the sandbox step (CAS on VALIDATING); a refused document keeps none, nor the parked zone HMAC
           ...(keep ? {} : { extracted_text: null }),

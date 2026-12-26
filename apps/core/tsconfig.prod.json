@@ -1,0 +1,19 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "customConditions": [],
+    "rootDir": "src",
+    "outDir": "dist-prod",
+    "declaration": false,
+    "declarationMap": false,
+    "sourceMap": false,
+    "removeComments": true
+  },
+  "include": [
+    "src/server-prod.ts",
+    "src/ops-server-prod.ts",
+    "src/prod-ticket-counts.ts",
+    "src/prod-restore-replay.ts",
+    "src/prod-erasures-export.ts"
+  ]
+}

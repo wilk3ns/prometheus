@@ -32,7 +32,7 @@ export class ReservationHealer {
     const { store, log } = this;
     let healed = 0;
     let unexplained = 0;
-    for (const orderId of await store.orphanedOrders()) {
+    for await (const orderId of this.orphans()) {
       const outcome = await store.healOrder(orderId, (owners) =>
         log({ event: 'CREDIT_OWNER_MISSING', severity: 'P1', orderId, owners }),
       );
@@ -48,5 +48,14 @@ export class ReservationHealer {
       }
     }
     return { healed, unexplained };
+  }
+
+  /** Every orphan, page by page to the end of the scan: an order no run can heal stays in it for good, so a first page alone could hide a healable one behind it. */
+  private async *orphans(): AsyncGenerator<string> {
+    let page = await this.store.orphanedOrders();
+    while (page.length > 0) {
+      for (const { orderId } of page) yield orderId;
+      page = await this.store.orphanedOrders(page.at(-1));
+    }
   }
 }

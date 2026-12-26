@@ -11,6 +11,7 @@ import type {
   PaidFlagSignal,
   SpecSignal,
 } from '../domain/breakers.js';
+import type { CallSpend } from '../domain/ai-spend-signals.js';
 
 /** The measured inputs of the six breakers (read-only; every window is on the database clock). */
 export interface BreakerInputsPort {
@@ -51,4 +52,18 @@ export interface Cb04QuarantinePort {
  */
 export interface PaidFlagReauditPort {
   request(signal: PaidFlagSignal): Promise<void>;
+}
+
+/** The guard of the RUNNING product experiments (ENG-T8 ADR-S-T8-13), owned by the telemetry module: halts the unhealthy ones, told which breakers are RED. */
+export interface ExperimentGuardPort {
+  run(redBreakers: readonly BreakerId[]): Promise<{ readonly halted: number; readonly failed: number }>;
+}
+
+/**
+ * The measured per-call spend of the last 24 hours (read-only; the database clock): every ledger key that has a budget row with its cap, and every voice key. The pure signals are
+ * `overspentCalls` / `voiceCallBreaches`; this port only reads the facts they judge.
+ */
+export interface AiSpendInputsPort {
+  budgetedCalls(): Promise<readonly CallSpend[]>;
+  voiceCalls(): Promise<readonly CallSpend[]>;
 }

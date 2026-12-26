@@ -27,7 +27,7 @@ import { actionOfKind, verifyRequest, type RequestVerdict } from './request-veri
  * concurrent replicas are serialised by an advisory lock on the request id; the primary key is the backstop (a second outcome row rolls the whole transaction back,
  * writes included).
  *
- * A rejected request writes ONLY its outcome row: the P1 ticket for a failed proof is raised from that row by the ops-api's rejection watch (the curator has no
+ * A rejected request writes ONLY its outcome row: the P1 ticket for a failed proof is raised from that row by the core's rejection watch (the curator has no
  * `raise_ticket` grant), through the alert throttle.
  */
 export const INBOX_PAGE = 50;
@@ -81,7 +81,7 @@ export const FAILED_REQUEST_COOLDOWN_MS = 60_000;
  * A request that has thrown this many times in a row is CLOSED: `REJECTED_INVALID` / `APPLY_ERROR`, in a fresh transaction, so every request ends with exactly one
  * outcome and a poison row cannot sit in the first page of the inbox forever. (The count lives in this process: a restart starts it again.)
  *
- * A closure is never silent: the outcome row is the signal, and the ops-api's rejection watch raises a P1 from it (the curator holds no ticket grant). A
+ * A closure is never silent: the outcome row is the signal, and the core's rejection watch raises a P1 from it (the curator holds no ticket grant). A
  * `QUARANTINE_URGENT` (the CB-04 refund-signal quarantine is a safety action) is NEVER closed: it keeps retrying every cooldown, logs a P0 each time, and the
  * watch pages a P0 for any urgent quarantine still pending after `URGENT_QUARANTINE_STUCK_AFTER_MINUTES`, a signal that does not depend on this process's counter.
  */

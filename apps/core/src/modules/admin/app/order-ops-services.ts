@@ -8,6 +8,7 @@ import type {
   OrderPiiPort,
   PromoMintPort,
   SiblingHoldPort,
+  SettlementRefused,
   SettlementResolvePort,
   SettlementVendorFacts,
 } from './money-ports.js';
@@ -100,6 +101,7 @@ export class PromoMintService {
         kind: p.kind,
         beneficiaryRef: p.beneficiary_ref,
         partnerBountyCents: p.partner_bounty_cents,
+        reason: p.reason,
       }),
     );
   }
@@ -153,6 +155,8 @@ export class OrderOpsService {
         challengeSha256: proof.challengeSha256,
       });
       if (out.kind === 'SOURCE_NOT_FOUND') throw new ApiError('NOT_FOUND');
+      if (out.kind === 'SOURCE_NOT_ELIGIBLE')
+        throw new ApiError('STATE_CONFLICT', 'MAIL_SOURCE_NOT_ELIGIBLE');
       return {
         result: { obligation_id: out.obligationId, enqueued: out.inserted },
         audit: {
@@ -184,6 +188,33 @@ const ARGUMENT_REFUSALS: ReadonlySet<string> = new Set([
   'RESOLUTION_ARGS_INVALID',
 ]);
 
+function settlementRefusal(out: SettlementRefused): ApiError {
+  if (out.kind === 'NOT_FOUND') return new ApiError('NOT_FOUND');
+  return out.stale || !ARGUMENT_REFUSALS.has(out.refusal)
+    ? new ApiError('STATE_CONFLICT', out.refusal)
+    : new ApiError('VALIDATION_FAILED', out.refusal, { status: 422 });
+}
+
+/** The two settlement routes share one signed payload: each refuses the other's action. */
+function resolveActionOf(p: SettlementPayload): Exclude<SettlementPayload['action'], 'RETRY_NOW'> {
+  if (p.action === 'RETRY_NOW') throw new ApiError('VALIDATION_FAILED', 'RETRY_NOW_HAS_ITS_OWN_ROUTE');
+  return p.action;
+}
+
+/** What a retry signs: the ticket that says what was fixed, and none of the facts of a resolution. */
+function retryTicketOf(p: SettlementPayload): string {
+  if (
+    p.action !== 'RETRY_NOW' ||
+    p.note_code !== 'RETRY_AFTER_CAUSE_FIXED' ||
+    p.ticket_ref === null ||
+    p.resolution !== null ||
+    p.external_ref !== null ||
+    p.payee_verified_same_as_payer
+  )
+    throw new ApiError('VALIDATION_FAILED', 'RETRY_NOW_ARGS_INVALID');
+  return p.ticket_ref;
+}
+
 /** `POST /admin/settlement-obligations/:obligationId/resolve` (ENG-T4 section 4.4 as an admin route): claim, abort a claim, or settle one manual payout. */
 const isVendorFacts = (v: unknown): v is SettlementVendorFacts =>
   typeof v === 'object' && v !== null && 'disputes' in v && 'refunds' in v && 'paymentIntentId' in v;
@@ -193,7 +224,10 @@ export class SettlementResolveService {
 
   /** Before the transaction: the vendor facts. Without them (no read-only vendor key, or the vendor is silent) the route answers a clean 503 and the `ops_admin` CLI stays the path. */
   async gather(p: SettlementPayload): Promise<SettlementVendorFacts> {
-    const out = await this.settlements.gatherVendorFacts({ obligationId: p.obligation_id, action: p.action });
+    const out = await this.settlements.gatherVendorFacts({
+      obligationId: p.obligation_id,
+      action: resolveActionOf(p),
+    });
     if (out.kind === 'UNAVAILABLE') throw new ApiError('SERVICE_UNAVAILABLE', 'VENDOR_FACTS_UNAVAILABLE');
     return out.facts;
   }
@@ -213,7 +247,7 @@ export class SettlementResolveService {
           obligationId: p.obligation_id,
           adminId: principal.adminId,
           challengeSha256: proof.challengeSha256,
-          action: p.action,
+          action: resolveActionOf(p),
           resolution: p.resolution,
           externalRef: p.external_ref,
           noteCode: p.note_code,
@@ -222,11 +256,7 @@ export class SettlementResolveService {
         },
         gathered,
       );
-      if (out.kind === 'NOT_FOUND') throw new ApiError('NOT_FOUND');
-      if (out.kind === 'REFUSED')
-        throw out.stale || !ARGUMENT_REFUSALS.has(out.refusal)
-          ? new ApiError('STATE_CONFLICT', out.refusal)
-          : new ApiError('VALIDATION_FAILED', out.refusal, { status: 422 });
+      if (out.kind !== 'DONE') throw settlementRefusal(out);
       return {
         result: { obligation_id: p.obligation_id, action: out.action, credits_released: out.creditsReleased },
         audit: {
@@ -239,6 +269,35 @@ export class SettlementResolveService {
             credits_released: out.creditsReleased,
           }),
           reason: `settlement ${out.action}: ${p.note_code}`,
+        },
+      };
+    });
+  }
+
+  /** `POST /admin/settlement-obligations/:obligationId/retry-now` (ENG-T8 P13): an obligation in backoff is tried again at once, for a named ticket. */
+  async retryNow(
+    tx: AdminTx,
+    principal: AdminPrincipal,
+    proof: StepUpProof,
+    p: SettlementPayload,
+  ): Promise<ActionOutcome<{ obligation_id: string; action: 'RETRY_NOW' }>> {
+    const ticketRef = retryTicketOf(p);
+    return withStepUpRefusal(async () => {
+      const out = await this.settlements.retryNow(tx.scope, {
+        obligationId: p.obligation_id,
+        adminId: principal.adminId,
+        challengeSha256: proof.challengeSha256,
+        ticketRef,
+      });
+      if (out.kind !== 'DONE') throw settlementRefusal(out);
+      return {
+        result: { obligation_id: p.obligation_id, action: 'RETRY_NOW' },
+        audit: {
+          action: settlementAuditAction('RETRY_NOW'),
+          targetType: 'SETTLEMENT_OBLIGATION',
+          targetId: p.obligation_id,
+          after: auditState({ note_code: p.note_code }),
+          reason: `settlement RETRY_NOW: ${p.note_code}`,
         },
       };
     });

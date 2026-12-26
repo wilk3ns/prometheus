@@ -9,7 +9,7 @@ import { captureEvents } from './support/voice-it.js';
 
 /**
  * [T4-REVIEW-C1] Fixes of T4 review cycle 1 (04-review-log 2026-11-30T19:45Z) and the architect's pre-merge ruling:
- *  H-1 swap-delta multiplication, H-2 credits released on a refunded EU_RESIDENCY failure, U-2 409 while a payment
+ *  H-1 swap-delta multiplication, H-2 credits released on a refunded payment-rule failure, U-2 409 while a payment
  *  is in flight, M-4 foreign / duplicate intents refunded, M-6 timer sweep liveness.
  */
 describe('[T4-REVIEW-C1] review cycle 1 fixes', () => {
@@ -65,18 +65,18 @@ describe('[T4-REVIEW-C1] review cycle 1 fixes', () => {
     expect(await h.runtime.commerce.orders.openOrderIds(s.applicantId)).toEqual([]);
   });
 
-  it('[H-2] EU card on an EU checkout IP with a 23 EUR swap credit: full refund, FAILED, credit AVAILABLE again', async () => {
+  it('[H-2] a non-card charge with a 23 EUR swap credit: full refund, FAILED, credit AVAILABLE again', async () => {
     const s = await c.buyer('h2-eu');
     await c.earn(s.applicantId, 'SWAP_CREDIT', 2300);
     const q = await c.quoteOk(s, [cat.t2, cat.t3]);
-    const o = await c.order(s, q['quote_id'], {}, { 'x-test-ip-country': 'DE' });
+    const o = await c.order(s, q['quote_id']);
     expect(o.status).toBe(201);
     const row = await c.orderRow(String(o.body['order_id']));
     expect((await c.heads(s.applicantId)).map((x) => x.status)).toEqual(['RESERVED']);
     const events = captureEvents();
     let r;
     try {
-      r = await c.pay(row.provider_payment_intent_id ?? '', { cardCountry: 'DE' });
+      r = await c.pay(row.provider_payment_intent_id ?? '', { paymentMethodType: 'sepa_debit' });
       await c.approveRefunds();
     } finally {
       events.restore();
@@ -94,7 +94,7 @@ describe('[T4-REVIEW-C1] review cycle 1 fixes', () => {
     expect((await c.heads(s.applicantId)).map((x) => `${x.status}:${x.amount_eur_cents}`)).toEqual([
       'AVAILABLE:2300',
     ]);
-    expect(events.named('PAYMENT_EU_RESIDENCY_REFUSED')).toContainEqual(
+    expect(events.named('PAYMENT_METHOD_NOT_ALLOWED')).toContainEqual(
       expect.objectContaining({ severity: 'P0', orderId: row.id }),
     );
   });
@@ -236,12 +236,12 @@ describe('[T4-REVIEW-C1] review cycle 1 fixes', () => {
     const s = await c.buyer('h2-refund-fails');
     await c.earn(s.applicantId, 'SWAP_CREDIT', 2300);
     const q = await c.quoteOk(s, [cat.t2, cat.t3]);
-    const o = await c.order(s, q['quote_id'], {}, { 'x-test-ip-country': 'DE' });
+    const o = await c.order(s, q['quote_id']);
     const row = await c.orderRow(String(o.body['order_id']));
     const refund = vi.spyOn(c.fake(), 'createRefund').mockRejectedValue(new PaymentProviderError('down'));
     const events = captureEvents();
     try {
-      const r = await c.pay(row.provider_payment_intent_id ?? '', { cardCountry: 'DE' });
+      const r = await c.pay(row.provider_payment_intent_id ?? '', { paymentMethodType: 'sepa_debit' });
       expect(r.status).toBe(200);
       await c.approveRefunds();
     } finally {
@@ -254,7 +254,7 @@ describe('[T4-REVIEW-C1] review cycle 1 fixes', () => {
     const open = (await c.obligations(row.id)).find((x) => x.kind === 'FULL_REFUND');
     expect(open?.status).toBe('PENDING');
     expect(open?.consecutive_failures).toBeGreaterThanOrEqual(1);
-    expect(events.named('PAYMENT_EU_RESIDENCY_REFUSED')).toContainEqual(
+    expect(events.named('PAYMENT_METHOD_NOT_ALLOWED')).toContainEqual(
       expect.objectContaining({ severity: 'P0', orderId: row.id }),
     );
   });

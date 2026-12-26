@@ -8,7 +8,7 @@ import { newId } from './format';
 import { sessionGeneration, stillSession } from '../session';
 import { AuditModal } from './overlays';
 import styles from './ops.module.css';
-import { OpsProblem } from './problem';
+import { OpsProblem, type ExplainProblem } from './problem';
 
 /**
  * The two ways a back-office mutation is confirmed, both drawn in the mockup's audit-modal language (head, body, footer; the one Ember
@@ -70,6 +70,7 @@ export interface StepUpModalProps<
   readonly onDone: (result: R, payload: DeepReadonly<P>) => void | Promise<void>;
   /** The commit button's words after "Sign with passkey & " (e.g. `approve →`). */
   readonly verb: string;
+  readonly explain?: ExplainProblem;
   readonly initialFocus?: () => HTMLElement | null;
   /** R7 M-4: told when a send got no server answer (the request may exist): e.g. a Wiki request is listed with its id as outcome unknown. */
   readonly onUnknown?: (payload: DeepReadonly<P>) => void;
@@ -82,7 +83,9 @@ export function StepUpModal<A extends StepUpActionName, R>(props: StepUpModalPro
   const [frozen, setFrozen] = useState<Frozen<P> | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [aborted, setAborted] = useState(false);
-  const [busy, setBusy] = useState(false);
+  // the passkey first, then the server, which waits up to 5 s for the independent check of the signature (ENG-T8 P13b)
+  const [phase, setPhase] = useState<'idle' | 'signing' | 'checking'>('idle');
+  const busy = phase !== 'idle';
   // R6 M-7: the request was sent and no server answer says what happened to it
   const [unknown, setUnknown] = useState(false);
 
@@ -109,7 +112,7 @@ export function StepUpModal<A extends StepUpActionName, R>(props: StepUpModalPro
   }, [open]);
 
   const sign = async (f: Frozen<P>) => {
-    setBusy(true);
+    setPhase('signing');
     setError(null);
     setAborted(false);
     let sent = false;
@@ -118,6 +121,7 @@ export function StepUpModal<A extends StepUpActionName, R>(props: StepUpModalPro
     try {
       const envelope = await signStepUp(action, f.payload);
       sent = true;
+      setPhase('checking');
       const result = await send(envelope, f.key);
       if (!stillSession(generation)) return;
       setUnknown(false);
@@ -133,7 +137,7 @@ export function StepUpModal<A extends StepUpActionName, R>(props: StepUpModalPro
         }
       }
     } finally {
-      setBusy(false);
+      setPhase('idle');
     }
   };
 
@@ -171,11 +175,13 @@ export function StepUpModal<A extends StepUpActionName, R>(props: StepUpModalPro
               disabled={busy}
               onClick={() => void sign(frozen)}
             >
-              {busy
+              {phase === 'signing'
                 ? 'Waiting for passkey…'
-                : unknown
-                  ? 'Retry the same request (passkey)'
-                  : `Sign with passkey & ${verb}`}
+                : phase === 'checking'
+                  ? 'Checking the signature…'
+                  : unknown
+                    ? 'Retry the same request (passkey)'
+                    : `Sign with passkey & ${verb}`}
             </button>
           )}
         </>
@@ -222,7 +228,7 @@ export function StepUpModal<A extends StepUpActionName, R>(props: StepUpModalPro
           The passkey check was cancelled or timed out. Nothing was changed.
         </div>
       ) : error === null ? null : (
-        <OpsProblem error={error} />
+        <OpsProblem error={error} {...(props.explain === undefined ? {} : { explain: props.explain })} />
       )}
     </AuditModal>
   );
@@ -240,6 +246,7 @@ export interface ConfirmModalProps<R> {
   readonly onDone: (result: R) => void | Promise<void>;
   /** `false` keeps the commit disabled (a form inside the modal is not valid yet). */
   readonly ready?: boolean;
+  readonly explain?: ExplainProblem;
   readonly initialFocus?: () => HTMLElement | null;
 }
 
@@ -320,7 +327,9 @@ export function ConfirmModal<R>(props: ConfirmModalProps<R>) {
           request (it carries the same key and id, so it cannot apply twice), or close and check first.
         </div>
       ) : null}
-      {error === null ? null : <OpsProblem error={error} />}
+      {error === null ? null : (
+        <OpsProblem error={error} {...(props.explain === undefined ? {} : { explain: props.explain })} />
+      )}
     </AuditModal>
   );
 }

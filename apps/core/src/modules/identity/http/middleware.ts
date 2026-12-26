@@ -11,7 +11,7 @@ import type { AccessTokenPort, AuthState, IdempotencyStore, IdentityStore } from
  *  - `requireCompletedProfile`: 403 PROFILE_COMPLETION_REQUIRED (`detail: '/profile/completion'`) while
  *    `profile_completed_at IS NULL` (runs before any body parsing or DB write of the handler);
  *  - `idempotency`: `Idempotency-Key: <uuid>`, 24 h replay of 2xx outcomes, 409 IDEMPOTENCY_KEY_REUSED on a
- *    different method/path/body under the same key. MEDIUM-3: only the route's non-sensitive `replayView` and a
+ *    different method/path/body under the same key (a route may name credential members its hash leaves out). MEDIUM-3: only the route's non-sensitive `replayView` and a
  *    SHA-256 of the full response are stored; a replay returns that view (header `idempotent-replayed: redacted`).
  */
 async function liveAuthState(
@@ -61,9 +61,37 @@ export const requireCompletedProfile: AppMiddleware = async (c, next) => {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+function withoutMembers(rawBody: string, members: readonly string[]): string {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawBody);
+  } catch {
+    return rawBody;
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return rawBody;
+  return JSON.stringify(Object.fromEntries(Object.entries(parsed).filter(([k]) => !members.includes(k))));
+}
+
+/** What makes two requests under one key the same request: method, path and the raw body, without the route's credential members if it has any. */
+export function requestSha256Of(
+  method: string,
+  path: string,
+  rawBody: string,
+  credentialFields: readonly string[] | undefined,
+): string {
+  return createHash('sha256')
+    .update(`${method} ${path}\n`)
+    .update(credentialFields === undefined ? rawBody : withoutMembers(rawBody, credentialFields))
+    .digest('hex');
+}
+
 export const idempotency =
   (store: IdempotencyStore) =>
-  (replayView: ReplayView | undefined, hydrate?: ReplayHydrate): AppMiddleware => {
+  (
+    replayView: ReplayView | undefined,
+    hydrate?: ReplayHydrate,
+    credentialFields?: readonly string[],
+  ): AppMiddleware => {
     return async (c, next) => {
       const auth = c.get('auth');
       if (auth === undefined) return problemResponse(c, new ApiError('UNAUTHENTICATED'));
@@ -77,10 +105,7 @@ export const idempotency =
         );
       }
       const route = c.get('routeKey');
-      const requestSha256 = createHash('sha256')
-        .update(`${c.req.method} ${c.req.path}\n`)
-        .update(await c.req.text())
-        .digest('hex');
+      const requestSha256 = requestSha256Of(c.req.method, c.req.path, await c.req.text(), credentialFields);
       const begin = await store.begin(auth.applicantId, route, key.toLowerCase(), requestSha256);
       switch (begin.kind) {
         case 'MISMATCH':

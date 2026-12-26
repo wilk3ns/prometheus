@@ -1,11 +1,11 @@
-# Prometheus CI. The default (push / pull request) gate needs no infrastructure, no secrets and no vendor: typecheck, build, lint, dependency boundaries, unit tests, the copy
+# Prometheus CI. The default (push / pull request) gate needs no external infrastructure, no secrets and no vendor: typecheck, build, lint, dependency boundaries, unit tests, the copy
 # import check and the Public Suffix List check. The integration suite needs the whole compose stack and takes hours: it is a MANUAL job (workflow_dispatch), never part of the
 # default gate. Models are replayed from committed cassettes (AI_MODE=replay): no live vendor is reachable from either job.
 name: ci
 
 on:
   push:
-    branches: [main]
+    branches: [master]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -69,8 +69,16 @@ jobs:
         run: pnpm format:check
       - name: Public Suffix List (sha and age)
         run: pnpm psl:verify
+      # ADR-S-T8-09: policy rules, fmt, validate and a mocked plan of the Azure target. No account and no credential; the checker image is built from pinned digests and checksums.
+      - name: Azure configuration (tofu:check)
+        run: pnpm tofu:check
       - name: Unit tests
         run: pnpm test
+      # The Linux-only rows: POSIX file modes of the secrets adapter, and the real SIGTERM drain. On Windows they are skipped; here a skipped test is a failure of the job.
+      - name: Linux-only rows (file secrets modes, SIGTERM drain, the production listeners' boot rules) must run, not skip
+        run: |
+          pnpm exec vitest run --project unit packages/infra-adapters/test/t8-file-secrets.test.ts packages/serve/test/drain.test.ts apps/core/test/prod-entries.test.ts --reporter=json --outputFile=posix-rows.json
+          node -e "const r=JSON.parse(require('fs').readFileSync('posix-rows.json','utf8')); console.log(JSON.stringify({passed:r.numPassedTests,failed:r.numFailedTests,skipped:r.numPendingTests,files:r.testResults.length})); if (r.numPendingTests!==0||r.numFailedTests!==0||r.numPassedTests<45||r.testResults.length!==3) process.exit(1)"
       # The copy pack lives in the vault, which is not part of this repository: the check runs where PROMETHEUS_VAULT_DIR names a checkout of it (a self-hosted runner),
       # and is reported as skipped, never as passed, elsewhere.
       - name: Copy import drift (copy:check)
@@ -78,6 +86,201 @@ jobs:
         env:
           PROMETHEUS_VAULT_DIR: ${{ vars.PROMETHEUS_VAULT_DIR }}
         run: pnpm copy:check
+
+  # T8 P4 (ADR-S-T8-03): the production images are built from the repository root, checked for what they must not contain, and the check itself is proven able to fail against a deliberately
+  # bad image (one violation per code). The same digests serve self-hosted and Azure, so this is the one build of them.
+  prod-images:
+    name: production images (build, prod-image-check, failing control)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # the edge and web-ssr images carry the SAME web build (one stage, one id): both get the same WEB_BUILD, and prod-image-check proves the pair
+      - name: Build core, ops-api, migrate, edge, web-ssr, doc-sandbox, wiki-curator and curator-net
+        run: |
+          docker build -f deploy/images/Dockerfile --target core -t prometheus/core:ci .
+          docker build -f deploy/images/Dockerfile --target ops-api -t prometheus/ops-api:ci .
+          docker build -f deploy/images/Dockerfile --target migrate -t prometheus/migrate:ci .
+          docker build -f deploy/images/Dockerfile --target edge --build-arg WEB_BUILD=${{ github.sha }} -t prometheus/edge:ci .
+          docker build -f deploy/images/Dockerfile --target web-ssr --build-arg WEB_BUILD=${{ github.sha }} -t prometheus/web-ssr:ci .
+          docker build -f deploy/images/Dockerfile --target doc-sandbox -t prometheus/doc-sandbox:ci .
+          docker build -f deploy/images/Dockerfile --target wiki-curator -t prometheus/wiki-curator:ci .
+          docker build -f deploy/images/Dockerfile --target curator-net -t prometheus/curator-net:ci .
+      - name: prod-image-check
+        run: |
+          pnpm prod-image-check prometheus/core:ci --role core
+          pnpm prod-image-check prometheus/ops-api:ci --role ops-api
+          pnpm prod-image-check prometheus/migrate:ci --role migrate
+          pnpm prod-image-check prometheus/edge:ci --role edge
+          pnpm prod-image-check prometheus/web-ssr:ci --role web-ssr --edge-image prometheus/edge:ci
+          pnpm prod-image-check prometheus/doc-sandbox:ci --role doc-sandbox
+          pnpm prod-image-check prometheus/wiki-curator:ci --role wiki-curator
+          pnpm prod-image-check prometheus/curator-net:ci --role curator-net
+      - name: The migration 0001 exemption belongs to the migrate role only (the same image under another role fails with IMAGE_DEV_PASSWORD)
+        run: pnpm prod-image-check prometheus/migrate:ci --role core --codes IMAGE_DEV_PASSWORD --expect-violations 1
+      - name: The edge role also pins the Caddy digest (another image under the edge role fails on the missing label)
+        run: pnpm prod-image-check prometheus/core:ci --role edge --codes IMAGE_UNPINNED --expect-path com.prometheus.edge.caddy.digest
+      - name: prod-image-check fails on the bad image (EVERY rule reported by its id, the web roots under srv/dist scanned)
+        run: pnpm prod-image-check:control
+      # R1 early read M-12: WHICH eight images this build produced (content ids, the pnpm pin, the base pins) is a record, not a claim. The self-hosted stack starts the same eight images by digest; Azure receives
+      # them by pushing exactly these (the registry manifest digest is added next to the id after the push, P16).
+      - name: Digest record of the eight images
+        run: node scripts/image-digests.mjs core=prometheus/core:ci ops-api=prometheus/ops-api:ci migrate=prometheus/migrate:ci edge=prometheus/edge:ci web-ssr=prometheus/web-ssr:ci doc-sandbox=prometheus/doc-sandbox:ci wiki-curator=prometheus/wiki-curator:ci curator-net=prometheus/curator-net:ci --out image-digests.json
+      - name: Upload the digest record
+        uses: actions/upload-artifact@v4
+        with:
+          name: image-digests
+          path: image-digests.json
+          if-no-files-found: error
+          retention-days: 30
+      - name: Each image refuses an empty configuration (exit 2, BOOT_REFUSED)
+        run: |
+          for image in core ops-api migrate edge web-ssr wiki-curator; do
+            set +e
+            docker run --rm "prometheus/$image:ci" > /dev/null 2> refusal.json
+            code=$?
+            set -e
+            cat refusal.json
+            test "$code" -eq 2
+            grep -q '"event":"BOOT_REFUSED"' refusal.json
+          done
+      # T8 P5b-3: the real edge image in a throwaway network against stub TLS upstreams (every rule with its failing control), and one page of each web origin in headless Chromium.
+      - name: Edge image tests (forged headers, trusted peer, hosts, 404 list, TLS to upstreams, refusals, CSP in a browser)
+        env:
+          EDGE_IMAGE: prometheus/edge:ci
+        run: |
+          pnpm --filter @prometheus/edge exec playwright install --with-deps chromium
+          pnpm test:edge-image
+      # T8 P5b-4a: the TLS-only listeners of core, ops-api and web-ssr as the images ship them, behind the real edge (other CA and wrong name give 502, plain HTTP fails, the wiki page, the drain).
+      - name: Listener image tests (TLS only, health script, boot refusals, SIGTERM drain)
+        env:
+          CORE_IMAGE: prometheus/core:ci
+          OPS_API_IMAGE: prometheus/ops-api:ci
+          EDGE_IMAGE: prometheus/edge:ci
+          WEB_SSR_IMAGE: prometheus/web-ssr:ci
+        run: pnpm test:web-ssr-image
+      # R1 early read M-16(f): the images started with a VALID configuration, not only refused with an empty one. The throwaway smoke stack (project prometheus-selfhost-smoke, generated secrets and PKI,
+      # rehearsal overlay) runs the real entries of all eight images over Postgres, Valkey and MinIO on TLS and proves origins, sign-in, leaks, network isolation, the migrate password rotation, stop and modes.
+      - name: Throwaway stack of the eight images (smoke:selfhost)
+        run: |
+          docker tag prometheus/core:ci prometheus-probe-p8b/core:p8b
+          docker tag prometheus/ops-api:ci prometheus-probe-p8b/ops-api:p8b
+          docker tag prometheus/migrate:ci prometheus-probe-p8b/migrate:p8b
+          docker tag prometheus/edge:ci prometheus-probe-p8b/edge:p8b
+          docker tag prometheus/web-ssr:ci prometheus-probe-p8b/web-ssr:p8b
+          docker tag prometheus/doc-sandbox:ci prometheus-probe-p8b/doc-sandbox:p8b
+          docker tag prometheus/wiki-curator:ci prometheus-probe-p8b/wiki-curator:p8b
+          docker tag prometheus/curator-net:ci prometheus-probe-p8b/curator-net:p8b
+          pnpm smoke:selfhost
+
+  # R2 M-5: the Docker-level tests of the self-hosted deployment on a Linux engine. One stack at a time, so in two parts: first the two files that look at a RUNNING deployment (secret leaks, real browser),
+  # against `prometheus-selfhost` set up and started as the founder does it, on its default ports; that deployment is then erased, and every other file runs as one command with its own probe projects.
+  selfhost:
+    name: self-hosted deployment on Linux (test:selfhost)
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Install Chromium (and its system dependencies)
+        working-directory: tests/e2e-web
+        run: pnpm exec playwright install --with-deps chromium
+      # `shell: bash` turns pipefail on: without it a failed `up` disappears behind `tee` and the next step looks at nothing
+      - name: The rehearsal deployment the leak scan and the browser check look at (its terminal output is scanned too)
+        shell: bash
+        run: |
+          pnpm selfhost:init 2>&1 | tee "$RUNNER_TEMP/selfhost-init.log"
+          pnpm selfhost:up 2>&1 | tee "$RUNNER_TEMP/selfhost-up.log"
+          echo "SELFHOST_TERMINAL_FILES=$RUNNER_TEMP/selfhost-init.log;$RUNNER_TEMP/selfhost-up.log" >> "$GITHUB_ENV"
+      - name: Leak scan and browser check against the running deployment
+        env:
+          SELFHOST_LEAK_CHECK: '1'
+          SELFHOST_BROWSER_CHECK: '1'
+        run: pnpm test:selfhost deploy/selfhost/test/leaks.docker.test.ts deploy/selfhost/test/browser.docker.test.ts
+      - name: State of that deployment on failure
+        if: failure()
+        run: |
+          pnpm selfhost:status || true
+          docker ps -a
+          free -m
+      - name: Erase that deployment (one stack at a time)
+        if: ${{ !cancelled() }}
+        run: pnpm selfhost:down --purge-data --confirm prometheus-selfhost
+      - name: Probe images (without them the MinIO and ops-api-scope files are skipped)
+        if: ${{ !cancelled() }}
+        run: |
+          for role in core ops-api migrate edge web-ssr doc-sandbox wiki-curator curator-net; do
+            docker build -f deploy/images/Dockerfile --target $role --build-arg WEB_BUILD=p8b -t prometheus-probe-p8b/$role:p8b .
+          done
+      - name: Every other Docker-level file, one command
+        if: ${{ !cancelled() }}
+        run: pnpm test:selfhost --exclude '**/leaks.docker.test.ts' --exclude '**/browser.docker.test.ts'
+      - name: Containers and memory on failure
+        if: failure()
+        run: |
+          docker ps -a
+          free -m
+
+  # Reviewer R3 M-1: the commerce transaction guard (lock order, no vendor call under L0, statement budget, hand-reviewed baselines in apps/core/test/sql-trace) runs on every push and pull request.
+  # It needs Postgres, Valkey and MinIO only (the same pinned images as the compose file); nothing else of the stack is started. A baseline is never rewritten here:
+  # UPDATE_TRACE_BASELINES is refused when CI is set, and the first step fails the job if the variable is present at all.
+  trace-guard:
+    name: commerce transaction guard (trace:check)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Baselines are never rewritten in CI
+        run: |
+          if [ -n "${UPDATE_TRACE_BASELINES:-}" ]; then
+            echo "::error::UPDATE_TRACE_BASELINES is set: baselines are rewritten locally and reviewed by hand"
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: Local secrets (generated on the runner)
+        run: pnpm secrets:init-local
+      - name: Postgres, Valkey, MinIO, mock-oidc (images from the compose file; nothing else)
+        run: |
+          docker compose -f deploy/compose/compose.yaml up -d --wait postgres valkey minio mock-oidc
+          docker compose -f deploy/compose/compose.yaml run --rm minio-init
+      - name: Roles and logins of a fresh cluster (migrate, then the local logins; the guard files reset their own _it database)
+        run: |
+          pnpm db:migrate
+          pnpm db:dev-roles
+      - name: Guard (unit controls, then the guard integration files)
+        run: pnpm trace:check
+      # R1 early read M-17: `git diff --exit-code` ignores an UNTRACKED baseline file, so a new or rewritten baseline could pass without review. The status of the directory must be empty: nothing modified, nothing added.
+      - name: Baselines unchanged (no modified, no untracked file)
+        run: |
+          status="$(git status --porcelain --untracked-files=all -- apps/core/test/sql-trace)"
+          if [ -n "$status" ]; then
+            echo "::error::the trace baselines changed or a file was added:"
+            echo "$status"
+            exit 1
+          fi
+      - name: Stack logs on failure
+        if: failure()
+        run: docker compose -f deploy/compose/compose.yaml logs --tail=100 postgres valkey minio
+      - name: Stack down
+        if: always()
+        run: docker compose -f deploy/compose/compose.yaml down
 
   # ADR-S-T7-16 browser guard suite (R2 MED-6): probes P-1/P-2, the auto-guard controls (CSP, client storage incl. unload writes and
   # HttpOnly cookies, off-origin requests) and the shared-packages gallery with axe, in Chromium against the built skeletons. No stack,
@@ -106,6 +309,18 @@ jobs:
         run: pnpm exec playwright install --with-deps chromium
       - name: Browser guard suite
         run: pnpm test:e2e-web
+      # The local edge (pinned Caddy from the compose file, edge service only) in front of throwaway stub upstreams, in Chromium: per-origin headers and CSP, allow-lists, runtime config, pay. token
+      # redaction. No secrets: the local secret files below are generated dummies, as in trace-guard.
+      - name: Local secrets (generated, for compose interpolation only)
+        run: pnpm secrets:init-local
+      # On Linux the edge container reaches the host's stubs through the Docker bridge gateway, not through loopback (host.docker.internal is that gateway): the stubs listen on exactly that address, read now.
+      # Never a wildcard: the support code refuses one. Locally (Docker Desktop) the default, loopback, works.
+      - name: Local edge suite (e2e:edge)
+        run: |
+          EDGE_STUBS_LISTEN_ADDRESS="$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}')"
+          test -n "$EDGE_STUBS_LISTEN_ADDRESS"
+          export EDGE_STUBS_LISTEN_ADDRESS
+          pnpm e2e:edge
       - name: Traces on failure
         if: failure()
         uses: actions/upload-artifact@v4

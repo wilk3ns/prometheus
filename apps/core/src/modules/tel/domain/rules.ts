@@ -122,6 +122,14 @@ export interface RecordContext {
   readonly countryIso2: string | null;
 }
 
+/**
+ * What the edge says about the country is stored only when it is a two-letter code (the record schema and the `analytics_session` check). The edge also reports `T1` (Tor) to the checkout
+ * gate, which is not a country: it is no analytics country, so the session carries NULL instead of a value the record schema would refuse (a refused record stalls the stream drain).
+ */
+export function analyticsCountry(raw: string | null): string | null {
+  return raw !== null && /^[A-Za-z]{2}$/.test(raw) ? raw : null;
+}
+
 export function recordOf(batch: TelemetryBatch, e: TelemetryEventIn, ctx: RecordContext): TelemetryRecord {
   const occurredAt = clampOccurredAt(e.occurred_at, ctx.now);
   return {
@@ -131,7 +139,7 @@ export function recordOf(batch: TelemetryBatch, e: TelemetryEventIn, ctx: Record
       applicantId: ctx.applicantId,
       isParentSession: ctx.isParentSession,
       locale: batch.locale ?? null,
-      countryIso2: ctx.countryIso2,
+      countryIso2: analyticsCountry(ctx.countryIso2),
       deviceClass: batch.device_class ?? 'UNKNOWN',
       utmSource: batch.utm_source ?? null,
       utmMedium: batch.utm_medium ?? null,

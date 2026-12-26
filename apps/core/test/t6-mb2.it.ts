@@ -29,16 +29,7 @@ import {
 import { commerceIt, seedCatalog, type Catalog } from './support/commerce-it.js';
 import { Vendor, said } from './support/scripted-vendor.js';
 import { fileClock, retireStateSince } from './support/it-isolation.js';
-
-/** A limiter that never refuses and never holds a cooldown: the upkeep and the drain are driven by hand in these tests. */
-const allowAllLimiter = {
-  hit: () => Promise.resolve({ allowed: true, retryAfterSeconds: 0 }),
-  peek: () => Promise.resolve({ allowed: true, retryAfterSeconds: 0 }),
-  startCooldown: () => Promise.resolve(true),
-  cooldownActive: () => Promise.resolve(false),
-  endCooldown: () => Promise.resolve(),
-  close: () => Promise.resolve(),
-};
+import { freeClaims } from './support/job-claims.js';
 
 /**
  * [T6-M-B2][ENG-T6 5.2 `fb` + `tel`][G6, G7] the feedback engine and the telemetry engine on real Postgres and real Valkey, through the real HTTP
@@ -507,6 +498,18 @@ describe('[T6-M-B2] fb + tel over real persistence', () => {
         suppressed_reason: 'PRE_PAID',
       });
 
+      // ENG-T8 P13: the predicate has no exempt subject. The student's own UNPAID order asked about as PARENT_PAY used to be offered
+      const unpaidOrder = await c.placeOrder(unpaid, [cat.t1, cat.t3]);
+      expect(
+        (
+          await eligibility(unpaid, {
+            subject_type: 'PARENT_PAY',
+            target_id: unpaidOrder.orderId,
+            surface_code: 'parent_pay.receipt',
+          })
+        ).body,
+      ).toMatchObject({ eligible: false, suppressed_reason: 'PRE_PAID' });
+
       const { s, applicationId, orderId } = await paidStudent('fb-sp');
       expect(
         (await eligibility(s, { target_id: applicationId, surface_code: 'sp.err', after_error: true })).body,
@@ -554,7 +557,7 @@ describe('[T6-M-B2] fb + tel over real persistence', () => {
       const r = await call(h, 'POST', '/api/v1/orders/parent-link', {
         token: s.accessToken,
         idem: true,
-        body: { quote_id: q['quote_id'] },
+        body: { quote_id: q['quote_id'], turnstile_token: PASS },
       });
       expect(r.status, JSON.stringify(r.body)).toBe(201);
       return {
@@ -672,7 +675,7 @@ describe('[T6-M-B2] fb + tel over real persistence', () => {
       );
       const upkeep = new FeedbackUpkeep({
         store: new KyselyFeedbackStore(db()),
-        rateLimit: { ...allowAllLimiter },
+        claims: freeClaims,
       });
       expect((await upkeep.run()).tokensPurged).toBeGreaterThanOrEqual(2);
       expect(SQL(`SELECT count(*) FROM fb.parent_feedback_token WHERE order_id = '${p.orderId}'`)).toBe('3');
@@ -762,14 +765,6 @@ describe('[T6-M-B2] fb + tel over real persistence', () => {
         password: telPassword(),
         maxConnections: 2,
       });
-    const openLimiter = {
-      hit: () => Promise.resolve({ allowed: true, retryAfterSeconds: 0 }),
-      peek: () => Promise.resolve({ allowed: true, retryAfterSeconds: 0 }),
-      startCooldown: () => Promise.resolve(true),
-      cooldownActive: () => Promise.resolve(false),
-      endCooldown: () => Promise.resolve(),
-      close: () => Promise.resolve(),
-    };
     let drain: TelemetryDrain;
     const stream = () => {
       const s = h.runtime.adapters.telemetryStream;
@@ -780,7 +775,7 @@ describe('[T6-M-B2] fb + tel over real persistence', () => {
       drain = new TelemetryDrain({
         stream: stream(),
         sink: new KyselyTelemetrySink(connectTel),
-        rateLimit: openLimiter,
+        claims: freeClaims,
         now: () => new Date(),
         log: () => undefined,
       });
@@ -937,7 +932,7 @@ describe('[T6-M-B2] fb + tel over real persistence', () => {
       const poisonDrain = new TelemetryDrain({
         stream: stream(),
         sink: poisoning,
-        rateLimit: openLimiter,
+        claims: freeClaims,
         now: () => new Date(),
         log: () => undefined,
       });
@@ -1147,7 +1142,7 @@ describe('[T6-M-B2] fb + tel over real persistence', () => {
       const link = await call(h, 'POST', '/api/v1/orders/parent-link', {
         token: s.accessToken,
         idem: true,
-        body: { quote_id: q['quote_id'] },
+        body: { quote_id: q['quote_id'], turnstile_token: PASS },
       });
       expect(link.status).toBe(201);
       const orderId = String(link.body['order_id']);
@@ -1210,7 +1205,7 @@ describe('[T6-M-B2] fb + tel over real persistence', () => {
       const link = await call(h, 'POST', '/api/v1/orders/parent-link', {
         token: s.accessToken,
         idem: true,
-        body: { quote_id: q['quote_id'] },
+        body: { quote_id: q['quote_id'], turnstile_token: PASS },
       });
       expect(link.status).toBe(201);
       const orderId = String(link.body['order_id']);

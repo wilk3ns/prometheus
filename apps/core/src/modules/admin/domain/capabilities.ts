@@ -7,12 +7,12 @@ import {
 } from '@prometheus/contracts';
 
 /**
- * The capability catalogue of the admin plane (architect RBAC-CONFIGURABLE revision 2, section R and section 4): the 47 capabilities whose role sets the
+ * The capability catalogue of the admin plane (architect RBAC-CONFIGURABLE revision 2, section R and section 4): the 58 capabilities whose role sets the
  * founder may adjust in `ops.role_permission`, each with the roles it STARTS with (the docs/08 seed) and the CEILING (the roles it may ever be granted to).
  * Pure: no I/O. The database holds the live role sets; this module is the code's copy of the seed and the locks, and the boot check refuses to start a
  * service whose database disagrees with it (`catalogueDrift`).
  *
- * A capability is either a STEP-UP ACTION (27: one entry of `STEP_UP_ACTIONS`, or a name a later milestone adds there) or a group of NON-step-up ROUTES (20).
+ * A capability is either a STEP-UP ACTION (one entry of `STEP_UP_ACTIONS`, or a name a later milestone adds there) or a group of NON-step-up ROUTES.
  * Ceremony routes (login, logout, `/me`, step-up options) are open to any session and are not capabilities.
  */
 export type CapabilityKind = 'STEP_UP_ACTION' | 'ROUTE';
@@ -31,7 +31,7 @@ export const LOCKS = {
   L7: 'the Wiki actions are for SUPER_ADMIN, OPS_MANAGER and WIKI_EDITOR (the receipt CHECK)',
   L8: 'the Looking Glass full reads (no k>=5 view) are for SUPER_ADMIN and OPS_MANAGER',
   L9: 'the crawler allow-list is SUPER_ADMIN only (SSRF and phishing boundary)',
-  L10: 'approving or cancelling a price list is SUPER_ADMIN only (the price of the product)',
+  L10: 'approving or cancelling a price list, and deciding a price campaign, is SUPER_ADMIN only (the price of the product)',
 } as const;
 export type LockId = keyof typeof LOCKS;
 
@@ -86,6 +86,10 @@ const LOCKS_OF_ACTION: Readonly<Record<string, readonly LockId[]>> = {
   ROLE_PERMISSIONS_RESET: ['L6'],
   PRICE_SET_APPROVE: ['L10'],
   PRICE_SET_CANCEL: ['L10'],
+  CAMPAIGN_REJECT: ['L10'],
+  CAMPAIGN_APPROVE: ['L10'],
+  CAMPAIGN_CANCEL: ['L10'],
+  CAMPAIGN_END: ['L10'],
 };
 
 const DEFINED_ACTIONS: readonly CapabilityEntry[] = (Object.keys(STEP_UP_ACTIONS) as StepUpActionName[]).map(
@@ -106,7 +110,7 @@ const DEFINED_ACTIONS: readonly CapabilityEntry[] = (Object.keys(STEP_UP_ACTIONS
  */
 export const PENDING_STEP_UP_CAPABILITIES: readonly CapabilityEntry[] = [];
 
-/** The 20 groups of NON-step-up routes (ceremony rows excluded). The route ids that name them land with their routes (M-C2b). */
+/** The groups of NON-step-up routes (ceremony rows excluded). The route ids that name them land with their routes (M-C2b). */
 export const ROUTE_CAPABILITIES: readonly CapabilityEntry[] = [
   entry('REFUND_LEDGER_READ', 'ROUTE', ['FINANCE_ANALYST', 'OPS_MANAGER', 'SUPER_ADMIN']),
   entry('APPLICANT_360_READ', 'ROUTE', ['OPS_MANAGER', 'STUDENT_SUPPORT', 'SUPER_ADMIN']),
@@ -132,17 +136,21 @@ export const ROUTE_CAPABILITIES: readonly CapabilityEntry[] = [
   // T7 M-P (migration 0028, ADR-S-T7-23): the price lists. Finance proposes (PRICE_CATALOG_WORK), reads are shared with Ops; approving and cancelling are step-up actions of SUPER_ADMIN only
   entry('PRICE_CATALOG_READ', 'ROUTE', ['FINANCE_ANALYST', 'OPS_MANAGER', 'SUPER_ADMIN']),
   entry('PRICE_CATALOG_WORK', 'ROUTE', ['FINANCE_ANALYST', 'SUPER_ADMIN']),
+  // T8 P10 (migration 0037, ADR-S-T8-10): the price campaigns. Reads are shared with Ops; Finance proposes and withdraws; the four decisions are step-up actions of SUPER_ADMIN only
+  entry('CAMPAIGN_READ', 'ROUTE', ['FINANCE_ANALYST', 'OPS_MANAGER', 'SUPER_ADMIN']),
+  entry('CAMPAIGN_PROPOSE', 'ROUTE', ['FINANCE_ANALYST', 'SUPER_ADMIN']),
+  entry('CAMPAIGN_WITHDRAW', 'ROUTE', ['FINANCE_ANALYST', 'SUPER_ADMIN']),
 ];
 
 /**
  * The capabilities no route of the table names YET, each with the milestone that adds its route (deviation #7: a catalogue entry without a route is a decision, not a
- * leftover). Empty since M-C3 part 4b: M7 and M8 landed the last six, so every one of the capabilities gates a route (47 since T7 M-0.2). A unit test pins it empty AND requires it to be EXACTLY
+ * leftover). Empty since M-C3 part 4b: M7 and M8 landed the last six, so every one of the capabilities gates a route (58 since T8 P10). A unit test pins it empty AND requires it to be EXACTLY
  * the catalogue minus the capabilities the table names: a capability that gains a catalogue entry before its route must be listed here with its milestone, and a route that
  * disappears cannot leave its capability silently ungated.
  */
 export const CAPABILITIES_WITHOUT_ROUTE_YET: Readonly<Record<string, string>> = {};
 
-/** The 47 capabilities, sorted by key (the order the database boot read uses). */
+/** The capabilities, sorted by key (the order the database boot read uses). */
 export const CAPABILITY_CATALOGUE: readonly CapabilityEntry[] = [
   ...DEFINED_ACTIONS,
   ...PENDING_STEP_UP_CAPABILITIES,

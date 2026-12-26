@@ -1,6 +1,5 @@
-import { apiPath, failureView, sha256Hex } from '@prometheus/api-client';
+import { apiPath, failureView } from '@prometheus/api-client';
 import type { ConsentEntry, ProfileCompletionRequest } from '@prometheus/contracts';
-import { copyString, isCopyKey } from '@prometheus/copy/strings';
 import { LOCALE_NATIVE_NAMES } from '@prometheus/ui-tokens/locale';
 import { ConsentCheckbox } from '@prometheus/ui-tokens/primitives';
 import { useQuery, useQueryClient } from '@tanstack/preact-query';
@@ -8,13 +7,14 @@ import { useNavigate } from '@tanstack/react-router';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { ageOn } from '../age';
 import { LandingHref, PmCard, PmError } from '../auth/card';
-import { SITE_ORIGIN } from '../config';
+import { siteOrigin } from '../config';
 import { completionQuery, type CompletionForm, type ConsentDescriptor } from '../data';
 import { t } from '../i18n';
 import { failureText, regulated } from '../regulated';
 import { locale, type Locale } from '../locale';
 import { session } from '../session/app-session';
 import { intakeSearch } from '../intake/entry';
+import { MINOR_NOTICE, bindsText, minorNoticeHash } from './binding';
 import { countryOptions, isEu27 } from './countries';
 import { sessionEpoch, stillCurrent } from '../forget';
 
@@ -46,7 +46,6 @@ const OPTIONAL: readonly (readonly [ConsentEntry['kind'], string])[] = [
   ['MARKETING_TELEGRAM', 'auth.consent.marketing_telegram'],
   ['MARKETING_EMAIL', 'auth.consent.marketing_email'],
 ];
-const MINOR_NOTICE = 'auth.signup.minor_notice';
 
 function today(): string {
   return new Date().toISOString().slice(0, 10);
@@ -70,13 +69,9 @@ async function hashesMatch(form: CompletionForm, shown: Locale): Promise<boolean
     ...OPTIONAL.map(
       ([kind, key]) => [key, descriptor(form.optional_consents, kind, key)?.copy_sha256] as const,
     ),
-    [MINOR_NOTICE, form.minor_notice_copy_key === MINOR_NOTICE ? form.minor_notice_copy_sha256 : undefined],
   ];
-  for (const [key, expected] of pairs) {
-    if (expected === undefined || !isCopyKey(key)) return false;
-    if ((await sha256Hex(copyString(shown, key))) !== expected) return false;
-  }
-  return form.locale === shown;
+  for (const [key, expected] of pairs) if (!(await bindsText(shown, key, expected))) return false;
+  return (await minorNoticeHash(form, shown)) !== null;
 }
 
 interface Consents {
@@ -432,10 +427,10 @@ export function ProfileGate() {
               onChange={tick('terms')}
             >
               <span class="pm-consent-links">
-                <a href={`${SITE_ORIGIN}/${shown}/terms`} target="_blank" rel="noopener">
+                <a href={`${siteOrigin()}/${shown}/terms`} target="_blank" rel="noopener">
                   {copy.terms}
                 </a>
-                <a href={`${SITE_ORIGIN}/${shown}/privacy`} target="_blank" rel="noopener">
+                <a href={`${siteOrigin()}/${shown}/privacy`} target="_blank" rel="noopener">
                   {copy.privacy}
                 </a>
               </span>

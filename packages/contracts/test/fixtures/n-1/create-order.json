@@ -1,0 +1,10 @@
+{
+  "order_id": "0190a5b0-0000-7000-8000-000000000001",
+  "order_ref": "PR-2026-000123",
+  "status": "PENDING_PAYMENT",
+  "priced_sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+  "gross_eur_cents": 11500,
+  "payment_intent_client_secret": "pi_fixture_secret_fixture",
+  "intent_state": "READY",
+  "replaced_order_ids": []
+}

@@ -7,7 +7,7 @@ import { Choice, TokenAction, type TokenActionProps } from './TokenAction';
 /**
  * 1-tap portal-check reminder mute (TC-19 F-32), wired to `POST /api/v1/public/reminders/mute {token, outcome}` (apps/core
  * msg/http/mute-routes.ts; `{ muted: true }`, uniform 404 for a forged/expired token, 429 when throttled). The token arrives as
- * `#m=<token>` (msg/domain/mute-token.ts). The prompt and the three answers are COPY-U1 `msg.portal_mute.*`, verbatim; each answer is the
+ * `#m=<token>` (msg/domain/mute-token.ts). The prompt, the three answers and the confirmation are COPY-U1 `msg.portal_mute.*`, verbatim; each answer is the
  * one tap (the server mutes on the first call whatever the outcome, and applies ACCEPTED / REJECTED to the application).
  */
 const OUTCOMES = [
@@ -28,7 +28,7 @@ export function MuteView({
       title={ui.title}
       invalidText={ui.invalid}
       incompleteText={ui.incomplete}
-      done={ui.done}
+      done={copyString(locale, 'msg.portal_mute.confirmed')}
       perform={async (api, token, outcome) => {
         await api.post(apiPath`/api/v1/public/reminders/mute`, { token, outcome });
       }}

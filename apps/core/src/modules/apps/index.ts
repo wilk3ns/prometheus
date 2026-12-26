@@ -107,6 +107,7 @@ export {
 } from './app/blueprint-sweep.js';
 export { KyselyBlueprintStore } from './infra/kysely-blueprint-store.js';
 export { KyselyBlueprintWiki } from './infra/kysely-blueprint-wiki.js';
+export { KyselyCuratorBacklog } from './infra/kysely-curator-backlog.js';
 export { KyselyNoticeSource } from './infra/kysely-notice-source.js';
 export {
   blueprintWorkflowId,
@@ -167,6 +168,7 @@ export {
   uploadTargetIn,
   countOpenMandatoryIn,
   linkDocumentIn,
+  reopenItemsOfDocumentIn,
   type LinkOutcome,
   type LinkRequest,
 } from './infra/checklist-store.js';
@@ -183,6 +185,7 @@ export type {
 } from './app/stage6-ports.js';
 export { KyselyStage6Store } from './infra/kysely-stage6-store.js';
 export { KyselyApplicationOps } from './infra/admin/application-ops.js';
+export { KyselyMinorChecklist } from './infra/admin/minor-checklist.js';
 export { RE_RESOLVE_STUCK_AFTER_MS, reResolveIn, type ReResolveOutcome } from './infra/admin/re-resolve.js';
 export { applicationRoutes } from './http/routes.js';
 export { CorrectionService } from './app/correction-service.js';

@@ -163,7 +163,7 @@ export class CommerceRunner {
       return await this.cooldown.cooldownActive(`l0cool:${applicantId}`);
     } catch {
       this.log({ event: 'COOLDOWN_STORE_DOWN', severity: 'P1' });
-      return false; // a Valkey outage must not block payments; F-8 still bounds the load
+      return false; // a cooldown that cannot be read must not block payments; F-8 still bounds the load
     }
   }
 

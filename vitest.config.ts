@@ -1,41 +1,6 @@
-import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
 import { applyLocalDefaults } from './scripts/env.mjs';
-
-const src = (path: string): string => fileURLToPath(new URL(path, import.meta.url));
-
-// Workspace packages resolve to their TypeScript sources in tests (no build step needed). Explicit aliases
-// keep third-party resolution untouched (custom export conditions break CJS deps such as `pg`).
-const workspaceSources = {
-  resolve: {
-    alias: {
-      '@prometheus/kernel': src('./packages/kernel/src/index.ts'),
-      '@prometheus/claim-validator': src('./packages/claim-validator/src/index.ts'),
-      '@prometheus/config': src('./packages/config/src/index.ts'),
-      '@prometheus/contracts': src('./packages/contracts/src/index.ts'),
-      '@prometheus/infra-ports/telegram': src('./packages/infra-ports/src/telegram.ts'),
-      '@prometheus/infra-ports/mail': src('./packages/infra-ports/src/mail-transport.ts'),
-      '@prometheus/infra-ports': src('./packages/infra-ports/src/index.ts'),
-      '@prometheus/infra-adapters/local': src('./packages/infra-adapters/local/index.ts'),
-      '@prometheus/infra-adapters/azure': src('./packages/infra-adapters/azure/index.ts'),
-      '@prometheus/infra-adapters/oidc': src('./packages/infra-adapters/oidc/index.ts'),
-      '@prometheus/infra-adapters/google-oidc': src('./packages/infra-adapters/google-oidc/index.ts'),
-      '@prometheus/infra-adapters/apple-oidc': src('./packages/infra-adapters/apple-oidc/index.ts'),
-      '@prometheus/infra-adapters/cloudflare': src('./packages/infra-adapters/cloudflare/index.ts'),
-      '@prometheus/infra-adapters/mail': src('./packages/infra-adapters/mail/index.ts'),
-      '@prometheus/infra-adapters/elevenlabs': src('./packages/infra-adapters/elevenlabs/index.ts'),
-      '@prometheus/infra-adapters/valkey': src('./packages/infra-adapters/valkey/index.ts'),
-      '@prometheus/infra-adapters/stripe': src('./packages/infra-adapters/stripe/index.ts'),
-      '@prometheus/infra-adapters/telegram': src('./packages/infra-adapters/telegram/index.ts'),
-      '@prometheus/infra-adapters/webauthn': src('./packages/infra-adapters/webauthn/index.ts'),
-      '@prometheus/infra-adapters/sandbox': src('./packages/infra-adapters/sandbox/index.ts'),
-      '@prometheus/copy': src('./packages/copy/src/index.ts'),
-      '@prometheus/db/testing': src('./packages/db/test/testing.ts'),
-      '@prometheus/db': src('./packages/db/src/index.ts'),
-      '@prometheus/ai': src('./packages/ai/src/index.ts'),
-    },
-  },
-};
+import { workspaceSources } from './vitest.workspace-sources.mjs';
 
 /** The T7 frontend workspaces: their tests run in the 'web' project, never in 'unit'. */
 const WEB_SURFACES = [
@@ -63,13 +28,35 @@ export default defineConfig({
         ...workspaceSources,
         test: {
           name: 'unit',
-          include: ['{packages,apps}/**/test/**/*.test.ts', 'tests/e2e-web/fitness/**/*.test.ts'],
-          exclude: ['**/*.golden.test.ts', '**/node_modules/**', ...WEB_SURFACES.map((dir) => `${dir}/**`)],
+          include: [
+            '{packages,apps}/**/test/**/*.test.ts',
+            'tests/e2e/fitness/**/*.test.ts',
+            'tests/e2e-web/fitness/**/*.test.ts',
+            'deploy/selfhost/test/**/*.test.ts',
+          ],
+          exclude: [
+            '**/*.golden.test.ts',
+            '**/*.docker.test.ts',
+            '**/node_modules/**',
+            ...WEB_SURFACES.map((dir) => `${dir}/**`),
+          ],
           environment: 'node',
           // pure tests finish in milliseconds; the margin absorbs a stalled worker on a loaded host (138 files in parallel) and still catches a real hang.
           // Tests that start threads or processes set their own, larger timeout.
           testTimeout: 30_000,
           hookTimeout: 60_000,
+        },
+      },
+      {
+        // T8 P5c: the founder CLI against REAL Docker (volumes, helper containers; only objects named prometheus-probe-p5c*): `pnpm test:selfhost`, never part of `pnpm test`
+        ...workspaceSources,
+        test: {
+          name: 'selfhost',
+          include: ['deploy/selfhost/test/**/*.docker.test.ts'],
+          environment: 'node',
+          fileParallelism: false,
+          testTimeout: 600_000,
+          hookTimeout: 600_000,
         },
       },
       {
@@ -80,7 +67,8 @@ export default defineConfig({
           exclude: ['**/*.golden.it.ts', '**/node_modules/**'],
           environment: 'node',
           globalSetup: ['./scripts/it-global-setup.mjs'],
-          setupFiles: ['./apps/core/test/support/sql-trace-setup.ts'],
+          // R1 HIGH-3: a file that leaves a breaker, a flag or a scheduled price set changed fails by name
+          setupFiles: ['./apps/core/test/support/it-global-state-guard.ts'],
           env: itEnv(),
           // ITs share one database, bucket and fixture server; run files sequentially for determinism.
           fileParallelism: false,

@@ -6,12 +6,12 @@ import { loadCacheConfig, loadWikiCuratorConfig } from '@prometheus/config';
 import {
   openDurableCurator,
   openModelRouter,
-  openRuntime,
   openWikiServices,
   type CuratorRuntime,
   type DurableCurator,
   type WikiServices,
 } from '../src/bootstrap.js';
+import { openRuntime } from '../src/composition/dev.js';
 import { DomainAllowlist } from '../src/crawler/allowlist.js';
 import { DualPassCurator } from '../src/curator/pipeline.js';
 import { KyselySnapshotReader } from '../src/persistence/kysely-wiki-layer-repository.js';

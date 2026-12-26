@@ -36,12 +36,16 @@ export const experimentView = (e: ExperimentRecord) => ({
   created_at: e.createdAt,
   started_at: e.startedAt,
   stopped_at: e.stoppedAt,
+  halted_at: e.halt?.at ?? null,
+  halt_reason: e.halt?.reason ?? null,
+  halt_stats: e.halt?.stats ?? null,
 });
 export type ExperimentView = ReturnType<typeof experimentView>;
 
 /**
  * The M8 safe-slot experiments (docs/12; ENG-T7 U-4). A slot outside the allow-listed prefixes, or naming a protected concern (legal copy, pricing, consent, checkout, ...), is a 422
  * VALIDATION_FAILED: the pure rule answers first, the database CHECK is the backstop. A STOPPED experiment is final; DRAFT -> RUNNING -> STOPPED is the only direction.
+ * HALTED is WF-15's own stop (ADR-S-T8-13) and as final: a restart is a new experiment key.
  */
 export class ExperimentService {
   constructor(private readonly experiments: ExperimentAdminPort) {}
@@ -91,6 +95,7 @@ export class ExperimentService {
     const before = await this.experiments.lock(tx.scope, experimentKey);
     if (before === undefined) throw new ApiError('NOT_FOUND');
     if (before.status === 'STOPPED') throw new ApiError('STATE_CONFLICT', 'EXPERIMENT_STOPPED');
+    if (before.status === 'HALTED') throw new ApiError('STATE_CONFLICT', 'EXPERIMENT_HALTED');
     const status = input.status ?? before.status;
     const trafficPct = input.traffic_pct ?? before.trafficPct;
     const after = await this.experiments.update(tx.scope, experimentKey, { status, trafficPct });

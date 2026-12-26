@@ -95,26 +95,28 @@ describe('[T1-G4] SSRF address policy (rule 1)', () => {
   );
 
   it('checks RESOLVED addresses: an allowlisted name pointing at a private IP is blocked', async () => {
-    const rebinding = new RequestGuard(allowlist, STRICT_ADDRESS_POLICY, () =>
-      Promise.resolve(['93.184.216.34', '10.0.0.5']),
-    );
+    const rebinding = new RequestGuard(allowlist, STRICT_ADDRESS_POLICY, {
+      resolve: () => Promise.resolve(['93.184.216.34', '10.0.0.5']),
+    });
     expect(await rebinding.check(new URL('https://www.pw.edu.pl/'), 'ALLOWED')).toBe(
       'BLOCKED_PRIVATE_ADDRESS',
     );
-    const publicOnly = new RequestGuard(allowlist, STRICT_ADDRESS_POLICY, () =>
-      Promise.resolve(['93.184.216.34']),
-    );
+    const publicOnly = new RequestGuard(allowlist, STRICT_ADDRESS_POLICY, {
+      resolve: () => Promise.resolve(['93.184.216.34']),
+    });
     expect(await publicOnly.check(new URL('https://www.pw.edu.pl/'), 'ALLOWED')).toBe('OK');
     expect(await publicOnly.check(new URL('https://evil.example.com/'), 'ALLOWED')).toBe('DISALLOWED_HOST');
+    // R2 ruling 1: no way out on port 80, so plain http to an official public host is refused by name (control: the same host over https is OK above)
+    expect(await publicOnly.check(new URL('http://www.pw.edu.pl/'), 'ALLOWED')).toBe('DISALLOWED_HOST');
   });
 
   it('[LOW-1] local fixture exemption is host-scoped: other hosts and IP literals stay strict', async () => {
     const resolveLoopback = () => Promise.resolve(['127.0.0.1']);
-    const strict = new RequestGuard(allowlist, STRICT_ADDRESS_POLICY, resolveLoopback);
+    const strict = new RequestGuard(allowlist, STRICT_ADDRESS_POLICY, { resolve: resolveLoopback });
     const local = new RequestGuard(
       allowlist,
       { nonPublicAllowedHosts: new Set(['pw.edu.pl']) },
-      resolveLoopback,
+      { resolve: resolveLoopback, plainHttpHosts: new Set(['pw.edu.pl']) },
     );
     expect(await strict.check(new URL('http://pw.edu.pl/'), 'ALLOWED')).toBe('BLOCKED_PRIVATE_ADDRESS');
     expect(await local.check(new URL('http://pw.edu.pl/'), 'ALLOWED')).toBe('OK');
@@ -126,6 +128,27 @@ describe('[T1-G4] SSRF address policy (rule 1)', () => {
     expect(await strict.checkAddressOnly(new URL('http://169.254.169.254/latest/meta-data'), 'ALLOWED')).toBe(
       'BLOCKED_PRIVATE_ADDRESS',
     );
+  });
+
+  it('plain http and private addresses are two grants: each one alone does not give the other', async () => {
+    const hosts = new Set(['pw.edu.pl']);
+    const http = new RequestGuard(allowlist, STRICT_ADDRESS_POLICY, {
+      resolve: () => Promise.resolve(['93.184.216.34']),
+      plainHttpHosts: hosts,
+    });
+    expect(await http.check(new URL('http://pw.edu.pl/'), 'ALLOWED')).toBe('OK');
+    const error = await new Promise<unknown>((resolve) => {
+      new RequestGuard(allowlist, STRICT_ADDRESS_POLICY, {
+        plainHttpHosts: new Set(['localhost']),
+      }).connectLookup('ALLOWED')('localhost', {}, (err) => resolve(err));
+    });
+    expect(error).toMatchObject({ code: 'ERR_PROMETHEUS_BLOCKED_ADDRESS' });
+    const address = new RequestGuard(
+      allowlist,
+      { nonPublicAllowedHosts: hosts },
+      { resolve: () => Promise.resolve(['127.0.0.1']) },
+    );
+    expect(await address.check(new URL('http://pw.edu.pl/'), 'ALLOWED')).toBe('DISALLOWED_HOST');
   });
 
   it('connect-time lookup fails closed on a non-public answer (DNS rebinding defence)', async () => {
@@ -141,7 +164,7 @@ describe('[T1-G4] SSRF address policy (rule 1)', () => {
     const local = new RequestGuard(
       allowlist,
       { nonPublicAllowedHosts: new Set(['pw.edu.pl']) },
-      resolveLoopback,
+      { resolve: resolveLoopback, plainHttpHosts: new Set(['pw.edu.pl']) },
     );
     // same exempt host: allowed for the fixture page's own requests, denied for any other page's sub-resources
     expect(await local.check(new URL('http://pw.edu.pl/'), 'ALLOWED')).toBe('OK');

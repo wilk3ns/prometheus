@@ -1,0 +1,858 @@
+{
+  "schema_version": "seed-targets-v1.0",
+  "allowlisted_domains": [
+    { "host": "polimi.it", "country_iso2": "IT", "org_kind": "UNIVERSITY", "allow_subdomains": true, "default_fetch_mode": "HTTP_FIRST", "notes": "Politecnico di Milano — includes residenze.polimi.it" },
+    { "host": "unibo.it", "country_iso2": "IT", "org_kind": "UNIVERSITY", "allow_subdomains": true, "default_fetch_mode": "HTTP_FIRST", "notes": "Alma Mater Studiorum - University of Bologna — includes corsi.unibo.it" },
+    { "host": "uniroma1.it", "country_iso2": "IT", "org_kind": "UNIVERSITY", "allow_subdomains": true, "default_fetch_mode": "HTTP_FIRST", "notes": "Sapienza University of Rome — includes corsidilaurea.uniroma1.it" },
+    { "host": "polito.it", "country_iso2": "IT", "org_kind": "UNIVERSITY", "allow_subdomains": true, "default_fetch_mode": "HTTP_FIRST", "notes": "Politecnico di Torino — includes apply.polito.it" },
+    { "host": "unipd.it", "country_iso2": "IT", "org_kind": "UNIVERSITY", "allow_subdomains": true, "default_fetch_mode": "HTTP_FIRST", "notes": "University of Padova — includes apply.unipd.it" },
+    { "host": "unimi.it", "country_iso2": "IT", "org_kind": "UNIVERSITY", "allow_subdomains": true, "default_fetch_mode": "HTTP_FIRST", "notes": "University of Milan (La Statale)" },
+    { "host": "unive.it", "country_iso2": "IT", "org_kind": "UNIVERSITY", "allow_subdomains": true, "default_fetch_mode": "HTTP_FIRST", "notes": "Ca' Foscari University of Venice — includes apply.unive.it" },
+    { "host": "universitaly.it", "country_iso2": "IT", "org_kind": "MINISTRY_PORTAL", "allow_subdomains": true, "default_fetch_mode": "HTTP_FIRST", "notes": "Mandatory Italian Type-D student visa pre-enrollment portal" },
+    { "host": "cimea.it", "country_iso2": "IT", "org_kind": "RECOGNITION_BODY", "allow_subdomains": true, "default_fetch_mode": "HTTP_FIRST", "notes": "Includes ardi.cimea.it & Diplome Statement of Comparability / Verification" },
+    { "host": "esteri.it", "country_iso2": "IT", "org_kind": "SCHOLARSHIP_BODY", "allow_subdomains": true, "default_fetch_mode": "HTTP_FIRST", "notes": "MAECI Grants, Invest Your Talent in Italy (IYT includes Azerbaijan) & vistoperitalia.esteri.it" },
+    { "host": "mur.gov.it", "country_iso2": "IT", "org_kind": "MINISTRY_PORTAL", "allow_subdomains": true, "default_fetch_mode": "HTTP_FIRST", "notes": "Italian Ministry of University and Research annual non-EU quota circulars" },
+    { "host": "laziodisco.it", "country_iso2": "IT", "org_kind": "SCHOLARSHIP_BODY", "allow_subdomains": true, "default_fetch_mode": "HTTP_FIRST", "notes": "LazioDiSCo regional DSU need-based scholarship & housing (Rome / Sapienza)" },
+    { "host": "edisu.piemonte.it", "country_iso2": "IT", "org_kind": "SCHOLARSHIP_BODY", "allow_subdomains": true, "default_fetch_mode": "HTTP_FIRST", "notes": "EDISU Piemonte regional DSU need-based scholarship & housing (Turin / PoliTo)" },
+    { "host": "er-go.it", "country_iso2": "IT", "org_kind": "SCHOLARSHIP_BODY", "allow_subdomains": true, "default_fetch_mode": "HTTP_FIRST", "notes": "ER.GO Emilia-Romagna regional DSU need-based scholarship & housing (Bologna)" },
+    { "host": "atm.it", "country_iso2": "IT", "org_kind": "CITY_TRANSIT", "allow_subdomains": true, "default_fetch_mode": "HTTP_FIRST", "notes": "Milan public transit student pass tariffs" },
+
+    { "host": "tum.de", "country_iso2": "DE", "org_kind": "UNIVERSITY", "allow_subdomains": true, "default_fetch_mode": "HTTP_FIRST", "notes": "Technical University of Munich — includes cit.tum.de & mgt.tum.de" },
+    { "host": "rwth-aachen.de", "country_iso2": "DE", "org_kind": "UNIVERSITY", "allow_subdomains": true, "default_fetch_mode": "HTTP_FIRST", "notes": "RWTH Aachen University — zero-tuition NRW public flagship" },
+    { "host": "tu.berlin", "country_iso2": "DE", "org_kind": "UNIVERSITY", "allow_subdomains": true, "default_fetch_mode": "HTTP_FIRST", "notes": "Technische Universitat Berlin — zero-tuition Berlin public flagship" },
+    { "host": "lmu.de", "country_iso2": "DE", "org_kind": "UNIVERSITY", "allow_subdomains": true, "default_fetch_mode": "HTTP_FIRST", "notes": "LMU Munich — zero-tuition Bavaria public flagship" },
+    { "host": "fau.eu", "country_iso2": "DE", "org_kind": "UNIVERSITY", "allow_subdomains": true, "default_fetch_mode": "HTTP_FIRST", "notes": "FAU Erlangen-Nurnberg — zero-tuition Bavaria AI & business magnet" },
+    { "host": "uni-bonn.de", "country_iso2": "DE", "org_kind": "UNIVERSITY", "allow_subdomains": true, "default_fetch_mode": "HTTP_FIRST", "notes": "University of Bonn — zero-tuition NRW CS & Economics magnet" },
+    { "host": "uni-assist.de", "country_iso2": "DE", "org_kind": "MINISTRY_PORTAL", "allow_subdomains": true, "default_fetch_mode": "HTTP_FIRST", "notes": "Central VPD & international credential evaluation gateway for German universities" },
+    { "host": "anabin.kmk.org", "country_iso2": "DE", "org_kind": "RECOGNITION_BODY", "allow_subdomains": false, "default_fetch_mode": "JS_CATALOG", "notes": "KMK Vue/JS database governing H+/H- university status & AZ 11-year Attestat rules" },
+    { "host": "daad.de", "country_iso2": "DE", "org_kind": "SCHOLARSHIP_BODY", "allow_subdomains": true, "default_fetch_mode": "HTTP_FIRST", "notes": "Official German Academic Exchange Service scholarship & admissions rules" },
+    { "host": "auswaertiges-amt.de", "country_iso2": "DE", "org_kind": "MINISTRY_PORTAL", "allow_subdomains": true, "default_fetch_mode": "HTTP_FIRST", "notes": "German Federal Foreign Office central student visa & blocked-account (Sperrkonto) rules" },
+    { "host": "diplo.de", "country_iso2": "DE", "org_kind": "MINISTRY_PORTAL", "allow_subdomains": true, "default_fetch_mode": "HTTP_FIRST", "notes": "Official German diplomatic missions incl. German Embassy Baku (baku.diplo.de)" },
+    { "host": "studienkollegs.de", "country_iso2": "DE", "org_kind": "RECOGNITION_BODY", "allow_subdomains": true, "default_fetch_mode": "HTTP_FIRST", "notes": "Official KMK Studienkolleg & Feststellungspruefung reference for 11-year Attestat applicants" },
+
+    { "host": "pw.edu.pl", "country_iso2": "PL", "org_kind": "UNIVERSITY", "allow_subdomains": true, "default_fetch_mode": "HTTP_FIRST", "notes": "Warsaw University of Technology (WUT) — includes students.pw.edu.pl & akademiki.pw.edu.pl" },
+    { "host": "irk.pw.edu.pl", "country_iso2": "PL", "org_kind": "UNIVERSITY", "allow_subdomains": false, "default_fetch_mode": "JS_CATALOG", "notes": "WUT IRK intake portal — returns 116-char shell on plain HTTP" },
+    { "host": "uw.edu.pl", "country_iso2": "PL", "org_kind": "UNIVERSITY", "allow_subdomains": true, "default_fetch_mode": "HTTP_FIRST", "notes": "University of Warsaw — includes rekrutacja.uw.edu.pl, wne.uw.edu.pl & wnpism.uw.edu.pl" },
+    { "host": "sgh.waw.pl", "country_iso2": "PL", "org_kind": "UNIVERSITY", "allow_subdomains": true, "default_fetch_mode": "HTTP_FIRST", "notes": "SGH Warsaw School of Economics — #1 Polish finance/business target for AZ students" },
+    { "host": "uj.edu.pl", "country_iso2": "PL", "org_kind": "UNIVERSITY", "allow_subdomains": true, "default_fetch_mode": "HTTP_FIRST", "notes": "Jagiellonian University in Krakow — includes welcome.uj.edu.pl & irk.uj.edu.pl" },
+    { "host": "pwr.edu.pl", "country_iso2": "PL", "org_kind": "UNIVERSITY", "allow_subdomains": true, "default_fetch_mode": "HTTP_FIRST", "notes": "Wroclaw University of Science and Technology — includes admission.pwr.edu.pl" },
+    { "host": "nawa.gov.pl", "country_iso2": "PL", "org_kind": "RECOGNITION_BODY", "allow_subdomains": true, "default_fetch_mode": "HTTP_FIRST", "notes": "Includes syrena.nawa.gov.pl, kwalifikator.nawa.gov.pl & Stefan Banach MSc scholarship (covers AZ)" },
+    { "host": "study.gov.pl", "country_iso2": "PL", "org_kind": "MINISTRY_PORTAL", "allow_subdomains": true, "default_fetch_mode": "HTTP_FIRST", "notes": "Official Polish Ministry of Science higher-education portal" },
+    { "host": "udsc.gov.pl", "country_iso2": "PL", "org_kind": "MINISTRY_PORTAL", "allow_subdomains": true, "default_fetch_mode": "HTTP_FIRST", "notes": "Polish Office for Foreigners — student residence permit & financial-means thresholds" },
+    { "host": "wtp.waw.pl", "country_iso2": "PL", "org_kind": "CITY_TRANSIT", "allow_subdomains": true, "default_fetch_mode": "HTTP_FIRST", "notes": "Warsaw Public Transport student pass tariffs" },
+
+    { "host": "elte.hu", "country_iso2": "HU", "org_kind": "UNIVERSITY", "allow_subdomains": true, "default_fetch_mode": "JS_CATALOG", "notes": "Eotvos Lorand University (ELTE) — Drupal Views AJAX catalog on /en/find-degree-program" },
+    { "host": "bme.hu", "country_iso2": "HU", "org_kind": "UNIVERSITY", "allow_subdomains": true, "default_fetch_mode": "HTTP_FIRST", "notes": "Budapest University of Technology and Economics (BME) — includes admission.bme.hu" },
+    { "host": "uni-corvinus.hu", "country_iso2": "HU", "org_kind": "UNIVERSITY", "allow_subdomains": true, "default_fetch_mode": "HTTP_FIRST", "notes": "Corvinus University of Budapest — #1 Hungarian business & finance target" },
+    { "host": "unideb.hu", "country_iso2": "HU", "org_kind": "UNIVERSITY", "allow_subdomains": true, "default_fetch_mode": "HTTP_FIRST", "notes": "University of Debrecen (edu.unideb.hu) — non-clinical CS & Engineering targets only" },
+    { "host": "stipendiumhungaricum.hu", "country_iso2": "HU", "org_kind": "SCHOLARSHIP_BODY", "allow_subdomains": true, "default_fetch_mode": "HTTP_FIRST", "notes": "Stipendium Hungaricum (200 annual AZ bilateral quota) — includes apply.stipendiumhungaricum.hu" },
+    { "host": "tpf.hu", "country_iso2": "HU", "org_kind": "SCHOLARSHIP_BODY", "allow_subdomains": true, "default_fetch_mode": "HTTP_FIRST", "notes": "Tempus Public Foundation — official Stipendium Hungaricum & Diaspora administering body" },
+    { "host": "studyinhungary.hu", "country_iso2": "HU", "org_kind": "MINISTRY_PORTAL", "allow_subdomains": true, "default_fetch_mode": "HTTP_FIRST", "notes": "Official Hungarian higher-education & cost-of-living portal" },
+    { "host": "felvi.hu", "country_iso2": "HU", "org_kind": "MINISTRY_PORTAL", "allow_subdomains": true, "default_fetch_mode": "HTTP_FIRST", "notes": "Official Hungarian national higher-education admissions registry" },
+    { "host": "oif.gov.hu", "country_iso2": "HU", "org_kind": "MINISTRY_PORTAL", "allow_subdomains": true, "default_fetch_mode": "HTTP_FIRST", "notes": "National Directorate-General for Aliens Policing — Hungarian student residence permit rules" },
+    { "host": "bkk.hu", "country_iso2": "HU", "org_kind": "CITY_TRANSIT", "allow_subdomains": true, "default_fetch_mode": "HTTP_FIRST", "notes": "Budapest public transit student pass tariffs" },
+
+    { "host": "metu.edu.tr", "country_iso2": "TR", "org_kind": "UNIVERSITY", "allow_subdomains": true, "default_fetch_mode": "HTTP_FIRST", "notes": "Middle East Technical University (ODTU) — includes iso.metu.edu.tr & oidb.metu.edu.tr" },
+    { "host": "itu.edu.tr", "country_iso2": "TR", "org_kind": "UNIVERSITY", "allow_subdomains": true, "default_fetch_mode": "HTTP_FIRST", "notes": "Istanbul Technical University (ITU) — includes sis.itu.edu.tr & international.itu.edu.tr" },
+    { "host": "bogazici.edu.tr", "country_iso2": "TR", "org_kind": "UNIVERSITY", "allow_subdomains": true, "default_fetch_mode": "HTTP_FIRST", "notes": "Bogazici University — 100% English public flagship in Istanbul (intl.bogazici.edu.tr)" },
+    { "host": "hacettepe.edu.tr", "country_iso2": "TR", "org_kind": "UNIVERSITY", "allow_subdomains": true, "default_fetch_mode": "HTTP_FIRST", "notes": "Hacettepe University — includes oidb.hacettepe.edu.tr & iso.hacettepe.edu.tr (non-clinical only)" },
+    { "host": "ankara.edu.tr", "country_iso2": "TR", "org_kind": "UNIVERSITY", "allow_subdomains": true, "default_fetch_mode": "HTTP_FIRST", "notes": "Ankara University — includes oidb.ankara.edu.tr & iso.ankara.edu.tr" },
+    { "host": "istanbul.edu.tr", "country_iso2": "TR", "org_kind": "UNIVERSITY", "allow_subdomains": true, "default_fetch_mode": "HTTP_FIRST", "notes": "Istanbul University — includes iso.istanbul.edu.tr & ebs.istanbul.edu.tr" },
+    { "host": "ytu.edu.tr", "country_iso2": "TR", "org_kind": "UNIVERSITY", "allow_subdomains": true, "default_fetch_mode": "HTTP_FIRST", "notes": "Yildiz Technical University — includesogi/iso.ytu.edu.tr & bologna.yildiz/ytu portals" },
+    { "host": "osym.gov.tr", "country_iso2": "TR", "org_kind": "MINISTRY_PORTAL", "allow_subdomains": true, "default_fetch_mode": "HTTP_FIRST", "notes": "OSYM centralized TR-YOS exam calendar, Baku exam center & score rules" },
+    { "host": "turkiyeburslari.gov.tr", "country_iso2": "TR", "org_kind": "SCHOLARSHIP_BODY", "allow_subdomains": true, "default_fetch_mode": "HTTP_FIRST", "notes": "Turkiye Burslari (YTB) full state scholarship portal" },
+    { "host": "yok.gov.tr", "country_iso2": "TR", "org_kind": "RECOGNITION_BODY", "allow_subdomains": true, "default_fetch_mode": "HTTP_FIRST", "notes": "Council of Higher Education (YOK) — includes denklik.yok.gov.tr & international quotas" },
+    { "host": "goc.gov.tr", "country_iso2": "TR", "org_kind": "MINISTRY_PORTAL", "allow_subdomains": true, "default_fetch_mode": "HTTP_FIRST", "notes": "Presidency of Migration Management — Turkish student ikamet residence permit rules" }
+  ],
+  "crawl_targets": [
+    {
+      "target_key": "it:country-visa-iyt:2027-FALL",
+      "country_iso2": "IT",
+      "layer_hint": "COUNTRY",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://www.universitaly.it/studenti-stranieri",
+        "https://studyinitaly.esteri.it/Static/PercheStudiareInItalia",
+        "https://investyourtalentapplication.esteri.it/SitoIYT/EN/invest-your-talent-in-italy",
+        "https://vistoperitalia.esteri.it/home/en"
+      ]
+    },
+    {
+      "target_key": "it:equivalency-az-cimea:2027-FALL",
+      "country_iso2": "IT",
+      "layer_hint": "ORIGIN_EQUIVALENCY",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://www.cimea.it/EN/pagina-attestati-di-comparabilita-e-verifica-dei-titoli",
+        "https://ardi.cimea.it/en"
+      ]
+    },
+    {
+      "target_key": "de:country-uniassist-daad:2027-FALL",
+      "country_iso2": "DE",
+      "layer_hint": "COUNTRY",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://www.uni-assist.de/en/how-to-apply/plan-your-application/vpd/",
+        "https://www.daad.de/en/studying-in-germany/requirements/admission-database/",
+        "https://baku.diplo.de/az-de/service/05-VisaEinreise",
+        "https://www.studienkollegs.de/home.html"
+      ]
+    },
+    {
+      "target_key": "de:equivalency-az-anabin:2027-FALL",
+      "country_iso2": "DE",
+      "layer_hint": "ORIGIN_EQUIVALENCY",
+      "max_depth": 1,
+      "max_pages": 20,
+      "seed_urls": [
+        "https://anabin.kmk.org/db/schulabschluesse-mit-hochschulzugang",
+        "https://anabin.kmk.org/db/institutionen"
+      ]
+    },
+    {
+      "target_key": "pl:equivalency-az-nawa-syrena:2027-FALL",
+      "country_iso2": "PL",
+      "layer_hint": "ORIGIN_EQUIVALENCY",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://nawa.gov.pl/en/recognition/how-to-obtain-a-recognition-statement/secondary-school-certificate",
+        "https://nawa.gov.pl/en/students/foreign-students/the-banach-scholarship-programme",
+        "https://study.gov.pl/tuition-fees",
+        "https://www.udsc.gov.pl/en/cudzoziemcy/obywatele-panstw-trzecich/chce-przedluzyc-swoj-pobyt-w-polsce/zezwolenie-na-pobyt-czasowy/studia-i-nauka/"
+      ]
+    },
+    {
+      "target_key": "hu:country-stipendium-hungaricum:2027-FALL",
+      "country_iso2": "HU",
+      "layer_hint": "COUNTRY",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://stipendiumhungaricum.hu/apply/",
+        "https://stipendiumhungaricum.hu/partners/",
+        "https://studyinhungary.hu/study-in-hungary/menu/living-in-hungary.html",
+        "https://bkk.hu/en/tickets-and-passes/prices/"
+      ]
+    },
+    {
+      "target_key": "tr:country-tryos-burslari:2027-FALL",
+      "country_iso2": "TR",
+      "layer_hint": "COUNTRY",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://www.osym.gov.tr/TR,25624/tr-yos.html",
+        "https://www.turkiyeburslari.gov.tr/en/page/prospective-students/application-criteria",
+        "https://en.goc.gov.tr/student-residence-permit"
+      ]
+    },
+    {
+      "target_key": "tr:equivalency-az-yok-denklik:2027-FALL",
+      "country_iso2": "TR",
+      "layer_hint": "ORIGIN_EQUIVALENCY",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://denklik.yok.gov.tr/",
+        "https://www.yok.gov.tr/en"
+      ]
+    },
+
+    {
+      "target_key": "polimi:msc-cse:2027-FALL",
+      "country_iso2": "IT",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 30,
+      "seed_urls": [
+        "https://www.polimi.it/en/prospective-students/how-to-apply/admission-to-laurea-magistrale/foreign-qualification",
+        "https://www.polimi.it/en/prospective-students/how-much-does-it-cost/laurea-laurea-magistrale-and-single-cycle-programmes",
+        "https://www.residenze.polimi.it/en/",
+        "https://www.atm.it/en/ViaggiaConNoi/Abbonamenti/Pages/Tipologie.aspx"
+      ]
+    },
+    {
+      "target_key": "polimi:msc-management-eng:2027-FALL",
+      "country_iso2": "IT",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://www.polimi.it/en/education/laurea-magistrale-equivalent-to-master-of-science/programme-catalogue",
+        "https://www.polimi.it/en/prospective-students/how-to-apply/admission-to-laurea-magistrale/foreign-qualification",
+        "https://www.polimi.it/en/prospective-students/how-much-does-it-cost/scholarships"
+      ]
+    },
+    {
+      "target_key": "polimi:msc-architecture-built-env:2027-FALL",
+      "country_iso2": "IT",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://www.polimi.it/en/education/laurea-magistrale-equivalent-to-master-of-science/programme-catalogue",
+        "https://www.polimi.it/en/prospective-students/how-to-apply/admission-to-laurea-magistrale/foreign-qualification"
+      ]
+    },
+    {
+      "target_key": "polimi:bsc-architectural-design:2027-FALL",
+      "country_iso2": "IT",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://www.polimi.it/en/prospective-students/how-to-apply/admission-to-laurea-programmes/foreign-qualification",
+        "https://www.polimi.it/en/education/laurea-equivalent-to-bachelor-of-science/programme-catalogue"
+      ]
+    },
+    {
+      "target_key": "unibo:msc-ai:2027-FALL",
+      "country_iso2": "IT",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://corsi.unibo.it/2cycle/artificial-intelligence",
+        "https://www.unibo.it/en/study/enrolment-fees-and-other-procedures/degree-programmes/enrolling-in-a-second-cycle-degree-programme-foreign-qualification",
+        "https://www.er-go.it/en/"
+      ]
+    },
+    {
+      "target_key": "unibo:msc-international-management:2027-FALL",
+      "country_iso2": "IT",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://corsi.unibo.it/2cycle/InternationalManagement",
+        "https://www.unibo.it/en/study/study-grants-and-subsidies"
+      ]
+    },
+    {
+      "target_key": "unibo:bsc-business-economics:2027-FALL",
+      "country_iso2": "IT",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://corsi.unibo.it/1cycle/CLaBE",
+        "https://www.unibo.it/en/study/enrolment-fees-and-other-procedures/degree-programmes/enrolling-in-a-first-cycle-or-single-cycle-degree-programme-foreign-qualification"
+      ]
+    },
+    {
+      "target_key": "uniroma1:msc-data-science:2027-FALL",
+      "country_iso2": "IT",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://corsidilaurea.uniroma1.it/en",
+        "https://www.uniroma1.it/en/pagina/international-admissions",
+        "https://www.laziodisco.it/bandi/"
+      ]
+    },
+    {
+      "target_key": "uniroma1:msc-international-relations:2027-FALL",
+      "country_iso2": "IT",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://corsidilaurea.uniroma1.it/en",
+        "https://www.uniroma1.it/en/pagina/tuition-fees-and-grants",
+        "https://www.laziodisco.it/bandi/"
+      ]
+    },
+    {
+      "target_key": "polito:msc-computer-eng:2027-FALL",
+      "country_iso2": "IT",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://www.polito.it/en/education/master-s-degree-programmes/computer-engineering",
+        "https://www.polito.it/en/education/applying-studying-graduating/admissions-and-enrolment/master-s-degree-programmes/students-with-a-non-italian-qualification",
+        "https://www.edisu.piemonte.it/en"
+      ]
+    },
+    {
+      "target_key": "polito:bsc-computer-eng:2027-FALL",
+      "country_iso2": "IT",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://www.polito.it/en/education/bachelor-s-degree-programmes/computer-engineering",
+        "https://www.polito.it/en/education/applying-studying-graduating/admissions-and-enrolment/bachelor-s-degree-programmes/non-italian-qualification",
+        "https://www.edisu.piemonte.it/en"
+      ]
+    },
+    {
+      "target_key": "unipd:msc-cybersecurity:2027-FALL",
+      "country_iso2": "IT",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://www.unipd.it/en/educational-offer/second-cycle-degrees",
+        "https://www.unipd.it/en/how-apply",
+        "https://www.unipd.it/en/scholarships"
+      ]
+    },
+    {
+      "target_key": "unimi:msc-data-science-econ:2027-FALL",
+      "country_iso2": "IT",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://www.unimi.it/en/education/data-science-economics-dse",
+        "https://www.unimi.it/en/study/bachelor-and-master-study/enrolment-and-costs-international-students"
+      ]
+    },
+    {
+      "target_key": "unive:msc-economics-finance:2027-FALL",
+      "country_iso2": "IT",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://www.unive.it/pag/25568/",
+        "https://apply.unive.it/",
+        "https://www.unive.it/pag/19718/"
+      ]
+    },
+
+    {
+      "target_key": "tum:msc-informatics:2027-FALL",
+      "country_iso2": "DE",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://www.tum.de/en/studies/degree-programs/detail/informatics-master-of-science-msc",
+        "https://www.tum.de/en/studies/fees/tuition",
+        "https://anabin.kmk.org/db/schulabschluesse-mit-hochschulzugang"
+      ]
+    },
+    {
+      "target_key": "tum:msc-management-tech:2027-FALL",
+      "country_iso2": "DE",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://www.tum.de/en/studies/degree-programs/detail/management-and-technology-master-of-science-msc",
+        "https://www.tum.de/en/studies/fees/tuition",
+        "https://www.tum.de/en/studies/application-and-acceptance/uni-assist"
+      ]
+    },
+    {
+      "target_key": "tum:bsc-management-data-science:2027-FALL",
+      "country_iso2": "DE",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://www.tum.de/en/studies/degree-programs/detail/management-and-data-science-bachelor-of-science-bsc",
+        "https://www.tum.de/en/studies/fees/tuition",
+        "https://www.tum.de/en/studies/application-and-acceptance/uni-assist"
+      ]
+    },
+    {
+      "target_key": "rwth:msc-data-science:2027-FALL",
+      "country_iso2": "DE",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://www.rwth-aachen.de/cms/root/studium/Vor-dem-Studium/Studiengaenge/Liste-aktuelle-Studiengaenge/Studiengangbeschreibung/~bnpyb/Data-Science-M-Sc-/?lidx=1",
+        "https://www.rwth-aachen.de/cms/root/studium/Vor-dem-Studium/Bewerbung-um-einen-Studienplatz/Master-Bewerbung/~dqnc/Bewerbung-Master-Internationale/?lidx=1"
+      ]
+    },
+    {
+      "target_key": "rwth:msc-came-mech-eng:2027-FALL",
+      "country_iso2": "DE",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://www.rwth-aachen.de/cms/root/studium/Vor-dem-Studium/Studiengaenge/Liste-aktuelle-Studiengaenge/~efv/Liste-aktuelle-Studiengaenge/?lidx=1",
+        "https://www.rwth-aachen.de/cms/root/studium/Im-Studium/Studienkosten-und-Finanzierung/~burl/Studienbeitraege/?lidx=1"
+      ]
+    },
+    {
+      "target_key": "tuberlin:msc-computer-science:2027-FALL",
+      "country_iso2": "DE",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://www.tu.berlin/en/studying/study-programs/all-programs-offered/study-course/computer-science-informatik-m-sc",
+        "https://www.tu.berlin/en/studying/applying-and-enrolling/master-application-with-non-german-bachelor"
+      ]
+    },
+    {
+      "target_key": "tuberlin:msc-info-systems-mgmt:2027-FALL",
+      "country_iso2": "DE",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://www.tu.berlin/en/studying/study-programs/all-programs-offered/study-course/information-systems-management-wirtschaftsinformatik-m-sc",
+        "https://www.tu.berlin/en/studying/applying-and-enrolling/semester-fees"
+      ]
+    },
+    {
+      "target_key": "lmu:msc-data-science:2027-FALL",
+      "country_iso2": "DE",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://www.lmu.de/en/study/all-degrees-and-programs/international-degree-programs/index.html",
+        "https://www.lmu.de/en/study/important-contacts/international-office/admission/index.html"
+      ]
+    },
+    {
+      "target_key": "lmu:msc-economics:2027-FALL",
+      "country_iso2": "DE",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://www.econ.lmu.de/en/studying/master-of-science/",
+        "https://www.lmu.de/en/study/important-contacts/international-office/admission/index.html"
+      ]
+    },
+    {
+      "target_key": "fau:msc-ai:2027-FALL",
+      "country_iso2": "DE",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://www.fau.eu/studiengang/artificial-intelligence-msc/",
+        "https://www.fau.eu/education/application-and-enrolment/applying-for-masters-degree-programmes/",
+        "https://www.fau.eu/education/student-life/semester-fees/"
+      ]
+    },
+    {
+      "target_key": "fau:bsc-international-business:2027-FALL",
+      "country_iso2": "DE",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://www.fau.eu/studiengang/international-business-studies-bsc/",
+        "https://www.fau.eu/education/international/from-abroad-to-fau/application-and-enrolment-for-international-applicants/"
+      ]
+    },
+    {
+      "target_key": "bonn:msc-computer-science:2027-FALL",
+      "country_iso2": "DE",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://www.uni-bonn.de/en/studying/degree-programs/degree-programs-a-z/computer-science-msc",
+        "https://www.uni-bonn.de/en/studying/organization-of-studies/finances/semester-fee"
+      ]
+    },
+    {
+      "target_key": "bonn:msc-economics:2027-FALL",
+      "country_iso2": "DE",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://www.uni-bonn.de/en/studying/degree-programs/degree-programs-a-z/economics-msc",
+        "https://www.uni-bonn.de/en/studying/application-admission-and-enrollment"
+      ]
+    },
+
+    {
+      "target_key": "wut:bsc-cs-networks:2027-FALL",
+      "country_iso2": "PL",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 30,
+      "seed_urls": [
+        "https://www.students.pw.edu.pl/index.php/How-to-Apply/Admission-to-B.Sc",
+        "https://www.students.pw.edu.pl/index.php/Studies-Offer/B.Sc.-offer",
+        "https://www.students.pw.edu.pl/index.php/Studies-Offer/B.Sc.-offer/Computer-Systems-Networks",
+        "https://www.students.pw.edu.pl/index.php/Resources/Students-Life/Accommodation",
+        "https://akademiki.pw.edu.pl/",
+        "https://nawa.gov.pl/en/recognition/how-to-obtain-a-recognition-statement/secondary-school-certificate"
+      ]
+    },
+    {
+      "target_key": "wut:msc-cs-data-science:2027-FALL",
+      "country_iso2": "PL",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://www.students.pw.edu.pl/index.php/How-to-Apply/Admission-to-M.Sc",
+        "https://www.students.pw.edu.pl/index.php/Studies-Offer/M.Sc.-offer",
+        "https://irk.pw.edu.pl/en-gb/"
+      ]
+    },
+    {
+      "target_key": "uw:bsc-finance-investment:2027-FALL",
+      "country_iso2": "PL",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://www.wne.uw.edu.pl/en/candidates/bachelor-studies",
+        "https://rekrutacja.uw.edu.pl/en/candidates-with-foreign-diplomas/",
+        "https://wtp.waw.pl/en/ticket-tariff/"
+      ]
+    },
+    {
+      "target_key": "uw:bsc-international-relations:2027-FALL",
+      "country_iso2": "PL",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://wnpism.uw.edu.pl/en/for-candidates/first-cycle-studies/",
+        "https://rekrutacja.uw.edu.pl/en/candidates-with-foreign-diplomas/"
+      ]
+    },
+    {
+      "target_key": "uw:msc-data-science-business:2027-FALL",
+      "country_iso2": "PL",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://www.wne.uw.edu.pl/en/candidates/master-studies",
+        "https://rekrutacja.uw.edu.pl/en/tuition-and-other-fees/"
+      ]
+    },
+    {
+      "target_key": "sgh:bsc-global-business-finance:2027-FALL",
+      "country_iso2": "PL",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://www.sgh.waw.pl/en/undergraduate-studies-english",
+        "https://www.sgh.waw.pl/en/admission-bachelors-degree-studies-english",
+        "https://www.sgh.waw.pl/en/tuition-fees"
+      ]
+    },
+    {
+      "target_key": "sgh:msc-advanced-analytics-bigdata:2027-FALL",
+      "country_iso2": "PL",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://www.sgh.waw.pl/en/graduate-studies-english",
+        "https://www.sgh.waw.pl/en/admission-masters-degree-studies-english",
+        "https://www.sgh.waw.pl/en/tuition-fees"
+      ]
+    },
+    {
+      "target_key": "uj:msc-international-relations:2027-FALL",
+      "country_iso2": "PL",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://welcome.uj.edu.pl/en_GB/admission",
+        "https://irk.uj.edu.pl/en-gb/"
+      ]
+    },
+    {
+      "target_key": "pwr:bsc-applied-computer-science:2027-FALL",
+      "country_iso2": "PL",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://admission.pwr.edu.pl/study-finder",
+        "https://admission.pwr.edu.pl/how-to-apply/bachelor",
+        "https://admission.pwr.edu.pl/tuition-fees"
+      ]
+    },
+
+    {
+      "target_key": "elte:msc-cs:2027-FALL",
+      "country_iso2": "HU",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://www.elte.hu/en/find-degree-program",
+        "https://www.elte.hu/en/computer-science-msc",
+        "https://stipendiumhungaricum.hu/apply/"
+      ]
+    },
+    {
+      "target_key": "elte:bsc-cs:2027-FALL",
+      "country_iso2": "HU",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://www.elte.hu/en/computer-science-bsc",
+        "https://www.elte.hu/en/stipendium-hungaricum"
+      ]
+    },
+    {
+      "target_key": "elte:bsc-international-relations:2027-FALL",
+      "country_iso2": "HU",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://www.elte.hu/en/international-relations-bsc",
+        "https://www.elte.hu/en/tuition-fees"
+      ]
+    },
+    {
+      "target_key": "bme:bsc-computer-science-eng:2027-FALL",
+      "country_iso2": "HU",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://www.bme.hu/study-programs?language=en",
+        "https://admission.bme.hu/",
+        "https://www.bme.hu/stipendium-hungaricum?language=en"
+      ]
+    },
+    {
+      "target_key": "bme:msc-mechanical-eng-modelling:2027-FALL",
+      "country_iso2": "HU",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://www.bme.hu/study-programs?language=en",
+        "https://admission.bme.hu/"
+      ]
+    },
+    {
+      "target_key": "corvinus:bsc-business-management:2027-FALL",
+      "country_iso2": "HU",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://www.uni-corvinus.hu/main-page/programs/bachelor-programmes/business-and-management/?lang=en",
+        "https://www.uni-corvinus.hu/main-page/programs/admissions-and-tuition-fees/?lang=en"
+      ]
+    },
+    {
+      "target_key": "corvinus:msc-finance:2027-FALL",
+      "country_iso2": "HU",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://www.uni-corvinus.hu/main-page/programs/master-programmes/?lang=en",
+        "https://www.uni-corvinus.hu/main-page/programs/stipendium-hungaricum-scholarship-programme/?lang=en"
+      ]
+    },
+    {
+      "target_key": "unideb:bsc-computer-science-eng:2027-FALL",
+      "country_iso2": "HU",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://edu.unideb.hu/p/computer-science-engineering-bsc",
+        "https://edu.unideb.hu/p/application-procedure",
+        "https://edu.unideb.hu/p/tuition-fee"
+      ]
+    },
+    {
+      "target_key": "unideb:msc-engineering-management:2027-FALL",
+      "country_iso2": "HU",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://edu.unideb.hu/p/engineering-management-msc",
+        "https://edu.unideb.hu/p/stipendium-hungaricum-scholarship-programme"
+      ]
+    },
+
+    {
+      "target_key": "metu:bsc-ceng:2027-FALL",
+      "country_iso2": "TR",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://iso.metu.edu.tr/en/application-requirements",
+        "https://iso.metu.edu.tr/en/tuition-fee"
+      ]
+    },
+    {
+      "target_key": "metu:bsc-economics:2027-FALL",
+      "country_iso2": "TR",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://iso.metu.edu.tr/en/undergraduate-application",
+        "https://econ.metu.edu.tr/en"
+      ]
+    },
+    {
+      "target_key": "metu:msc-international-relations:2027-FALL",
+      "country_iso2": "TR",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://iso.metu.edu.tr/en/graduate-application",
+        "https://ir.metu.edu.tr/en"
+      ]
+    },
+    {
+      "target_key": "itu:bsc-ai-data-eng:2027-FALL",
+      "country_iso2": "TR",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://www.sis.itu.edu.tr/EN/student/undergraduate/international-students/international-students.php",
+        "https://international.itu.edu.tr/home"
+      ]
+    },
+    {
+      "target_key": "itu:bsc-architecture:2027-FALL",
+      "country_iso2": "TR",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://www.sis.itu.edu.tr/EN/student/undergraduate/international-students/international-students.php",
+        "https://mim.itu.edu.tr/en/home"
+      ]
+    },
+    {
+      "target_key": "itu:msc-computer-eng:2027-FALL",
+      "country_iso2": "TR",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://www.sis.itu.edu.tr/EN/student/graduate/graduate.php",
+        "https://bb.itu.edu.tr/en/home"
+      ]
+    },
+    {
+      "target_key": "bogazici:bsc-computer-eng:2027-FALL",
+      "country_iso2": "TR",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://intl.bogazici.edu.tr/",
+        "https://adaylar.bogazici.edu.tr/en",
+        "https://cmpe.bogazici.edu.tr/"
+      ]
+    },
+    {
+      "target_key": "bogazici:bsc-economics:2027-FALL",
+      "country_iso2": "TR",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://intl.bogazici.edu.tr/",
+        "https://econ.bogazici.edu.tr/"
+      ]
+    },
+    {
+      "target_key": "bogazici:msc-software-eng:2027-FALL",
+      "country_iso2": "TR",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://adaylar.bogazici.edu.tr/en",
+        "https://cmpe.bogazici.edu.tr/graduate"
+      ]
+    },
+    {
+      "target_key": "hacettepe:bsc-computer-eng:2027-FALL",
+      "country_iso2": "TR",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://oidb.hacettepe.edu.tr/en",
+        "https://cs.hacettepe.edu.tr/"
+      ]
+    },
+    {
+      "target_key": "hacettepe:bsc-economics:2027-FALL",
+      "country_iso2": "TR",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://oidb.hacettepe.edu.tr/en",
+        "https://economics.hacettepe.edu.tr/en"
+      ]
+    },
+    {
+      "target_key": "ankara:bsc-computer-eng:2027-FALL",
+      "country_iso2": "TR",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://oidb.ankara.edu.tr/en/",
+        "https://comp.eng.ankara.edu.tr/en/mainpage/"
+      ]
+    },
+    {
+      "target_key": "istanbul:bsc-economics-business:2027-FALL",
+      "country_iso2": "TR",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://iso.istanbul.edu.tr/en",
+        "https://ebs.istanbul.edu.tr/"
+      ]
+    },
+    {
+      "target_key": "ytu:bsc-business-admin:2027-FALL",
+      "country_iso2": "TR",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://iso.ytu.edu.tr/en",
+        "https://isl.ytu.edu.tr/en"
+      ]
+    },
+    {
+      "target_key": "ytu:msc-computer-eng:2027-FALL",
+      "country_iso2": "TR",
+      "layer_hint": "PROGRAM",
+      "max_depth": 2,
+      "max_pages": 25,
+      "seed_urls": [
+        "https://iso.ytu.edu.tr/en",
+        "https://ce.ytu.edu.tr/en"
+      ]
+    }
+  ]
+}

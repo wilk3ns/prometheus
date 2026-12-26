@@ -2,7 +2,7 @@ import { toKysely, type TxScope } from '@prometheus/db';
 import type { ConsentKind, Locale, OidcProvider } from '@prometheus/contracts';
 import { pgErrorCode, runSerializable, runTx, type Database } from '@prometheus/db';
 import type { IdGen } from '@prometheus/kernel';
-import { sql, type Selectable } from 'kysely';
+import { sql, type Selectable, type Transaction } from 'kysely';
 import type { DB } from '@prometheus/db';
 import { GRACE_SUPERSEDED, GRACE_WINDOW_MS, graceVerdict, type GraceFacts } from '../domain/refresh-grace.js';
 import type {
@@ -582,9 +582,52 @@ export class KyselyIdentityStore implements IdentityStore {
     return r === undefined ? undefined : toApplicant(r);
   }
 
-  async appendConsents(applicantId: string, records: readonly ConsentRecordWrite[]): Promise<void> {
+  appendConsents(applicantId: string, records: readonly ConsentRecordWrite[]): Promise<boolean> {
+    return runTx(
+      this.db,
+      'DEFAULT',
+      async (trx) => {
+        if (records.some((r) => r.granted)) {
+          // the share lock waits for a correction in flight, and a correction waits for this grant and then withdraws it
+          const a = await trx
+            .selectFrom('identity.applicant')
+            .select('minor_reack_required_at')
+            .where('id', '=', applicantId)
+            .forShare()
+            .executeTakeFirst();
+          if (a !== undefined && a.minor_reack_required_at !== null) return false;
+        }
+        await this.appendConsentsIn(trx, applicantId, records);
+        return true;
+      },
+      { label: 'consents' },
+    );
+  }
+
+  acknowledgeMinorNotice(applicantId: string, record: ConsentRecordWrite): Promise<boolean> {
+    return runTx(
+      this.db,
+      'DEFAULT',
+      async (trx) => {
+        const { rows } = await sql<{ done: boolean }>`
+          SELECT identity.ack_minor_notice(${applicantId}::uuid, ${record.copySha256}::bpchar) AS done`.execute(
+          trx,
+        );
+        if (rows[0]?.done !== true) return false;
+        await this.appendConsentsIn(trx, applicantId, [record]);
+        return true;
+      },
+      { label: 'minor-notice-ack' },
+    );
+  }
+
+  private async appendConsentsIn(
+    q: Database | Transaction<DB>,
+    applicantId: string,
+    records: readonly ConsentRecordWrite[],
+  ): Promise<void> {
     if (records.length === 0) return;
-    await this.db
+    await q
       .insertInto('identity.consent_record')
       .values(
         records.map((c) => ({
@@ -679,7 +722,12 @@ export class KyselyIdentityStore implements IdentityStore {
   async accountState(applicantId: string): Promise<AccountState | undefined> {
     const r = await this.db
       .selectFrom('identity.applicant')
-      .select(['analytics_opt_out', 'deletion_requested_at', 'first_deletion_requested_at'])
+      .select([
+        'analytics_opt_out',
+        'deletion_requested_at',
+        'first_deletion_requested_at',
+        'minor_reack_required_at',
+      ])
       .where('id', '=', applicantId)
       .executeTakeFirst();
     return r === undefined
@@ -687,6 +735,7 @@ export class KyselyIdentityStore implements IdentityStore {
       : {
           analyticsOptOut: r.analytics_opt_out,
           deletionRequestedAt: r.first_deletion_requested_at ?? r.deletion_requested_at,
+          minorReackRequired: r.minor_reack_required_at !== null,
         };
   }
 

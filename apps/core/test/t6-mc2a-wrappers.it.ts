@@ -4,10 +4,12 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { pgErrorCode, runTx, toKysely } from '@prometheus/db';
 import { adminSql } from '@prometheus/db/testing';
 import { STEP_UP_ACTIONS } from '@prometheus/contracts';
+import { payloadSha256 } from '@prometheus/kernel';
 import { KyselyCommentModeration } from '../src/modules/fb/index.js';
+import type { AdminTx } from '../src/modules/admin/index.js';
 import { openOpsApiIt, type OpsApiIt, type TestAdmin } from './support/ops-api-it.js';
 import { seedRefundObligations } from './support/refund-approval.js';
-import { inStepUpTx, storeStepUp } from './support/step-up-it.js';
+import { inStepUpTx, storeStepUp, type StoredStepUp } from './support/step-up-it.js';
 
 /**
  * [T6 M-C2a][architect M-C1 C1 section 3, M-C2 C2 sections 2 and 3][guardrails: G8 WebAuthn step-up on every ops_admin capability, TC-21 residual 3,
@@ -142,23 +144,52 @@ describe('[T6-M-C2a] api_* wrappers assert the step-up in the transaction', () =
     payee: true,
   };
 
-  /** One call of the definer in a transaction where `who` consumed a SETTLEMENT_RESOLVE step-up (the runner's shape); the CAS is the row's own unless given. */
-  const resolve = (id: string, a: ResolveArgs, who: TestAdmin = admin): Promise<void> =>
-    inStepUpTx(it$, who, 'SETTLEMENT_RESOLVE', async (tx, stored) => {
+  const payeeOf = (a: ResolveArgs): boolean | null => (a.payee === undefined ? false : a.payee);
+  /** What an admin signs for that call (0041 rebuilds it from the arguments). */
+  const signedResolution = (id: string, a: ResolveArgs): Record<string, unknown> => ({
+    action: a.action,
+    external_ref: a.ref ?? null,
+    note_code: a.note,
+    obligation_id: id,
+    payee_verified_same_as_payer: payeeOf(a),
+    resolution: a.resolution ?? null,
+    ticket_ref: a.ticket ?? null,
+  });
+
+  /** One call of the definer in a transaction where `who` consumed a SETTLEMENT_RESOLVE step-up for exactly it (the runner's shape); the CAS is the row's own unless given. */
+  const resolve = (id: string, a: ResolveArgs, who: TestAdmin = admin): Promise<void> => {
+    const work = async (tx: AdminTx, stored: StoredStepUp): Promise<void> => {
       const cas = a.cas ?? casOf(id);
       await sql`SELECT commerce.api_resolve_obligation(${who.id}::uuid, ${stored.sha}::bpchar, ${id}::uuid, ${a.action}::text,
           ${cas.updatedAt}::timestamptz, ${cas.attempts}::integer, ${a.resolution ?? null}::text, ${a.ref ?? null}::text, ${a.note}::text,
-          ${a.ticket ?? null}::text, ${a.payee ?? null}::boolean)`.execute(toKysely(tx.scope));
-    });
+          ${a.ticket ?? null}::text, ${payeeOf(a)}::boolean)`.execute(toKysely(tx.scope));
+    };
+    return inStepUpTx(it$, who, 'SETTLEMENT_RESOLVE', work, signedResolution(id, a));
+  };
 
   it('identity.api_correct_applicant_profile: succeeds with a challenge consumed in the transaction (the profile moves, its version bumps); the same call with the challenge unconsumed is 42501', async () => {
     const id = applicant();
     const before = adminSql(`SELECT profile_version FROM identity.applicant WHERE id = '${id}'`);
-    await inStepUpTx(it$, admin, 'PROFILE_CORRECTION', async (tx, s) => {
-      await sql`SELECT identity.api_correct_applicant_profile(${admin.id}::uuid, ${s.sha}::bpchar, ${id}::uuid, '1995-04-02'::date, 'AZ'::bpchar, 'AZ'::bpchar, NULL::timestamptz, NULL::bpchar)`.execute(
-        toKysely(tx.scope),
-      );
-    });
+    const signed = {
+      applicant_id: id,
+      dob: '1995-04-02',
+      citizenship_country: 'AZ',
+      residence_country: 'AZ',
+      minor_notice_ack_at: null,
+      minor_notice_copy_sha256: null,
+      reason: 'it correction',
+    };
+    await inStepUpTx(
+      it$,
+      admin,
+      'PROFILE_CORRECTION',
+      async (tx, s) => {
+        await sql`SELECT identity.api_correct_applicant_profile(${admin.id}::uuid, ${s.sha}::bpchar, ${id}::uuid, '1995-04-02'::date, 'AZ'::bpchar, 'AZ'::bpchar, NULL::text, NULL::bpchar, 'it correction')`.execute(
+          toKysely(tx.scope),
+        );
+      },
+      signed,
+    );
     expect(
       adminSql(
         `SELECT profile_version || ':' || dob || ':' || citizenship_country FROM identity.applicant WHERE id = '${id}'`,
@@ -169,7 +200,7 @@ describe('[T6-M-C2a] api_* wrappers assert the step-up in the transaction', () =
       (
         await refusal(
           it$.store.atomically((tx) =>
-            sql`SELECT identity.api_correct_applicant_profile(${admin.id}::uuid, ${unused.sha}::bpchar, ${id}::uuid, '1990-01-01'::date, 'AZ'::bpchar, 'AZ'::bpchar, NULL::timestamptz, NULL::bpchar)`
+            sql`SELECT identity.api_correct_applicant_profile(${admin.id}::uuid, ${unused.sha}::bpchar, ${id}::uuid, '1990-01-01'::date, 'AZ'::bpchar, 'AZ'::bpchar, NULL::text, NULL::bpchar, 'it correction')`
               .execute(toKysely(tx.scope))
               .then(() => undefined),
           ),
@@ -180,12 +211,17 @@ describe('[T6-M-C2a] api_* wrappers assert the step-up in the transaction', () =
 
   it('compliance.api_redact_order_pii: succeeds in the transaction; a challenge of ANOTHER action (OPS_MAIL_RESEND) is 42501', async () => {
     const orderId = randomUUID();
-    const out = await inStepUpTx(it$, admin, 'ORDER_PII_REDACT', (tx, s) =>
-      sql<{
-        n: number;
-      }>`SELECT compliance.api_redact_order_pii(${admin.id}::uuid, ${s.sha}::bpchar, ${orderId}::uuid, 'GDPR erasure request') AS n`.execute(
-        toKysely(tx.scope),
-      ),
+    const out = await inStepUpTx(
+      it$,
+      admin,
+      'ORDER_PII_REDACT',
+      (tx, s) =>
+        sql<{
+          n: number;
+        }>`SELECT compliance.api_redact_order_pii(${admin.id}::uuid, ${s.sha}::bpchar, ${orderId}::uuid, 'GDPR erasure request') AS n`.execute(
+          toKysely(tx.scope),
+        ),
+      { order_id: orderId, reason: 'GDPR erasure request' },
     );
     expect(out.rows[0]?.n).toBe(0); // an order with no PII rows: the wrapper passed, the function ran
     expect(
@@ -200,7 +236,8 @@ describe('[T6-M-C2a] api_* wrappers assert the step-up in the transaction', () =
   });
 
   it('commerce.api_enqueue_mail: succeeds in the transaction and is idempotent on its key; a challenge consumed in an EARLIER transaction is 42501', async () => {
-    const source = obligation();
+    const source = refundNeedingPayout('FULL_REFUND'); // since 0043 the mail must be true of its source
+    cleanup.push(`DELETE FROM commerce.settlement_obligation WHERE dedupe_key = 'mail:manual:${source}'`);
     const mail = (sha: string, tx: { scope: Parameters<typeof toKysely>[0] }) =>
       sql<{
         inserted: boolean;
@@ -208,17 +245,24 @@ describe('[T6-M-C2a] api_* wrappers assert the step-up in the transaction', () =
         toKysely(tx.scope),
       );
     let usedSha = '';
-    const first = await inStepUpTx(it$, admin, 'OPS_MAIL_RESEND', (tx, s) => {
-      usedSha = s.sha;
-      return mail(s.sha, tx);
-    });
+    const signed = { source_obligation_id: source, template: 'manual' };
+    const first = await inStepUpTx(
+      it$,
+      admin,
+      'OPS_MAIL_RESEND',
+      (tx, s) => {
+        usedSha = s.sha;
+        return mail(s.sha, tx);
+      },
+      signed,
+    );
     expect(first.rows[0]?.inserted).toBe(true);
     // the same (already consumed) challenge in a NEW transaction: refused before anything runs
     expect(await refusal(it$.store.atomically((tx) => mail(usedSha, tx)))).toMatchObject({
       code: '42501',
       message: 'STEP_UP_NOT_CONSUMED_IN_TX',
     });
-    const again = await inStepUpTx(it$, admin, 'OPS_MAIL_RESEND', (tx, s) => mail(s.sha, tx));
+    const again = await inStepUpTx(it$, admin, 'OPS_MAIL_RESEND', (tx, s) => mail(s.sha, tx), signed);
     expect(again.rows[0]?.inserted).toBe(false);
   });
 
@@ -285,17 +329,18 @@ describe('[T6-M-C2a] api_* wrappers assert the step-up in the transaction', () =
         challengeSha256: sha,
         reason: 'abusive wording',
       });
-    expect(await inStepUpTx(it$, admin, 'FEEDBACK_COMMENT_REDACT', (tx, s) => redact(s.sha, tx.scope))).toBe(
-      true,
-    );
+    const removal = (): Promise<boolean> =>
+      inStepUpTx(it$, admin, 'FEEDBACK_COMMENT_REDACT', (tx, s) => redact(s.sha, tx.scope), {
+        event_id: event,
+        reason: 'abusive wording',
+      });
+    expect(await removal()).toBe(true);
     expect(
       adminSql(
         `SELECT comment_redacted || ':' || sentiment || ':' || reason_codes::text FROM fb.ai_feedback_event WHERE id = '${event}'`,
       ),
     ).toBe('[REMOVED]:DOWN:{}');
-    expect(await inStepUpTx(it$, admin, 'FEEDBACK_COMMENT_REDACT', (tx, s) => redact(s.sha, tx.scope))).toBe(
-      false,
-    );
+    expect(await removal()).toBe(false);
     const unused = await storeStepUp(it$, admin, 'FEEDBACK_COMMENT_REDACT');
     expect((await refusal(it$.store.atomically((tx) => redact(unused.sha, tx.scope)))).code).toBe('42501');
     // the ops-api login cannot write the column itself: only the definer can
@@ -357,8 +402,8 @@ describe('[T6-M-C2a] api_* wrappers assert the step-up in the transaction', () =
     });
 
     // C2-L-4: the two NULL / shape guards of the definer that the matrix did not yet exercise
-    it('CLAIM with a NULL note_code is RESOLUTION_ARGS_INVALID', async () => {
-      await refused(obligation({}), { ...CLAIM, note: null }, 'RESOLUTION_ARGS_INVALID');
+    it('CLAIM with a NULL note_code is refused: no payload anyone can sign holds one (0041; it was RESOLUTION_ARGS_INVALID)', async () => {
+      await refused(obligation({}), { ...CLAIM, note: null }, 'STEP_UP_PAYLOAD_MISMATCH');
     });
 
     it.each(['OPS-', 'OPS-ABC', 'ops-12', 'OPS-123456789', ' OPS-1', 'OPS-1 ', 'TICKET-1'])(
@@ -422,14 +467,14 @@ describe('[T6-M-C2a] api_* wrappers assert the step-up in the transaction', () =
       await refused(id, CLAIM, 'ALREADY_CLAIMED');
     });
 
-    it.each<[string, Partial<ResolveArgs>]>([
-      ['resolution', { resolution: null }],
-      ['external_ref', { ref: null }],
-      ['payee_verified', { payee: null }],
-    ])('SETTLE with a NULL %s is RESOLUTION_ARGS_INVALID (22023)', async (_label, over) => {
+    it.each<[string, Partial<ResolveArgs>, string]>([
+      ['resolution', { resolution: null }, 'RESOLUTION_ARGS_INVALID'],
+      ['external_ref', { ref: null }, 'RESOLUTION_ARGS_INVALID'],
+      ['payee_verified', { payee: null }, 'STEP_UP_PAYLOAD_MISMATCH'], // no payload anyone can sign holds a null here (0041)
+    ])('SETTLE with a NULL %s is refused', async (_label, over, refusalCode) => {
       const id = obligation({ withOrder: true });
       await resolve(id, CLAIM);
-      await refused(id, { ...SETTLE_PAID, ...over }, 'RESOLUTION_ARGS_INVALID');
+      await refused(id, { ...SETTLE_PAID, ...over }, refusalCode);
     });
 
     it('SETTLE with a mismatched note code, a mismatched external-ref prefix, UNKNOWN_* on an obligation that has an order, PAID_MANUALLY on a CANCEL_INTENT, and payee_verified = false', async () => {
@@ -565,7 +610,7 @@ describe('[T6-M-C2a] api_* wrappers assert the step-up in the transaction', () =
         const call = async (a: ResolveArgs): Promise<string> => {
           const sha = `${randomUUID().replaceAll('-', '')}${randomUUID().replaceAll('-', '')}`;
           await sql`INSERT INTO ops.admin_webauthn_challenge (challenge_sha256, admin_user_id, purpose, action_type, payload_sha256, expires_at, consumed_at)
-              VALUES (${sha}, ${admin.id}::uuid, 'STEP_UP', 'SETTLEMENT_RESOLVE', repeat('d', 64), now() + interval '60 seconds', now())`.execute(
+              VALUES (${sha}, ${admin.id}::uuid, 'STEP_UP', 'SETTLEMENT_RESOLVE', ${payloadSha256(signedResolution(id, a))}, now() + interval '60 seconds', now())`.execute(
             trx,
           );
           const cas = (
@@ -579,7 +624,7 @@ describe('[T6-M-C2a] api_* wrappers assert the step-up in the transaction', () =
           await sql`SAVEPOINT stripped`.execute(trx);
           try {
             await sql`SELECT commerce.api_resolve_obligation(${admin.id}::uuid, ${sha}::bpchar, ${id}::uuid, ${a.action}::text, ${cas?.u ?? ''}::timestamptz, ${cas?.a ?? 0}::integer,
-                ${a.resolution ?? null}::text, ${a.ref ?? null}::text, ${a.note}::text, NULL::text, ${a.payee ?? null}::boolean)`.execute(
+                ${a.resolution ?? null}::text, ${a.ref ?? null}::text, ${a.note}::text, NULL::text, ${payeeOf(a)}::boolean)`.execute(
               trx,
             );
             await sql`RELEASE SAVEPOINT stripped`.execute(trx);
@@ -629,13 +674,30 @@ describe('[T6-M-C2a] api_* wrappers assert the step-up in the transaction', () =
              WHERE n.nspname IN ('commerce', 'ops', 'identity', 'compliance', 'fb') AND p.prosrc ~ 'released_at|''PENDING'''
              ORDER BY 1`.execute(trx)
         ).rows.map((r) => r.f);
+      // ENG-T8 P13 (ARCHITECT-P12-BE2-EXIT section 2, B): the audited retry READS the status to refuse a closed obligation; the assertion below proves it writes no obligation
+      const READS_ONLY = 'commerce.api_retry_obligation_now(uuid,character,uuid,text)';
+      // 0042 (gate R5, R5-H1): the insert fence of the ops-api login compares the status of a new row with 'PENDING'; it writes nothing either
+      const INSERT_FENCE = 'commerce.guard_so_ops_insert()';
       const PINNED = [
+        READS_ONLY,
         'commerce.guard_refund_obligation()',
+        INSERT_FENCE,
         'commerce.ops_enqueue_mail(uuid,text)',
         'commerce.refund_approve_core(uuid,uuid,character,text,text)',
       ];
       expect(await scan(it$.db)).toEqual(PINNED);
-      for (const name of await scan(it$.db))
+      for (const reader of [READS_ONLY, INSERT_FENCE]) {
+        const body = (
+          await sql<{
+            src: string;
+          }>`SELECT prosrc AS src FROM pg_proc WHERE oid = ${reader}::regprocedure`.execute(it$.db)
+        ).rows[0]?.src;
+        expect(body, reader).toMatch(/'PENDING'/);
+        expect(body, reader).not.toMatch(
+          /released_at|INSERT\s+INTO\s+commerce[.]settlement_obligation|UPDATE\s+commerce|DELETE\s|SET\s+status/i,
+        );
+      }
+      for (const name of (await scan(it$.db)).filter((f) => f !== READS_ONLY))
         expect(name).not.toMatch(/\.api_|fn_redact_comment|consume_webauthn_challenge|role_permission/);
       await inRolledBackMigratorTx(async (trx) => {
         await sql`CREATE FUNCTION commerce.api_h1_probe() RETURNS void LANGUAGE sql AS $$ UPDATE commerce.settlement_obligation SET released_at = now() WHERE false $$`.execute(

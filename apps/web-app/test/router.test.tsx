@@ -1,3 +1,5 @@
+// ADR-S-T8-04: the page's /runtime-config.js, installed before any module under test reads it
+import './runtime';
 import { copyString, type CopyKey } from '@prometheus/copy/strings';
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/preact-query';
 import { Link, RouterProvider, createMemoryHistory, createRouter } from '@tanstack/react-router';

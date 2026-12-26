@@ -1,0 +1,749 @@
+# The self-hosted production stack (ADR-S-T8-05, -06, -07; rulings P4/P5 and SSR-TLS; T8 P5b-4b). Project `prometheus-selfhost`; the rehearsal is this file plus `compose.rehearsal.yaml`.
+#
+#   docker compose -f deploy/selfhost/compose.yaml [-f deploy/selfhost/compose.rehearsal.yaml] --env-file <the stack's environment file> up -d --wait
+#
+# What this file is NOT: the founder's init, PKI and CLI (P5c: they create the secret volumes and the environment file before `up`). Every secret is a FILE in a named volume the service mounts read-only; no secret is an environment value, a command
+# argument or a label. The checks that keep this file honest run on its RENDERED form (`deploy/selfhost/compose-rules.mjs`, test `deploy/selfhost/test/compose-config.test.ts`).
+name: prometheus-selfhost
+
+# ---- one block per kind of fact, applied to every service that reads it (the ruling P4/P5 section 2: a service whose mode differs from the rest is a defect the rendered-config test rejects) ----
+# The mode facts. `VENDOR_MODE` is `live` here; the rehearsal overlay replaces it for EVERY service at once with its own block. The edge bind is a literal: nothing in this stack listens on a LAN address.
+x-mode-facts: &mode-facts
+  INFRA_PROFILE: self-hosted
+  VENDOR_MODE: live
+  EDGE_MODE: ${EDGE_MODE:?EDGE_MODE is required (localhost, acme or cloudflare)}
+  PUBLIC_BASE_DOMAIN: ${PUBLIC_BASE_DOMAIN:?PUBLIC_BASE_DOMAIN is required}
+  EDGE_BIND_ADDRESS: 127.0.0.1
+  CLIENT_IP_HEADER: x-prom-client-ip
+
+# The vendor toggles and the imprint, read by the core AND the edge from the same names; they must agree (a half-configured vendor is refused by both).
+x-vendor-toggles: &vendor-toggles
+  PAYMENTS: ${PAYMENTS:-disabled}
+  TURNSTILE: ${TURNSTILE:-enabled}
+  VOICE: ${VOICE:-disabled}
+  VOICE_REGION: ${VOICE_REGION:-}
+  TELEGRAM: ${TELEGRAM:-disabled}
+  GOOGLE_OIDC: ${GOOGLE_OIDC:-disabled}
+  APPLE_OIDC: ${APPLE_OIDC:-disabled}
+  IMPRINT_REGISTRY_CODE: ${IMPRINT_REGISTRY_CODE:-}
+  IMPRINT_REGISTERED_ADDRESS: ${IMPRINT_REGISTERED_ADDRESS:-}
+  IMPRINT_VAT_NUMBER: ${IMPRINT_VAT_NUMBER:-}
+
+# The public values of the web apps (never secrets: they are served to every browser by `/runtime-config.js`), read by the edge only. Empty means "capability off".
+x-public-values: &public-values
+  TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY:-}
+  STRIPE_PUBLISHABLE_KEY: ${STRIPE_PUBLISHABLE_KEY:-}
+  TELEGRAM_BOT_USERNAME: ${TELEGRAM_BOT_USERNAME:-}
+  GOOGLE_OIDC_WEB_CLIENT_ID: ${GOOGLE_OIDC_WEB_CLIENT_ID:-}
+  APPLE_OIDC_WEB_CLIENT_ID: ${APPLE_OIDC_WEB_CLIENT_ID:-}
+
+# The model router's deployment settings, read by the core AND the curator from the same names (live-only values: empty means "not set", and a live start with one missing is refused). API keys are secret FILES.
+x-ai-settings: &ai-settings
+  AI_MODE: ${AI_MODE:-live}
+  OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
+  OPENAI_PII_ALLOWED_HOSTS: ${OPENAI_PII_ALLOWED_HOSTS:-}
+  GEMINI_MODE: ${GEMINI_MODE:-}
+  VERTEX_PROJECT: ${VERTEX_PROJECT:-}
+  VERTEX_LOCATION: ${VERTEX_LOCATION:-}
+  VERTEX_PII_ALLOWED_HOSTS: ${VERTEX_PII_ALLOWED_HOSTS:-}
+
+# The hardening every service carries (the rendered-config test fails a service without it): read-only root, every capability dropped, no privilege gain, a reaping init, a drain window above the 20 s the processes need.
+x-hardened: &hardened
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ['no-new-privileges:true']
+  init: true
+  stop_grace_period: 30s
+  pids_limit: 256
+  restart: unless-stopped
+
+services:
+  # ---------------------------------------------------------------- data plane (ADR-S-T8-06)
+  postgres:
+    <<: *hardened
+    image: pgvector/pgvector@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd # pg17 (17.12), pinned
+    user: '999:999'
+    # TLS only: the hba file (below) rejects every connection that is not SSL; clients verify the stack CA and the name `postgres`
+    command:
+      - postgres
+      - -c
+      - ssl=on
+      - -c
+      - ssl_cert_file=/run/prometheus/secrets/server.crt
+      - -c
+      - ssl_key_file=/run/prometheus/secrets/server.key
+      - -c
+      - ssl_min_protocol_version=TLSv1.2
+      - -c
+      - hba_file=/etc/postgresql/pg_hba.conf
+      - -c
+      - password_encryption=scram-sha-256
+      - -c
+      - listen_addresses=*
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_DB: prometheus
+      POSTGRES_PASSWORD_FILE: /run/prometheus/secrets/pg_admin_password
+    # the hash of each mounted file: Compose recreates the container when the file changes (cli/config-hash.ts)
+    labels:
+      com.prometheus.config.pg_hba: ${SELFHOST_CONFIG_PG_HBA_HASH:-}
+    configs:
+      - source: pg_hba
+        target: /etc/postgresql/pg_hba.conf
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - secrets_pg:/run/prometheus/secrets:ro
+      - pki_public:/run/prometheus/pki:ro
+    tmpfs:
+      - /var/run/postgresql:rw,nosuid,nodev,mode=0770,uid=999,gid=999
+      - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
+    networks:
+      data:
+        ipv4_address: ${SELFHOST_POSTGRES_ADDRESS:-172.29.40.2}
+    mem_limit: 1024m
+    stop_grace_period: 60s
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - PGSSLMODE=verify-full PGSSLROOTCERT=/run/prometheus/pki/stack-ca.pem pg_isready -h postgres -p 5432 -U postgres -d prometheus
+      interval: 3s
+      timeout: 5s
+      retries: 40
+      start_period: 5s
+
+  valkey:
+    <<: *hardened
+    image: valkey/valkey@sha256:c3b7a10e8080c9de0c61791a78c791b293fa440e791d7b67bcd2be968f3446a7 # 8.1.12-alpine, pinned
+    user: '999:1000'
+    command: [valkey-server, /etc/valkey/valkey.conf]
+    # the hash of each mounted file: Compose recreates the container when the file changes (cli/config-hash.ts)
+    labels:
+      com.prometheus.config.valkey_conf: ${SELFHOST_CONFIG_VALKEY_CONF_HASH:-}
+    configs:
+      - source: valkey_conf
+        target: /etc/valkey/valkey.conf
+    volumes:
+      - secrets_valkey:/run/prometheus/secrets:ro
+      - pki_public:/run/prometheus/pki:ro
+    tmpfs:
+      - /data:rw,nosuid,nodev,noexec,size=16m,mode=0750,uid=999,gid=1000
+    networks:
+      data:
+        ipv4_address: ${SELFHOST_VALKEY_ADDRESS:-172.29.40.3}
+    mem_limit: 192m
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - REDISCLI_AUTH="$$(cat /run/prometheus/secrets/valkey_password)" valkey-cli --tls --cacert /run/prometheus/pki/stack-ca.pem -h valkey ping | grep -q PONG
+      interval: 3s
+      timeout: 5s
+      retries: 40
+
+  minio:
+    <<: *hardened
+    image: &minio-image cgr.dev/chainguard/minio@sha256:b9b1cce81a4a6cc9bf250e68d621cc0b9fb8ed15aefe18fcd1840525eab6a81a # RELEASE.2026-11-23T00-10-37Z, pinned (it carries `mc`; minio-init runs the same image)
+    user: '65532:65532'
+    command: [server, /data, --address, ':9000', --certs-dir, /run/prometheus/secrets/certs]
+    environment:
+      MINIO_ROOT_USER_FILE: /run/prometheus/secrets/root_user
+      MINIO_ROOT_PASSWORD_FILE: /run/prometheus/secrets/root_password
+      MINIO_BROWSER: 'off'
+    volumes:
+      - minio_data:/data
+      - secrets_minio:/run/prometheus/secrets:ro
+      - pki_public:/run/prometheus/pki:ro
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=32m,mode=1777
+    # data: the application; blob_net: the edge (presigned browser transfers, Host preserved); sbx_internal: the sandbox's presigned transfers (P6; the network exists because the core is on it)
+    networks:
+      data:
+        ipv4_address: ${SELFHOST_MINIO_ADDRESS:-172.29.40.4}
+      blob_net: {}
+      sbx_internal: {}
+    mem_limit: 512m
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - mkdir -p /tmp/mc/certs/CAs && cp -f /run/prometheus/pki/stack-ca.pem /tmp/mc/certs/CAs/ && MC_HOST_local=https://health:health@minio:9000 mc --config-dir /tmp/mc ready local
+      interval: 3s
+      timeout: 10s
+      retries: 40
+
+  # ---------------------------------------------------------------- one-shot: the buckets, their expiry and the three users with their policies (T8 P6-3, ADR-S-T8-06). The core, the ops-api and everything after them wait for its
+  # exit code 0; a failing step stops them (no `|| true` in the script). The root credential and the three keys are FILES of its own secret volume, handed to `mc` on standard input; the CA is the stack CA.
+  minio-init:
+    <<: *hardened
+    image: *minio-image
+    user: '65532:65532'
+    restart: 'no'
+    entrypoint: [/usr/bin/bash, /etc/minio-init/minio-init.sh]
+    environment:
+      S3_APP_USER: ${S3_APP_USER:-prometheus-app}
+      S3_CURATOR_USER: ${S3_CURATOR_USER:-prometheus-curator}
+      S3_OPS_READ_USER: ${S3_OPS_READ_USER:-prometheus-ops-read}
+    # the hash of each mounted file: Compose recreates the container when the file changes (cli/config-hash.ts)
+    labels:
+      com.prometheus.config.minio_init_script: ${SELFHOST_CONFIG_MINIO_INIT_SCRIPT_HASH:-}
+      com.prometheus.config.minio_policy_app: ${SELFHOST_CONFIG_MINIO_POLICY_APP_HASH:-}
+      com.prometheus.config.minio_policy_curator: ${SELFHOST_CONFIG_MINIO_POLICY_CURATOR_HASH:-}
+      com.prometheus.config.minio_policy_ops_read: ${SELFHOST_CONFIG_MINIO_POLICY_OPS_READ_HASH:-}
+    configs:
+      - source: minio_init_script
+        target: /etc/minio-init/minio-init.sh
+      - source: minio_policy_app
+        target: /etc/minio-init/minio-policy-app.json
+      - source: minio_policy_curator
+        target: /etc/minio-init/minio-policy-curator.json
+      - source: minio_policy_ops_read
+        target: /etc/minio-init/minio-policy-ops-read.json
+    volumes:
+      - secrets_minio_init:/run/prometheus/secrets:ro
+      - pki_public:/run/prometheus/pki:ro
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777
+    networks: [data]
+    mem_limit: 192m
+    depends_on:
+      minio:
+        condition: service_healthy
+
+  # ---------------------------------------------------------------- one-shot: the only holder of the database administrator's secret (BUILDER-P5b-1)
+  migrate:
+    <<: *hardened
+    image: ${PROMETHEUS_MIGRATE_IMAGE:?PROMETHEUS_MIGRATE_IMAGE is required (the pinned image, name@sha256:...)}
+    user: '10014:10014'
+    restart: 'no'
+    environment:
+      <<: *mode-facts
+      PG_HOST: postgres
+      PG_PORT: '5432'
+      PG_DATABASE: prometheus
+      PG_SSLROOTCERT: /run/prometheus/pki/stack-ca.pem
+      SECRETS_DIR: /run/prometheus/secrets
+      COMPOSE_PROJECT_NAME: ${COMPOSE_PROJECT_NAME}
+    volumes:
+      - secrets_migrate:/run/prometheus/secrets:ro
+      - pki_public:/run/prometheus/pki:ro
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=32m,mode=1777
+    networks: [data]
+    mem_limit: 256m
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # ---------------------------------------------------------------- the document pipeline (ADR-S-T8-06, T8 P6-4). clamd loads its signatures from the volume `clamav_db`: an empty volume is filled from the image on the
+  # first mount (the image carries a database, so the first start works offline); the updater refreshes it. No database at all means clamd never becomes healthy, so no document is accepted.
+  clamd:
+    <<: *hardened
+    image: &clamav-image clamav/clamav@sha256:cc5dfc094ba3afcec914ce00a860e9263d24ac6625131fc69c943cdd2bae5f56 # ClamAV 1.5.5, pinned (the dev stack's digest)
+    user: '100:101'
+    # not the image's /init entrypoint (it needs root to chown): the scanner alone, as the image's own clamav user, with every capability dropped
+    entrypoint: [clamd, --foreground, --config-file=/etc/clamd/clamd.conf]
+    # the hash of each mounted file: Compose recreates the container when the file changes (cli/config-hash.ts)
+    labels:
+      com.prometheus.config.clamd_conf: ${SELFHOST_CONFIG_CLAMD_CONF_HASH:-}
+    configs:
+      - source: clamd_conf
+        target: /etc/clamd/clamd.conf
+    volumes:
+      - clamav_db:/var/lib/clamav:ro
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=256m,mode=1777
+    networks: [clamd_internal]
+    mem_limit: 3072m
+    pids_limit: 64
+    healthcheck:
+      # not the image's clamdcheck.sh: it asks `localhost`, which busybox resolves to ::1 first, and clamd listens on IPv4
+      test: [CMD-SHELL, "printf 'zPING\\0' | nc 127.0.0.1 3310 | grep -q PONG"]
+      interval: 5s
+      timeout: 10s
+      retries: 60
+      start_period: 180s
+
+  clamd-guard:
+    <<: *hardened
+    image: node:24-alpine@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5 # the pinned base of the first-party images; the guard is one file, mounted
+    user: '65534:65534'
+    command: [node, /etc/clamd-guard/guard.mjs]
+    # the hash of each mounted file: Compose recreates the container when the file changes (cli/config-hash.ts)
+    labels:
+      com.prometheus.config.clamd_guard_script: ${SELFHOST_CONFIG_CLAMD_GUARD_SCRIPT_HASH:-}
+    configs:
+      - source: clamd_guard_script
+        target: /etc/clamd-guard/guard.mjs
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=8m,mode=1777
+    # sbx_internal: the sandbox reaches it; clamd_internal: it reaches clamd. Nothing else is on either of them but clamd itself.
+    networks: [clamd_internal, sbx_internal]
+    mem_limit: 64m
+    pids_limit: 32
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "const s=require('node:net').connect(3310,'127.0.0.1',()=>s.write('zPING\\0'));let d='';s.on('data',c=>d+=c);s.on('end',()=>process.exit(d.startsWith('PONG')?0:1));s.on('error',()=>process.exit(1));setTimeout(()=>process.exit(1),3000)"
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    depends_on:
+      clamd:
+        condition: service_healthy
+
+  # The ONLY service with a route out for signatures, on a network nobody else joins. It writes the volume clamd mounts read-only; clamd notices the new database by itself (RELOAD is blocked).
+  clamav-updater:
+    <<: *hardened
+    image: *clamav-image
+    user: '100:101'
+    entrypoint: [sh, /etc/clamav-updater/clamav-updater.sh]
+    environment:
+      CLAMAV_DATABASE_MIRROR: ${CLAMAV_DATABASE_MIRROR:-database.clamav.net}
+    # the hash of each mounted file: Compose recreates the container when the file changes (cli/config-hash.ts)
+    labels:
+      com.prometheus.config.clamav_updater_script: ${SELFHOST_CONFIG_CLAMAV_UPDATER_SCRIPT_HASH:-}
+    configs:
+      - source: clamav_updater_script
+        target: /etc/clamav-updater/clamav-updater.sh
+    volumes:
+      - clamav_db:/var/lib/clamav
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=256m,mode=1777
+    networks: [clamav_out]
+    # freshclam LOADS each new database to test it before installing it (about 820 MiB, measured); at 512 MiB that test is killed and the signatures never update
+    mem_limit: 1536m
+    # the image's own check asks a clamd that is not in this container: this one only says that the updater runs
+    healthcheck:
+      test: [CMD, pidof, freshclam]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    pids_limit: 32
+    depends_on:
+      # clamd is created first, so an empty volume is filled from the image before anything writes to it
+      clamd:
+        condition: service_started
+
+  # The only process that parses an untrusted document. No route out, no name resolves (`dns: 127.0.0.1`), no secret but the public job key; presigned URLs reach MinIO over TLS with the stack CA.
+  doc-sandbox:
+    <<: *hardened
+    image: ${PROMETHEUS_DOC_SANDBOX_IMAGE:?PROMETHEUS_DOC_SANDBOX_IMAGE is required (the pinned image, name@sha256:...)}
+    user: '10001:10001'
+    dns: ['127.0.0.1']
+    environment:
+      PORT: '8080'
+      JOB_PUBLIC_JWK_FILE: /run/prometheus/secrets/job_public_jwk
+      BLOB_HOSTS: minio:9000
+      JOB_DEADLINE_MS: '120000'
+      CLAMD_HOST: clamd-guard
+      CLAMD_PORT: '3310'
+      JOBS_DIR: /jobs
+      RECYCLE_AFTER_JOBS: '25'
+      NODE_EXTRA_CA_CERTS: /run/prometheus/pki/stack-ca.pem
+    volumes:
+      - secrets_sandbox:/run/prometheus/secrets:ro
+      - pki_public:/run/prometheus/pki:ro
+    tmpfs:
+      - /jobs:rw,noexec,nosuid,nodev,size=256m,mode=0700,uid=10001,gid=10001
+    networks: [sbx_internal]
+    mem_limit: 1024m
+    pids_limit: 64
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, 'http://127.0.0.1:8080/healthz']
+      interval: 3s
+      timeout: 4s
+      retries: 30
+      start_period: 5s
+    depends_on:
+      clamd-guard:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+
+  # ---------------------------------------------------------------- application
+  core:
+    <<: *hardened
+    image: ${PROMETHEUS_CORE_IMAGE:?PROMETHEUS_CORE_IMAGE is required (the pinned image, name@sha256:...)}
+    user: '10010:10010'
+    environment:
+      <<: [*mode-facts, *vendor-toggles, *ai-settings]
+      HTTP_BIND_ADDRESS: ${SELFHOST_CORE_ADDRESS:-172.29.42.10}
+      SECRETS_DIR: /run/prometheus/secrets
+      ERASURES_EXPORT_DIR: /run/prometheus/erasures
+      PG_HOST: postgres
+      PG_PORT: '5432'
+      PG_DATABASE: prometheus
+      PG_SSLMODE: verify-full
+      PG_SSLROOTCERT: /run/prometheus/pki/stack-ca.pem
+      VALKEY_URL: rediss://valkey:6379
+      VALKEY_CA_PATH: /run/prometheus/pki/stack-ca.pem
+      S3_ENDPOINT: https://blob.${PUBLIC_BASE_DOMAIN}${PUBLIC_PORT_SUFFIX:-}
+      S3_INTERNAL_ENDPOINT: https://minio:9000
+      S3_SANDBOX_ENDPOINT: https://minio:9000
+      S3_CA_PATH: /run/prometheus/pki/stack-ca.pem
+      S3_ACCESS_KEY_ID: ${S3_APP_USER:-prometheus-app}
+      APP_PUBLIC_ORIGIN: https://app.${PUBLIC_BASE_DOMAIN}${PUBLIC_PORT_SUFFIX:-}
+      PUBLIC_SITE_ORIGIN: https://${PUBLIC_BASE_DOMAIN}${PUBLIC_PORT_SUFFIX:-}
+      PAY_PUBLIC_ORIGIN: https://pay.${PUBLIC_BASE_DOMAIN}${PUBLIC_PORT_SUFFIX:-}
+      OPS_ORIGIN: https://ops.${PUBLIC_BASE_DOMAIN}${PUBLIC_PORT_SUFFIX:-}
+      BREAKER_UAH_PER_EUR: ${BREAKER_UAH_PER_EUR:?BREAKER_UAH_PER_EUR is required (CB-05, the UAH per EUR rate)}
+      # No default for the bot's name (it may not be ours) and none for the legal and money settings below: the core's own loader refuses a blank value (SETTING_REQUIRED), `init` writes them explicitly.
+      TELEGRAM_BOT_USERNAME: ${TELEGRAM_BOT_USERNAME:-}
+      OPS_ALERTS: ${OPS_ALERTS:-telegram}
+      MAIL_PROVIDER: ${MAIL_PROVIDER:-none}
+      MAIL_FROM: ${MAIL_FROM:-}
+      # The live-only values (settings file, never secrets): empty means "not set", and a live start with any of them missing is refused with the COMPLETE list (selfhost:up), because the core's own loader
+      # would refuse it one value at a time. A rehearsal leaves them empty. The API keys themselves are secret FILES, not variables.
+      GOOGLE_OIDC_CLIENT_IDS: ${GOOGLE_OIDC_CLIENT_IDS:-}
+      APPLE_OIDC_CLIENT_IDS: ${APPLE_OIDC_CLIENT_IDS:-}
+      TURNSTILE_HOSTNAMES: ${TURNSTILE_HOSTNAMES:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_CA_PATH: ${SMTP_CA_PATH:-}
+      ELEVENLABS_BASE_URL: ${ELEVENLABS_BASE_URL:-}
+      ELEVENLABS_AGENT_ID_NO_AUDIO: ${ELEVENLABS_AGENT_ID_NO_AUDIO:-}
+      ELEVENLABS_AGENT_ID_NO_AUDIO_RETRY: ${ELEVENLABS_AGENT_ID_NO_AUDIO_RETRY:-}
+      ELEVENLABS_AGENT_ID_NO_AUDIO_BONUS: ${ELEVENLABS_AGENT_ID_NO_AUDIO_BONUS:-}
+      ELEVENLABS_AGENT_ID_QA_AUDIO_30D: ${ELEVENLABS_AGENT_ID_QA_AUDIO_30D:-}
+      ELEVENLABS_AGENT_ID_QA_AUDIO_30D_RETRY: ${ELEVENLABS_AGENT_ID_QA_AUDIO_30D_RETRY:-}
+      ELEVENLABS_AGENT_ID_QA_AUDIO_30D_BONUS: ${ELEVENLABS_AGENT_ID_QA_AUDIO_30D_BONUS:-}
+      VAT_REGISTRATIONS_JSON: ${VAT_REGISTRATIONS_JSON:-{}}
+      AZ_VAT_REGIME: ${AZ_VAT_REGIME:-}
+      PRICING_CATALOG: ${PRICING_CATALOG:-}
+      ACTIVE_SEASON: ${ACTIVE_SEASON:-}
+      CAMPAIGNS_ENABLED: ${CAMPAIGNS_ENABLED:-}
+      # optional: networks that put many students behind one address (the campaign's address cap, ENG-T8 ADR-S-T8-11)
+      TRUSTED_NAT_CIDRS: ${TRUSTED_NAT_CIDRS:-}
+      # the document pipeline is an explicit state: `disabled` only in a rehearsal, `enabled` needs SANDBOX_URL (the `doc-sandbox` below, plain HTTP on the air-gapped `sbx_internal`: every job is signed)
+      DOCUMENT_CHECKING: ${DOCUMENT_CHECKING:-}
+      SANDBOX_URL: ${SANDBOX_URL:-}
+    volumes:
+      - secrets_core:/run/prometheus/secrets:ro
+      - pki_public:/run/prometheus/pki:ro
+      # The daily exports of the erasure record, on this computer and on no volume, so that a purge keeps them (T8 P17.3): the one folder of the host any service may write. `init` makes it and writes the
+      # setting; a deployment set up before it existed can still be stopped, but not started, without it (the stand-in below never exists).
+      - type: bind
+        source: ${ERASURES_EXPORT_HOST_DIR:-./erasures-folder-not-set}
+        target: /run/prometheus/erasures
+        bind:
+          create_host_path: false
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
+    # front: the edge and the SSR reach it here, on ONE fixed address the process binds (HTTP_BIND_ADDRESS); data, sbx_internal and core_out carry no listener of the core, so a container on them
+    # (the sandbox, the curator, the ops-api) is refused. core_out: vendor calls leave through it.
+    networks:
+      front:
+        ipv4_address: ${SELFHOST_CORE_ADDRESS:-172.29.42.10}
+      data: {}
+      sbx_internal: {}
+      core_out: {}
+    mem_limit: 768m
+    healthcheck:
+      test: [CMD, node, /app/healthcheck.mjs]
+      interval: 5s
+      timeout: 4s
+      retries: 30
+      start_period: 5s
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+      doc-sandbox:
+        condition: service_healthy
+
+  ops-api:
+    <<: *hardened
+    image: ${PROMETHEUS_OPS_API_IMAGE:?PROMETHEUS_OPS_API_IMAGE is required (the pinned image, name@sha256:...)}
+    user: '10011:10011'
+    environment:
+      <<: *mode-facts
+      HTTP_BIND_ADDRESS: ${SELFHOST_OPS_API_ADDRESS:-172.29.43.10}
+      SECRETS_DIR: /run/prometheus/secrets
+      OPS_API_SERVER_DATABASE_URL: postgresql://ops_api_server@postgres:5432/prometheus
+      PG_SSLMODE: verify-full
+      PG_SSLROOTCERT: /run/prometheus/pki/stack-ca.pem
+      VALKEY_URL: rediss://valkey:6379
+      VALKEY_CA_PATH: /run/prometheus/pki/stack-ca.pem
+      OPS_ORIGIN: https://ops.${PUBLIC_BASE_DOMAIN}${PUBLIC_PORT_SUFFIX:-}
+      # the back office's READ-ONLY reader of `clean-vault` (the user of minio-init): who it is and the PUBLIC host its download links are signed for (a presigned link holds for one host only). The key is the
+      # secret file `s3_ops_read_secret_access_key`. Signing needs no connection.
+      S3_OPS_READ_USER: ${S3_OPS_READ_USER:-prometheus-ops-read}
+      S3_ENDPOINT: https://blob.${PUBLIC_BASE_DOMAIN}${PUBLIC_PORT_SUFFIX:-}
+    volumes:
+      - secrets_ops_api:/run/prometheus/secrets:ro
+      - pki_public:/run/prometheus/pki:ro
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
+    networks:
+      ops_front:
+        ipv4_address: ${SELFHOST_OPS_API_ADDRESS:-172.29.43.10}
+      data: {}
+      core_out: {}
+    mem_limit: 384m
+    healthcheck:
+      test: [CMD, node, /app/healthcheck.mjs]
+      interval: 5s
+      timeout: 4s
+      retries: 30
+      start_period: 5s
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+
+  web-ssr:
+    <<: *hardened
+    image: ${PROMETHEUS_WEB_SSR_IMAGE:?PROMETHEUS_WEB_SSR_IMAGE is required (the pinned image, name@sha256:...)}
+    user: '10015:10015'
+    environment:
+      <<: *mode-facts
+      HTTP_BIND_ADDRESS: ${SELFHOST_WEB_SSR_ADDRESS:-172.29.42.11}
+      SECRETS_DIR: /run/prometheus/secrets
+      PUBLIC_SITE_ORIGIN: https://${PUBLIC_BASE_DOMAIN}${PUBLIC_PORT_SUFFIX:-}
+      WIKI_API_ORIGIN: https://core:8787
+      NODE_EXTRA_CA_CERTS: /run/prometheus/pki/stack-ca.pem
+    volumes:
+      - secrets_web_ssr:/run/prometheus/secrets:ro
+      - pki_public:/run/prometheus/pki:ro
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=32m,mode=1777
+    networks:
+      front:
+        ipv4_address: ${SELFHOST_WEB_SSR_ADDRESS:-172.29.42.11}
+    mem_limit: 256m
+    healthcheck:
+      test: [CMD, node, /app/healthcheck.mjs]
+      interval: 5s
+      timeout: 4s
+      retries: 30
+      start_period: 5s
+    depends_on:
+      core:
+        condition: service_healthy
+
+  # ---------------------------------------------------------------- the wiki-curator behind its egress rules (ADR-S-T8-06, T8 P6-6). The sidecar OWNS the network namespace: it loads one nftables file and proves it
+  # before it is healthy; the curator joins the namespace with no capability, so it cannot change a rule. The rules allow the three stores by their fixed addresses, Docker's DNS and public TCP 443, and drop the
+  # rest: the core, the ops-api, the edge, every private address, the cloud metadata address, UDP and IPv6. NET_ADMIN is granted here and nowhere else.
+  curator-net:
+    <<: *hardened
+    image: ${PROMETHEUS_CURATOR_NET_IMAGE:?PROMETHEUS_CURATOR_NET_IMAGE is required (the pinned image, name@sha256:...)}
+    user: '0:0'
+    cap_add: [NET_ADMIN]
+    environment:
+      EGRESS_POSTGRES_ADDRESS: ${SELFHOST_POSTGRES_ADDRESS:-172.29.40.2}
+      EGRESS_VALKEY_ADDRESS: ${SELFHOST_VALKEY_ADDRESS:-172.29.40.3}
+      EGRESS_MINIO_ADDRESS: ${SELFHOST_MINIO_ADDRESS:-172.29.40.4}
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=8m,mode=1777
+    # data: the three stores (internal); curator_out: the only route out
+    networks: [data, curator_out]
+    mem_limit: 64m
+    pids_limit: 32
+    healthcheck:
+      test: [CMD, node, /app/curator-net.mjs, check]
+      interval: 5s
+      timeout: 10s
+      retries: 30
+      start_period: 5s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+
+  # No listener. It refuses to start unless the guard port of its namespace is dropped, and it exits when the rules or the namespace's network are gone: the restart policy then joins the sidecar's current
+  # namespace. Health is its heartbeat file.
+  curator:
+    <<: *hardened
+    image: ${PROMETHEUS_WIKI_CURATOR_IMAGE:?PROMETHEUS_WIKI_CURATOR_IMAGE is required (the pinned image, name@sha256:...)}
+    user: '10012:10012'
+    network_mode: 'service:curator-net'
+    environment:
+      <<: [*mode-facts, *ai-settings]
+      SECRETS_DIR: /run/prometheus/secrets
+      PG_HOST: postgres
+      PG_PORT: '5432'
+      PG_DATABASE: prometheus
+      PG_SSLMODE: verify-full
+      PG_SSLROOTCERT: /run/prometheus/pki/stack-ca.pem
+      VALKEY_URL: rediss://valkey:6379
+      VALKEY_CA_PATH: /run/prometheus/pki/stack-ca.pem
+      S3_ENDPOINT: https://minio:9000
+      S3_CA_PATH: /run/prometheus/pki/stack-ca.pem
+      S3_ACCESS_KEY_ID: ${S3_CURATOR_USER:-prometheus-curator}
+    volumes:
+      - secrets_curator:/run/prometheus/secrets:ro
+      - pki_public:/run/prometheus/pki:ro
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=256m,mode=1777
+    mem_limit: 1536m
+    # the headless browser's processes and threads
+    pids_limit: 512
+    healthcheck:
+      test: [CMD, node, /app/heartbeat-check.mjs]
+      interval: 5s
+      timeout: 10s
+      retries: 30
+      start_period: 30s
+    depends_on:
+      curator-net:
+        condition: service_healthy
+        # `compose restart` or a recreation of the sidecar restarts the curator with it (its namespace goes with the sidecar)
+        restart: true
+      migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+
+  # The only service with published ports, and only on loopback; the edge holds a static leaf certificate and no CA key (A1 M-8). It is on neither `data` nor `sbx_internal` (A1 M-5).
+  edge:
+    <<: *hardened
+    image: ${PROMETHEUS_EDGE_IMAGE:?PROMETHEUS_EDGE_IMAGE is required (the pinned image, name@sha256:...)}
+    user: '10013:10013'
+    environment:
+      <<: [*mode-facts, *vendor-toggles, *public-values]
+      EDGE_PUBLIC_HTTPS_PORT: ${EDGE_HTTPS_PORT:-443}
+      EDGE_TLS_CERT_FILE: /run/prometheus/secrets/edge_tls_cert.pem
+      EDGE_TLS_KEY_FILE: /run/prometheus/secrets/edge_tls_key.pem
+      EDGE_UPSTREAM_CA_FILE: /run/prometheus/pki/stack-ca.pem
+      EDGE_UPSTREAM_CORE: https://core:8787
+      EDGE_UPSTREAM_OPS_API: https://ops-api:8788
+      EDGE_UPSTREAM_SSR: https://web-ssr:7111
+      EDGE_UPSTREAM_BLOB: https://minio:9000
+      ACME_EMAIL: ${ACME_EMAIL:-}
+    ports:
+      - '127.0.0.1:${EDGE_HTTPS_PORT:-443}:8443'
+      - '127.0.0.1:${EDGE_HTTP_PORT:-80}:8080'
+    volumes:
+      - secrets_edge:/run/prometheus/secrets:ro
+      - pki_public:/run/prometheus/pki:ro
+      - caddy_data:/data
+    tmpfs:
+      - /run/edge:rw,nosuid,nodev,size=64m,mode=0700,uid=10013,gid=10013
+      - /config:rw,nosuid,nodev,size=8m,mode=0700,uid=10013,gid=10013
+      - /tmp:rw,noexec,nosuid,nodev,size=32m,mode=1777
+    networks: [edge_pub, front, ops_front, blob_net]
+    mem_limit: 128m
+    healthcheck:
+      test:
+        [
+          CMD,
+          node,
+          -e,
+          "fetch('http://127.0.0.1:2020/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))",
+        ]
+      interval: 5s
+      timeout: 4s
+      retries: 30
+      start_period: 5s
+    depends_on:
+      core:
+        condition: service_healthy
+      ops-api:
+        condition: service_healthy
+      web-ssr:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+
+# The two configuration files are read-only bind mounts of files in this directory (an inline `content:` config cannot be created in a read-only service)
+configs:
+  pg_hba:
+    file: ./config/pg_hba.conf
+  valkey_conf:
+    file: ./config/valkey.conf
+  # minio-init: the script and the three policies (one file each, the least privilege of ADR-S-T8-06)
+  minio_init_script:
+    file: ./config/minio-init.sh
+  minio_policy_app:
+    file: ./config/minio-policy-app.json
+  minio_policy_curator:
+    file: ./config/minio-policy-curator.json
+  minio_policy_ops_read:
+    file: ./config/minio-policy-ops-read.json
+  clamd_conf:
+    file: ./config/clamd.conf
+  clamd_guard_script:
+    file: ../images/clamd-guard/guard.mjs
+  clamav_updater_script:
+    file: ./config/clamav-updater.sh
+
+# ---- networks (rulings SSR-TLS and A1 M-5). The subnets carry the fixed addresses the listeners bind; a second stack on the same machine (the smoke) passes its own through the environment.
+networks:
+  # the only network with a route to the host's published ports: the edge, nothing else
+  edge_pub: {}
+  # the edge, the core and the SSR; internal: no route out
+  front:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${SELFHOST_FRONT_SUBNET:-172.29.42.0/24}
+  # the edge and the ops-api; internal
+  ops_front:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${SELFHOST_OPS_FRONT_SUBNET:-172.29.43.0/24}
+  # Postgres, Valkey, MinIO and their clients; internal
+  data:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${SELFHOST_DATA_SUBNET:-172.29.40.0/24}
+  # the edge and MinIO only (A1 M-5): the edge cannot reach Postgres or Valkey
+  blob_net:
+    internal: true
+  # the air-gapped document pipeline's network: the core, MinIO, the sandbox and the clamd guard; no route out
+  sbx_internal:
+    internal: true
+  # clamd and the guard only (T8 P6-4): nothing else can reach the scanner
+  clamd_internal:
+    internal: true
+  # the signature updater alone: the route to database.clamav.net, joined by no other service
+  clamav_out: {}
+  # vendor calls leave through here: the core and the ops-api
+  core_out: {}
+  # the crawler's route out, joined by the curator's sidecar alone
+  curator_out: {}
+
+volumes:
+  pg_data: {}
+  minio_data: {}
+  caddy_data: {}
+  # one per service, mounted read-only into that service only (ADR-S-T8-05); `selfhost:init` (P5c) creates and fills them
+  secrets_pg: {}
+  secrets_valkey: {}
+  secrets_minio: {}
+  # minio-init's own: the root credential (a copy of the server's) and the three user keys; no other service mounts it
+  secrets_minio_init: {}
+  secrets_migrate: {}
+  secrets_core: {}
+  secrets_ops_api: {}
+  secrets_web_ssr: {}
+  secrets_edge: {}
+  # the PUBLIC job key of the sandbox (the core signs with the private half, which only the core holds)
+  secrets_sandbox: {}
+  secrets_curator: {}
+  # the ClamAV signatures: a cache (the image carries a database and the updater fetches newer ones)
+  clamav_db: {}
+  # the public certificates (the stack CA, the edge CA): no key
+  pki_public: {}

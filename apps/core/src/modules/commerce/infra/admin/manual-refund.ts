@@ -1,10 +1,13 @@
 import { manualRefundRoomCents } from '@prometheus/contracts';
 import { L0_ACQUIRE_SQL, pgErrorCode, toKysely, type TxScope } from '@prometheus/db';
 import { sql } from 'kysely';
+import { REFUND_KINDS } from '../../domain/obligations.js';
 import { requestGroupKey } from '../../domain/refund-approval.js';
+import { REFUNDABLE_ORDER_STATUSES, refundableCents } from '../../domain/refundable.js';
 import { lockApplicantAndOrder } from '../locks.js';
 import type { ObligationWriter } from '../obligation-store.js';
 import type { RefundApprovalStore } from '../refund-approval-store.js';
+import { definerRowLocks } from '../row-locks.js';
 
 export type ManualRefundOpened =
   | { readonly kind: 'OPENED'; readonly legId: string }
@@ -15,9 +18,6 @@ export type ManualRefundOpened =
       readonly reason:
         'ORDER_NOT_PAID' | 'NO_PAYMENT_INTENT' | 'AMOUNT_EXCEEDS_REFUNDABLE' | 'ORDER_MANUAL_CAP_EXCEEDED';
     };
-
-/** The order states a card refund may be requested in: paid, or paid and already partly refunded (a refunded order has nothing left; a disputed one belongs to the dispute machine). */
-const REFUNDABLE_ORDER_STATUSES: ReadonlySet<string> = new Set(['PAID', 'PARTIALLY_REFUNDED']);
 
 /**
  * `POST /admin/orders/:orderId/refund` on the commerce side (architect RBAC-MATRIX 4.3; FO-T6-1, founder 2026-12-10 "no need to approve a manual refund request"): INSIDE
@@ -44,7 +44,8 @@ export class KyselyManualRefund {
   ): Promise<ManualRefundOpened> {
     const trx = toKysely(tx);
     await sql.raw(L0_ACQUIRE_SQL).execute(trx);
-    if (!(await lockApplicantAndOrder(trx, input.orderId))) return { kind: 'ORDER_NOT_FOUND' };
+    if (!(await lockApplicantAndOrder(trx, input.orderId, definerRowLocks)))
+      return { kind: 'ORDER_NOT_FOUND' };
     const groupKey = requestGroupKey.ops(input.requestId);
     const existing = await trx
       .selectFrom('commerce.refund_approval_request')
@@ -67,13 +68,20 @@ export class KyselyManualRefund {
       return { kind: 'NOT_REFUNDABLE', reason: 'ORDER_NOT_PAID' };
     if (order.provider_payment_intent_id === null)
       return { kind: 'NOT_REFUNDABLE', reason: 'NO_PAYMENT_INTENT' };
-    // every refund promise of the order, whatever its state (a failed leg that ops settled is still money out): a FULL_REFUND moves what the vendor holds, i.e. the whole gross
     const gross = BigInt(order.gross_eur_cents);
-    const committed = await sql<{ committed: string }>`
-      SELECT coalesce(sum(CASE WHEN kind = 'FULL_REFUND' THEN ${gross.toString()}::bigint ELSE amount_eur_cents END), 0)::text AS committed
-        FROM commerce.settlement_obligation
-       WHERE order_id = ${input.orderId}::uuid AND kind IN ('FULL_REFUND', 'PARTIAL_REFUND')`.execute(trx);
-    const refundable = gross - BigInt(committed.rows[0]?.committed ?? '0');
+    const legs = await trx
+      .selectFrom('commerce.settlement_obligation')
+      .select(['kind', 'amount_eur_cents'])
+      .where('order_id', '=', input.orderId)
+      .where('kind', 'in', [...REFUND_KINDS])
+      .execute();
+    const refundable = refundableCents(
+      { status: order.status, grossCents: gross, hasPaymentIntent: true },
+      legs.map((leg) => ({
+        kind: leg.kind,
+        amountCents: leg.amount_eur_cents === null ? null : BigInt(leg.amount_eur_cents),
+      })),
+    );
     if (input.amountCents > refundable)
       return { kind: 'NOT_REFUNDABLE', reason: 'AMOUNT_EXCEEDS_REFUNDABLE' };
     // U-7: every staff-created refund of the order together stays within min(what the card paid, EUR 1,000); the guard trigger of 0025 is the backstop of this check

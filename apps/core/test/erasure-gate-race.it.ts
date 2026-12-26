@@ -1,4 +1,5 @@
 import { seedRefundObligations } from './support/refund-approval.js';
+import { parkedOrDone } from './support/lock-wait.js';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { sql } from 'kysely';
@@ -6,7 +7,6 @@ import { createUuidV7Generator, systemClock } from '@prometheus/kernel';
 import { runTx } from '@prometheus/db';
 import { KyselyIdentityStore } from '../src/modules/identity/index.js';
 import type * as Locks from '../src/modules/commerce/infra/locks.js';
-import type { VatEvidenceRecord } from '../src/modules/compliance/index.js';
 import { call, openHarness, type Harness, type Session } from './support/core-it.js';
 import { adminSql, commerceIt, seedCatalog, type Catalog } from './support/commerce-it.js';
 import { captureEvents } from './support/voice-it.js';
@@ -20,14 +20,17 @@ const lockDouble = vi.hoisted(() => ({
   skipOrderLocks: false,
   skipApplicantLock: false,
   afterL1: undefined as undefined | ((trx: unknown) => Promise<void>),
+  beforeL1: undefined as undefined | (() => Promise<void>),
 }));
 
 vi.mock('../src/modules/commerce/infra/locks.js', async (importOriginal) => {
   const real = await importOriginal<typeof Locks>();
   return {
     ...real,
-    lockApplicant: (...a: Parameters<typeof real.lockApplicant>) =>
-      lockDouble.skipApplicantLock ? Promise.resolve(true) : real.lockApplicant(...a),
+    lockApplicant: async (...a: Parameters<typeof real.lockApplicant>) => {
+      if (lockDouble.beforeL1 !== undefined) await lockDouble.beforeL1();
+      return lockDouble.skipApplicantLock ? true : real.lockApplicant(...a);
+    },
     lockAllOrdersOf: async (...a: Parameters<typeof real.lockAllOrdersOf>) => {
       if (lockDouble.afterL1 !== undefined) await lockDouble.afterL1(a[0]);
       return lockDouble.skipOrderLocks ? 0 : real.lockAllOrdersOf(...a);
@@ -49,6 +52,7 @@ describe('[T4-G6][U-2][I12][I13][R-9] the erasure is atomic with its payment pre
     lockDouble.skipOrderLocks = false;
     lockDouble.skipApplicantLock = false;
     lockDouble.afterL1 = undefined;
+    lockDouble.beforeL1 = undefined;
     await h?.close();
   });
   const c = commerceIt(() => h);
@@ -71,21 +75,6 @@ describe('[T4-G6][U-2][I12][I13][R-9] the erasure is atomic with its payment pre
         }>`SELECT count(*) AS n FROM commerce.quote WHERE applicant_id = ${id}::uuid`.execute(db())
       ).rows[0]?.n,
     );
-  const rejected = (orderId: string | null = null): VatEvidenceRecord => ({
-    id: randomUUID(),
-    orderId,
-    attemptId: randomUUID(),
-    ipCountry: 'AZ',
-    cardBinCountry: null,
-    declaredResidency: 'AZ',
-    vpnDetected: false,
-    asn: null,
-    fxRateSource: 'ECB',
-    fxRate: '1.8800',
-    outcome: 'REJECTED',
-    clientIp: '203.0.113.9',
-    createdAt: new Date(),
-  });
   /** A PAID account: one order, settled. */
   const paidAccount = async (tag: string) => {
     const s = await c.buyer(tag);
@@ -322,6 +311,34 @@ describe('[T4-G6][U-2][I12][I13][R-9] the erasure is atomic with its payment pre
     return { release, done };
   };
 
+  /**
+   * One order create behind an open D1, following the create's own lock requests instead of a clock. A create that parks on L1 asks again only after it gave up on D1's row lock, so no order exists
+   * at its SECOND request: D1 commits there. A create that does not take L1 asks again from its next transaction, with the order already committed behind the still open D1.
+   */
+  const orderBehindOpenD1 = async (s: Session, quoteId: unknown, d1: Awaited<ReturnType<typeof openD1>>) => {
+    let requests = 0;
+    let ordersAtSecondRequest: number | undefined;
+    lockDouble.beforeL1 = async () => {
+      requests += 1;
+      if (requests === 2) {
+        ordersAtSecondRequest = await ordersOf(s.applicantId);
+        // nothing created: this request is the retry, D1 may commit now. An order already there: D1 stays open until the create has answered
+        if (ordersAtSecondRequest === 0) {
+          d1.release();
+          await d1.done;
+        }
+      }
+    };
+    try {
+      const response = await c.order(s, quoteId);
+      return { response, ordersAtSecondRequest };
+    } finally {
+      lockDouble.beforeL1 = undefined;
+      d1.release();
+      await d1.done;
+    }
+  };
+
   it('[I12] D1 first: T-CREATE behind a committed D1, and behind an UNCOMMITTED D1 (it parks on L1), is refused 409 STATE_CONFLICT', async () => {
     const a = await c.buyer('i12-after');
     const qa = await c.quoteOk(a, [cat.t2, cat.t3]);
@@ -334,44 +351,56 @@ describe('[T4-G6][U-2][I12][I13][R-9] the erasure is atomic with its payment pre
     const b = await c.buyer('i12-behind');
     const qb = await c.quoteOk(b, [cat.t2, cat.t3]);
     const d1 = await openD1(b.applicantId);
-    const creating = c.order(b, qb['quote_id']);
-    await sleep(300);
-    d1.release();
-    await d1.done;
-    expectRefused(await creating);
+    const behind = await orderBehindOpenD1(b, qb['quote_id'], d1);
+    expect(
+      behind.ordersAtSecondRequest,
+      'T-CREATE must be parked on L1: it asked again with nothing created',
+    ).toBe(0);
+    expectRefused(behind.response);
     expect(await ordersOf(b.applicantId)).toBe(0);
   });
 
-  it('[I12] T-CREATE first: D1 waits for the L1 the order transaction holds, so the order is created BEFORE the flag and D2 will close it; afterwards T-CREATE is refused', async () => {
-    const s = await c.buyer('i12-first');
-    await c.quoteOk(s, [cat.t2, cat.t3]);
+  /**
+   * D1 against a stand-in for the order transaction. `takesL1` is what T-CREATE does; the answer follows the database's lock state:
+   * did D1 park behind the in-flight transaction, or finish while it was still open?
+   */
+  const d1AgainstOpenCreate = async (applicantId: string, takesL1: boolean) => {
     let held!: () => void;
     const heldP = new Promise<void>((r) => (held = r));
     let release!: () => void;
     const releaseP = new Promise<void>((r) => (release = r));
     const createTx = runTx(db(), 'DEFAULT', async (trx) => {
-      await sql`SELECT 1 FROM identity.applicant WHERE id = ${s.applicantId}::uuid FOR NO KEY UPDATE`.execute(
+      await sql`SELECT 1 FROM identity.applicant WHERE id = ${applicantId}::uuid ${sql.raw(takesL1 ? 'FOR NO KEY UPDATE' : '')}`.execute(
         trx,
       );
       held();
       await releaseP;
     });
     await heldP;
-    let stamped = false;
-    const d1 = eraser()
-      .prepare(s.applicantId)
-      .finally(() => {
-        stamped = true;
-      });
-    await sleep(400);
-    expect(stamped, 'D1 must wait behind the L1 of the in-flight T-CREATE').toBe(false);
+    const d1 = eraser().prepare(applicantId);
+    const seen = await parkedOrDone(db(), d1);
     release();
     await createTx;
     await d1;
+    return seen;
+  };
+
+  it('[I12] T-CREATE first: D1 waits for the L1 the order transaction holds, so the order is created BEFORE the flag and D2 will close it; afterwards T-CREATE is refused', async () => {
+    const s = await c.buyer('i12-first');
+    await c.quoteOk(s, [cat.t2, cat.t3]);
+    expect(
+      await d1AgainstOpenCreate(s.applicantId, true),
+      'D1 must wait behind the L1 of the in-flight T-CREATE',
+    ).toBe('PARKED');
     // D1's quote cleanup removed the old quote; quotes stay allowed while flagged (M-k), orders do not
     const fresh = await c.quoteOk(s, [cat.t2, cat.t3]);
     expectRefused(await c.order(s, fresh['quote_id']));
     expect(await ordersOf(s.applicantId)).toBe(0);
+  });
+
+  it('[I12][control] without that L1 D1 finishes while the order transaction is still open (the order would land behind the flag)', async () => {
+    const s = await c.buyer('i12-first-mutant');
+    expect(await d1AgainstOpenCreate(s.applicantId, false)).toBe('DONE');
   });
 
   it('[I12][control] with L1 removed from T-CREATE (lockApplicant no-op) an order IS created behind an uncommitted D1 (the invariant breaks)', async () => {
@@ -379,15 +408,15 @@ describe('[T4-G6][U-2][I12][I13][R-9] the erasure is atomic with its payment pre
     const q = await c.quoteOk(s, [cat.t2, cat.t3]);
     const d1 = await openD1(s.applicantId);
     lockDouble.skipApplicantLock = true;
-    let created;
+    let behind;
     try {
-      created = await c.order(s, q['quote_id']);
+      behind = await orderBehindOpenD1(s, q['quote_id'], d1);
     } finally {
       lockDouble.skipApplicantLock = false;
-      d1.release();
-      await d1.done;
     }
-    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    // the same run as above: never parked, so the order was already committed while D1 was open
+    expect(behind.ordersAtSecondRequest).toBe(1);
+    expect(behind.response.status, JSON.stringify(behind.response.body)).toBe(201);
     expect(await ordersOf(s.applicantId)).toBe(1);
   });
   const ordersOf = async (applicantId: string) =>
@@ -433,19 +462,26 @@ describe('[T4-G6][U-2][I12][I13][R-9] the erasure is atomic with its payment pre
     const { s, orderId } = await paidAccount('i13-real');
     const writer = await openDisputeWriter(orderId);
     await eraser().prepare(s.applicantId); // D1 + D3a: the uncommitted dispute is not visible yet
-    let settled = false;
-    const d3b = erase(s.applicantId).finally(() => {
-      settled = true;
-    });
-    d3b.catch(() => undefined);
-    await sleep(500);
-    expect(settled, 'D3b must be parked on the order lock').toBe(false);
-    writer.commit();
-    await writer.done;
-    await expect(d3b).rejects.toMatchObject({
-      code: 'ACCOUNT_DELETE_PAYMENT_IN_FLIGHT',
-      detail: 'OPEN_PAYMENT_DISPUTE',
-    });
+    // no clock: D3b waits for an order 200 ms, then retries. The writer commits when the retry begins, so the first attempt can only have given up on the writer's lock
+    let attempts = 0;
+    lockDouble.afterL1 = async () => {
+      attempts += 1;
+      if (attempts === 2) {
+        writer.commit();
+        await writer.done;
+      }
+    };
+    try {
+      await expect(erase(s.applicantId)).rejects.toMatchObject({
+        code: 'ACCOUNT_DELETE_PAYMENT_IN_FLIGHT',
+        detail: 'OPEN_PAYMENT_DISPUTE',
+      });
+    } finally {
+      lockDouble.afterL1 = undefined;
+      writer.commit();
+      await writer.done;
+    }
+    expect(attempts, 'D3b must be parked on the order lock').toBe(2);
     expect(await applicantExists(s.applicantId)).toBe(true);
     expect((await c.orderRow(orderId)).applicant_id).toBe(s.applicantId);
   });
@@ -479,18 +515,32 @@ describe('[T4-G6][U-2][I12][I13][R-9] the erasure is atomic with its payment pre
       await releaseP;
     });
     await heldP;
-    const d3b = erase(s.applicantId);
-    await sleep(500);
-    await expect(
+    const applicantLock = () =>
       runTx(db(), 'DEFAULT', (trx) =>
         sql`SELECT id FROM identity.applicant WHERE id = ${s.applicantId}::uuid FOR UPDATE NOWAIT`.execute(
           trx,
         ),
-      ),
-    ).rejects.toMatchObject({ failure: 'LOCK_TIMEOUT' });
-    release();
-    await holder;
-    expect(await d3b).toBe(true);
+      ).then(
+        () => 'FREE',
+        (error: { failure?: string }) => error.failure,
+      );
+    // no clock: each attempt reports, right before it asks for the order, whether it already owns the applicant. The order is freed when the retry begins, so the first attempt gave up on it
+    const atTheOrder: (string | undefined)[] = [];
+    lockDouble.afterL1 = async () => {
+      atTheOrder.push(await applicantLock());
+      if (atTheOrder.length === 2) {
+        release();
+        await holder;
+      }
+    };
+    try {
+      expect(await erase(s.applicantId)).toBe(true);
+    } finally {
+      lockDouble.afterL1 = undefined;
+      release();
+      await holder;
+    }
+    expect(atTheOrder).toEqual(['LOCK_TIMEOUT', 'LOCK_TIMEOUT']);
   });
 
   it('[R-9][D-CLEAR] D3b refuses (and erases nothing) when the erasure flag was withdrawn since D1', async () => {
@@ -503,27 +553,26 @@ describe('[T4-G6][U-2][I12][I13][R-9] the erasure is atomic with its payment pre
 
   // ---- the three-way race --------------------------------------------------------------------------------------------
 
-  it('[race x12] DELETE /account vs POST /orders vs the REJECTED evidence gate: whatever wins, no orphan, no applicant PII, no unredacted evidence', async () => {
+  it('[race x12] DELETE /account vs POST /orders: whatever wins, no orphan, no applicant PII, no unredacted evidence', async () => {
     const outcomes = { deleted: 0, refused: 0, orders: 0 };
     for (let round = 0; round < 12; round++) {
       const s = await c.buyer(`gate-race-${round}`);
       const q = await c.quoteOk(s, [cat.t2, cat.t3]);
-      const ev = rejected();
       const jitter = (max: number) => sleep(Math.floor(Math.random() * max));
-      const [ord, res, evi] = await Promise.all([
+      const [ord, res] = await Promise.all([
         jitter(20).then(() => c.order(s, q['quote_id'])),
         jitter(160).then(() => del(s)),
-        jitter(160).then(() => h.runtime.commerce.compliance.appendRejectedGate(s.applicantId, null, ev)),
       ]);
       const gone = !(await applicantExists(s.applicantId));
-      const unredacted = gone
-        ? Number(
-            (
-              await sql<{ n: string }>`SELECT count(*) AS n FROM compliance.non_eu_vat_evidence
-                WHERE id = ${ev.id}::uuid AND redacted_at IS NULL`.execute(db())
-            ).rows[0]?.n,
-          )
-        : 0;
+      const unredacted =
+        gone && ord.status === 201
+          ? Number(
+              (
+                await sql<{ n: string }>`SELECT count(*) AS n FROM compliance.non_eu_vat_evidence
+                WHERE order_id = ${String(ord.body['order_id'])}::uuid AND redacted_at IS NULL`.execute(db())
+              ).rows[0]?.n,
+            )
+          : 0;
       expect(unredacted, `round ${round}: evidence of an erased applicant stays unredacted`).toBe(0);
       if (ord.status === 201) {
         outcomes.orders++;
@@ -541,7 +590,6 @@ describe('[T4-G6][U-2][I12][I13][R-9] the erasure is atomic with its payment pre
       if (res.status === 204) {
         outcomes.deleted++;
         expect(await applicantExists(s.applicantId)).toBe(false);
-        expect(evi === 'APPLICANT_GONE' || evi === 'WRITTEN').toBe(true);
         expect(await quotesOf(s.applicantId)).toBe(0);
       } else {
         outcomes.refused++;

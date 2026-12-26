@@ -14,7 +14,7 @@
  *   s4 (M-A4) the Stage 8 Clean Handover ZIP: archive -> <= 5 min link -> independent reader -> expiry / timer -> U-2 -> exports bucket empty
  *   s5 (M-B1) the counselor over the real surfaces: a grounded Telegram answer, an injected card whose leaking drafts are blocked (static fallback), human takeover
  *            short-circuiting the model (replay cassettes synthesized from the exact calls; the hedge and the quotas are proved by the IT)
- *   s7 (M-C1) the ops-api as a second process: enrollment CLI + soft authenticator -> WebAuthn login -> action-bound step-up (takeover) -> audit -> logout
+ *   s7 (M-C1) the ops-api as a second process next to the core, which confirms its step-ups: enrollment CLI + soft authenticator -> WebAuthn login -> action-bound step-up (takeover) -> audit -> logout
  *   s8 (M-C2b) the permission table (8a-8e) and the crawler chain of G9 over the ops-api and the wiki-curator `serve-requests`: allow-list host -> bound crawl target -> CRAWL_ONLY (stored
  *            snapshots) -> `crawler.paused` -> DB-driven SEASONAL_BUILD; tampered requests are one REJECTED_STEP_UP and one P1 each (support/smoke-t6-s8.ts)
  *   s9 (M-C3) the ops-api over five real passkeys: the masked 360 and the 300 s break-glass, the withheld-document override (and its tampered control), the Looking Glass and
@@ -58,6 +58,7 @@ import {
   step,
   voiceIntake,
   waitFor,
+  TURNSTILE,
 } from './support/smoke-kit.js';
 import {
   GOLDEN_WUT,
@@ -87,6 +88,7 @@ import {
   opsAdminCliEnv,
   opsApi,
   opsSessionOf,
+  startStepUpCore,
 } from './support/smoke-ops.js';
 import { stageS8 } from './support/smoke-t6-s8.js';
 import { stageS9 } from './support/smoke-t6-s9.js';
@@ -360,7 +362,7 @@ async function stageS2(): Promise<void> {
           await api('POST', '/api/v1/orders', {
             token: s.token,
             idem: true,
-            body: { quote_id: quote['quote_id'], attestations: attestations() },
+            body: { quote_id: quote['quote_id'], attestations: attestations(), turnstile_token: TURNSTILE },
             headers: { 'x-test-ip-country': 'AZ', 'cf-connecting-ip': s.ip },
           }),
           201,
@@ -733,7 +735,7 @@ async function stageS3(): Promise<void> {
               ai_disclosure_acknowledged: true,
               disclosure_copy_sha256: copySha256('en', 'intake.voice.ai_banner'),
               store_audio: false,
-              turnstile_token: 'XXXX.DUMMY.TOKEN.XXXX',
+              turnstile_token: TURNSTILE,
             },
           }),
           201,
@@ -800,7 +802,7 @@ async function stageS3(): Promise<void> {
         await api('POST', '/api/v1/orders', {
           token: s.token,
           idem: true,
-          body: { quote_id: quote['quote_id'], attestations: attestations() },
+          body: { quote_id: quote['quote_id'], attestations: attestations(), turnstile_token: TURNSTILE },
           headers: { 'x-test-ip-country': 'AZ', 'cf-connecting-ip': s.ip },
         }),
         201,
@@ -1550,7 +1552,11 @@ async function stageS6(): Promise<void> {
           await api('POST', '/api/v1/orders', {
             token: s.token,
             idem: true,
-            body: { quote_id: await quote(s, programs), attestations: attestations() },
+            body: {
+              quote_id: await quote(s, programs),
+              attestations: attestations(),
+              turnstile_token: TURNSTILE,
+            },
             headers: { 'x-test-ip-country': 'AZ', 'cf-connecting-ip': s.ip },
           }),
           201,
@@ -1739,7 +1745,7 @@ async function stageS6(): Promise<void> {
           await api('POST', '/api/v1/orders/parent-link', {
             token: s.token,
             idem: true,
-            body: { quote_id: await quote(s, programs) },
+            body: { quote_id: await quote(s, programs), turnstile_token: TURNSTILE },
           }),
           201,
           'parent link',
@@ -1837,7 +1843,7 @@ async function stageS6(): Promise<void> {
 }
 
 /**
- * s7 (M-C1, TC-19 F-15): the ops-api as a SECOND process. The enrollment CLI creates an admin and enrolls a software authenticator's key (as the
+ * s7 (M-C1, TC-19 F-15): the ops-api as a SECOND process next to the core, which confirms its step-ups. The enrollment CLI creates an admin and enrolls a software authenticator's key (as the
  * migrator); the admin logs in with a usernameless WebAuthn assertion (aud=ops session); a human takeover goes through the action-bound step-up
  * (single use, bound to its exact payload), flips the thread flag and leaves ONE zero-PII audit row; replay, a tampered payload and a role the table
  * refuses are all refused; the public core mounts no admin route.
@@ -1852,6 +1858,7 @@ async function stageS7(): Promise<void> {
   const dir = mkdtempSync(join(tmpdir(), 'ops-admin-'));
   const applicant = randomUUID();
   const ops = await OpsApiProcess.start();
+  let core: CoreProcess | undefined;
   try {
     await step('s7.0 dev roles (ops_api_server) + an applicant the takeover can name', () => {
       run(process.execPath, ['scripts/db.mjs', 'dev-roles']);
@@ -1896,7 +1903,10 @@ async function stageS7(): Promise<void> {
         'one credential, the admin marked enrolled',
       );
     });
-    await step('s7.2 start the ops-api (its own process, port 8788)', () => ops.waitHealthy(30_000));
+    await step('s7.2 start the core and the ops-api (its own process, port 8788)', async () => {
+      core = await startStepUpCore();
+      await ops.waitHealthy(30_000);
+    });
     let token = '';
     await step(
       's7.3 login: usernameless WebAuthn assertion -> aud=ops session; the public core mounts no admin route',
@@ -1919,14 +1929,11 @@ async function stageS7(): Promise<void> {
           'role and amr',
           me.body,
         );
+        // the core runs since s7.2: a failed fetch fails the step, it is not a proof that the route is absent
         const publicCore = await fetch(`${BASE}/api/v1/admin/me`, {
           headers: { cookie: `__Host-ops_session=${token}` },
-        }).catch(() => undefined);
-        check(
-          publicCore === undefined || publicCore.status === 404,
-          'a public core (if running) has no /api/v1/admin route',
-          publicCore?.status,
-        );
+        });
+        check(publicCore.status === 404, 'the public core has no /api/v1/admin route', publicCore.status);
       },
     );
     await step(
@@ -2000,6 +2007,7 @@ async function stageS7(): Promise<void> {
     });
   } finally {
     ops.stop();
+    core?.stop();
     rmSync(dir, { recursive: true, force: true });
     adminQuery(
       `DELETE FROM msg.conversation_thread WHERE applicant_id = '${applicant}'; DELETE FROM identity.applicant WHERE id = '${applicant}'`,

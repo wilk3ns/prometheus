@@ -1,0 +1,73 @@
+# Allow-list build context (ADR-S-T8-03): nothing enters an image build unless it is named here. The LAST matching line decides, so the exclusions come
+# after the sources they carve out of, and the manifests the lockfile is checked against come last.
+*
+!/package.json
+!/pnpm-lock.yaml
+!/pnpm-workspace.yaml
+!/tsconfig.base.json
+!/scripts/copy-assets.mjs
+# the one health script of the core, ops-api and web-ssr images
+!/deploy/images/healthcheck.mjs
+# the one list of what a production image may carry of the packages with local code, and the script that applies it to the deployed tree (M-11)
+!/deploy/images/image-allowlist.json
+!/deploy/images/prune-package-tree.mjs
+# the sources the core is built from
+!/apps/core
+!/packages/ai
+!/packages/claim-validator
+!/packages/config
+!/packages/contracts
+!/packages/copy
+!/packages/db
+!/packages/infra-adapters
+!/packages/infra-ports
+!/packages/kernel
+# the managed HTTP server (TLS listener, drain) and the file secrets reader: core, ops-api and web-ssr
+!/packages/serve
+!/packages/secrets-file
+# the encrypted export of the erasure record: the core and the restore replay in its image
+!/packages/erasures-export
+# the boot steps shared by core, ops-api and the wiki-curator
+!/packages/boot
+# the wiki-curator image: its own app and the health script of a process without a listener
+!/apps/wiki-curator
+!/fixtures/wiki/az-launch-targets.json
+!/deploy/images/heartbeat-check.mjs
+# the egress sidecar of the wiki-curator: its two files
+!/deploy/images/curator-net
+# the migrate one-shot: its own app and the frozen migrations (the only image with SQL)
+!/apps/migrate
+!/db/migrations
+# the edge image: its entry, the renderer, and the three web builds with everything they build from (ADR-S-T8-03, -04)
+!/tsconfig.web.json
+!/scripts/vite
+!/apps/edge
+!/apps/web-ssr
+!/deploy/edge
+!/apps/web-public
+!/apps/web-app
+!/apps/web-ops
+!/packages/runtime-config
+!/packages/api-client
+!/packages/telemetry-core
+!/packages/ui-tokens
+!/packages/feedback-whisper
+# the doc-sandbox image: its own sources and the two files its runtime install is pinned by (it imports no workspace package)
+!/apps/doc-sandbox
+# never in any image: secrets, tests, fixtures, build output, maps, local state
+**/.env*
+**/.secrets
+**/node_modules
+**/dist
+**/dist-prod
+**/dist-probe
+**/.astro
+**/.turbo
+**/test
+**/tests
+**/*.map
+**/*.tsbuildinfo
+# the workspace manifests (the lockfile is verified against every importer)
+!/apps/*/package.json
+!/packages/*/package.json
+!/tests/*/package.json

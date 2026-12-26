@@ -20,6 +20,8 @@ export async function withRawLogin<T>(
     user: login.user,
     password: login.password,
   });
+  // the server may end the session on purpose (a timeout test); the pending or next query then rejects, which is what the test asserts, so the idle-client 'error' event is not an unhandled one
+  client.on('error', () => undefined);
   await client.connect();
   try {
     return await work({

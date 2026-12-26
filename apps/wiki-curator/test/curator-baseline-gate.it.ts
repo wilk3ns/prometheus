@@ -6,12 +6,12 @@ import {
   openCrawlRunGate,
   openDurableCurator,
   openModelRouter,
-  openRuntime,
   openWikiServices,
   type CuratorRuntime,
   type DurableCurator,
   type WikiServices,
 } from '../src/bootstrap.js';
+import { openRuntime } from '../src/composition/dev.js';
 import type { BaselineGate, BaselineHalt } from '../src/curator/workflows.js';
 import { CASSETTE_DIR, SCENARIOS, SEASON, type Scenario } from './support/curator-scenarios.js';
 import { seedScenarioContext, seedScenarioSnapshot } from './support/scenario-seed.js';

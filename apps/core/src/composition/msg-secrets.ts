@@ -43,6 +43,67 @@ function decode(
   return Buffer.from(raw, encoding);
 }
 
+interface KeyFormat {
+  readonly alphabet: RegExp;
+  readonly encoding: 'base64url' | 'base64' | 'hex';
+  readonly minBytes: number;
+  readonly exactBytes?: number;
+  readonly maxChars?: number;
+  /** A vendor's prefix that is not part of the key. */
+  readonly prefix?: string;
+}
+
+const B64URL_KEY: KeyFormat = { alphabet: BASE64URL, encoding: 'base64url', minBytes: MIN_KEY_BYTES };
+
+/** How each key of this module is read. The secret-set generator of `selfhost:init` draws against the same table, so it never writes a key that the boot would refuse. */
+const KEY_FORMATS = {
+  msg_recipient_hmac_key: B64URL_KEY,
+  msg_recipient_seal_key_1: {
+    alphabet: HEX,
+    encoding: 'hex',
+    minBytes: MIN_KEY_BYTES,
+    exactBytes: MIN_KEY_BYTES,
+  },
+  unsubscribe_token_key: B64URL_KEY,
+  reminder_mute_key: B64URL_KEY,
+  compliance_digest_key: B64URL_KEY,
+  resend_webhook_secret: {
+    alphabet: BASE64,
+    encoding: 'base64',
+    minBytes: MIN_WEBHOOK_SECRET_BYTES,
+    prefix: 'whsec_',
+  },
+  telegram_webhook_secret: {
+    alphabet: TELEGRAM_SECRET_TOKEN,
+    encoding: 'base64url',
+    minBytes: MIN_KEY_BYTES,
+    maxChars: MAX_TELEGRAM_SECRET_CHARS,
+  },
+  telegram_callback_hmac_key: B64URL_KEY,
+} as const satisfies Readonly<Record<string, KeyFormat>>;
+
+export type MsgKeyName = keyof typeof KEY_FORMATS;
+
+export const isMsgKeyName = (name: string): name is MsgKeyName => Object.hasOwn(KEY_FORMATS, name);
+
+/** The decoded key, or {@link WeakSecretError}. */
+export function assertMsgKey(name: MsgKeyName, raw: string): Buffer {
+  const format: KeyFormat = KEY_FORMATS[name];
+  const body =
+    format.prefix !== undefined && raw.startsWith(format.prefix) ? raw.slice(format.prefix.length) : raw;
+  const key = assertStrongKey(
+    name,
+    body,
+    decode(name, body, format.alphabet, format.encoding),
+    format.minBytes,
+  );
+  if (format.exactBytes !== undefined && key.length !== format.exactBytes)
+    throw new WeakSecretError(name, `needs exactly ${format.exactBytes} bytes`);
+  if (format.maxChars !== undefined && raw.length > format.maxChars)
+    throw new WeakSecretError(name, 'is longer than Telegram accepts');
+  return key;
+}
+
 export interface MsgSecrets {
   /** HMAC key of the recipient identifier (outbox matching, suppression list). */
   readonly recipientHmacKey: Buffer;
@@ -60,9 +121,10 @@ export interface MsgSecrets {
   readonly reminderMuteKey: Buffer;
   /** Key of the applicant-bound HMAC on inline-button `callback_data`. */
   readonly telegramCallbackKey: Buffer;
-  readonly telegramBotToken: string;
-  /** The SEPARATE send-only ops alert bot (`wireOps` reads the ops chat it writes to). */
-  readonly opsAlertBotToken: string;
+  /** Absent when `TELEGRAM=disabled`: no student bot exists, so no token is read. */
+  readonly telegramBotToken: string | undefined;
+  /** The SEPARATE send-only ops alert bot (`wireOps` reads the ops chat it writes to). Absent when `OPS_ALERTS=disabled`. */
+  readonly opsAlertBotToken: string | undefined;
 }
 
 const BOT_TOKEN = /^(\d{6,12}):([A-Za-z0-9_-]{30,64})$/;
@@ -85,19 +147,18 @@ export function assertBotToken(name: string, raw: string): string {
  * chat, the same identifier the core's dispatcher and webhooks match on.
  */
 export async function readRecipientHmacKey(secrets: SecretsPort): Promise<Buffer> {
-  return strongRecipientHmacKey((await secrets.getSecret('msg_recipient_hmac_key')).trim());
+  return assertMsgKey('msg_recipient_hmac_key', (await secrets.getSecret('msg_recipient_hmac_key')).trim());
 }
 
-const strongRecipientHmacKey = (raw: string): Buffer =>
-  assertStrongKey(
-    'msg_recipient_hmac_key',
-    raw,
-    decode('msg_recipient_hmac_key', raw, BASE64URL, 'base64url'),
-    MIN_KEY_BYTES,
-  );
-
 /** Reads and validates every secret the msg module signs, seals or verifies with. Fails closed on the first weak one. */
-export async function readMsgSecrets(secrets: SecretsPort): Promise<MsgSecrets> {
+export async function readMsgSecrets(
+  secrets: SecretsPort,
+  /**
+   * `telegram: false` (`TELEGRAM=disabled`): the student bot token is neither read nor required. `opsAlerts: false` (`OPS_ALERTS=disabled`): the ops alert bot token is neither read nor
+   * required. The two toggles are independent; the "two different bots" check applies when both are on. Everything else the module signs with is validated as ever.
+   */
+  options: { readonly telegram: boolean; readonly opsAlerts: boolean } = { telegram: true, opsAlerts: true },
+): Promise<MsgSecrets> {
   const get = async (name: string): Promise<string> => (await secrets.getSecret(name)).trim();
   const hmacRaw = await get('msg_recipient_hmac_key');
   const sealRaw = await get('msg_recipient_seal_key_1');
@@ -107,66 +168,28 @@ export async function readMsgSecrets(secrets: SecretsPort): Promise<MsgSecrets> 
   const digestRaw = await get('compliance_digest_key');
   const tgWebhookRaw = await get('telegram_webhook_secret');
   const tgCallbackRaw = await get('telegram_callback_hmac_key');
-  const tgBotRaw = await get('telegram_bot_token');
-  const opsBotRaw = await get('ops_alert_bot_token');
-  const whsec = whsecRaw.startsWith('whsec_') ? whsecRaw.slice('whsec_'.length) : whsecRaw;
-  const seal = assertStrongKey(
-    'msg_recipient_seal_key_1',
-    sealRaw,
-    decode('msg_recipient_seal_key_1', sealRaw, HEX, 'hex'),
-    MIN_KEY_BYTES,
-  );
-  if (seal.length !== MIN_KEY_BYTES)
-    throw new WeakSecretError('msg_recipient_seal_key_1', `needs exactly ${MIN_KEY_BYTES} bytes`);
-  assertStrongKey(
-    'resend_webhook_secret',
-    whsec,
-    decode('resend_webhook_secret', whsec, BASE64, 'base64'),
-    MIN_WEBHOOK_SECRET_BYTES,
-  );
-  assertStrongKey(
-    'compliance_digest_key',
-    digestRaw,
-    decode('compliance_digest_key', digestRaw, BASE64URL, 'base64url'),
-    MIN_KEY_BYTES,
-  );
-  assertStrongKey(
-    'telegram_webhook_secret',
-    tgWebhookRaw,
-    decode('telegram_webhook_secret', tgWebhookRaw, TELEGRAM_SECRET_TOKEN, 'base64url'),
-    MIN_KEY_BYTES,
-  );
-  if (tgWebhookRaw.length > MAX_TELEGRAM_SECRET_CHARS)
-    throw new WeakSecretError('telegram_webhook_secret', 'is longer than Telegram accepts');
-  const telegramBotToken = assertBotToken('telegram_bot_token', tgBotRaw);
-  const opsAlertBotToken = assertBotToken('ops_alert_bot_token', opsBotRaw);
+  const tgBotRaw = options.telegram ? await get('telegram_bot_token') : undefined;
+  const opsBotRaw = options.opsAlerts ? await get('ops_alert_bot_token') : undefined;
+  const seal = assertMsgKey('msg_recipient_seal_key_1', sealRaw);
+  assertMsgKey('resend_webhook_secret', whsecRaw);
+  assertMsgKey('compliance_digest_key', digestRaw);
+  assertMsgKey('telegram_webhook_secret', tgWebhookRaw);
+  const telegramBotToken =
+    tgBotRaw === undefined ? undefined : assertBotToken('telegram_bot_token', tgBotRaw);
+  const opsAlertBotToken =
+    opsBotRaw === undefined ? undefined : assertBotToken('ops_alert_bot_token', opsBotRaw);
   // the ops alert bot is a DIFFERENT bot: a student-facing token must never be the one that writes to the ops chat
-  if (opsAlertBotToken === telegramBotToken)
+  if (opsAlertBotToken !== undefined && opsAlertBotToken === telegramBotToken)
     throw new WeakSecretError('ops_alert_bot_token', 'must be a different bot than telegram_bot_token');
   return {
     telegramWebhookSecret: tgWebhookRaw,
-    telegramCallbackKey: assertStrongKey(
-      'telegram_callback_hmac_key',
-      tgCallbackRaw,
-      decode('telegram_callback_hmac_key', tgCallbackRaw, BASE64URL, 'base64url'),
-      MIN_KEY_BYTES,
-    ),
+    telegramCallbackKey: assertMsgKey('telegram_callback_hmac_key', tgCallbackRaw),
     telegramBotToken,
     opsAlertBotToken,
-    recipientHmacKey: strongRecipientHmacKey(hmacRaw),
+    recipientHmacKey: assertMsgKey('msg_recipient_hmac_key', hmacRaw),
     recipientSealKey: seal,
-    unsubscribeKey: assertStrongKey(
-      'unsubscribe_token_key',
-      unsubRaw,
-      decode('unsubscribe_token_key', unsubRaw, BASE64URL, 'base64url'),
-      MIN_KEY_BYTES,
-    ),
-    reminderMuteKey: assertStrongKey(
-      'reminder_mute_key',
-      muteRaw,
-      decode('reminder_mute_key', muteRaw, BASE64URL, 'base64url'),
-      MIN_KEY_BYTES,
-    ),
+    unsubscribeKey: assertMsgKey('unsubscribe_token_key', unsubRaw),
+    reminderMuteKey: assertMsgKey('reminder_mute_key', muteRaw),
     resendWebhookSecret: whsecRaw,
     complianceDigestKey: digestRaw,
   };

@@ -42,4 +42,7 @@ export default async function setup() {
   if (res.status !== 0)
     throw new Error('integration DB reset failed - is the compose stack up (`pnpm stack:up`)?');
   await assertChainLocksIntact(itDb);
+  // R1 cycle 2: the clean state the per-file guard measures departures from must itself hold at the start of the run
+  const { assertCleanStart, readDepartures } = await import('../apps/core/test/support/global-state.ts');
+  assertCleanStart(readDepartures());
 }

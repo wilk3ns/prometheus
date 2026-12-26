@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import { pgErrorCode, toKysely } from '@prometheus/db';
 import type { WebAuthnAssertion } from '@prometheus/contracts';
-import { adminSql } from '@prometheus/db/testing';
+import { AdminSqlError, adminSql, corePassedStepUpSql } from '@prometheus/db/testing';
 import type { WebAuthnRequestOptions } from '@prometheus/infra-ports';
 import { payloadSha256, sha256Hex } from '@prometheus/kernel';
 import type { AdminTx, ConsumeResult } from '../../src/modules/admin/index.js';
@@ -59,6 +59,29 @@ export function assertionOf(
   return { assertion, signCount: who.auth.signCount };
 }
 
+const NOT_SUBMITTABLE = /STEP_UP_SUBMISSION_NOT_LIVE|violates check constraint/;
+const bytes = (b64u: string): Buffer => Buffer.from(b64u, 'base64url');
+
+/**
+ * What the core does with an assertion before the ops-api may consume it (0041), recorded as passed whatever its signature says: these fixtures are about what comes AFTER that check, and the check
+ * itself has its own IT (`t8-p13b-step-up.it.ts`). An assertion the submission table refuses (malformed, or a challenge that is spent or expired) stays unverified, and the definer refuses it.
+ */
+export function passByCore(challengeSha256: string, credentialIdB64u: string, a: WebAuthnAssertion): void {
+  try {
+    asMigrator(
+      `SET LOCAL lock_timeout = '1s'; ${corePassedStepUpSql({
+        challengeSha256,
+        credentialId: bytes(credentialIdB64u),
+        clientDataJson: bytes(a.response.clientDataJSON),
+        authenticatorData: bytes(a.response.authenticatorData),
+        signature: bytes(a.response.signature),
+      })}`,
+    );
+  } catch (error) {
+    if (!(error instanceof AdminSqlError) || !NOT_SUBMITTABLE.test(error.message)) throw error;
+  }
+}
+
 /** The consumption of `stored` inside the caller's transaction, with a fresh assertion by `who` (or the given ones). */
 export async function consumeIn(
   tx: AdminTx,
@@ -72,13 +95,15 @@ export async function consumeIn(
   }> = {},
 ): Promise<ConsumeResult> {
   const made = over.assertion === undefined ? assertionOf(who, stored.challenge) : undefined;
+  const assertion = over.assertion ?? (made as { assertion: WebAuthnAssertion }).assertion;
+  if ((over.purpose ?? 'STEP_UP') === 'STEP_UP') passByCore(stored.sha, who.auth.credentialIdB64u, assertion);
   return tx.consumeChallenge({
     challengeSha256: stored.sha,
     purpose: over.purpose ?? 'STEP_UP',
     adminId: over.adminId ?? who.id,
     credentialIdB64u: who.auth.credentialIdB64u,
     newSignCount: over.signCount ?? made?.signCount ?? 0,
-    assertion: over.assertion ?? (made as { assertion: WebAuthnAssertion }).assertion,
+    assertion,
   });
 }
 

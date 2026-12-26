@@ -36,3 +36,15 @@ export function retireStateSince(since: string): void {
       WHERE created_at >= '${since}'::timestamptz AND status = 'PAID_RESOLVING_REQ'`,
   );
 }
+
+/**
+ * For a file that drives the orphan-intent sweep itself: every order that exists before it starts counts as fully swept, so its own orders are
+ * the only candidates and its duration does not grow with the files that ran before it (900 left-over orders, examined twice, exceed 60 s).
+ */
+export function retireEarlierOrdersFromSweep(): void {
+  adminSql(
+    `INSERT INTO commerce.intent_sweep (order_id, passes, intents_found, intents_cancelled)
+     SELECT id, 2, 0, 0 FROM commerce."order"
+     ON CONFLICT (order_id) DO UPDATE SET passes = 2`,
+  );
+}

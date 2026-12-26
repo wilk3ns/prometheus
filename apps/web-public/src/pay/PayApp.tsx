@@ -6,8 +6,8 @@ import type { UiLocale } from '@prometheus/ui-tokens/primitives';
 import { problemMessage, type FailureLike } from '@prometheus/ui-tokens/problem';
 import type { ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { SUPPORT_EMAIL } from '../config';
-import { PAY_TEXT } from '../mockup/pay-founder-copy';
+import { SUPPORT_EMAIL } from './site';
+import { PAY_TEXT } from './pay-founder-copy';
 import type { PayApi, PayOrder } from './api';
 import { parseTotals } from './api';
 import type { PayCapability } from './capability';
@@ -302,6 +302,14 @@ function FailedCard(props: {
       {body}
     </StateCard>
   );
+}
+
+/**
+ * ADR-S-T8-04: the shell without a valid `/runtime-config.js` knows no API origin rules, payment key or legal links, so it never boots;
+ * its main shows the transport-failure card (the shared network message), whose retry reloads the page and fetches the file again.
+ */
+export function PayUnconfigured(props: { readonly locale: UiLocale }) {
+  return <FailedCard failure={{ kind: 'network' }} locale={props.locale} onRetry={() => location.reload()} />;
 }
 
 /** The calm 24 h link countdown (mockup `.ttl-pill-calm`, ux/01 Block 1): mono, never red, never announced (aria-live off). */

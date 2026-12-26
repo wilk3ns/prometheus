@@ -58,6 +58,8 @@ export interface SettlementListRow {
   readonly amountEurCents: number | null;
   readonly reasonCode: string;
   readonly attempts: number;
+  /** Failures since the last success: above zero the obligation is in backoff, and `retry-now` applies. */
+  readonly consecutiveFailures: number;
   readonly opsResolution: string | null;
   readonly disputeStatus: string | null;
   readonly lastError: string | null;
@@ -107,6 +109,36 @@ export interface OrderRow {
   readonly closedAt: Date | null;
   readonly paymentWindowExpiresAt: Date;
   readonly items: readonly OrderItemRow[];
+}
+
+/** One order of one student as support reads it: names, states and three amounts, and nothing of the card, the price build-up or who paid. */
+export interface ApplicantOrderRow {
+  readonly id: string;
+  readonly ref: string;
+  readonly status: string;
+  readonly createdAt: Date;
+  readonly paidAt: Date | null;
+  readonly grossCents: number;
+  readonly paidCents: number;
+  readonly refundableCents: number;
+  readonly items: ReadonlyArray<{
+    readonly id: string;
+    readonly programmeName: string;
+    readonly universityName: string;
+    readonly status: string;
+  }>;
+  readonly refunds: ReadonlyArray<{
+    readonly kind: string;
+    readonly status: string;
+    readonly amountCents: number;
+    readonly createdAt: Date;
+    readonly settledAt: Date | null;
+  }>;
+}
+
+/** Owned by commerce: what is still refundable is its rule, not a second formula here. */
+export interface ApplicantOrdersReadPort {
+  ordersOf(tx: TxScope, applicantId: string): Promise<readonly ApplicantOrderRow[]>;
 }
 
 export interface DirectoryReadPort {

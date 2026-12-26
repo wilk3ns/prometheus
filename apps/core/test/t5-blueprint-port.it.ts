@@ -122,11 +122,11 @@ describe('[T5-G3][M4] Blueprint resolution port and the frozen profile snapshot'
     const before = port().requests.length;
     const s = await c.buyer('bp-refused');
     const q = await c.quoteOk(s, [cat.t2, cat.t3]);
-    // EU card on an EU checkout IP: rule 8 fails the order (refund); no application, no port call
-    const o = await c.order(s, q['quote_id'], {}, { 'x-test-ip-country': 'DE' });
+    // a non-card charge: rule 8 fails the order (refund); no application, no port call
+    const o = await c.order(s, q['quote_id']);
     expect(o.status).toBe(201);
     const row = await c.orderRow(String(o.body['order_id']));
-    await c.pay(row.provider_payment_intent_id ?? '', { cardCountry: 'DE' });
+    await c.pay(row.provider_payment_intent_id ?? '', { paymentMethodType: 'sepa_debit' });
     expect((await c.orderRow(row.id)).status).toBe('FAILED');
     expect(port().requests.length).toBe(before);
   });
