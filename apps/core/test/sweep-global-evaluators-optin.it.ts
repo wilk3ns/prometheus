@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { SWEEP_JOB_NAMES } from '../src/bootstrap.js';
-import { openHarness, type Harness } from './support/core-it.js';
+import { GLOBAL_EVALUATOR_JOBS, openHarness, type Harness } from './support/core-it.js';
 import { cb06State, scalePause, trippingRows, wf15ClaimDue } from './support/wf15-tripping-rows.js';
 
 /**
@@ -13,7 +13,7 @@ describe('[R1 cycle 2] a file that names WF-15 and the assertion auditor gets th
 
   beforeAll(async () => {
     restore = trippingRows();
-    h = await openHarness({}, undefined, { sweepJobs: ['breakers', 'assertionAudit', 'curatorRejections'] });
+    h = await openHarness({}, undefined, { sweepJobs: GLOBAL_EVALUATOR_JOBS });
   });
 
   afterAll(async () => {

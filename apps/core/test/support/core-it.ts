@@ -69,7 +69,7 @@ async function quiesceOrphans(runtime: DevRuntime): Promise<void> {
 
 /**
  * The sweep jobs that evaluate the WHOLE shared database and write what they find to global state (WF-15 trips breakers and flags from every row an earlier file left; the assertion
- * auditor tickets every stored admin assertion, the rejection watch every curator outcome of any file). A harness `sweep()` leaves them out: a file that calls `sweep()` for another job must not be the one the five-minute WF-15 claim strikes.
+ * auditor tickets every stored admin assertion, the rejection watch every curator outcome of any file, the curator-down watch the oldest request any file left). A harness `sweep()` leaves them out: a file that calls `sweep()` for another job must not be the one the five-minute WF-15 claim strikes.
  * A file that tests one of them calls it directly (`scheduled.breakers.run()`) or names it in `HarnessOptions.sweepJobs`.
  */
 export const GLOBAL_EVALUATOR_JOBS: readonly SweepJobName[] = [
