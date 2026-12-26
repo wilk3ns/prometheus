@@ -5,7 +5,10 @@ export type MigrateRefusalCode =
   | 'DEV_PASSWORD_STILL_VALID'
   | 'PASSWORD_NOT_APPLIED'
   | 'DEV_LOGIN_PRESENT'
-  | 'SECRET_FORMAT';
+  | 'SECRET_FORMAT'
+  | 'COMMAND_INVALID'
+  | 'RESTORE_ALREADY_OPEN'
+  | 'RESTORE_NOTHING_TO_CONFIRM';
 
 export class MigrateRefusal extends Error {
   override readonly name = 'MigrateRefusal';

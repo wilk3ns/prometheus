@@ -14,6 +14,7 @@ import { loginAccepted, openSession } from '@prometheus/db';
 import { sessionOptions, type PgTarget } from './connection.js';
 import { MigrateRefusal } from './errors.js';
 import { setRehearsalMarker } from './marker.js';
+import { confirmRestore, openRestoreWindow, parseCommand } from './restore-window.js';
 import {
   assertRoleSettings,
   assertSealed,
@@ -29,7 +30,7 @@ import {
  * The `migrate` one-shot (ADR-S-T8-07): the only process that holds the database administrator's password, and the only image that contains SQL. In order:
  * the migration logins with their real passwords (R1 M-7), dbmate up, the DBOS system schemas, the deployment marker (rehearsal only, after N-4), role provisioning from files, the deploy gates (rolconfig, `ops_admin` sealed), then the negative login
  * test with the public development passwords. It prints one JSON line per step (never a value) and exits 0, or 2 on a refusal and 1 on a crash, so compose's `service_completed_successfully`
- * starts nothing over a half-provisioned database.
+ * starts nothing over a half-provisioned database. With `restore-open <instant>` or `restore-confirm` it only says that word about a restore (restore-window.ts) and migrates nothing.
  */
 const log = (event: string, extra: Record<string, unknown> = {}): void =>
   console.log(JSON.stringify({ service: 'migrate', event, ...extra }));
@@ -83,6 +84,7 @@ async function runDbosMigrate(url: string): Promise<void> {
 }
 
 async function main(): Promise<void> {
+  const command = parseCommand(process.argv.slice(2));
   const target: PgTarget = {
     host: env('PG_HOST'),
     port: Number(env('PG_PORT', '5432')),
@@ -97,10 +99,25 @@ async function main(): Promise<void> {
     vaultUrl === undefined || vaultUrl === ''
       ? { kind: 'dir', dir: env('SECRETS_DIR', '/run/prometheus/secrets') }
       : { kind: 'key-vault', vaultUrl, identityClientId: env('AZURE_CLIENT_ID') },
-    ['pg_admin_password', ...Object.values(LOGIN_SECRETS)],
+    ['pg_admin_password', ...(command.kind === 'migrate' ? Object.values(LOGIN_SECRETS) : [])],
   );
   const adminUser = env('PG_ADMIN_USER', 'postgres');
   const adminPassword = await secrets.getSecret('pg_admin_password');
+  if (command.kind !== 'migrate') {
+    const admin = await openSession(sessionOptions(target, adminUser, adminPassword));
+    try {
+      if (command.kind === 'restore-open') {
+        const opened = await openRestoreWindow(admin, command.backupCreatedAt);
+        log(opened ? 'RESTORE_WINDOW_OPENED' : 'RESTORE_WINDOW_ALREADY_OPEN');
+      } else {
+        await confirmRestore(admin);
+        log('RESTORE_CONFIRMED');
+      }
+    } finally {
+      await admin.end();
+    }
+    return;
+  }
   const passwords = Object.fromEntries(
     await Promise.all(
       (Object.entries(LOGIN_SECRETS) as [LoginRole, string][]).map(

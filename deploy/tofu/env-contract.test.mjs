@@ -36,6 +36,7 @@ const VALUES = {
   AZURE_KEY_VAULT_URL: 'https://vault.vault.azure.net',
   AZURE_CLIENT_ID: '00000000-0000-4000-8000-000000000001',
   AZURE_BLOB_ACCOUNT_URL: 'https://account.blob.core.windows.net',
+  AZURE_ERASURES_ACCOUNT_URL: 'https://wiki.blob.core.windows.net',
   APP_PUBLIC_ORIGIN: 'https://app.example.com',
   PUBLIC_SITE_ORIGIN: 'https://example.com',
   PAY_PUBLIC_ORIGIN: 'https://pay.example.com',

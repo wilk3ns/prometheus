@@ -15,6 +15,7 @@ const CURATOR = 'modules/app-curator/main.tf';
 const EDGE = 'modules/app-edge/main.tf';
 const STORAGE = 'modules/storage/main.tf';
 const KEYVAULT = 'modules/keyvault/main.tf';
+const CORE = 'modules/app-core/main.tf';
 const SANDBOX = 'modules/app-sandbox/main.tf';
 
 const all = (s) => Object.entries(s.tofu);
@@ -190,6 +191,56 @@ export const RULES = {
     for (const { header, body } of containers)
       if (!/^merge\(local\.pull_only, \{/.test(argument(body, 'configuration') ?? ''))
         out.push(`${header}: runs without the setting`);
+    return out;
+  },
+
+  'the exports of erasures lie outside the vault account, for 35 days, and only the core reaches them': (
+    s,
+  ) => {
+    const out = [];
+    const container = one(s.tofu[STORAGE], /resource "azurerm_storage_container" "erasures_export"/);
+    if (argument(container, 'name') !== '"erasures-export"')
+      out.push('there is no container erasures-export');
+    if (argument(container, 'storage_account_id') !== 'azurerm_storage_account.wiki.id')
+      out.push('the container is not in the account beside the vault');
+    if (argument(container, 'container_access_type') !== '"private"') out.push('the container is public');
+    const expiry = blocks(s.tofu[STORAGE], /resource "azurerm_storage_management_policy" "\w+"/)
+      .map(({ body }) => body)
+      .filter((body) => argument(body, 'storage_account_id') === 'azurerm_storage_account.wiki.id');
+    if (
+      expiry.length !== 1 ||
+      argument(expiry[0], 'enabled') !== 'true' ||
+      argument(expiry[0], 'prefix_match') !== '["erasures-export/"]' ||
+      argument(expiry[0], 'delete_after_days_since_creation_greater_than') !== '35'
+    )
+      out.push('the exports are not deleted after 35 days, or something else in the account is');
+    const grant = one(s.tofu[CORE], /resource "azurerm_role_assignment" "erasures_data"/);
+    if (
+      argument(grant, 'scope') !== 'var.erasures.container_id' ||
+      argument(grant, 'role_definition_name') !== '"Storage Blob Data Contributor"'
+    )
+      out.push('the core has no role on the container, or a wider one');
+    const given = moduleCalls(s).filter((c) => c.body.includes('module.storage.erasures'));
+    if (given.map((c) => c.name).join() !== 'core')
+      out.push(`the exports are handed to: ${given.map((c) => c.name).join()}`);
+    return out;
+  },
+
+  'restore-replay is a job run by hand on the image and the settings of the core, with no ingress': (s) => {
+    const out = [];
+    const jobs = blocks(s.tofu[CORE], /resource "azurerm_container_app_job" "\w+"/);
+    const job = jobs[0]?.body ?? '';
+    if (jobs.length !== 1 || argument(job, 'name') !== '"restore-replay"')
+      out.push(`${jobs.length} jobs of the core, expected restore-replay`);
+    if (!/\bmanual_trigger_config\b/.test(job) || /\b(schedule|event)_trigger_config\b/.test(job))
+      out.push('it is not started by hand');
+    if (argument(job, 'replica_retry_limit') !== '0') out.push('it is started again after a refusal');
+    if (/\bingress\b/.test(job)) out.push('it has an ingress');
+    const container = one(job, /\bcontainer/);
+    if (argument(container, 'image') !== 'var.image') out.push('it runs another image');
+    if (argument(container, 'command') !== '["node", "dist-prod/prod-restore-replay.js"]')
+      out.push(`it runs ${argument(container, 'command')}`);
+    if (argument(container, 'for_each') !== 'local.container_env') out.push('it has settings of its own');
     return out;
   },
 

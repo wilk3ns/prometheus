@@ -217,6 +217,7 @@ module "job_migrate" {
 module "core" {
   source              = "../../modules/app-core"
   resource_group_name = azurerm_resource_group.main.name
+  location            = azurerm_resource_group.main.location
   environment_id      = module.env_core.id
   image               = var.PROMETHEUS_CORE_IMAGE
   pull                = module.registry.pull
@@ -226,6 +227,7 @@ module "core" {
   postgres            = module.postgres.connection
   valkey_url          = module.valkey.url
   vault               = module.storage.vault
+  erasures            = module.storage.erasures
   origins             = local.origins
   sandbox_url         = "http://doc-sandbox.${local.internal_zone}:8080"
   settings            = merge(var.core_settings, var.ai_settings, var.vendor_toggles)

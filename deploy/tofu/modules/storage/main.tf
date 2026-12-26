@@ -1,5 +1,6 @@
 # Two blob accounts (ADR-S-T8-16): the vault (`quarantine`, `clean-vault`, `exports`) and, apart from it, the Wiki snapshots of the curator. No account key works, nothing is public, and a browser reaches
-# the vault only through the edge. The curator has no route to the vault account and no role on it.
+# the vault only through the edge. The curator has no route to the vault account and no role on it. The core's export of the erasure record (`erasures-export`, T8 P17.3) lies in the second account too:
+# it exists for the day the database is lost, and is encrypted before it leaves the process.
 variable "resource_group_name" { type = string }
 variable "location" { type = string }
 variable "name_prefix" { type = string }
@@ -61,6 +62,30 @@ resource "azurerm_storage_container" "wiki_snapshots" {
   container_access_type = "private"
 }
 
+resource "azurerm_storage_container" "erasures_export" {
+  name                  = "erasures-export"
+  storage_account_id    = azurerm_storage_account.wiki.id
+  container_access_type = "private"
+}
+
+resource "azurerm_storage_management_policy" "wiki" {
+  storage_account_id = azurerm_storage_account.wiki.id
+  rule {
+    # the age at which the self-hosted backup deletes its exports: the backups live 30 days, and five more (packages/erasures-export)
+    name    = "erasures-export-expiry"
+    enabled = true
+    filters {
+      blob_types   = ["blockBlob"]
+      prefix_match = ["erasures-export/"]
+    }
+    actions {
+      base_blob {
+        delete_after_days_since_creation_greater_than = 35
+      }
+    }
+  }
+}
+
 resource "azurerm_storage_management_policy" "vault" {
   storage_account_id = azurerm_storage_account.vault.id
   rule {
@@ -115,5 +140,11 @@ output "wiki" {
     url                    = "https://${azurerm_storage_account.wiki.primary_blob_host}"
     private_ip             = local.private_ips["wiki"]
     snapshots_container_id = azurerm_storage_container.wiki_snapshots.id
+  }
+}
+output "erasures" {
+  value = {
+    url          = "https://${azurerm_storage_account.wiki.primary_blob_host}"
+    container_id = azurerm_storage_container.erasures_export.id
   }
 }

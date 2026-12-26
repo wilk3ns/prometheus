@@ -33,6 +33,7 @@ const STORAGE = 'modules/storage/main.tf';
 const KEYVAULT = 'modules/keyvault/main.tf';
 const ZONES = 'modules/network/nsg-zones.tf';
 const CURATOR = 'modules/app-curator/main.tf';
+const CORE = 'modules/app-core/main.tf';
 const append = (text) => (source) => `${source}\n${text}\n`;
 const swap = (from, to) => (source) => {
   assert.ok(from instanceof RegExp ? from.test(source) : source.includes(from), `the control finds ${from}`);
@@ -143,6 +144,41 @@ const MISTAKES = {
       CURATOR,
       append('resource "azurerm_container_app" "x" {\n image = var.image\n}'),
     ],
+  ],
+  'the exports of erasures lie outside the vault account, for 35 days, and only the core reaches them': [
+    [
+      'in the vault account',
+      STORAGE,
+      swap(
+        /(name +=) "erasures-export"\n(\s*storage_account_id +=) azurerm_storage_account\.wiki\.id/,
+        '$1 "erasures-export"\n$2 azurerm_storage_account.vault.id',
+      ),
+    ],
+    ['kept for ever', STORAGE, swap('resource "azurerm_storage_management_policy" "wiki"', 'x "y"')],
+    ['kept for a week', STORAGE, swap(/greater_than = 35/, 'greater_than = 7')],
+    ['the Wiki snapshots expire too', STORAGE, swap('["erasures-export/"]', '["erasures-export/", "wiki"]')],
+    ['the core may not write it', CORE, swap('var.erasures.container_id', 'var.vault.account_id')],
+    [
+      'handed to the curator as well',
+      MAIN,
+      swap('module.storage.wiki\n', 'module.storage.wiki\n  erasures = module.storage.erasures\n'),
+    ],
+  ],
+  'restore-replay is a job run by hand on the image and the settings of the core, with no ingress': [
+    ['no job', CORE, swap('resource "azurerm_container_app_job"', 'x')],
+    [
+      'on a schedule',
+      CORE,
+      swap('manual_trigger_config {}', 'schedule_trigger_config {\n cron_expression = "0 3 * * *"\n }'),
+    ],
+    ['with an ingress', CORE, swap('manual_trigger_config {}', 'manual_trigger_config {}\n  ingress {}')],
+    ['tried again', CORE, swap(/replica_retry_limit +=\s*0/, 'replica_retry_limit = 3')],
+    [
+      'the server instead of the entry',
+      CORE,
+      swap('dist-prod/prod-restore-replay.js', 'dist-prod/server-prod.js'),
+    ],
+    ['an override flag baked in', CORE, swap('replay.js"]', 'replay.js", "--accept-missing-erasures"]')],
   ],
   'EGRESS_DENY_CANARIES comes from module outputs': [
     ['a literal address', MAIN, swap('${module.env_core.static_ip}:443', '10.0.0.1:443')],
