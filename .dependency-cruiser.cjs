@@ -219,6 +219,14 @@ module.exports = {
       to: { path: '^(packages|apps)/', pathNot: '^packages/(secrets-file|infra-ports|contracts)/' },
     },
     {
+      name: 'erasures-export-is-a-leaf',
+      comment:
+        'The file of the erasure export and the encryption it shares with a backup (T8 P17.3): the core and the self-hosted command line both use it, so it knows the port of the store and nothing else of the workspace.',
+      severity: 'error',
+      from: { path: '^packages/erasures-export/' },
+      to: { path: '^(packages|apps)/', pathNot: '^packages/(erasures-export|infra-ports)/' },
+    },
+    {
       name: 'serve-is-a-leaf',
       comment:
         'The managed HTTP server (TLS listener, drain, readiness) is shared by core, ops-api and web-ssr: it may import the secrets port and nothing else of the workspace, so no service can leak into it (P5b-4a).',
@@ -592,7 +600,7 @@ module.exports = {
         "server code never depends on a browser surface or frontend package. R1 S-5: the edge, migrate, serve, secrets-file and boot are server code too. The one exception is the edge TEST that runs the web build's own CSP hash functions (apps/web-public/csp/inline-hashes.mjs), so that the edge and the build cannot disagree.",
       severity: 'error',
       from: {
-        path: '^(apps/(core|wiki-curator|doc-sandbox|edge|migrate)|packages/(kernel|contracts|copy|db|ai|config|infra-ports|infra-adapters|claim-validator|serve|secrets-file|boot))/',
+        path: '^(apps/(core|wiki-curator|doc-sandbox|edge|migrate)|packages/(kernel|contracts|copy|db|ai|config|infra-ports|infra-adapters|claim-validator|serve|secrets-file|erasures-export|boot))/',
       },
       to: {
         path: '^(apps/web-|packages/(ui-tokens|telemetry-core|feedback-whisper|api-client)/)',

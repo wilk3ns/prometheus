@@ -662,6 +662,12 @@ describe('[R1 S-5] the boundaries of web-ssr, edge, migrate, serve and secrets-f
       "export * from '../../db/src/index.js';\n",
       'secrets-file-is-a-leaf',
     ],
+    [
+      'erasures-export-config',
+      'packages/erasures-export/src',
+      "export * from '../../config/src/index.js';\n",
+      'erasures-export-is-a-leaf',
+    ],
   ])('%s (planted in %s) is refused by the boundary rule', (name, dir, source, rule) => {
     const result = cruise(fixture(dir, `dc-fixture-s5-${name}.ts`, source));
     expect(result.status, result.out).not.toBe(0);
@@ -680,7 +686,9 @@ describe('[R1 S-5] the boundaries of web-ssr, edge, migrate, serve and secrets-f
       'packages/serve/src/index.ts',
       'packages/secrets-file/src/index.ts',
       'packages/boot/src/index.ts',
+      'packages/erasures-export/src/index.ts',
       'apps/core/src/prod-restore-replay.ts',
+      'apps/core/src/prod-erasures-export.ts',
       'apps/wiki-curator/src/composition/prod.ts',
       'deploy/selfhost/cli/backup/replay.ts',
     ]) {

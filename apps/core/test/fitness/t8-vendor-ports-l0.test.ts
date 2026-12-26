@@ -42,6 +42,10 @@ const CLASSES: Readonly<Record<string, Classification>> = {
   },
   BlobStorePort: { kind: 'unguarded-vendor', reason: 'object store; the vault module only' },
   BotProtectionPort: { kind: 'guarded', exempt: {} },
+  ErasuresExportStorePort: {
+    kind: 'unguarded-vendor',
+    reason: 'object store on Azure; the export job and the restore replay, outside any transaction',
+  },
   IdentityProviderPort: { kind: 'unguarded-vendor', reason: 'OIDC code exchange in the login flow' },
   MailTransportPort: {
     kind: 'unguarded-vendor',

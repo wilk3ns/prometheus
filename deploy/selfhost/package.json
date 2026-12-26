@@ -23,6 +23,8 @@
     "@prometheus/config": "workspace:*",
     "@prometheus/contracts": "workspace:*",
     "@prometheus/db": "workspace:*",
+    "@prometheus/erasures-export": "workspace:*",
+    "@prometheus/infra-ports": "workspace:*",
     "@prometheus/infra-adapters": "workspace:*",
     "@prometheus/kernel": "workspace:*",
     "@prometheus/secrets-file": "workspace:*",

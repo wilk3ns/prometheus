@@ -259,6 +259,9 @@ importers:
       '@prometheus/db':
         specifier: workspace:*
         version: link:../../packages/db
+      '@prometheus/erasures-export':
+        specifier: workspace:*
+        version: link:../../packages/erasures-export
       '@prometheus/infra-adapters':
         specifier: workspace:*
         version: link:../../packages/infra-adapters
@@ -623,9 +626,15 @@ importers:
       '@prometheus/db':
         specifier: workspace:*
         version: link:../../packages/db
+      '@prometheus/erasures-export':
+        specifier: workspace:*
+        version: link:../../packages/erasures-export
       '@prometheus/infra-adapters':
         specifier: workspace:*
         version: link:../../packages/infra-adapters
+      '@prometheus/infra-ports':
+        specifier: workspace:*
+        version: link:../../packages/infra-ports
       '@prometheus/kernel':
         specifier: workspace:*
         version: link:../../packages/kernel
@@ -731,6 +740,12 @@ importers:
       '@types/pg':
         specifier: ^8.23.1
         version: 8.23.1
+
+  packages/erasures-export:
+    dependencies:
+      '@prometheus/infra-ports':
+        specifier: workspace:*
+        version: link:../infra-ports
 
   packages/evals:
     dependencies:

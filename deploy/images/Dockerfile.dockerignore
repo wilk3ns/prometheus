@@ -25,6 +25,8 @@
 # the managed HTTP server (TLS listener, drain) and the file secrets reader: core, ops-api and web-ssr
 !/packages/serve
 !/packages/secrets-file
+# the encrypted export of the erasure record: the core and the restore replay in its image
+!/packages/erasures-export
 # the boot steps shared by core, ops-api and the wiki-curator
 !/packages/boot
 # the wiki-curator image: its own app and the health script of a process without a listener

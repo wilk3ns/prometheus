@@ -25,7 +25,7 @@ export interface FakeBlobAccount {
 async function bodyOf(request: Request): Promise<Buffer> {
   const body: unknown = typeof request.body === 'function' ? (request.body as () => unknown)() : request.body;
   if (body === undefined || body === null) return Buffer.alloc(0);
-  if (typeof body === 'string') return Buffer.from(body);
+  if (typeof body === 'string' || body instanceof Uint8Array) return Buffer.from(body);
   const parts: Uint8Array[] = [];
   for await (const chunk of body as AsyncIterable<Uint8Array>) parts.push(chunk);
   return Buffer.concat(parts);
@@ -73,8 +73,24 @@ export function fakeBlobAccount(): FakeBlobAccount {
       ];
     }
     const key = decodeURIComponent(url.pathname.slice(1));
-    if (request.method === 'PUT')
-      return [putBlob(key, request.headers.get('x-ms-blob-type'), await bodyOf(request)), {}, ''];
+    if (url.searchParams.get('comp') === 'list') {
+      const prefix = url.searchParams.get('prefix') ?? '';
+      const names = [...objects.keys()]
+        .filter((name) => name.startsWith(`${key}/${prefix}`))
+        .map((name) => name.slice(key.length + 1))
+        .sort();
+      return [
+        200,
+        { 'content-type': 'application/xml' },
+        `<?xml version="1.0"?><EnumerationResults ServiceEndpoint="${ACCOUNT_URL}/" ContainerName="${key}"><Prefix>${prefix}</Prefix><Blobs>${names.map((name) => `<Blob><Name>${name}</Name><Properties><Content-Length>1</Content-Length></Properties></Blob>`).join('')}</Blobs><NextMarker/></EnumerationResults>`,
+      ];
+    }
+    if (request.method === 'PUT') {
+      const body = await bodyOf(request);
+      if (request.headers.get('if-none-match') === '*' && objects.has(key))
+        return [409, { 'x-ms-error-code': 'BlobAlreadyExists' }, ''];
+      return [putBlob(key, request.headers.get('x-ms-blob-type'), body), {}, ''];
+    }
     const held = objects.get(key);
     if (held === undefined) return [404, { 'x-ms-error-code': 'BlobNotFound' }, ''];
     return [200, { 'content-length': String(held.length), etag: '"0x1"' }, held];
